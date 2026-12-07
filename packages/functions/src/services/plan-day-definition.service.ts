@@ -116,7 +116,7 @@ async function upcomingSessions(
         String(row.get('scheduled_date')) < today)
     )
       continue;
-    const date = definition
+    const date = definition && row?.get('schedule_overridden') !== true
       ? calculateScheduledDate(
           new Date(String(block.get('start_date')) + 'T00:00:00'),
           week,

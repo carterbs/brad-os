@@ -598,6 +598,11 @@ fn lifting_commands_use_the_app_routes() {
         ("workouts today", "GET", "/workouts/today"),
         ("workouts start w", "PUT", "/workouts/w/start"),
         ("workouts complete w", "PUT", "/workouts/w/complete"),
+        (
+            "workouts reschedule w --date 2032-02-29",
+            "PUT",
+            "/workouts/w/reschedule",
+        ),
         ("workouts skip w", "PUT", "/workouts/w/skip"),
         (
             "workouts add-set w e",
@@ -637,6 +642,12 @@ fn lifting_commands_use_the_app_routes() {
         );
         if args.starts_with("exercises create") {
             assert_eq!(request.body, serde_json::json!({"name":"Squat"}));
+        }
+        if args.starts_with("workouts reschedule") {
+            assert_eq!(
+                request.body,
+                serde_json::json!({"scheduled_date":"2032-02-29"})
+            );
         }
         if args.starts_with("workout-sets log") {
             assert_eq!(

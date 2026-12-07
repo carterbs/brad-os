@@ -222,14 +222,33 @@ describe('Mesocycles API (Integration)', () => {
     const details = await (await fetch(`${MESOCYCLES_URL}/${block.id}`)).json() as ApiResponse<MesocycleWithDetails>;
     expect(details.data.weeks.map((week) => week.is_deload)).toEqual([false, false, false, true]);
     const sessions = details.data.weeks.map((week) => week.workouts[0].id);
+    const movedUrl = integrationApiUrl(`workouts/${sessions[1]}`);
+    const move = (url: string, date: string): Promise<Response> => fetch(`${url}/reschedule`, {
+      method: 'PUT', headers, body: JSON.stringify({ scheduled_date: date }),
+    });
+    const beforeMove = (await (await fetch(movedUrl)).json() as ApiResponse<Record<string, unknown>>).data;
+    expect((await move(movedUrl, '2032-02-30')).status).toBe(400);
+    expect((await move(integrationApiUrl('workouts/missing-workout'), '2032-02-29')).status).toBe(404);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect((await move(movedUrl, '2032-02-29')).status).toBe(200);
+      const saved = await (await fetch(movedUrl)).json() as ApiResponse<Record<string, unknown>>;
+      expect(saved.data).toEqual({ ...beforeMove, scheduled_date: '2032-02-29' });
+    }
+    const movedBlock = await (await fetch(`${MESOCYCLES_URL}/${block.id}`)).json() as ApiResponse<MesocycleWithDetails>;
+    expect(movedBlock.data.weeks[1].workouts[0]).toMatchObject({
+      id: sessions[1], scheduled_date: '2032-02-29', day_of_week: 0,
+    });
+    expect(movedBlock.data.weeks[0]).toEqual(details.data.weeks[0]);
     const started = integrationApiUrl(`workouts/${sessions[0]}`);
     expect((await fetch(`${started}/start`, { method: 'PUT' })).status).toBe(200);
+    expect((await move(started, '2032-03-01')).status).toBe(409);
     const before = await (await fetch(started)).json() as ApiResponse<{ exercises: unknown[] }>;
     const replacement = await createTestExercise();
     const result = await fetch(resource, { method: 'PUT', headers,
       body: JSON.stringify({ ...original.data, exercises: [{ exercise_id: replacement, sets: 3 }] }) });
     expect(result.status).toBe(200);
     expect((await result.json() as ApiResponse<{ workout_ids: string[] }>).data.workout_ids).toEqual(sessions.slice(1));
+    expect((await (await fetch(movedUrl)).json() as ApiResponse<{ scheduled_date: string }>).data.scheduled_date).toBe('2032-02-29');
     const after = await (await fetch(started)).json() as ApiResponse<{ exercises: unknown[] }>;
     expect(after.data.exercises).toEqual(before.data.exercises);
     const last = await (await fetch(integrationApiUrl(`workouts/${sessions[3]}`))).json() as

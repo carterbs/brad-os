@@ -380,6 +380,14 @@ pub enum Workouts {
         id: String,
     },
     Today,
+    /// Move this unstarted session to a calendar date, keeping its training week and sets
+    Reschedule {
+        #[arg(value_parser=identifier)]
+        id: String,
+        /// New scheduled date, YYYY-MM-DD
+        #[arg(long)]
+        date: String,
+    },
     Start {
         #[arg(value_parser=identifier)]
         id: String,
@@ -411,6 +419,10 @@ impl Workouts {
             Self::List => history(client),
             Self::Get { id } => client.get(&format!("/workouts/{id}")),
             Self::Today => client.get("/workouts/today"),
+            Self::Reschedule { id, date } => client.put_json(
+                &format!("/workouts/{id}/reschedule"),
+                &json!({"scheduled_date": date}),
+            ),
             Self::Start { id } => client.put_json(&format!("/workouts/{id}/start"), &json!({})),
             Self::Complete { id } => {
                 client.put_json(&format!("/workouts/{id}/complete"), &json!({}))

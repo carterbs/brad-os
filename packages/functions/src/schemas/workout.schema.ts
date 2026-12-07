@@ -32,6 +32,10 @@ export const createWorkoutSchema = z.object({
   scheduled_date: dateStringSchema,
 });
 
+export const rescheduleWorkoutSchema = z.object({
+  scheduled_date: z.string().date(),
+}).strict();
+
 export const updateWorkoutSchema = z.object({
   status: workoutStatusSchema.optional(),
   started_at: dateTimeStringSchema.optional(),

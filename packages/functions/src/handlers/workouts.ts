@@ -1,3 +1,4 @@
+import { rescheduleWorkoutSchema } from '../schemas/workout.schema.js';
 import { type Request, type Response, type NextFunction } from 'express';
 import {
   createWorkoutSchema,
@@ -122,6 +123,14 @@ app.put('/:id', validate(updateWorkoutSchema), asyncHandler(async (req: Request,
 
   const response: ApiResponse<Workout> = { success: true, data: workout };
   res.json(response);
+}));
+
+app.put('/:id/reschedule', validate(rescheduleWorkoutSchema), asyncHandler(async (req, res) => {
+  const id = req.params['id'];
+  if (!id) throw new NotFoundError('Workout', 'unknown');
+  const { scheduled_date } = rescheduleWorkoutSchema.parse(req.body);
+  const workout = await getWorkoutRepo().reschedule(id, scheduled_date);
+  res.json({ success: true, data: workout });
 }));
 
 // PUT /workouts/:id/start

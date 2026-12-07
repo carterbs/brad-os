@@ -208,7 +208,7 @@ export class MesocycleService {
           (s) => s.status === 'completed'
         ).length;
 
-        const dayOfWeek: DayOfWeek = planDay?.day_of_week ?? 0;
+        const dayOfWeek = new Date(workout.scheduled_date + 'T00:00:00Z').getUTCDay() as DayOfWeek;
         workoutSummaries.push({
           id: workout.id,
           plan_day_id: workout.plan_day_id,

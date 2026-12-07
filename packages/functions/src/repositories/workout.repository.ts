@@ -1,3 +1,4 @@
+import { ConflictError, NotFoundError } from '../types/errors.js';
 import { planDaySnapshotSchema } from '../schemas/workout.schema.js';
 import type { Firestore } from 'firebase-admin/firestore';
 import type {
@@ -124,6 +125,21 @@ export class WorkoutRepository extends BaseRepository<
       started_at: startedAt,
       completed_at: completedAt,
     };
+  }
+
+  async reschedule(id: string, scheduledDate: string): Promise<Workout> {
+    const ref = this.collection.doc(id);
+    return this.db.runTransaction(async (transaction) => {
+      const workout = this.docToEntity(await transaction.get(ref));
+      if (!workout) throw new NotFoundError('Workout', id);
+      if (workout.status !== 'pending' || workout.started_at !== null) {
+        throw new ConflictError('Only an unstarted workout can be rescheduled');
+      }
+      if (workout.scheduled_date !== scheduledDate) {
+        transaction.update(ref, { scheduled_date: scheduledDate, schedule_overridden: true });
+      }
+      return { ...workout, scheduled_date: scheduledDate };
+    });
   }
 
   async findByMesocycleId(mesocycleId: string): Promise<Workout[]> {
