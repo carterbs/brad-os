@@ -297,7 +297,7 @@ struct WorkoutView: View {
                 StatusBadge(status: workout.status)
             }
 
-            if workout.weekNumber == 7 {
+            if workout.weekNumber == (workout.durationWeeks ?? 7) {
                 GenericBadge(text: "Deload Week", color: Theme.warning)
             } else {
                 GenericBadge(text: "Week \(workout.weekNumber)", color: Theme.interactivePrimary)

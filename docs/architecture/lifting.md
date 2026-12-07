@@ -87,3 +87,39 @@ View -> AppState/WorkoutStateManager -> APIClient -> Firebase Hosting -> Cloud R
 - [Cycling Data](cycling.md) — recent ride workload informs cross-domain recovery guidance
 - [Today](today.md) — workout data shown in daily briefing
 - [Stretching](stretching.md) — post-workout stretch prompt
+
+## Trainer CLI
+
+The CLI prints JSON to stdout. Use IDs from command results in subsequent calls. Lifting weights and increments are in pounds. Use the global `--dev` flag to select the development API.
+
+```sh
+brados exercises create --name "Front squat" --weight-increment 5
+brados plans create --name "Strength"
+brados plan-day create PLAN_ID --file lower-a.json
+brados mesocycles create --plan-id PLAN_ID --start-date 2030-01-07 --weeks 10
+brados mesocycles start MESOCYCLE_ID
+brados calendar 2030-01
+brados workouts get WORKOUT_ID
+brados workouts start WORKOUT_ID
+brados workout-sets log SET_ID --actual-reps 8 --actual-weight 135
+brados workouts complete WORKOUT_ID
+brados exercises history EXERCISE_ID
+```
+
+A plan-day definition contains the ordered lift list. Sunday is weekday 0. For example, `lower-a.json` can contain:
+
+```json
+{
+  "name": "Lower A",
+  "day_of_week": 1,
+  "sort_order": 0,
+  "exercises": [
+    {"exercise_id": "EXERCISE_ID", "sets": 3, "reps": 8, "weight": 135,
+     "min_reps": 6, "max_reps": 10, "rest_seconds": 120}
+  ]
+}
+```
+
+Use `plan-day get PLAN_ID DAY_ID` for an editable definition, then `plan-day edit PLAN_ID DAY_ID --file lower-a.json` to replace it. Use `--file -` to read JSON from stdin. The API validates the lift IDs and commits the template and eligible active-block sessions in one transaction. The response identifies the day and the affected workouts. An edit preserves recorded sets and sessions already underway.
+
+`POST /mesocycles` accepts `plan_id`, `start_date` and optional positive integer `duration_weeks`. That count includes the final deload week. Omitting it selects seven weeks, including for clients and records predating the field. A one-week block consists of one deload week. Starting the block generates its dated workouts. The block keeps its own duration independently of its plan.

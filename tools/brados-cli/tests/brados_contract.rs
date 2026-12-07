@@ -557,3 +557,183 @@ fn critique_and_revise_reject_non_object_context_before_request() {
         }
     }
 }
+
+#[test]
+fn lifting_commands_use_the_app_routes() {
+    let cases = [
+        ("exercises list", "GET", "/exercises"),
+        ("exercises get e", "GET", "/exercises/e"),
+        ("exercises history e", "GET", "/exercises/e/history"),
+        ("exercises create --name Squat", "POST", "/exercises"),
+        (
+            "exercises edit e --weight-increment 2.5",
+            "PUT",
+            "/exercises/e",
+        ),
+        ("exercises delete e", "DELETE", "/exercises/e"),
+        ("plans list", "GET", "/plans"),
+        ("plans get p", "GET", "/plans/p"),
+        ("plans create --name Strength", "POST", "/plans"),
+        ("plans edit p --duration-weeks 6", "PUT", "/plans/p"),
+        ("plans delete p", "DELETE", "/plans/p"),
+        ("plan-day list p", "GET", "/plans/p/days"),
+        ("plan-day get p d", "GET", "/plans/p/days/d/definition"),
+        (
+            "plan-day delete p d",
+            "DELETE",
+            "/plans/p/days/d/definition",
+        ),
+        ("mesocycles list", "GET", "/mesocycles"),
+        ("mesocycles get m", "GET", "/mesocycles/m"),
+        ("mesocycles active", "GET", "/mesocycles/active"),
+        (
+            "mesocycles create --plan-id p --start-date 2030-01-01",
+            "POST",
+            "/mesocycles",
+        ),
+        ("mesocycles start m", "PUT", "/mesocycles/m/start"),
+        ("mesocycles complete m", "PUT", "/mesocycles/m/complete"),
+        ("mesocycles cancel m", "PUT", "/mesocycles/m/cancel"),
+        ("workouts get w", "GET", "/workouts/w"),
+        ("workouts today", "GET", "/workouts/today"),
+        ("workouts start w", "PUT", "/workouts/w/start"),
+        ("workouts complete w", "PUT", "/workouts/w/complete"),
+        ("workouts skip w", "PUT", "/workouts/w/skip"),
+        (
+            "workouts add-set w e",
+            "POST",
+            "/workouts/w/exercises/e/sets/add",
+        ),
+        (
+            "workouts remove-set w e",
+            "DELETE",
+            "/workouts/w/exercises/e/sets/remove",
+        ),
+        (
+            "workout-sets log s --actual-reps 6 --actual-weight 135",
+            "PUT",
+            "/workout-sets/s/log",
+        ),
+        ("workout-sets skip s", "PUT", "/workout-sets/s/skip"),
+        ("workout-sets unlog s", "PUT", "/workout-sets/s/unlog"),
+    ];
+    for (args, method, path) in cases {
+        let (url, server) = spawn_json_server(vec![r#"{"success":true,"data":null}"#.into()]);
+        let output = brados_bin()
+            .args(args.split_whitespace())
+            .env("BRADOS_API_URL", url)
+            .env("BRADOS_APPCHECK_TOKEN", "test")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let request = server.join().unwrap().pop().unwrap();
+        assert_eq!(
+            (request.method.as_str(), request.path.as_str()),
+            (method, path)
+        );
+        if args.starts_with("exercises create") {
+            assert_eq!(request.body, serde_json::json!({"name":"Squat"}));
+        }
+        if args.starts_with("workout-sets log") {
+            assert_eq!(
+                request.body,
+                serde_json::json!({"actual_reps":6,"actual_weight":135.0})
+            );
+        }
+    }
+}
+
+#[test]
+fn lifting_history_calendar_and_block_length() {
+    let results = [
+        serde_json::json!([{"id":"old","status":"completed","completed_at":"2026-02-01"},{"id":"new","status":"completed","completed_at":"2026-03-01"},{"status":"pending"}]),
+        serde_json::json!({"days":{"2026-03-01":{"activities":[{"type":"workout","id":"workout-new","date":"2026-03-01","summary":{"dayName":"A"}},{"type":"cycling"}]}}}),
+        serde_json::json!({"weeks":[{"workouts":[{"id":"open","status":"pending","scheduled_date":"2026-03-03","plan_day_name":"B"},{"id":"new","status":"completed","scheduled_date":"2026-03-01"},{"id":"outside","scheduled_date":"2026-04-01"}]}]}),
+        serde_json::json!({"duration_weeks":12}),
+    ];
+    let (url, server) = spawn_json_server(
+        results
+            .into_iter()
+            .map(|data| serde_json::json!({"success":true,"data":data}).to_string())
+            .collect(),
+    );
+    let invoke = |args: &str| {
+        let output = brados_bin()
+            .args(args.split_whitespace())
+            .env("BRADOS_API_URL", &url)
+            .env("BRADOS_APPCHECK_TOKEN", "test")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let history = invoke("workouts list");
+    assert_eq!(history.as_array().unwrap().len(), 2);
+    assert_eq!(history[0]["id"], "new");
+    let calendar = invoke("calendar 2026-03");
+    assert_eq!(calendar.as_array().unwrap().len(), 2);
+    assert_eq!(calendar[0]["id"], "new");
+    assert_eq!(calendar[1]["id"], "open");
+    assert_eq!(
+        invoke("mesocycles create --plan-id p --start-date 2026-03-01 --weeks 12")
+            ["duration_weeks"],
+        12
+    );
+    let requests = server.join().unwrap();
+    assert!(requests[1].path.starts_with("/calendar/2026/03?tz="));
+    assert_eq!(requests[3].body["duration_weeks"], 12);
+}
+
+#[test]
+fn plan_day_file_round_trip_and_validation() {
+    let path = std::env::temp_dir().join(format!("brados-plan-day-{}.json", std::process::id()));
+    let day = serde_json::json!({"name":"Lower A","day_of_week":1,"sort_order":0,"exercises":[{"exercise_id":"squat","sets":3}]});
+    std::fs::write(&path, day.to_string()).unwrap();
+    let (url, server) = spawn_json_server(vec![r#"{"success":true,"data":{"id":"d"}}"#.into(); 2]);
+    for args in [
+        vec!["plan-day", "create", "p"],
+        vec!["plan-day", "edit", "p", "d"],
+    ] {
+        let output = brados_bin()
+            .args(args)
+            .arg("--file")
+            .arg(&path)
+            .env("BRADOS_API_URL", &url)
+            .env("BRADOS_APPCHECK_TOKEN", "test")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    std::fs::remove_file(path).unwrap();
+    let requests = server.join().unwrap();
+    assert_eq!(requests[0].path, "/plans/p/days/definition");
+    assert_eq!(requests[1].path, "/plans/p/days/d/definition");
+    assert!(requests.iter().all(|r| r.body == day));
+    for args in [
+        "exercises edit e",
+        "calendar 2026-99",
+        "mesocycles create --weeks 0 --plan-id p --start-date 2030-01-01",
+        "exercises get ../plans",
+    ] {
+        assert!(!brados_bin()
+            .args(args.split_whitespace())
+            .env("BRADOS_APPCHECK_TOKEN", "test")
+            .env("BRADOS_API_URL", &url)
+            .output()
+            .unwrap()
+            .status
+            .success());
+    }
+}

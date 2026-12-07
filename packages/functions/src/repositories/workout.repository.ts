@@ -1,3 +1,4 @@
+import { planDaySnapshotSchema } from '../schemas/workout.schema.js';
 import type { Firestore } from 'firebase-admin/firestore';
 import type {
   Workout,
@@ -56,10 +57,11 @@ export class WorkoutRepository extends BaseRepository<
     super('workouts', db);
   }
 
-  async create(data: CreateWorkoutDTO): Promise<Workout> {
+  async create(data: CreateWorkoutDTO & { duration_weeks?: number }): Promise<Workout> {
     const workoutData = {
       mesocycle_id: data.mesocycle_id,
       plan_day_id: data.plan_day_id,
+      ...(data.duration_weeks === undefined ? {} : { duration_weeks: data.duration_weeks }),
       week_number: data.week_number,
       scheduled_date: data.scheduled_date,
       status: 'pending' as WorkoutStatus,
@@ -109,10 +111,13 @@ export class WorkoutRepository extends BaseRepository<
       return null;
     }
 
+    const snapshot = planDaySnapshotSchema.safeParse(data['plan_day_snapshot']);
     return {
       id,
+      ...(snapshot.success ? { plan_day_snapshot: snapshot.data } : {}),
       mesocycle_id: mesocycleId,
       plan_day_id: planDayId,
+      ...(typeof data['duration_weeks'] === 'number' ? { duration_weeks: data['duration_weeks'] } : {}),
       week_number: weekNumber,
       scheduled_date: scheduledDate,
       status,

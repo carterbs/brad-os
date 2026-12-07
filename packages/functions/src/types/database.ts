@@ -49,6 +49,7 @@ export interface PlanDayExercise {
 export type MesocycleStatus = 'pending' | 'active' | 'completed' | 'cancelled';
 
 export interface Mesocycle extends BaseEntity {
+  duration_weeks?: number;
   plan_id: string;
   start_date: string;
   current_week: number;
@@ -59,6 +60,8 @@ export interface Mesocycle extends BaseEntity {
 export type WorkoutStatus = 'pending' | 'in_progress' | 'completed' | 'skipped';
 
 export interface Workout {
+  plan_day_snapshot?: import('../schemas/workout.schema.js').PlanDaySnapshot;
+  duration_weeks?: number;
   id: string;
   mesocycle_id: string;
   plan_day_id: string;
@@ -144,6 +147,7 @@ export interface MesocycleWithDetails extends Mesocycle {
 
 // Request types for mesocycle creation
 export interface CreateMesocycleRequest {
+  duration_weeks?: number;
   plan_id: string;
   start_date: string;
 }

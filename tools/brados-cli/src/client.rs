@@ -45,6 +45,13 @@ impl ApiClient {
         }
     }
 
+    fn timezone_offset() -> String {
+        time::UtcOffset::current_local_offset()
+            .map(|offset| offset.whole_minutes())
+            .unwrap_or(0)
+            .to_string()
+    }
+
     /// Perform a GET request.
     pub fn get(&self, path: &str) -> Result<serde_json::Value, CliError> {
         let url = self.url_for(path);
@@ -85,6 +92,7 @@ impl ApiClient {
             .config()
             .http_status_as_error(false)
             .build()
+            .header("x-timezone-offset", &Self::timezone_offset())
             .header("x-firebase-appcheck", &self.appcheck_token)
             .send_json(json_body)
             .map_err(|e| CliError::Http(e.to_string()))?;
@@ -103,6 +111,7 @@ impl ApiClient {
             .config()
             .http_status_as_error(false)
             .build()
+            .header("x-timezone-offset", &Self::timezone_offset())
             .header("x-firebase-appcheck", &self.appcheck_token)
             .send_json(json_body)
             .map_err(|e| CliError::Http(e.to_string()))?;
@@ -117,6 +126,7 @@ impl ApiClient {
             .config()
             .http_status_as_error(false)
             .build()
+            .header("x-timezone-offset", &Self::timezone_offset())
             .header("x-firebase-appcheck", &self.appcheck_token)
             .call()
             .map_err(|e| CliError::Http(e.to_string()))?;
@@ -130,6 +140,9 @@ fn decode_response(
     response: ureq::http::Response<ureq::Body>,
 ) -> Result<serde_json::Value, CliError> {
     let status = response.status();
+    if status == ureq::http::StatusCode::NO_CONTENT {
+        return Ok(serde_json::json!({"success": true, "data": null}));
+    }
     let body = response
         .into_body()
         .read_json::<serde_json::Value>()
@@ -175,6 +188,8 @@ pub fn extract_data<T: serde::de::DeserializeOwned>(
 mod tests {
     use super::*;
 
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn every_http_method_preserves_api_errors_on_non_success_status() {
         use std::io::{Read, Write};
@@ -184,8 +199,23 @@ mod tests {
             let client = make_client(&format!("http://{}", listener.local_addr().unwrap()));
             let handle = std::thread::spawn(move || {
                 let (mut stream, _) = listener.accept().unwrap();
-                let mut request = [0; 4096];
-                stream.read(&mut request).unwrap();
+                // Drain headers and body before closing the TCP connection.
+                use std::io::{BufRead, BufReader};
+                let mut reader = BufReader::new(&stream);
+                let mut content_length = 0;
+                loop {
+                    let mut line = String::new();
+                    assert!(reader.read_line(&mut line).unwrap() > 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':') {
+                        if name.eq_ignore_ascii_case("content-length") {
+                            content_length = value.trim().parse().unwrap();
+                        }
+                    }
+                }
+                reader.read_exact(&mut vec![0; content_length]).unwrap();
                 let body = r#"{"success":false,"error":{"code":"INVALID_REQUEST","message":"Unsupported context field"}}"#;
                 write!(
                     stream,
@@ -283,6 +313,7 @@ mod tests {
 
     #[test]
     fn dev_flag_produces_dev_url() {
+        let _lock = ENV_LOCK.lock().unwrap();
         // Temporarily set the env var for the token
         std::env::set_var("BRADOS_APPCHECK_TOKEN", "test");
         std::env::remove_var("BRADOS_API_URL");
@@ -293,6 +324,7 @@ mod tests {
 
     #[test]
     fn default_produces_prod_url() {
+        let _lock = ENV_LOCK.lock().unwrap();
         std::env::set_var("BRADOS_APPCHECK_TOKEN", "test");
         std::env::remove_var("BRADOS_API_URL");
         let client = ApiClient::from_env(false).unwrap();
@@ -302,6 +334,7 @@ mod tests {
 
     #[test]
     fn env_var_overrides_url() {
+        let _lock = ENV_LOCK.lock().unwrap();
         std::env::set_var("BRADOS_APPCHECK_TOKEN", "test");
         std::env::set_var("BRADOS_API_URL", "http://localhost:5001/api");
         let client = ApiClient::from_env(true).unwrap();
@@ -312,6 +345,7 @@ mod tests {
 
     #[test]
     fn missing_token_returns_error() {
+        let _lock = ENV_LOCK.lock().unwrap();
         std::env::remove_var("BRADOS_APPCHECK_TOKEN");
         let result = ApiClient::from_env(false);
         assert!(result.is_err());

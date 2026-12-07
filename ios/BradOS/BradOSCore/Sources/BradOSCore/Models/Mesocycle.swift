@@ -8,12 +8,13 @@ public enum MesocycleStatus: String, Codable, Sendable {
     case cancelled
 }
 
-/// A 6-week training cycle instance
+/// A training cycle with a final deload week
 public struct Mesocycle: Identifiable, Codable, Hashable, Sendable {
     public let id: String
     public let planId: String
     public var startDate: Date
-    public var currentWeek: Int // 0-7 (7 is deload)
+    public var currentWeek: Int
+    public var durationWeeks: Int?
     public var status: MesocycleStatus
     public let createdAt: Date
     public var updatedAt: Date
@@ -28,6 +29,7 @@ public struct Mesocycle: Identifiable, Codable, Hashable, Sendable {
         case id
         case planId = "plan_id"
         case startDate = "start_date"
+        case durationWeeks = "duration_weeks"
         case currentWeek = "current_week"
         case status
         case createdAt = "created_at"
@@ -65,7 +67,7 @@ public struct Mesocycle: Identifiable, Codable, Hashable, Sendable {
     }
 
     public var isDeloadWeek: Bool {
-        currentWeek == 7
+        currentWeek == (durationWeeks ?? 7)
     }
 
     public var progressPercentage: Double {

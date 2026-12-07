@@ -258,13 +258,15 @@ describe('PlanModificationService', () => {
 
       expect(mockProgressionService.calculateTargetsForWeek).toHaveBeenCalledWith(
         expect.objectContaining({ exerciseId: 'exercise-1' }),
-        1,
-        true
+        0,
+        true,
+        6
       );
       expect(mockProgressionService.calculateTargetsForWeek).toHaveBeenCalledWith(
         expect.objectContaining({ exerciseId: 'exercise-1' }),
-        3,
-        true
+        2,
+        true,
+        6
       );
     });
 
@@ -448,8 +450,9 @@ describe('PlanModificationService', () => {
 
       expect(mockProgressionService.calculateTargetsForWeek).toHaveBeenCalledWith(
         expect.objectContaining({ baseWeight: 120 }),
-        2,
-        true
+        1,
+        true,
+        6
       );
     });
 

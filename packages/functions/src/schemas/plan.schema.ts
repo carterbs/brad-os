@@ -73,3 +73,17 @@ export type CreatePlanDayDTO = CreatePlanDayInput;
 export type UpdatePlanDayDTO = UpdatePlanDayInput;
 export type CreatePlanDayExerciseDTO = CreatePlanDayExerciseInput;
 export type UpdatePlanDayExerciseDTO = UpdatePlanDayExerciseInput;
+
+const orderedExerciseSchema = createPlanDayExerciseSchema.omit({
+  plan_day_id: true, sort_order: true,
+}).extend({ exercise_id: z.string().min(1).regex(/^[a-zA-Z0-9_-]+$/) }).strict()
+  .refine((item) => item.min_reps <= item.max_reps, 'min_reps must be at most max_reps');
+
+export const planDayDefinitionSchema = createPlanDaySchema.omit({ plan_id: true }).extend({
+  exercises: z.array(orderedExerciseSchema).refine(
+    (items) => new Set(items.map((item) => item.exercise_id)).size === items.length,
+    'Each exercise must appear only once'
+  ),
+}).strict();
+
+export type PlanDayDefinition = z.infer<typeof planDayDefinitionSchema>;

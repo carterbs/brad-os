@@ -16,6 +16,8 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Commands {
+    #[command(flatten)]
+    Lifting(crate::lifting::Lifting),
     /// Meal plan operations
     Mealplan(MealplanCmd),
     /// Meals CRUD operations

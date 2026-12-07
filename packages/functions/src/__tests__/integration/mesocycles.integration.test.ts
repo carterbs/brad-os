@@ -28,6 +28,7 @@ interface MesocycleWithDetails extends Mesocycle {
   plan_name: string;
   weeks: Array<{
     week_number: number;
+    is_deload: boolean;
     workouts: Array<{
       id: string;
       status: string;
@@ -135,7 +136,7 @@ async function createTestPlanWithDays(): Promise<{
       sets: 3,
       reps: 10,
       weight: 50,
-      rest_seconds: 60,
+      rest_seconds: 90,
       sort_order: 0,
     }),
   });
@@ -199,6 +200,41 @@ describe('Mesocycles API (Integration)', () => {
 
   afterEach(async () => {
     await cleanup();
+  });
+
+  it('atomically edits a day in a four-week block and preserves started workouts', async () => {
+    const { planId, dayId } = await createTestPlanWithDays();
+    const resource = `${PLANS_URL}/${planId}/days/${dayId}/definition`;
+    const headers = { 'Content-Type': 'application/json' };
+    const original = await (await fetch(resource)).json() as ApiResponse<Record<string, unknown>>;
+    const rejected = await fetch(resource, { method: 'PUT', headers,
+      body: JSON.stringify({ ...original.data, exercises: [{ exercise_id: 'missing-exercise' }] }) });
+    expect(rejected.status).toBe(404);
+    expect(await (await fetch(resource)).json()).toEqual(original);
+
+    const creation = await fetch(MESOCYCLES_URL, { method: 'POST', headers, body: JSON.stringify({
+      plan_id: planId, start_date: getTestStartDate(), duration_weeks: 4,
+    }) });
+    expect(creation.status).toBe(201);
+    const { data: block } = await creation.json() as ApiResponse<Mesocycle>;
+    createdMesocycles.push(block.id);
+    expect((await fetch(`${MESOCYCLES_URL}/${block.id}/start`, { method: 'PUT' })).status).toBe(200);
+    const details = await (await fetch(`${MESOCYCLES_URL}/${block.id}`)).json() as ApiResponse<MesocycleWithDetails>;
+    expect(details.data.weeks.map((week) => week.is_deload)).toEqual([false, false, false, true]);
+    const sessions = details.data.weeks.map((week) => week.workouts[0].id);
+    const started = integrationApiUrl(`workouts/${sessions[0]}`);
+    expect((await fetch(`${started}/start`, { method: 'PUT' })).status).toBe(200);
+    const before = await (await fetch(started)).json() as ApiResponse<{ exercises: unknown[] }>;
+    const replacement = await createTestExercise();
+    const result = await fetch(resource, { method: 'PUT', headers,
+      body: JSON.stringify({ ...original.data, exercises: [{ exercise_id: replacement, sets: 3 }] }) });
+    expect(result.status).toBe(200);
+    expect((await result.json() as ApiResponse<{ workout_ids: string[] }>).data.workout_ids).toEqual(sessions.slice(1));
+    const after = await (await fetch(started)).json() as ApiResponse<{ exercises: unknown[] }>;
+    expect(after.data.exercises).toEqual(before.data.exercises);
+    const last = await (await fetch(integrationApiUrl(`workouts/${sessions[3]}`))).json() as
+      ApiResponse<{ exercises: { exercise_id: string; total_sets: number }[] }>;
+    expect(last.data.exercises).toMatchObject([{ exercise_id: replacement, total_sets: 2 }]);
   });
 
   it('should list all mesocycles', async () => {

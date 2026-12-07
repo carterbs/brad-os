@@ -197,6 +197,7 @@ describe('MesocycleService', () => {
       expect(mockMesocycleRepo.create).toHaveBeenCalledWith({
         plan_id: 'plan-1',
         start_date: '2024-01-15',
+        duration_weeks: 7,
       });
     });
 
@@ -259,8 +260,8 @@ describe('MesocycleService', () => {
       );
     });
 
-    it('should generate workouts for 7 weeks', async () => {
-      const pendingMesocycle = createMesocycle({ ...mesocycleDefaults, status: 'pending' });
+    it.each([1, 4, 7, 12])('should generate workouts for %i weeks', async (weeks) => {
+      const pendingMesocycle = createMesocycle({ ...mesocycleDefaults, duration_weeks: weeks, status: 'pending' });
       const activeMesocycle = createMesocycle({ ...mesocycleDefaults, status: 'active' });
 
       mockMesocycleRepo.findById.mockResolvedValue(pendingMesocycle);
@@ -275,8 +276,8 @@ describe('MesocycleService', () => {
 
       await service.start('meso-1');
 
-      // 7 weeks x 1 day = 7 workouts
-      expect(mockWorkoutRepo.create).toHaveBeenCalledTimes(7);
+      // One plan day produces one workout per week.
+      expect(mockWorkoutRepo.create).toHaveBeenCalledTimes(weeks);
     });
 
     it('should generate sets for each workout using batched writes', async () => {

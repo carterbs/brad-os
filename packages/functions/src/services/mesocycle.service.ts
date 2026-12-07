@@ -1,3 +1,4 @@
+import { calculateScheduledDate, calculateProgression } from './lifting-schedule.js';
 import type { Firestore, WriteBatch } from 'firebase-admin/firestore';
 import { getCollectionName } from '../firebase.js';
 import {
@@ -43,6 +44,7 @@ interface WorkoutSetData {
 }
 
 interface WorkoutData {
+  duration_weeks: number;
   mesocycle_id: string;
   plan_day_id: string;
   week_number: number;
@@ -94,6 +96,7 @@ export class MesocycleService {
     const mesocycle = await this.mesocycleRepo.create({
       plan_id: request.plan_id,
       start_date: request.start_date,
+      duration_weeks: request.duration_weeks ?? 7,
     });
 
     return mesocycle;
@@ -151,7 +154,8 @@ export class MesocycleService {
     await this.generateWorkoutsBatched(
       mesocycle.id,
       planDaysWithExercises,
-      mesocycle.start_date
+      mesocycle.start_date,
+      mesocycle.duration_weeks ?? 7
     );
 
     // Update status to active
@@ -191,7 +195,8 @@ export class MesocycleService {
 
     // Build week summaries
     const weeks: WeekSummary[] = [];
-    for (let weekNum = 1; weekNum <= 7; weekNum++) {
+    const durationWeeks = mesocycle.duration_weeks ?? 7;
+    for (let weekNum = 1; weekNum <= durationWeeks; weekNum++) {
       const weekWorkouts = workouts.filter((w) => w.week_number === weekNum);
       const workoutSummaries: WorkoutSummary[] = [];
 
@@ -207,7 +212,7 @@ export class MesocycleService {
         workoutSummaries.push({
           id: workout.id,
           plan_day_id: workout.plan_day_id,
-          plan_day_name: planDay?.name ?? 'Unknown',
+          plan_day_name: workout.plan_day_snapshot?.name ?? planDay?.name ?? 'Unknown',
           day_of_week: dayOfWeek,
           week_number: workout.week_number,
           scheduled_date: workout.scheduled_date,
@@ -228,7 +233,7 @@ export class MesocycleService {
 
       weeks.push({
         week_number: weekNum,
-        is_deload: weekNum === 7,
+        is_deload: weekNum === durationWeeks,
         workouts: workoutSummaries,
         total_workouts: weekWorkouts.length,
         completed_workouts: completedWorkouts,
@@ -308,7 +313,8 @@ export class MesocycleService {
   private async generateWorkoutsBatched(
     mesocycleId: string,
     planDaysWithExercises: PlanDayWithExercises[],
-    startDate: string
+    startDate: string,
+    durationWeeks: number
   ): Promise<void> {
     const startDateObj = new Date(startDate + 'T00:00:00');
 
@@ -318,18 +324,19 @@ export class MesocycleService {
       sets: WorkoutSetData[];
     }> = [];
 
-    for (let weekNum = 1; weekNum <= 7; weekNum++) {
-      const isDeload = weekNum === 7;
+    for (let weekNum = 1; weekNum <= durationWeeks; weekNum++) {
+      const isDeload = weekNum === durationWeeks;
 
       for (const { day, exercises } of planDaysWithExercises) {
         // Calculate scheduled date based on week number and day_of_week
-        const scheduledDate = this.calculateScheduledDate(
+        const scheduledDate = calculateScheduledDate(
           startDateObj,
           weekNum,
           day.day_of_week
         );
 
         const workoutData: WorkoutData = {
+          duration_weeks: durationWeeks,
           mesocycle_id: mesocycleId,
           plan_day_id: day.id,
           week_number: weekNum,
@@ -341,7 +348,7 @@ export class MesocycleService {
         // Create workout sets with progressive overload
         for (const { planDayExercise, exercise } of exercises) {
           const { targetReps, targetWeight, setCount } =
-            this.calculateProgression(
+            calculateProgression(
               planDayExercise.reps,
               planDayExercise.weight,
               planDayExercise.sets,
@@ -415,65 +422,5 @@ export class MesocycleService {
     if (writeCount > 0) {
       await batch.commit();
     }
-  }
-
-  /**
-   * Calculate scheduled date for a workout
-   */
-  private calculateScheduledDate(
-    startDate: Date,
-    weekNumber: number,
-    dayOfWeek: DayOfWeek
-  ): string {
-    // Clone start date
-    const date = new Date(startDate);
-
-    // Calculate offset from start date's day of week to target day
-    const startDayOfWeek = date.getDay();
-    const dayOffset = dayOfWeek - startDayOfWeek;
-
-    // Calculate the date
-    const daysToAdd = (weekNumber - 1) * 7 + dayOffset;
-    date.setDate(date.getDate() + daysToAdd);
-
-    // Format as YYYY-MM-DD in local timezone
-    const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const day = String(date.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-  }
-
-  /**
-   * Calculate progressive overload values for a week
-   */
-  private calculateProgression(
-    baseReps: number,
-    baseWeight: number,
-    baseSets: number,
-    weightIncrement: number,
-    weekNumber: number,
-    isDeload: boolean
-  ): { targetReps: number; targetWeight: number; setCount: number } {
-    if (isDeload) {
-      return {
-        targetReps: baseReps,
-        targetWeight: baseWeight,
-        setCount: Math.ceil(baseSets / 2),
-      };
-    }
-
-    const weightIncreases = Math.floor(weekNumber / 2);
-    const targetWeight = baseWeight + weightIncrement * weightIncreases;
-
-    let targetReps = baseReps;
-    if (weekNumber > 1 && weekNumber % 2 === 1) {
-      targetReps = baseReps + 1;
-    }
-
-    return {
-      targetReps,
-      targetWeight,
-      setCount: baseSets,
-    };
   }
 }

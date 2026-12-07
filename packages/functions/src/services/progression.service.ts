@@ -6,7 +6,7 @@ import type {
 
 /**
  * Service for calculating progressive overload targets for exercises
- * across a 7-week mesocycle (6 regular weeks + 1 deload week).
+ * across a mesocycle, with deload targets for the final week.
  *
  * Progression pattern:
  * - Week 0: Base weight/reps
@@ -26,17 +26,18 @@ export class ProgressionService {
    * Calculate target weight, reps, and sets for a given week.
    *
    * @param exercise - The exercise with base values and weight increment
-   * @param weekNumber - The week number (0-6)
+   * @param weekNumber - Zero-based week index
    * @param previousWeekCompleted - Whether all sets were completed in the previous week
    * @returns WeekTargets with calculated values
    */
   calculateTargetsForWeek(
     exercise: ExerciseProgression,
     weekNumber: number,
-    previousWeekCompleted: boolean
+    previousWeekCompleted: boolean,
+    deloadWeek = 6
   ): WeekTargets {
     // Week 0 is always the baseline
-    if (weekNumber === 0) {
+    if (weekNumber === 0 && deloadWeek !== 0) {
       return this.createWeekTargets(
         exercise,
         exercise.baseWeight,
@@ -53,14 +54,14 @@ export class ProgressionService {
       weekNumber
     );
 
-    // Week 6 is always deload, even if previous week incomplete
-    if (weekNumber === 6) {
-      const week5Targets = previousWeekCompleted
-        ? this.calculateIdealTargetsForWeek(exercise, 5)
-        : this.calculateIdealTargetsForWeek(exercise, 4);
+    // The final week is a deload even after an incomplete week.
+    if (weekNumber === deloadWeek) {
+      const priorTargets = previousWeekCompleted
+        ? this.calculateIdealTargetsForWeek(exercise, Math.max(0, deloadWeek - 1))
+        : this.calculateIdealTargetsForWeek(exercise, Math.max(0, deloadWeek - 2));
 
       const deloadWeight = this.roundToNearest(
-        week5Targets.weight * this.DELOAD_WEIGHT_FACTOR,
+        priorTargets.weight * this.DELOAD_WEIGHT_FACTOR,
         this.WEIGHT_ROUNDING_INCREMENT
       );
       const deloadSets = Math.max(
@@ -71,9 +72,7 @@ export class ProgressionService {
       return this.createWeekTargets(
         exercise,
         deloadWeight,
-        previousWeekCompleted
-          ? week5Targets.reps
-          : this.calculateIdealTargetsForWeek(exercise, 4).reps,
+        priorTargets.reps,
         deloadSets,
         weekNumber,
         true
@@ -111,11 +110,12 @@ export class ProgressionService {
    */
   calculateProgressionHistory(
     exercise: ExerciseProgression,
-    completionHistory: CompletionStatus[]
+    completionHistory: CompletionStatus[],
+    durationWeeks = 7
   ): WeekTargets[] {
     const targets: WeekTargets[] = [];
 
-    for (let week = 0; week <= 6; week++) {
+    for (let week = 0; week < durationWeeks; week++) {
       const previousWeek = completionHistory.find(
         (c) => c.weekNumber === week - 1
       );
@@ -123,7 +123,7 @@ export class ProgressionService {
         week === 0 ? true : (previousWeek?.allSetsCompleted ?? true);
 
       targets.push(
-        this.calculateTargetsForWeek(exercise, week, previousCompleted)
+        this.calculateTargetsForWeek(exercise, week, previousCompleted, durationWeeks - 1)
       );
     }
 
@@ -139,43 +139,11 @@ export class ProgressionService {
   ): { weight: number; reps: number; sets: number } {
     const { baseWeight, baseReps, baseSets, weightIncrement } = exercise;
 
-    switch (weekNumber) {
-      case 0:
-        return { weight: baseWeight, reps: baseReps, sets: baseSets };
-      case 1:
-        return { weight: baseWeight, reps: baseReps + 1, sets: baseSets };
-      case 2:
-        return {
-          weight: baseWeight + weightIncrement,
-          reps: baseReps,
-          sets: baseSets,
-        };
-      case 3:
-        return {
-          weight: baseWeight + weightIncrement,
-          reps: baseReps + 1,
-          sets: baseSets,
-        };
-      case 4:
-        return {
-          weight: baseWeight + weightIncrement * 2,
-          reps: baseReps,
-          sets: baseSets,
-        };
-      case 5:
-        return {
-          weight: baseWeight + weightIncrement * 2,
-          reps: baseReps + 1,
-          sets: baseSets,
-        };
-      default:
-        // Week 6+ returns week 5 values (deload is calculated separately)
-        return {
-          weight: baseWeight + weightIncrement * 2,
-          reps: baseReps + 1,
-          sets: baseSets,
-        };
-    }
+    return {
+      weight: baseWeight + Math.floor(weekNumber / 2) * weightIncrement,
+      reps: baseReps + weekNumber % 2,
+      sets: baseSets,
+    };
   }
 
   private createWeekTargets(

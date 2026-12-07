@@ -265,8 +265,8 @@ struct ActiveMesocycleCard: View {
 
                 if let activeWeek = activeWeekNumber {
                     GenericBadge(
-                        text: activeWeek == 7 ? "Deload" : "Week \(activeWeek)",
-                        color: activeWeek == 7 ? Theme.warning : Theme.interactivePrimary
+                        text: activeWeek == (mesocycle.durationWeeks ?? 7) ? "Deload" : "Week \(activeWeek)",
+                        color: activeWeek == (mesocycle.durationWeeks ?? 7) ? Theme.warning : Theme.interactivePrimary
                     )
                 }
             }

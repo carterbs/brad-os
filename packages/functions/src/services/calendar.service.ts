@@ -113,12 +113,12 @@ export class CalendarService {
           : workout.scheduled_date;
 
       const summary: WorkoutActivitySummary = {
-        dayName: planDay?.name ?? 'Unknown',
+        dayName: workout.plan_day_snapshot?.name ?? planDay?.name ?? 'Unknown',
         exerciseCount: uniqueExerciseIds.size,
         setsCompleted: completedSets,
         totalSets: sets.length,
         weekNumber: workout.week_number,
-        isDeload: workout.week_number === 7,
+        isDeload: workout.week_number === (workout.duration_weeks ?? 7),
       };
 
       activities.push({
