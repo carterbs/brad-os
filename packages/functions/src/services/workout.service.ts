@@ -299,7 +299,7 @@ export class WorkoutService {
       workout.plan_day_id
     );
     const previousPerformance = await this.getPreviousWeekPerformance(workout);
-    const isDeloadWeek = workout.week_number === 7;
+    const isDeloadWeek = workout.week_number === (workout.duration_weeks ?? 7);
 
     for (const pde of planDayExercises) {
       const exercise = await this.exerciseRepo.findById(pde.exercise_id);
@@ -482,11 +482,17 @@ export class WorkoutService {
       (a, b) => a.sort_order - b.sort_order
     );
 
-    for (const pde of sortedPlanDayExercises) {
-      const exercise = await this.exerciseRepo.findById(pde.exercise_id);
-      if (!exercise) continue;
+    // Recorded sets remain visible when a lift or its template has since been removed.
+    const dayExercises = workout.plan_day_snapshot?.exercises ?? sortedPlanDayExercises;
+    const ordered = new Map(dayExercises.map((pde) => [pde.exercise_id, pde.rest_seconds]));
+    for (const exerciseId of setsByExercise.keys()) {
+      if (!ordered.has(exerciseId)) ordered.set(exerciseId, 60);
+    }
+    for (const [exerciseId, restSeconds] of ordered) {
+      const exercise = await this.exerciseRepo.findById(exerciseId);
+      if (!setsByExercise.has(exerciseId) && (!exercise || workout.status !== 'pending')) continue;
 
-      const exerciseSets = setsByExercise.get(pde.exercise_id) ?? [];
+      const exerciseSets = setsByExercise.get(exerciseId) ?? [];
       // Sort sets by set_number
       exerciseSets.sort((a, b) => a.set_number - b.set_number);
 
@@ -500,19 +506,19 @@ export class WorkoutService {
         : [];
 
       exercises.push({
-        exercise_id: pde.exercise_id,
-        exercise_name: exercise.name,
+        exercise_id: exerciseId,
+        exercise_name: exercise?.name ?? exerciseId,
         sets: exerciseSets,
         total_sets: exerciseSets.length,
         completed_sets: completedSets,
-        rest_seconds: pde.rest_seconds,
+        rest_seconds: restSeconds,
         warmup_sets: warmupSets,
       });
     }
 
     return {
       ...workout,
-      plan_day_name: planDay?.name ?? 'Unknown',
+      plan_day_name: workout.plan_day_snapshot?.name ?? planDay?.name ?? 'Unknown',
       exercises,
     };
   }

@@ -27,6 +27,7 @@ export class MesocycleRepository extends BaseRepository<
     const mesocycleData = {
       plan_id: data.plan_id,
       start_date: data.start_date,
+      duration_weeks: data.duration_weeks ?? 7,
       current_week: 1,
       status: 'pending' as MesocycleStatus,
       ...timestamps,
@@ -64,6 +65,7 @@ export class MesocycleRepository extends BaseRepository<
       id,
       plan_id: planId,
       start_date: startDate,
+      duration_weeks: readNumber(data, 'duration_weeks') ?? 7,
       current_week: currentWeek,
       status,
       created_at: createdAt,

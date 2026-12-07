@@ -14,6 +14,7 @@ public struct Workout: Identifiable, Codable, Hashable, Sendable {
     public let mesocycleId: String
     public let planDayId: String
     public var weekNumber: Int
+    public var durationWeeks: Int?
     public var scheduledDate: Date
     public var status: WorkoutStatus
     public var startedAt: Date?
@@ -28,6 +29,7 @@ public struct Workout: Identifiable, Codable, Hashable, Sendable {
         case id
         case mesocycleId = "mesocycle_id"
         case planDayId = "plan_day_id"
+        case durationWeeks = "duration_weeks"
         case weekNumber = "week_number"
         case scheduledDate = "scheduled_date"
         case status

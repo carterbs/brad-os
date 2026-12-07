@@ -24,6 +24,10 @@ describe('mesocycle schema', () => {
     expect(invalidDate.success).toBe(false);
   });
 
+  it.each([0, -2, 1.5, '3', Number.MAX_SAFE_INTEGER])('rejects invalid duration %s', (duration_weeks) => {
+    expect(createMesocycleSchema.safeParse({ plan_id: 'p', start_date: '2030-01-07', duration_weeks }).success).toBe(false);
+  });
+
   it('accepts update payloads', () => {
     const result = updateMesocycleSchema.safeParse({
       current_week: 3,

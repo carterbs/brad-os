@@ -184,8 +184,9 @@ export class PlanModificationService {
           minReps: planDayExercise.min_reps,
           maxReps: planDayExercise.max_reps,
         },
-        workout.week_number,
-        true // Assume previous weeks completed for new exercises
+        workout.week_number - 1,
+        true,
+        (workout.duration_weeks ?? 7) - 1
       );
 
       // Create workout sets for this exercise
@@ -312,8 +313,9 @@ export class PlanModificationService {
           minReps: pde?.min_reps ?? 8,
           maxReps: pde?.max_reps ?? 12,
         },
-        workout.week_number,
-        true
+        workout.week_number - 1,
+        true,
+        (workout.duration_weeks ?? 7) - 1
       );
 
       // Handle set count changes
@@ -441,8 +443,9 @@ export class PlanModificationService {
                 minReps: planExercise.min_reps,
                 maxReps: planExercise.max_reps,
               },
-              workout.week_number,
-              true
+              workout.week_number - 1,
+              true,
+              (workout.duration_weeks ?? 7) - 1
             );
 
             for (let setNum = 1; setNum <= targets.targetSets; setNum++) {
@@ -496,8 +499,9 @@ export class PlanModificationService {
               minReps: planExercise.min_reps,
               maxReps: planExercise.max_reps,
             },
-            workout.week_number,
-            true
+            workout.week_number - 1,
+            true,
+            (workout.duration_weeks ?? 7) - 1
           );
 
           // Add or remove sets to match plan

@@ -19,6 +19,12 @@ const dateStringSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 // ISO 8601 datetime format
 const dateTimeStringSchema = z.string().datetime().nullable();
 
+export const planDaySnapshotSchema = z.object({
+  name: z.string(),
+  exercises: z.array(z.object({ exercise_id: z.string(), rest_seconds: z.number() })),
+});
+export type PlanDaySnapshot = z.infer<typeof planDaySnapshotSchema>;
+
 export const createWorkoutSchema = z.object({
   mesocycle_id: z.string().min(1),
   plan_day_id: z.string().min(1),

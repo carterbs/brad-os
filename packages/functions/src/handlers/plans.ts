@@ -1,3 +1,7 @@
+import { utcToLocalDate } from '../services/calendar.service.js';
+import { parseCalendarTimezoneOffset } from '../schemas/calendar.schema.js';
+import { planDayDefinitionSchema } from '../schemas/plan.schema.js';
+import { savePlanDay } from '../services/plan-day-definition.service.js';
 import { type Request, type Response, type NextFunction } from 'express';
 import {
   createPlanSchema,
@@ -18,7 +22,7 @@ import {
   type UpdatePlanDayExerciseDTO,
 } from '../shared.js';
 import { validate } from '../middleware/validate.js';
-import { errorHandler, NotFoundError, ConflictError } from '../middleware/error-handler.js';
+import { errorHandler, NotFoundError, ConflictError, ValidationError } from '../middleware/error-handler.js';
 import { createBaseApp } from '../middleware/create-resource-router.js';
 import { asyncHandler } from '../middleware/async-handler.js';
 import {
@@ -352,6 +356,33 @@ app.delete(
     res.status(204).send();
   })
 );
+
+// A definition is the entire ordered day. Replacements and schedule updates commit together.
+app.get('/:planId/days/:dayId/definition', asyncHandler(async (req, res) => {
+  const { planId, dayId } = req.params;
+  const day = await getPlanDayRepo().findById(dayId ?? '');
+  if (!day || day.plan_id !== planId) throw new NotFoundError('PlanDay', dayId ?? '');
+  const exercises = await getPlanDayExerciseRepo().findByPlanDayId(day.id);
+  res.json({ success: true, data: { name: day.name, day_of_week: day.day_of_week,
+    sort_order: day.sort_order, exercises: exercises.map((lift) => ({
+      exercise_id: lift.exercise_id, sets: lift.sets, reps: lift.reps, weight: lift.weight,
+      min_reps: lift.min_reps, max_reps: lift.max_reps, rest_seconds: lift.rest_seconds,
+    })) } });
+}));
+
+const writeDefinition = asyncHandler(async (req, res) => {
+  const planId = req.params['planId'];
+  if (!planId) throw new NotFoundError('Plan', '');
+  const definition = req.method === 'DELETE' ? null : planDayDefinitionSchema.parse(req.body);
+  const offset = parseCalendarTimezoneOffset(req.header('x-timezone-offset'));
+  if (offset === null) throw new ValidationError('Invalid timezone offset');
+  const today = utcToLocalDate(new Date().toISOString(), offset);
+  const result = await savePlanDay(getFirestoreDb(), planId, req.params['dayId'], definition, today);
+  res.status(req.method === 'POST' ? 201 : 200).json({ success: true, data: result });
+});
+app.post('/:planId/days/definition', validate(planDayDefinitionSchema), writeDefinition);
+app.put('/:planId/days/:dayId/definition', validate(planDayDefinitionSchema), writeDefinition);
+app.delete('/:planId/days/:dayId/definition', writeDefinition);
 
 // Error handler must be last
 app.use(errorHandler);

@@ -140,7 +140,7 @@ The request includes completedActivities with boolean flags and timestamps:
 - Progressive overload pattern:
   - Odd weeks (1, 3, 5): Add 1 rep per set
   - Even weeks (2, 4, 6): Add weight (typically 5 lbs)
-  - Week 7: Deload (50% volume) — emphasize recovery opportunity
+  - Final week: Deload (50% volume) — emphasize recovery opportunity
 - Use liftingHistory to reference recent performance and trends
 - Use mesocycleContext for week-in-cycle awareness
 - Connect completed/recent lifting sessions to stretching needs (e.g., "You crushed leg day this morning — prioritize hip and hamstring stretching")

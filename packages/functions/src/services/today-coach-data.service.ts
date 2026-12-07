@@ -194,7 +194,7 @@ async function buildTodayWorkoutContext(timezoneOffset: number): Promise<TodayWo
   return {
     planDayName,
     weekNumber: todayWorkout.week_number,
-    isDeload: todayWorkout.week_number === 7,
+    isDeload: todayWorkout.week_number === (todayWorkout.duration_weeks ?? 7),
     exerciseCount: uniqueExercises.size,
     status: todayWorkout.status as TodayWorkoutContext['status'],
     completedAt: todayWorkout.completed_at,

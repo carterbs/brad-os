@@ -2,6 +2,7 @@ mod cli;
 mod client;
 mod commands;
 mod error;
+mod lifting;
 mod output;
 mod types;
 
@@ -20,6 +21,7 @@ fn run() -> Result<(), error::CliError> {
     let client = ApiClient::from_env(cli.dev)?;
 
     match cli.command {
+        Commands::Lifting(command) => command.run(&client)?,
         Commands::Mealplan(cmd) => match cmd.action {
             MealplanAction::Generate => commands::mealplan::generate(&client)?,
             MealplanAction::Latest { compact } => commands::mealplan::latest(&client, compact)?,

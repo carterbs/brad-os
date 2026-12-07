@@ -188,7 +188,7 @@ struct CompletedMesocycleCard: View {
         let start = formatter.string(from: mesocycle.startDate)
 
         if let endDate = Calendar.current.date(
-            byAdding: .weekOfYear, value: 7, to: mesocycle.startDate
+            byAdding: .weekOfYear, value: mesocycle.durationWeeks ?? 7, to: mesocycle.startDate
         ) {
             let end = formatter.string(from: endDate)
             return "\(start) - \(end)"

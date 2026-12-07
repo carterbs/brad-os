@@ -194,7 +194,7 @@ export async function buildMesocycleContext(): Promise<MesocycleContext | undefi
 
   return {
     currentWeek: active.current_week,
-    isDeloadWeek: active.current_week === 7,
+    isDeloadWeek: active.current_week === (active.duration_weeks ?? 7),
     planName: active.plan_name,
   };
 }

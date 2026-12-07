@@ -97,6 +97,7 @@ describe('MesocycleRepository', () => {
       expect(mockCollection.doc).toHaveBeenCalledWith('meso-1');
       expect(result).toEqual({
         id: 'meso-1',
+        duration_weeks: 7,
         ...mesocycleData,
       });
     });
@@ -319,7 +320,7 @@ describe('MesocycleRepository', () => {
       const result = await repository.update('meso-1', {});
 
       expect(mockDocRef.update).not.toHaveBeenCalled();
-      expect(result).toEqual({ id: 'meso-1', ...existingData });
+      expect(result).toEqual({ id: 'meso-1', duration_weeks: 7, ...existingData });
     });
 
     it('should update updated_at timestamp', async () => {
