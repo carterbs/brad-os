@@ -4,7 +4,7 @@ Sol plans approved ideas into GitHub work issues. Luna implements ready work on 
 
 ## Labels and board
 
-Create these repository labels before use. The GitHub project can group by status and sort by priority.
+Use the [ideas awaiting planning](https://github.com/carterbs/brad-os/issues?q=is%3Aopen+is%3Aissue+label%3Afactory%3Aidea+label%3Afactory%3Aapproved) and [ready work](https://github.com/carterbs/brad-os/issues?q=is%3Aopen+is%3Aissue+label%3Afactory%3Awork+label%3Afactory%3Aready) queues. Select one priority per work item. Break ties by lowest issue number. A blocked item cannot be claimed even if it has another status label.
 
 | Label | Meaning |
 | --- | --- |
@@ -59,7 +59,8 @@ worktree, set `issue` to the numeric issue number and run this in that worktree.
 The command exits unsuccessfully unless the remote reports a new branch.
 
 ```sh
-ref="refs/heads/factory/issue-${issue:?Set the numeric issue number}"
+case "${issue:-}" in ""|0*|*[!0-9]*) exit 1 ;; esac
+ref="refs/heads/factory/issue-$issue"
 result=$(git push --porcelain "--force-with-lease=${ref}:" origin "HEAD:${ref}") || exit 1
 printf '%s\n' "$result"
 printf '%s\n' "$result" | awk -F '\t' -v dest="$ref" '
@@ -67,6 +68,8 @@ printf '%s\n' "$result" | awk -F '\t' -v dest="$ref" '
   END { exit !found }
 ' || exit 1
 ```
+
+For a planning claim, use the idea number and replace `factory/issue-` with `factory/plan-` in the ref. Never include a title or comment in a command. If the checkout cannot push, stop before making any issue or code changes.
 
 For revision, verify the authorized reviewer, parent approval and linked
 issue scope before checking out the existing PR head. Push normally to that
