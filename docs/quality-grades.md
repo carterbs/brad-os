@@ -57,8 +57,8 @@ Zero TODO/FIXME comments were found in the codebase (a positive signal for archi
 - Schemas: meal.schema
 
 **Cycling (11 test files):**
-- Handlers: cycling-coach, cycling, strava-webhook
-- Services: cycling-coach, efficiency-factor, firestore-cycling, lifting-context, strava, training-load, vo2max
+- Handlers: cycling, strava-webhook
+- Services: efficiency-factor, firestore-cycling, strava, training-load, vo2max
 - Integration: cycling
 
 **Meditation (10 test files):**
@@ -155,7 +155,7 @@ All handler and service files have corresponding tests.
 - [x] **Exercise history charts** - Per-exercise history view with workout data visualization.
 - [x] **Calendar cycling aggregation completion** - Calendar now includes cycling activities in monthly data with `durationMinutes`, `tss`, and `cyclingType`, tracks `hasCycling`, and has coverage for timezone and month-boundary behavior in `calendar.service.test.ts`.
 - [x] **Meal Plan widget** - BradOSWidget with MealPlanCacheService in App Group shared container.
-- [x] **AI cycling coach** - OpenAI-powered training recommendations considering recovery, lifting interference, and Peloton class types.
+- [x] **Cycling data** - Strava sync and stored ride metrics for history and Today Coach.
 - [x] **Today Coach AI briefing** - Daily wellness briefing aggregating all activity domains.
 - [x] **Guided meditation with TTS** - Full guided meditation pipeline with pre-fetched TTS audio and script browsing.
 - [x] **Stretching TTS narration** - Voice-guided stretching sessions with audio caching.

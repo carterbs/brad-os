@@ -5,7 +5,6 @@
  *
  * Collections structure:
  * - /users/{userId}/cyclingActivities/{activityId}
- * - /users/{userId}/trainingBlocks/{blockId}
  * - /users/{userId}/ftpHistory/{entryId}
  * - /users/{userId}/stravaTokens (single doc)
  * - /users/{userId}/weightGoal (single doc)
@@ -19,7 +18,7 @@ import { getCyclingActivityRepository } from '../repositories/index.js';
 
 const TAG = '[Cycling Service]';
 import type {
- CyclingActivity,
+  CyclingActivity,
   FTPEntry,
   WeightGoal,
   StravaTokens,
