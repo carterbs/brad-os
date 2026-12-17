@@ -5,11 +5,17 @@ A personal operating system for tracking wellness and fitness. Built as a learni
 ## Screenshots
 
 <p align="center">
-  <img src="docs/today.png" width="250" alt="Today dashboard" />
-  <img src="docs/health.png" width="250" alt="Health dashboard" />
-  <img src="docs/meal-plan.png" width="250" alt="Meal Plan" />
-  <img src="docs/profile.png" width="250" alt="Profile" />
+  <img src="docs/today.png" width="30%" alt="Today with meals and a scheduled workout" />
+  <img src="docs/health.png" width="30%" alt="Health activities and metric history" />
+  <img src="docs/meal-plan.png" width="30%" alt="Weekly breakfast plan" />
 </p>
+<p align="center">
+  <img src="docs/lifting.png" width="30%" alt="Active and completed lifting mesocycles" />
+  <img src="docs/stretching.png" width="30%" alt="Stretching regions and session duration" />
+  <img src="docs/profile.png" width="30%" alt="Profile, connections and settings" />
+</p>
+
+Captured in the iOS Simulator with sample data.
 
 ## Features
 
