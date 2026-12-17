@@ -57,7 +57,11 @@ The standalone `/cycling-coach` route and cycling-specific OpenAI prompts do not
 - `GET/POST /strava/webhook`
 - `POST /strava/tokens`
 
-Legacy analytical endpoints for FTP, VO2 max, efficiency factor, profile, and weight goal remain available while their consumers are migrated. Training-block and cycling-coach endpoints are retired.
+## Retirement audit
+
+The Swift cycling models retain sync and weight-goal responses. Profile exposes Strava connection and sync, with no cycling plan editor or assignment UI. The API manifest has no cycling-coach route, and the cycling handler has no block creation, editing, completion or assignment routes. Existing stored rides, FTP history, training load, VO2 max, efficiency factor, profile and weight-goal access remain available. Today Coach consumes stored ride context. Lifting plans and JEV meal planning retain their separate routes.
+
+Regression coverage in `cycling.test.ts` checks retired operations. The disposable-emulator cycling integration suite seeds a ride and FTP entry and checks history, derived load and retired operations.
 
 ## Related
 
