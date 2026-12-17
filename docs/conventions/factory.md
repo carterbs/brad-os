@@ -29,7 +29,7 @@ Run relevant checks and the full validation gate before committing. Route iOS bu
 
 ## Planning claims and example
 
-Before planning, use the same create-only remote branch protocol as workers, with
+After verifying approval and before planning, use the same create-only remote branch protocol as workers, with
 `factory/plan-<idea-number>` as the destination and the fetched main commit as
 HEAD. Require successful porcelain `*` for that exact ref. A failed or
 up-to-date push means another planner owns the claim. Record the claim on the
@@ -74,3 +74,44 @@ For a planning claim, use the idea number and replace `factory/issue-` with `fac
 For revision, verify the authorized reviewer, parent approval and linked
 issue scope before checking out the existing PR head. Push normally to that
 same branch after validation.
+
+## Approval and recovery
+
+An operator can preview the approval line without publishing anything. Use a
+positive issue number and check that the displayed issue matches the intended
+work before an authorized maintainer posts the line on that issue. Use the same
+command on each run to verify it. For example, with `issue=123` in Bash:
+
+```bash
+set -o pipefail
+gh issue view "$issue" --repo carterbs/brad-os --json title,body |
+  node -e 'const {title, body} = JSON.parse(require("fs").readFileSync(0, "utf8"));
+    console.log("Approve " + require("crypto").createHash("sha256")
+      .update(JSON.stringify([title, body])).digest("hex"))'
+```
+
+The digest covers UTF-8 JSON of the exact title and body. Labels and comment
+timestamps are excluded. Verify the maintainer has admin or maintain permission.
+Require a maintainer approval explicitly referencing the digest, posted after
+the latest title/body edit. Verify the approver's current repository permission
+and the approval comment's current content and edit time. If edit history is unavailable, stop. A label alone cannot
+authorize a changed issue. Apply the same rule to parent and child. A changed
+issue with an old approval must stop before any writes, even if still labeled
+ready. For PR feedback verify each comment's current author permissions,
+current content and explicit authorization for the linked approved scope.
+
+The planner records the complete ordered manifest on the parent before creating
+any child. Include the parent hash, keys, titles, scope, priorities, dependencies
+and QA, plus a SHA-256 digest of the compact serialized manifest. Preserve the
+manifest on partial runs. An authorized operator must verify claim ownership
+and remote state before recovery. Reuse the recorded manifest and verify every
+existing child against its entry. Stop on edits, duplicate keys, conflicting
+children or a changed digest. Have a maintainer reconcile and approve a new
+manifest before continuing. Never silently regenerate a partial plan.
+
+For example, if an issue retains factory:approved or factory:ready after its
+body changes, its current digest differs from the approved digest. Stop before
+claiming a branch, creating children, commenting or changing labels. Request
+fresh maintainer approval of the current content. A modified approval comment
+cannot establish authorization unless its current content explicitly approves
+the exact digest and its author still has the required permission.
