@@ -10,3 +10,5 @@ pub mod reporter;
 pub mod runner;
 pub mod setup_ios_testing;
 pub mod timing;
+
+pub mod cloud_preflight;
