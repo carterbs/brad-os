@@ -45,3 +45,29 @@ A maintainer approves the exact slice before it becomes ready. If planning
 stops after the first child, the next authorized run finds that identifier and
 creates only the missing child. If feedback changes the approved scope, stop
 for renewed approval.
+
+## Launch and claim
+
+Launch Sol with `gpt-6.2-sol` and invoke `$brados-plan <idea-number>`.
+Launch Luna with `gpt-6-luna` and invoke `$brados-work <issue-number>`,
+`$brados-work` for eligible selection, or `$brados-work revise <PR>` for
+authorized feedback on the existing branch. A pinned issue never falls back
+to another issue.
+
+After verifying origin and credentials, fetching main and creating the fresh
+worktree, set `issue` to the numeric issue number and run this in that worktree.
+The command exits unsuccessfully unless the remote reports a new branch.
+
+```sh
+ref="refs/heads/factory/issue-${issue:?Set the numeric issue number}"
+result=$(git push --porcelain "--force-with-lease=${ref}:" origin "HEAD:${ref}") || exit 1
+printf '%s\n' "$result"
+printf '%s\n' "$result" | awk -F '\t' -v dest="$ref" '
+  $1 == "*" && $2 == "HEAD:" dest { found = 1 }
+  END { exit !found }
+' || exit 1
+```
+
+For revision, verify the authorized reviewer, parent approval and linked
+issue scope before checking out the existing PR head. Push normally to that
+same branch after validation.
