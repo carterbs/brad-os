@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, integration]
 
 # Cancel in-progress runs for the same branch/PR
 concurrency:
@@ -55,7 +55,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Test deployment, container, and route guardrails
+      - name: Test development tools, factory merge gate, and architecture guardrails
         run: cargo test -p dev-cli -p arch-lint
 
   cloud-run-container:
