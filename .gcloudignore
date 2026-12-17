@@ -50,7 +50,6 @@ hooks
 scripts
 tools
 vitest*.ts
-ralph.config.json
 requirements.md
 BUGS.md
 packages/functions/lib

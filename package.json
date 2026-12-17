@@ -48,8 +48,6 @@
     "qa:build": "bash scripts/qa-build.sh",
     "qa:launch": "bash scripts/qa-launch.sh",
     "qa:sweep": "bash scripts/qa-sweep.sh",
-    "ralph:improve-harness": "tsx scripts/ralph/index.ts",
-    "ralph:sync-backlog": "tsx scripts/ralph/sync-backlog.ts",
     "preinstall": "node scripts/check-node-version.js",
     "postinstall": "git config core.hooksPath hooks",
     "lint:oxlint": "oxlint packages/functions/src --config .oxlintrc.json",
@@ -64,7 +62,6 @@
     "lint:cleanup:ts-eslint:no-base-to-string": "tsx scripts/oxlint-cleanup.ts run base-to-string:health-sync"
   },
   "devDependencies": {
-    "@anthropic-ai/claude-agent-sdk": "^0.2.52",
     "@oxlint/migrate": "^1.50.0",
     "@types/supertest": "^6.0.3",
     "@vitest/coverage-v8": "^1.6.1",
