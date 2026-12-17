@@ -18,7 +18,13 @@ struct TodayDashboardView: View {
 
                 ScrollView {
                     VStack(spacing: 0) {
-                        TodayCoachCard()
+                        ReadinessCard()
+
+                        TodayActivitiesCard(
+                            activities: viewModel.todayActivities.filter { $0.type != .workout },
+                            isLoading: viewModel.isLoadingActivities,
+                            hasError: viewModel.activitiesError != nil
+                        )
 
                         MealPlanDashboardCard(
                             todayMeals: viewModel.todayMeals,
@@ -136,4 +142,44 @@ struct TodayDashboardView: View {
         .environmentObject(AppState())
         .environmentObject(HealthKitManager())
         .preferredColorScheme(.light)
+}
+
+/// Calendar records for today, with completion shown exactly as recorded.
+private struct TodayActivitiesCard: View {
+    let activities: [CalendarActivity]
+    let isLoading: Bool
+    let hasError: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.space3) {
+            Text("Activities")
+                .font(.title3)
+                .foregroundStyle(Theme.textPrimary)
+            if isLoading && activities.isEmpty {
+                ProgressView()
+            } else if hasError && activities.isEmpty {
+                Text("Activities unavailable")
+                    .foregroundStyle(Theme.textSecondary)
+            } else if activities.isEmpty {
+                Text("No activities recorded or scheduled today")
+                    .foregroundStyle(Theme.textSecondary)
+            } else {
+                ForEach(activities) { activity in
+                    HStack {
+                        Image(systemName: activity.type.iconName)
+                        Text(activity.summary.dayName ?? activity.type.displayName)
+                        Spacer()
+                        if activity.completedAt != nil {
+                            Label("Completed", systemImage: "checkmark.circle")
+                                .font(.caption)
+                                .foregroundStyle(Theme.success)
+                        }
+                    }
+                    .foregroundStyle(Theme.textPrimary)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .daymarkSection()
+    }
 }

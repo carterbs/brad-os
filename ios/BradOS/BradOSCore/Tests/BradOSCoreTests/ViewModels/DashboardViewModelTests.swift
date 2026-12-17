@@ -4,6 +4,35 @@ import Testing
 @Suite("DashboardViewModel")
 struct DashboardViewModelTests {
 
+    @Test("Dashboard shows only today's calendar activities with completion intact")
+    @MainActor
+    func loadsTodayActivities() async {
+        let mock = MockAPIClient()
+        let today = Date()
+        let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: today) ?? today
+        let completed = CalendarActivity(id: "stretch", type: .stretch, date: today, completedAt: today, summary: ActivitySummary())
+        let old = CalendarActivity(id: "old", type: .meditation, date: yesterday, summary: ActivitySummary())
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        mock.mockCalendarData = CalendarData(startDate: "", endDate: "", days: [
+            formatter.string(from: today): CalendarDayData(date: today, activities: [completed]),
+            formatter.string(from: yesterday): CalendarDayData(date: yesterday, activities: [old])
+        ])
+        let vm = DashboardViewModel(apiClient: mock)
+        await vm.loadDashboard()
+        #expect(vm.todayActivities.map(\.id) == ["stretch"])
+        #expect(vm.todayActivities.first?.completedAt == today)
+    }
+
+    @Test("Empty calendar produces no activities")
+    @MainActor
+    func emptyCalendar() async {
+        let vm = DashboardViewModel(apiClient: MockAPIClient.empty)
+        await vm.loadDashboard()
+        #expect(vm.todayActivities.isEmpty)
+    }
+
     // MARK: - Loading States
 
     @Test("initial state has no data")

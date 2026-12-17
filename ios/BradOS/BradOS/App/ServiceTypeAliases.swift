@@ -24,7 +24,6 @@ typealias WatchWorkoutService = WatchWorkoutController
 typealias RestTimerService = RestTimerManager
 
 /// AI today coach daily briefing client
-typealias TodayCoachService = TodayCoachClient
 
 /// Guided meditation script and audio service
 typealias GuidedMeditationClient = GuidedMeditationService

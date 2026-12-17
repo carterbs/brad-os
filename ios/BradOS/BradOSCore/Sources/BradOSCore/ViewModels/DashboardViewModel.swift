@@ -8,6 +8,9 @@ public class DashboardViewModel: ObservableObject {
 
     // MARK: - Published State
 
+    @Published public private(set) var todayActivities: [CalendarActivity] = []
+    @Published public private(set) var activitiesError: APIError?
+    @Published public private(set) var isLoadingActivities = false
     @Published public var workout: Workout?
     @Published public var latestStretchSession: StretchSession?
     @Published public var latestMeditationSession: MeditationSession?
@@ -65,12 +68,14 @@ public class DashboardViewModel: ObservableObject {
         meditationError = nil
 
         // Load all data concurrently - each method manages its own loading state
+        async let loadActivities: Void = loadTodayActivities()
         async let loadWorkout: Void = loadTodaysWorkout()
         async let loadStretch: Void = loadLatestStretch()
         async let loadMeditation: Void = loadLatestMeditation()
         async let loadMeals: Void = loadMealPlan()
 
         // Await all tasks - errors are handled individually
+        await loadActivities
         await loadWorkout
         await loadStretch
         await loadMeditation
@@ -104,6 +109,31 @@ public class DashboardViewModel: ObservableObject {
     }
 
     // MARK: - Private Loading Methods
+
+    private func loadTodayActivities() async {
+        isLoadingActivities = true
+        defer { isLoadingActivities = false }
+        let now = Date()
+        let calendar = Calendar.current
+        do {
+            let data = try await apiClient.getCalendarData(
+                year: calendar.component(.year, from: now),
+                month: calendar.component(.month, from: now),
+                timezoneOffset: TimeZone.current.secondsFromGMT() / 60
+            )
+            let formatter = DateFormatter()
+            formatter.calendar = Calendar(identifier: .gregorian)
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = "yyyy-MM-dd"
+            todayActivities = (data.days[formatter.string(from: now)]?.activities ?? [])
+                .sorted { ($0.date, $0.id) < ($1.date, $1.id) }
+            activitiesError = nil
+        } catch let apiError as APIError {
+            activitiesError = apiError
+        } catch {
+            activitiesError = APIError.network(error)
+        }
+    }
 
     private func loadTodaysWorkout() async {
         isLoadingWorkout = true
