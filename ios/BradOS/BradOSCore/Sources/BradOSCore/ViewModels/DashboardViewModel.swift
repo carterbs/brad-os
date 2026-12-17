@@ -4,6 +4,7 @@ import Foundation
 /// Manages independent loading states for each card and parallel data fetching
 @MainActor
 public class DashboardViewModel: ObservableObject {
+    private var activitiesDate: Date?
     private static let mealPlanSessionIdKey = "mealPlanSessionId"
 
     // MARK: - Published State
@@ -60,7 +61,7 @@ public class DashboardViewModel: ObservableObject {
 
     /// Load all dashboard data in parallel
     /// Each card shows its own loading state independently
-    public func loadDashboard() async {
+    public func loadDashboard(date: Date = Date()) async {
         isLoading = true
         error = nil
         workoutError = nil
@@ -68,7 +69,7 @@ public class DashboardViewModel: ObservableObject {
         meditationError = nil
 
         // Load all data concurrently - each method manages its own loading state
-        async let loadActivities: Void = loadTodayActivities()
+        async let loadActivities: Void = loadTodayActivities(date: date)
         async let loadWorkout: Void = loadTodaysWorkout()
         async let loadStretch: Void = loadLatestStretch()
         async let loadMeditation: Void = loadLatestMeditation()
@@ -110,11 +111,13 @@ public class DashboardViewModel: ObservableObject {
 
     // MARK: - Private Loading Methods
 
-    private func loadTodayActivities() async {
+    private func loadTodayActivities(date now: Date) async {
         isLoadingActivities = true
         defer { isLoadingActivities = false }
-        let now = Date()
         let calendar = Calendar.current
+        if let previousDate = activitiesDate, !calendar.isDate(previousDate, inSameDayAs: now) {
+            todayActivities = []
+        }
         do {
             let data = try await apiClient.getCalendarData(
                 year: calendar.component(.year, from: now),
@@ -127,10 +130,13 @@ public class DashboardViewModel: ObservableObject {
             formatter.dateFormat = "yyyy-MM-dd"
             todayActivities = (data.days[formatter.string(from: now)]?.activities ?? [])
                 .sorted { ($0.date, $0.id) < ($1.date, $1.id) }
+            activitiesDate = now
             activitiesError = nil
         } catch let apiError as APIError {
+            todayActivities = []
             activitiesError = apiError
         } catch {
+            todayActivities = []
             activitiesError = APIError.network(error)
         }
     }

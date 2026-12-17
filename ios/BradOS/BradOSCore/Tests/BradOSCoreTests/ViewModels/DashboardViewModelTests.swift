@@ -33,6 +33,28 @@ struct DashboardViewModelTests {
         #expect(vm.todayActivities.isEmpty)
     }
 
+    @Test("Failed refresh after midnight clears yesterday's activities")
+    @MainActor
+    func failedRefreshAfterMidnight() async {
+        let mock = MockAPIClient()
+        let day = Date()
+        let nextDay = Calendar.current.date(byAdding: .day, value: 1, to: day) ?? day
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        let activity = CalendarActivity(id: "stretch", type: .stretch, date: day, completedAt: day, summary: ActivitySummary())
+        mock.mockCalendarData = CalendarData(startDate: "", endDate: "", days: [
+            formatter.string(from: day): CalendarDayData(date: day, activities: [activity])
+        ])
+        let vm = DashboardViewModel(apiClient: mock)
+        await vm.loadDashboard(date: day)
+        #expect(vm.todayActivities.count == 1)
+        mock.shouldFail = true
+        await vm.loadDashboard(date: nextDay)
+        #expect(vm.todayActivities.isEmpty)
+        #expect(vm.activitiesError != nil)
+    }
+
     // MARK: - Loading States
 
     @Test("initial state has no data")

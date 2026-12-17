@@ -161,7 +161,7 @@ private struct TodayActivitiesCard: View {
                 Text("Activities unavailable")
                     .foregroundStyle(Theme.textSecondary)
             } else if activities.isEmpty {
-                Text("No activities recorded or scheduled today")
+                Text("No other activities recorded today")
                     .foregroundStyle(Theme.textSecondary)
             } else {
                 ForEach(activities) { activity in
