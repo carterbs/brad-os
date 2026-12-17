@@ -72,3 +72,36 @@ jobs:
 
       - name: Build and smoke-test the production image
         run: bash scripts/container-tests.sh
+
+  cloud-emulator:
+    name: Credential-free Firestore integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/firebase/emulators
+          key: firebase-emulators-ubuntu-cli-15.4.0
+      - name: Install Firebase CLI
+        run: npm install --global firebase-tools@15.4.0
+      - name: Install dependencies
+        run: npm ci
+      - name: Test disposable emulator
+        env:
+          BRAD_IT_EMULATOR_PROJECT: demo-brad-os
+        run: npm run test:integration:emulator

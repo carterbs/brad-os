@@ -4,31 +4,20 @@ Operational rules for development workflow in Brad OS.
 
 ## Git Worktree Workflow (MANDATORY)
 
-**All code changes MUST be made in git worktrees, not directly on main.**
+**All code changes MUST be made on a feature branch in an isolated checkout.** Codex Cloud may use its provisioned isolated branch checkout. For local development, create a worktree from the current checkout:
 
 ```bash
-# 1. Create a worktree
-mkdir -p /tmp/brad-os-worktrees
-git worktree add /tmp/brad-os-worktrees/<branch-name> -b <branch-name>
-
-# 2. Symlink node_modules
-ln -s /Users/bradcarter/Documents/Dev/brad-os/node_modules /tmp/brad-os-worktrees/<branch-name>/node_modules
-
-# 3. Make changes and verify
+main_checkout="$(git rev-parse --show-toplevel)"
+branch="my-feature"
+worktree="$(dirname "$main_checkout")/$branch"
+git worktree add -b "$branch" "$worktree"
+ln -s "$main_checkout/node_modules" "$worktree/node_modules"
+cd "$worktree"
 npm run validate
-
-# 4. If iOS files changed, run SwiftLint via xcodebuild (see docs/guides/ios-build-and-run.md)
-
-# 5. Commit and merge back to main
-cd /Users/bradcarter/Documents/Dev/brad-os
-git merge <branch-name>
-
-# 6. Clean up
-git worktree remove /tmp/brad-os-worktrees/<branch-name>
-git branch -d <branch-name>
 ```
 
-- Symlink `node_modules` from main. Only run `npm install` if the branch changes `package.json`.
+Use a unique branch and worktree name. Only run npm install if dependencies need refreshing. If iOS files changed, run SwiftLint via xcodebuild on macOS (see [iOS Build and Run](../guides/ios-build-and-run.md)). Commit on the feature branch. For local integration, return to the main checkout and merge only when its working tree is clean and integration is authorized. Remove the worktree and branch after integration.
+
 ### Pre-commit Hook
 
 `hooks/pre-commit` runs these checks — all must pass:
@@ -103,6 +92,8 @@ GitHub Actions runs on every push to `main` and every PR:
 1. **validate** — `npm run validate`
 2. **cloud-run-tooling** — Rust deployment, container, and route guardrail tests
 3. **cloud-run-container** — build and smoke-test the production image
+
+The Ubuntu cloud integration job exercises the credential-free environment described in [Codex Cloud setup](../guides/codex-cloud-setup.md).
 
 Run the standalone API + disposable Firestore integration suite locally with
 `npm run test:integration:emulator`.

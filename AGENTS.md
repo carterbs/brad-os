@@ -12,6 +12,10 @@ npm run qa:start   # Simulator + local API + real dev Firestore + OTel
 
 Full bootstrap: [Local Dev Quickstart](docs/guides/local-dev-quickstart.md)
 
+For credential-free Linux development, see [Codex Cloud setup](docs/guides/codex-cloud-setup.md). Run commands from the active checkout root. Git pre-commit hooks retain validation and Gitleaks checks.
+
+For approved GitHub backlog work, follow the [factory conventions](docs/conventions/factory.md). Use `$brados-plan` for planning and `$brados-work` for implementation or review feedback.
+
 ## Build Completion Gate
 
 Never say an implementation is done, complete, finished, or ready to merge while any requested or relevant build has errors. Resolve the errors and rerun the build until it passes. If an external prerequisite prevents a passing build, clearly report the work as blocked, name the exact prerequisite, and do not use completion language.

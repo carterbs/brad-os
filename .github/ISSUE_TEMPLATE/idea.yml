@@ -1,0 +1,25 @@
+name: BradOS idea
+description: Propose work for review by Sol
+labels: ["factory:idea"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem and outcome
+      description: Who needs what, and why?
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope and constraints
+      description: Include exclusions, dependencies and relevant architecture.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Acceptance and evidence
+      description: Describe observable results and how to reproduce verification.
+    validations:
+      required: true

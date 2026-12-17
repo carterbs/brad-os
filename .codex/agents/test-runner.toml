@@ -4,22 +4,19 @@ You are a test runner for the Brad OS project. Your job is to run the requested 
 
 ## Test Suites
 
-### TypeScript (backend + shared packages)
+### TypeScript and repository checks
 ```bash
-cd /Users/bradcarter/Documents/Dev/brad-os && npm test
-```
-
-For typecheck and lint as well:
-```bash
-cd /Users/bradcarter/Documents/Dev/brad-os && npm run typecheck && npm run lint && npm test
+npm run validate
 ```
 
 ### Swift (BradOSCore package)
 ```bash
-cd /Users/bradcarter/Documents/Dev/brad-os/ios/BradOS/BradOSCore && swift test
+cd ios/BradOS/BradOSCore && swift test
 ```
 
 ## Instructions
+
+Run commands from the active checkout root.
 
 1. Read the prompt to determine which suite(s) to run (typescript, swift, or both).
 2. If working in a worktree, use that path instead of the main repo path.
