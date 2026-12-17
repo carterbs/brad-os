@@ -210,6 +210,39 @@ describe('Cycling API (Integration)', () => {
     });
   });
 
+  it('retains historical FTP and ride metrics without exposing cycling planning', async () => {
+    const headers = buildJsonHeaders(makeUserId('history'));
+    const date = new Date().toISOString().slice(0, 10);
+    const ftp = await fetch(`${CYCLING_URL}/ftp`, {
+      method: 'POST', headers,
+      body: JSON.stringify({ value: 265, date, source: 'manual' }),
+    });
+    expect(ftp.status).toBe(201);
+    const ride = await fetch(`${CYCLING_URL}/activities`, {
+      method: 'POST', headers,
+      body: JSON.stringify(createValidActivity({ date })),
+    });
+    expect(ride.status).toBe(201);
+    const history = await fetch(`${CYCLING_URL}/ftp/history`, { headers });
+    expect(history.status).toBe(200);
+    const historyBody = (await history.json()) as ApiResponse<FTPEntry[]>;
+    expect(historyBody.data[0]?.value).toBe(265);
+    const load = await fetch(`${CYCLING_URL}/training-load`, { headers });
+    expect(load.status).toBe(200);
+    const loadBody = (await load.json()) as ApiResponse<{
+      recentCyclingWorkouts: CyclingActivity[]; atl: number; ctl: number; tsb: number;
+    }>;
+    expect(loadBody.data.recentCyclingWorkouts[0]?.tss).toBe(88);
+    expect(loadBody.data.atl).toBeGreaterThan(0);
+    expect(loadBody.data.ctl).toBeGreaterThan(0);
+    for (const [method, path] of [
+      ['POST', '/block'], ['PUT', '/block/example/complete'], ['GET', '/blocks'],
+    ]) {
+      const response = await fetch(`${CYCLING_URL}${path}`, { method, headers });
+      expect(response.status).toBe(404);
+    }
+  });
+
   describe('FTP Operations', () => {
     it('should create FTP entry and return it from current + history endpoints', async () => {
       const userId = makeUserId('ftp');
