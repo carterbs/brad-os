@@ -5,6 +5,7 @@ import Foundation
 @MainActor
 public class DashboardViewModel: ObservableObject {
     private var activitiesDate: Date?
+    private var activitiesRequestID = 0
     private static let mealPlanSessionIdKey = "mealPlanSessionId"
 
     // MARK: - Published State
@@ -112,8 +113,12 @@ public class DashboardViewModel: ObservableObject {
     // MARK: - Private Loading Methods
 
     private func loadTodayActivities(date now: Date) async {
+        activitiesRequestID += 1
+        let requestID = activitiesRequestID
         isLoadingActivities = true
-        defer { isLoadingActivities = false }
+        defer {
+            if requestID == activitiesRequestID { isLoadingActivities = false }
+        }
         let calendar = Calendar.current
         if let previousDate = activitiesDate, !calendar.isDate(previousDate, inSameDayAs: now) {
             todayActivities = []
@@ -124,6 +129,7 @@ public class DashboardViewModel: ObservableObject {
                 month: calendar.component(.month, from: now),
                 timezoneOffset: TimeZone.current.secondsFromGMT() / 60
             )
+            guard requestID == activitiesRequestID else { return }
             let formatter = DateFormatter()
             formatter.calendar = Calendar(identifier: .gregorian)
             formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -133,9 +139,11 @@ public class DashboardViewModel: ObservableObject {
             activitiesDate = now
             activitiesError = nil
         } catch let apiError as APIError {
+            guard requestID == activitiesRequestID else { return }
             todayActivities = []
             activitiesError = apiError
         } catch {
+            guard requestID == activitiesRequestID else { return }
             todayActivities = []
             activitiesError = APIError.network(error)
         }
