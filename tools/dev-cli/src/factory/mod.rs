@@ -1,6 +1,7 @@
 //! Deterministic factory transitions. Use store::Store for durable ingestion.
 //! Only trusted adapters may construct provider observations and Dot commands.
 //! All deadlines are seconds on the recorded logical clock.
+pub mod codex;
 pub mod runtime;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

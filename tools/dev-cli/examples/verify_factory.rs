@@ -1,6 +1,8 @@
 //! Run TLC in isolated directories so concurrent checks never share state.
 #[path = "verify_factory/admission.rs"]
 mod admission;
+#[path = "verify_factory/codex.rs"]
+mod codex;
 #[path = "verify_factory/delivery.rs"]
 mod delivery;
 #[path = "verify_factory/queue.rs"]
@@ -27,18 +29,20 @@ fn main() -> Result<(), Box<dyn Error>> {
     // The queue counts also match the independent Rust exploration.
     for (case, distinct) in [
         ("Admission", 1152),
+        ("CodexRead", 2400),
+        ("CodexSignals", 316),
         ("Queue0", 32),
         ("Queue1", 3744),
         ("Queue2", 13728),
         ("Delivery", 1888),
         ("Blind", 0),
     ] {
-        let spec = if case == "Admission" {
-            "Admission.tla"
-        } else if case == "Delivery" {
-            "Delivery.tla"
-        } else {
-            "Queue.tla"
+        let spec = match case {
+            "Admission" => "Admission.tla",
+            "CodexRead" => "CodexRead.tla",
+            "CodexSignals" => "CodexSignals.tla",
+            "Delivery" => "Delivery.tla",
+            _ => "Queue.tla",
         };
         let config = format!("{case}.cfg");
         let dir = temp.path().join(case);
@@ -76,6 +80,12 @@ fn main() -> Result<(), Box<dyn Error>> {
             if let Some(output) = env::args_os().nth(2) {
                 fs::copy(&vectors, output)?;
             }
+        }
+        if passed && case == "CodexRead" {
+            codex::verify_reads(&dir.join("vectors.dump"))?;
+        }
+        if passed && case == "CodexSignals" {
+            codex::verify(&dir.join("vectors.dump"))?;
         }
         if !passed {
             return Err(format!("unexpected TLC result for {case}: {}", output.status).into());

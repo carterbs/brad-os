@@ -21,6 +21,8 @@ TLC 2.19 (5a47802), OpenJDK 21.0.13, breadth-first exploration with one worker, 
 | Configuration | Generated | Distinct | Depth | Result |
 | --- | ---: | ---: | ---: | --- |
 | Admission | 2,304 | 1,152 | 1 | Exact launch order matched |
+| CodexRead | 4,800 | 2,400 | 1 | Production classifier matched |
+| CodexSignals | 8,217 | 316 | 7 | Stop gate matched |
 | Queue0 | 89 | 32 | 8 | Safety and OneWorker passed |
 | Queue1 | 24,769 | 3,744 | 38 | Safety and OneWorker passed |
 | Queue2 | 100,617 | 13,728 | 38 | Safety and OneWorker passed |
@@ -39,9 +41,71 @@ The verification runner reads TLC exports, calls the production reducer and fail
 - [Queue mapping and replay](../../formal/factory/queue-refinement.md) covers 28,270 representative states and 154,817 steps. The checker decomposes atomic refill into legal reservations and checks that compatible capacity is used. It keeps the ready order, backoff and recovery barriers when identifying states.
 - [Delivery mapping and replay](../../formal/factory/delivery-refinement.md) compares both directions across 1,584 stable states and 2,968 observable edges. The provider supplies the authoritative conditional ref and merge guards.
 - [Admission](../../formal/factory/Admission.tla) specifies exact dispatch order for two waiting planners. The older issue has a larger ID. TLC enumerates both priorities, zero through three aging intervals, global and local limits zero through two and a shared-resource conflict flag. Each vector is replayed by holding capacity, agreeing to both issues and restoring capacity in Rust. This narrows the reservation choices permitted by Queue.
-- [Kani](../../tools/dev-cli/factory-kani.md) checks production admission predicates directly. [Mutation tests](../../tools/dev-cli/factory-mutations.md) inject five production defects, including an over-admission that must produce a TLC mismatch. [SQLite checks](../../tools/dev-cli/factory-invariants.md) quarantine unsafe proposals before they become visible. [Two real local jobs](../../tools/dev-cli/factory-smoke.md) exercise restart and artifact handoff.
+- [Kani](../../tools/dev-cli/factory-kani.md) checks production admission predicates directly. [Mutation tests](../../tools/dev-cli/factory-mutations.md) inject six production defects, including an over-admission that must produce a TLC mismatch. [SQLite checks](../../tools/dev-cli/factory-invariants.md) quarantine unsafe proposals before they become visible. [Two real local jobs](../../tools/dev-cli/factory-smoke.md) exercise restart and artifact handoff.
 
 These results are bounded. They do not prove arbitrary Rust executions equivalent to the models, fairness, provider honesty or independence of every hidden field. A new scheduling feature must extend the relevant model, projection, generated inputs and negative controls together. Stuttering is allowed. Deadlock freedom is outside these checks.
+
+## Codex App Server upgrades
+
+Treat the local Codex executable, its protocol, the two TLA+ models and the
+Rust adapter as one compatibility contract. The only qualified transport here
+is local App Server stdio. The production client checks the version in the
+connection's initialize response before issuing a turn. CI installs the exact
+[version](../../tools/dev-cli/src/factory/codex/CODEX_VERSION) and checks the
+[protocol digest](../../formal/factory/CODEX_SCHEMA_SHA256). Never float the
+version, silently downgrade, or use transcript text as a fallback.
+
+| App Server evidence | Model and Rust responsibility |
+| --- | --- |
+| Version, request IDs, transport errors, approval and completion notifications | [Client](../../tools/dev-cli/src/factory/codex/client.rs) checks the handshake and framing. Events prompt reads. They cannot authorize terminal reports. |
+| Fresh thread/read with includeTurns, thread and latest turn IDs, thread flags, turn status and error, item completeness and final answer | [CodexRead](../../formal/factory/CodexRead.tla) and [classifier](../../tools/dev-cli/src/factory/codex/snapshot.rs) distinguish Running, Attention, Uncertain, Submitted and Blocked. |
+| Current assignment, classified result and independent confirmation of stop | [CodexSignals](../../formal/factory/CodexSignals.tla) and [report gate](../../tools/dev-cli/src/factory/codex/mod.rs) keep uncertain ownership reserved. Submitted moves to Checking. Blocked requires explicit resolution. |
+
+Use this checklist for every version change, including patches.
+
+1. Compare both generated schemas and Codex release notes. Inspect new or
+   changed lifecycle states, request methods, enum values, optional fields,
+   defaults, history completeness and notification ordering. Record the old
+   and new versions and the effect of each change in the PR.
+2. Map every relevant state into the tables above. Update the TLA+ domains,
+   decision rules and invariants first, then the Rust client, classifier,
+   [TLC input translator](../../tools/dev-cli/examples/verify_factory/codex.rs)
+   and regression fixtures together. If semantics are unchanged, document
+   why the current abstraction covers the new version. Unrecognized or
+   contradictory evidence must keep ownership unresolved. No model inference.
+3. Exercise both outcomes, partial history, stale and duplicate messages,
+   failures, approval waits and lost connections. Include any newly observed
+   cases. Check recovery of in-flight assignments across the upgrade. Keep
+   the previous qualified worker available until those claims are resolved.
+4. Set the reviewed version and schema digest together. Run the pinned
+   loopback smoke below, every command in the TLC section and repository
+   validation. Review any changed coverage counts. Update the contract
+   revision only after reviewing the diff and rerun the contract test.
+   Include results in the PR. Revert the pin if compatibility cannot be shown.
+
+Run from the repository root with a trusted candidate executable. Generate
+both schema trees in fresh directories outside the checkout.
+
+```sh
+work=$(mktemp -d)
+version=$(cat tools/dev-cli/src/factory/codex/CODEX_VERSION)
+npm install --prefix "$work/pin" --ignore-scripts --no-save --no-fund --no-audit "@openai/codex@$version"
+"$work/pin/node_modules/.bin/codex" app-server generate-json-schema --out "$work/base"
+codex --version
+codex app-server generate-json-schema --out "$work/candidate"
+diff -ru "$work/base" "$work/candidate"
+shasum -a 256 "$work/candidate/codex_app_server_protocol.schemas.json"
+# After reviewing the diff and updating the pins
+cargo test --locked -p dev-cli --test codex_signals -- --ignored
+npm run validate
+```
+
+The [transport smoke](../../tools/dev-cli/tests/codex_signals.rs) uses real
+Codex and scripted local Responses with no credentials. The 2,400 modeled
+reads and 312 report observations exercise finite projections. They assume
+trusted responses and accurate stop evidence. They cannot prove arbitrary
+JSON, the process supervisor or OpenAI service behavior. See the
+[supervisor contract](../../tools/dev-cli/factory-codex.md) before activation.
 
 ## Prevent accidental drift
 

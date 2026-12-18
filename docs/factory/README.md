@@ -8,6 +8,8 @@ Start with the [decision register](decisions.md) for settled choices and open qu
 
 The [implementation guide](../../tools/dev-cli/factory-cli.md) covers the local Rust scheduler, adapter contracts, verification and activation limits.
 
+Before changing Codex or the runtime boundary, follow the [App Server upgrade checklist](verification.md#codex-app-server-upgrades) and [worker signal contract](../../tools/dev-cli/factory-codex.md).
+
 ## Who does what
 
 ```text

@@ -37,6 +37,13 @@ jobs:
           cargo test --locked -p dev-cli --lib factory
           cargo test --locked -p dev-cli --test factory_scheduler
 
+      - name: Check pinned Codex App Server schema and worker signals
+        run: |
+          version="$(cat tools/dev-cli/src/factory/codex/CODEX_VERSION)"
+          npm install --prefix "$RUNNER_TEMP/codex" --no-save --ignore-scripts --no-audit --no-fund "@openai/codex@$version"
+          export PATH="$RUNNER_TEMP/codex/node_modules/.bin:$PATH"
+          cargo test --locked -p dev-cli --test codex_signals -- --ignored
+
       - name: Run the two-task recovery smoke test
         run: cargo run --locked -p dev-cli --example factory_smoke -- "$RUNNER_TEMP/smoke.db"
       - name: Reject unsafe production mutations

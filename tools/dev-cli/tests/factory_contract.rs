@@ -134,6 +134,7 @@ fn implementation_and_proof_are_bound_to_contract() {
         "tools/dev-cli/examples/factory_smoke.rs",
         "tools/dev-cli/examples/factory_mutations.rs",
         "tools/dev-cli/tests/factory_contract.rs",
+        "tools/dev-cli/tests/codex_signals.rs",
         "tools/dev-cli/tests/factory_scheduler.rs",
         "tools/dev-cli/Cargo.toml",
         ".github/workflows/ci.yml",

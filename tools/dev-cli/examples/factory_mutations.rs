@@ -23,6 +23,15 @@ struct Mutation {
 
 const MUTATIONS: &[Mutation] = &[
     Mutation {
+        name: "release a Codex claim before worker stop",
+        file: "codex/mod.rs",
+        original: "(Ownership::Stopped, Self::Submitted) => Report::Submitted,",
+        replacement: "(_, Self::Submitted) => Report::Submitted,",
+        test: "factory::codex::tests::reconcile_after_restart_requires_same_session_and_fresh_post_stop_evidence",
+        test_file: "codex/tests.rs",
+        assertion: "assert_eq!(change.unwrap().state.claims().len(), 1);\n        drop(db);",
+    },
+    Mutation {
         name: "over-admit by one runner slot",
         file: "queue.rs",
         original: "runner.limit = runner.limit.min(*v);",
@@ -77,7 +86,10 @@ fn copy_sources(from: &Path, to: &Path) -> Result<()> {
         let kind = entry.file_type()?;
         if kind.is_dir() {
             copy_sources(&entry.path(), &dest)?;
-        } else if kind.is_file() && entry.path().extension().is_some_and(|ext| ext == "rs") {
+        } else if kind.is_file()
+            && (entry.file_name() == "CODEX_VERSION"
+                || entry.path().extension().is_some_and(|ext| ext == "rs"))
+        {
             fs::copy(entry.path(), dest)?;
         }
     }
