@@ -1,0 +1,53 @@
+{
+  "name": "Main pull requests and verified builds",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": {
+    "ref_name": {
+      "include": [
+        "refs/heads/main"
+      ],
+      "exclude": []
+    }
+  },
+  "rules": [
+    {
+      "type": "pull_request",
+      "parameters": {
+        "dismiss_stale_reviews_on_push": false,
+        "require_code_owner_review": false,
+        "require_last_push_approval": false,
+        "required_approving_review_count": 0,
+        "required_review_thread_resolution": false
+      }
+    },
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": true,
+        "required_status_checks": [
+          {
+            "context": "Cloud Run tooling contracts",
+            "integration_id": 15368
+          },
+          {
+            "context": "Validate (typecheck + lint + test + architecture)",
+            "integration_id": 15368
+          },
+          {
+            "context": "Credential-free Firestore integration",
+            "integration_id": 15368
+          },
+          {
+            "context": "Production Cloud Run container",
+            "integration_id": 15368
+          },
+          {
+            "context": "Factory safety (TLC and Rust)",
+            "integration_id": 15368
+          }
+        ]
+      }
+    }
+  ]
+}

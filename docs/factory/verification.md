@@ -8,7 +8,10 @@ Run these commands from the checkout root with Java 21 and Rust stable. The [ver
 
 ```sh
 curl -fsSL https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar -o /tmp/tla2tools.jar
-cargo run --locked -p dev-cli --example verify_factory -- /tmp/tla2tools.jar
+cargo test --locked -p dev-cli --test factory_contract
+cargo run --locked -p dev-cli --example verify_factory -- /tmp/tla2tools.jar /tmp/admission.dump
+cargo run --locked -p dev-cli --example factory_mutations -- /tmp/admission.dump
+export PROPTEST_RNG_SEED=6182026
 cargo test --locked -p dev-cli --lib factory
 cargo test --locked -p dev-cli --test factory_scheduler
 ```
@@ -17,6 +20,7 @@ TLC 2.19 (5a47802), OpenJDK 21.0.13, breadth-first exploration with one worker, 
 
 | Configuration | Generated | Distinct | Depth | Result |
 | --- | ---: | ---: | ---: | --- |
+| Admission | 2,304 | 1,152 | 1 | Exact launch order matched |
 | Queue0 | 89 | 32 | 8 | Safety and OneWorker passed |
 | Queue1 | 24,769 | 3,744 | 38 | Safety and OneWorker passed |
 | Queue2 | 100,617 | 13,728 | 38 | Safety and OneWorker passed |
@@ -28,15 +32,28 @@ TLC 2.19 (5a47802), OpenJDK 21.0.13, breadth-first exploration with one worker, 
 
 [Delivery](../../formal/factory/Delivery.tla) permits two patch revisions on each of two issue branches and a batch threshold of two. A branch position represents a commit. The model retains parent witnesses, stale head and base evidence, first-parent order, frozen and tested revisions, uploads and tester access. Demand and quiet expiry share one early trigger. This model retains more history than the Rust abstraction, so their state counts differ.
 
-These checks cover finite safety properties. They do not prove refinement of Rust or SQLite, liveness, receipt authenticity or correctness of external providers. Time, retry delays, selection order, database transactions and actual Git updates are exercised separately by the Rust tests. Stuttering is allowed and deadlock freedom is outside these checks.
+## Compare production behavior with TLA+
 
-## Model scope
+The verification runner reads TLC exports, calls the production reducer and fails on extra or missing observable behavior within these bounds.
 
-Proposed starting point is TLA+ with TLC for protocol exploration, Rust property tests for transition traces and SQLite integration tests with fake providers. Consider Kani for bounded verification of the selection function. Record the model, exact bounds, tool versions, counterexamples and replay seeds. A finite model check covers only the explored states.
+- [Queue mapping and replay](../../formal/factory/queue-refinement.md) covers 28,270 representative states and 154,817 steps. The checker decomposes atomic refill into legal reservations and checks that compatible capacity is used. It keeps the ready order, backoff and recovery barriers when identifying states.
+- [Delivery mapping and replay](../../formal/factory/delivery-refinement.md) compares both directions across 1,584 stable states and 2,968 observable edges. The provider supplies the authoritative conditional ref and merge guards.
+- [Admission](../../formal/factory/Admission.tla) specifies exact dispatch order for two waiting planners. The older issue has a larger ID. TLC enumerates both priorities, zero through three aging intervals, global and local limits zero through two and a shared-resource conflict flag. Each vector is replayed by holding capacity, agreeing to both issues and restoring capacity in Rust. This narrows the reservation choices permitted by Queue.
+- [Kani](../../tools/dev-cli/factory-kani.md) checks production admission predicates directly. [Mutation tests](../../tools/dev-cli/factory-mutations.md) inject five production defects, including an over-admission that must produce a TLC mismatch. [SQLite checks](../../tools/dev-cli/factory-invariants.md) quarantine unsafe proposals before they become visible. [Two real local jobs](../../tools/dev-cli/factory-smoke.md) exercise restart and artifact handoff.
 
-Represent the queue as a finite set of tasks with dependencies, current generation, status, claims, available slots, launch receipts and a pending outbox. Model provider-side running sessions separately from the local view. Add issue head, reviewed head, release boundary and frozen batch in a second model. Start with two issues, three tasks, two slots, two possible revisions, one retry and a batch threshold of two. Exercise each smaller capacity too.
+These results are bounded. They do not prove arbitrary Rust executions equivalent to the models, fairness, provider honesty or independence of every hidden field. A new scheduling feature must extend the relevant model, projection, generated inputs and negative controls together. Stuttering is allowed. Deadlock freedom is outside these checks.
 
-Initial state has no claims, no pending effects and no approval. Allow steps for agree, accept plan, reserve, send, start remotely, lose response, report, cancel, stop, reconcile, crash, restart, update ref, merge, freeze and distribute. Permit delayed, repeated and reordered receipts. Crash drops volatile state only. Model a worker surviving the coordinator. Allow duplicate outbound deliveries without assuming exactly-once networking.
+## Prevent accidental drift
+
+The [contract test](../../tools/dev-cli/tests/factory_contract.rs) exhaustively matches protocol enums and checks their names against [Contract.tla](../../formal/factory/Contract.tla). Revision binds the scheduler sources, formal models, verification code, CLI and CI policy to a SHA-256 digest. A changed file under those paths requires a contract review even for a refactor. Inspect the changed inputs, review the model and run the verification suite before recording the digest reported by the contract test. Never update a digest or a coverage count just to make a failure disappear. This detects source changes. It cannot prevent someone with control over the verifier or workflow from weakening it.
+
+The [GitHub ruleset](../../.github/main-ruleset.json) is an installation template. Checking it in has no effect on server settings. An administrator with repository administration write access can apply it once after checking for existing rules. It requires PRs and five up-to-date GitHub Actions checks on main. Keep the ruleset and job names synchronized.
+
+```sh
+gh api repos/carterbs/brad-os/rules/branches/main
+gh api --method POST repos/carterbs/brad-os/rulesets --input .github/main-ruleset.json
+gh api repos/carterbs/brad-os/rules/branches/main
+```
 
 ### Safety properties
 

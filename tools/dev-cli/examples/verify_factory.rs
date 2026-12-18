@@ -1,4 +1,11 @@
 //! Run TLC in isolated directories so concurrent checks never share state.
+#[path = "verify_factory/admission.rs"]
+mod admission;
+#[path = "verify_factory/delivery.rs"]
+mod delivery;
+#[path = "verify_factory/queue.rs"]
+mod queue;
+
 use sha2::{Digest, Sha256};
 use std::{env, error::Error, fs, path::Path, process::Command};
 
@@ -19,13 +26,16 @@ fn main() -> Result<(), Box<dyn Error>> {
     // Pin reachable counts to catch accidental weakening of Next or a vacuous Init.
     // The queue counts also match the independent Rust exploration.
     for (case, distinct) in [
+        ("Admission", 1152),
         ("Queue0", 32),
         ("Queue1", 3744),
         ("Queue2", 13728),
         ("Delivery", 1888),
         ("Blind", 0),
     ] {
-        let spec = if case == "Delivery" {
+        let spec = if case == "Admission" {
+            "Admission.tla"
+        } else if case == "Delivery" {
             "Delivery.tla"
         } else {
             "Queue.tla"
@@ -33,15 +43,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         let config = format!("{case}.cfg");
         let dir = temp.path().join(case);
         fs::create_dir(&dir)?;
-        for name in [spec, &config] {
+        for name in [spec, &config, "Contract.tla"] {
             fs::copy(root.join(name), dir.join(name))?;
         }
         let output = Command::new("java")
-            .current_dir(dir)
+            .current_dir(&dir)
             .args(["-XX:+UseParallelGC", "-Xmx1g", "-cp"])
             .arg(&jar)
             .args([
-                "tlc2.TLC", "-workers", "1", "-fp", "0", "-seed", "42", "-config", &config, spec,
+                "tlc2.TLC", "-workers", "1", "-fp", "0", "-seed", "42", "-dump", "vectors",
+                "-config", &config, spec,
             ])
             .output()?;
         let log = String::from_utf8(output.stdout)?;
@@ -59,9 +70,18 @@ fn main() -> Result<(), Box<dyn Error>> {
                     ", {distinct} distinct states found, 0 states left on queue."
                 ))
         };
+        if passed && case == "Admission" {
+            let vectors = dir.join("vectors.dump");
+            admission::verify(&vectors)?;
+            if let Some(output) = env::args_os().nth(2) {
+                fs::copy(&vectors, output)?;
+            }
+        }
         if !passed {
             return Err(format!("unexpected TLC result for {case}: {}", output.status).into());
         }
     }
+    queue::verify(&root, &jar)?;
+    delivery::verify(&root, &jar)?;
     Ok(())
 }

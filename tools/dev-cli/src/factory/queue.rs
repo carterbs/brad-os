@@ -1,9 +1,9 @@
 //! Continuous refill and attempt ownership. All times are supplied by the snapshot.
 use super::*;
 
-fn rank(priority: u8, since: u64, now: u64, interval: u64) -> u64 {
-    u64::from(priority).saturating_sub(now.saturating_sub(since) / interval)
-}
+#[path = "admission.rs"]
+mod admission;
+use admission::rank;
 
 // Constructed from live runs on each decision. New reservations immediately
 // consume all of their resources, even before the executor sees the effects.
@@ -42,32 +42,27 @@ impl Occupied {
         policy: &Policy,
         limit: u32,
     ) -> Result<(u32, &'a str), &'static str> {
-        if self.tasks.contains(&(issue, spec.key.clone())) {
-            return Err("prior attempt still active");
-        }
-        if self.slots.len() >= limit as usize {
-            return Err("global capacity exhausted");
-        }
-        if !self.resources.is_disjoint(&spec.resources) {
-            return Err("exclusive resource occupied");
-        }
-
+        let slot = admission::slot(
+            self.slots.len(),
+            limit,
+            self.tasks.contains(&(issue, spec.key.clone())),
+            !self.resources.is_disjoint(&spec.resources),
+            |slot| self.slots.contains(&slot),
+        )?;
         let runner = spec
             .runners
             .iter()
             .find(|name| {
                 policy.runners.get(*name).is_some_and(|runner| {
-                    self.runners.get(*name).copied().unwrap_or_default() < runner.limit as usize
-                        && runner.models.contains(&spec.model)
-                        && runner.efforts.contains(&spec.effort)
+                    admission::runner_fits(
+                        self.runners.get(*name).copied().unwrap_or_default(),
+                        runner.limit,
+                        runner.models.contains(&spec.model),
+                        runner.efforts.contains(&spec.effort),
+                    )
                 })
             })
             .ok_or("no approved runner available")?;
-        // Capacity can shrink below the largest occupied slot. Count all
-        // active runs first, then select the lowest available slot.
-        let slot = (0..limit)
-            .find(|slot| !self.slots.contains(slot))
-            .ok_or("global capacity exhausted")?;
         Ok((slot, runner))
     }
 }
@@ -351,6 +346,152 @@ impl Snapshot {
 mod tests {
     use super::*;
     use crate::factory::fixtures::*;
+    fn advance_trace(state: &mut Snapshot, p: &Policy, command: Command, delta: u64) {
+        let actor = match command {
+            Command::Capacity { .. } | Command::Cancel(_) => Actor::Dot,
+            _ => Actor::Provider,
+        };
+        let terminal = match &command {
+            Command::Observe {
+                run,
+                report: Report::Submitted | Report::Transient | Report::Plan(_),
+            } => Some(*run),
+            _ => None,
+        };
+        let input = Envelope {
+            source: "trace".into(),
+            id: state.version.to_string(),
+            actor,
+            schema: 1,
+            expected: Some(state.version),
+            at: state.now + delta,
+            command,
+        };
+        let next = decide(state, &input, p).unwrap().state;
+        // A receipt can retire only its own claim. Delayed callbacks cannot
+        // change a terminal outcome or displace a replacement in the same slot.
+        for (id, old) in &state.runs {
+            let new = &next.runs[id];
+            if old.stopped.is_some() {
+                assert_eq!(new, old);
+            } else {
+                assert_eq!(new.stopped.is_some(), terminal == Some(*id));
+                assert_eq!((new.slot, &new.runner), (old.slot, &old.runner));
+            }
+        }
+
+        let mut slots = BTreeSet::new();
+        let mut tasks = BTreeSet::new();
+        let mut resources = BTreeSet::new();
+        for (id, run) in next.runs.iter().filter(|(_, r)| r.stopped.is_none()) {
+            assert!(slots.insert(run.slot));
+            assert!(tasks.insert((run.issue, &run.key)));
+            for resource in &run.resources {
+                assert!(resources.insert(resource));
+            }
+            if state.runs.contains_key(id) {
+                continue;
+            }
+            let issue = &next.issues[&run.issue];
+            assert_eq!(issue.phase, Phase::Active);
+            assert_eq!(run.revision, issue.revision);
+            let task = &issue.tasks[&run.key];
+            assert_eq!(task.status, Status::Assigned(*id));
+            assert_eq!(run.deps.len(), task.spec.deps.len());
+            for key in &task.spec.deps {
+                assert_eq!(issue.tasks[key].status, Status::Satisfied(run.deps[key]));
+            }
+            let (limit, local) = next
+                .capacity
+                .as_ref()
+                .map(|(n, map)| (*n, map["local"]))
+                .unwrap_or((5, 5));
+            assert!(next.claims().len() <= limit.min(local) as usize);
+            assert!(next
+                .pending
+                .values()
+                .any(|e| matches!(e,Effect::Launch{run,..} if run==id)));
+        }
+        *state = next;
+    }
+
+    fn trace_command(s: &Snapshot, choice: u8, index: usize) -> Command {
+        let live: Vec<_> = s
+            .runs
+            .iter()
+            .filter(|(_, r)| r.stopped.is_none())
+            .map(|(&id, _)| id)
+            .collect();
+        let run = live.get(index % live.len().max(1)).copied().unwrap_or(1);
+        let issue = 1 + (index % 2) as u64;
+        match choice {
+            0 => Command::Recover,
+            1 => Command::Capacity {
+                limit: (index % 6) as u32,
+                runners: BTreeMap::from([("local".into(), ((index / 6) % 6) as u32)]),
+            },
+            2 => Command::Observe {
+                run,
+                report: Report::Unknown,
+            },
+            3 => Command::Observe {
+                run,
+                report: Report::Transient,
+            },
+            4 => Command::Observe {
+                run: (index % s.runs.len()) as u64 + 1,
+                report: Report::Submitted,
+            },
+            5 if s.issues[&issue].phase == Phase::Active => Command::Cancel(issue),
+            6 => Command::Observe {
+                run,
+                report: Report::Started {
+                    session: format!("session-{run}"),
+                    model: Model::Luna,
+                },
+            },
+            7..=9 => s
+                .pending
+                .iter()
+                .find(|(_, e)| matches!(e, Effect::Check { .. }))
+                .map(|(key, _)| Command::Receipt {
+                    key: key.clone(),
+                    result: if choice == 7 {
+                        Receipt::Failed("repair".into())
+                    } else {
+                        Receipt::Verified { candidate: None }
+                    },
+                })
+                .unwrap_or(Command::Tick),
+            _ => Command::Observe {
+                run,
+                report: Report::Submitted,
+            },
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(96))]
+        #[test]
+        fn real_reducer_preserves_ownership_and_dependency_evidence(
+            trace in proptest::collection::vec((0u8..13,0usize..256,0u64..151), 1..65),
+        ) {
+            let (mut s,p)=queue(2);
+            let mut graph=plan();
+            graph.tasks[0].kind=Kind::Check;
+            graph.tasks[0].resources.insert("simulator".into());
+            graph.tasks.push(Spec{key:"b".into(),kind:Kind::Check,deps:BTreeSet::from(["a".into()]),..spec()});
+            graph.tasks.push(Spec{key:"c".into(),kind:Kind::Check,..spec()});
+            for run in 1..=2 {
+                advance_trace(&mut s,&p,Command::Observe{run,report:Report::Plan(graph.clone())},0);
+            }
+            assert_eq!(s.claims().len(),3);
+            for (choice,index,delta) in trace {
+                let command=trace_command(&s,choice,index);
+                advance_trace(&mut s,&p,command,delta);
+            }
+        }
+    }
 
     proptest::proptest! {
         // Exercise the actual admission algorithm over mixed runner claims,

@@ -61,3 +61,7 @@ npm run validate
 The [finite models](src/factory/model.rs) exhaust reachable states by breadth-first search. With two issues, three tasks, one retry and capacities zero through two, the claim model visits 32, 3,744 and 13,728 states. The delivery model visits 240 states across two revisions. A negative control finds duplicate execution in six steps when blind resend is allowed. These are safety checks for the abstractions. Progress depends on fair execution, eventual provider evidence and compatible capacity. Neither the models nor fake adapters prove production behavior.
 
 Property tests generate and shrink traces. Reproduce a run with `PROPTEST_RNG_SEED=42 cargo test -p dev-cli --lib factory`. Preserve any minimized failure as a regression. SQLite tests use independent connections and abrupt process exit. A temporary Git repository exercises expected-parent updates. Full workspace tests require loopback sockets and a process reaper on Linux.
+
+On startup, schema version 1 upgrades to version 2 inside the SQLite transaction. Use `factory-scheduler incident DB POLICY.json` to inspect a quarantined database locally. Its output contains sensitive evidence. Follow the [incident procedure](factory-invariants.md) before restoring or enabling dispatch.
+
+The [two-task smoke test](factory-smoke.md) sets up a fresh SQLite database, runs real jobs and verifies recovery without a live provider.

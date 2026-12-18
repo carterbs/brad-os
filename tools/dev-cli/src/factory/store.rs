@@ -5,7 +5,9 @@ use super::*;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::{path::Path, time::Duration};
 
+mod guard;
 mod subscriptions;
+pub use guard::Incident;
 
 const SCHEMA: &str = "
 CREATE TABLE project(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
@@ -166,7 +168,7 @@ impl Store {
                 )
                 .map_err(error)?;
             }
-            1 => {
+            1 | 2 => {
                 if !tx
                     .query_row(
                         "SELECT EXISTS(SELECT 1 FROM project WHERE singleton=1 AND policy=?)",
@@ -177,10 +179,17 @@ impl Store {
                 {
                     return Err("missing project or incompatible policy".into());
                 }
-                verified(&tx)?;
             }
             _ => return Err("unsupported scheduler schema".into()),
         }
+        if version < 2 {
+            tx.execute_batch(guard::MIGRATION).map_err(error)?;
+        }
+        let tx = if guard::quarantined(&tx)? {
+            tx
+        } else {
+            guard::before(tx, &policy, None)?.0
+        };
         tx.commit().map_err(error)?;
         Ok(Self { conn, policy })
     }
@@ -219,7 +228,7 @@ impl Store {
             }
             return serde_json::from_str(&response).map_err(error)?;
         }
-        let old = verified(&tx)?;
+        let (tx, old) = guard::before(tx, &self.policy, Some(input))?;
         if old.version > 0
             && input.at.saturating_sub(old.now) > 3600
             && !matches!(input.command, Command::Recover)
@@ -282,6 +291,10 @@ impl Store {
             _ => {}
         }
         let result = decide(&old, &observed, &self.policy);
+        let tx = match &result {
+            Ok(change) => guard::after(tx, &self.policy, &old, &observed, change)?,
+            Err(_) => tx,
+        };
         tx.execute(
             "INSERT INTO inbox(source,id,request,observed,response) VALUES(?,?,?,?,?)",
             params![
@@ -382,7 +395,7 @@ impl Store {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(error)?;
-        let state = verified(&tx)?;
+        let (tx, state) = guard::before(tx, &self.policy, None)?;
         let selected = {
             let mut stmt = tx
                 .prepare("SELECT key FROM outbox WHERE sent=0 AND retired=0 ORDER BY cause,key")
@@ -457,6 +470,7 @@ impl Store {
     /// leave this read transaction. Include rejections in replay ordering.
     pub fn verify_replay(&self) -> Result<(), String> {
         let tx = self.conn.unchecked_transaction().map_err(error)?;
+        require(!guard::quarantined(&tx)?, "dispatch quarantined")?;
         let mut state = Snapshot::default();
         let mut stmt = tx
             .prepare("SELECT seq,observed,response FROM inbox ORDER BY seq")
@@ -711,7 +725,9 @@ mod tests {
             .unwrap();
         assert!(db.claim().is_err());
         db.conn.execute_batch("DELETE FROM claims").unwrap();
-        assert!(Store::open(&path, policy()).is_err());
+        let mut reopened = Store::open_existing(&path, policy()).unwrap();
+        assert!(reopened.incident().unwrap().is_some());
+        assert!(reopened.claim().is_err());
     }
 
     #[test]
