@@ -1,6 +1,6 @@
 # Rust scheduler specification
 
-This is the behavioral contract for a new implementation. [Decisions](decisions.md) set the policy. Algorithms and names below are proposed. See [persistence](persistence.md) for transaction boundaries and [verification](verification.md) for executable acceptance scenarios.
+This is the behavioral contract for the [Rust reducer](../../tools/dev-cli/src/factory/mod.rs). [Decisions](decisions.md) set the policy. Algorithms and names below are proposed. See [persistence](persistence.md) for transaction boundaries and [verification](verification.md) for executable acceptance scenarios.
 
 ## Determinism boundary
 
@@ -36,7 +36,9 @@ Proposals are inert. An authorized approval command records the exact outcome, c
 | --- | --- | --- |
 | Planning | Valid plan for current intent | Active, insert the whole graph |
 | Planning | Invalid graph or unsupported capability | Blocked, return precise violations to Dot |
-| Active | Required work integrated and planned checks satisfied | Candidate, create or update the single issue PR |
+| Active | All tasks satisfied, only Check or Review tasks, no PR | Verified, record evidence completion without a merge or release input |
+| Verified | Feedback on a task | Active, reopen the affected work and invalidate dependent results |
+| Active | Code integrated and required tasks satisfied | Candidate, reconcile the single issue PR |
 | Candidate | Changed base, review feedback or failed acceptance | Active, invalidate affected evidence and schedule repairs |
 | Candidate | Current merge policy satisfied | Merging, enqueue guarded merge |
 | Merging | Confirmed matching merge on main | Merged, store SHA and append one release input |
@@ -49,7 +51,7 @@ A confirmed merge wins a cancellation race. Keep an audit record. Never silently
 
 ### Plan validation
 
-Sol emits stable task keys, kind, objective, completion evidence, dependencies, touched resources, model, reasoning effort, assignment rationale, runtime requirements and any review subject. A planning run is charged to its issue. Its graph excludes the bootstrap planning task. Require a nonempty delivery plan, unique keys, known references, no self edges, and a complete topological traversal. Require each acceptance criterion to map to a check or explicit evidence. Check positive limits, project identity, intent digest, allowed model/runner pairs, allowed paths and reserved resources. Review cannot depend on its own approval. Reject partial graphs as a unit.
+The local Planner emits up to 128 tasks with stable keys, kind, objective, evidence, dependencies, approved paths, acceptance criteria and any review subject. Rust supplies project and intent identity, local routing, model tier, effort and assignment rationale. Code and Check use Worker, Review uses Inspector, and Integration uses Integrator. Foreman is outside dispatch. A code plan requires exactly one Integration task listing every other task as a direct prerequisite. Evidence-only plans omit Integration. A planning run is charged to its issue. Its graph excludes the bootstrap planning task. Require a nonempty delivery plan, unique keys, known references, no self edges, and a complete topological traversal. Require each acceptance criterion to map to a check or explicit evidence. Check positive limits, project identity, intent digest, allowed model/runner pairs, allowed paths and reserved resources. Review cannot depend on its own approval. Reject partial graphs as a unit.
 
 Record the canonical graph hash and revision. Re-submission of the same graph is idempotent. A changed graph requires an explicit revision command. Validate structure and authority mechanically. The planner owns semantic adequacy. No additional model evaluates the plan.
 
@@ -72,7 +74,7 @@ A run is a metered execution attempt. Reserve before launch. Track reserved → 
 
 ## Selection and continuous refill
 
-Proposed ordering uses P0 through P3, where P0 is highest. Set a positive aging interval A. For an eligible task compute effective rank as max(0, base rank minus floor(eligible wait / A)). Preserve ready time across capacity misses. Break ties by earliest ready sequence, issue ID and task key. Bound arithmetic and define all ties. This is conditional fairness under available compatible capacity and finite task durations.
+The reducer uses P0 through P3, where P0 is highest. Set a positive aging interval A. For an eligible task compute effective rank as max(0, base rank minus floor(eligible wait / A)). Preserve ready time across capacity misses. Break ties by earliest ready sequence, issue ID and task key. Bound arithmetic and define all ties. This is conditional fairness under available compatible capacity and finite task durations.
 
 1. Apply the input. Reconcile changed ownership, dependencies and evidence before issuing new work. On startup, reconcile outstanding launches first.
 2. Count occupied claims including uncertain launches and pending stops, once per run. Apply global and per-runner limits, exclusive resources and configured budget holds. Reducing capacity stops new launches until usage fits. Never kill a healthy session just to meet a new limit.
@@ -86,7 +88,7 @@ Example with five slots. A and B run, C is launching, D has unknown status, E ha
 
 | Observation | Deterministic response |
 | --- | --- |
-| Confirmed transient infrastructure or execution failure | Retry same model after proposed delays of 30 s and 120 s. After two retries block and send Dot the history. Persist the count across restart. |
+| Confirmed transient infrastructure or execution failure | Retry same model after delays of 30 s and 120 s. After two retries block and send Dot the history. Persist the count across restart. |
 | Lost connection, missing heartbeat, timeout without proof of exit | Query provider and retain claim. Escalate unresolved ownership. Never blind-relaunch. |
 | Failing test, review finding, integration conflict | Return evidence to the implementing worker. Preserve progress, rerun affected checks and keep independent work moving. |
 | Worker cannot finish, missing dependency, repeated lack of progress or exhausted budget | Block affected work and request Dot resolution. No automatic promotion to a costlier model. |

@@ -1,0 +1,477 @@
+//! Single local writer. Notifications wake reads, never decide outcomes.
+//! Every mutating provider call follows a durable one-shot outbox claim.
+use super::{
+    agents::{Agents, Role},
+    codex::{socket::Socket, Binding, Ownership, Signal},
+    meter::{Meter, RateCard},
+    store::Store,
+    *,
+};
+use serde_json::{json, Value};
+use std::{
+    fs::File,
+    path::Path,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+mod merge;
+mod observe;
+mod planner;
+
+fn now() -> Result<u64, String> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .map_err(|e| e.to_string())
+}
+
+pub struct Service {
+    db: Store,
+    policy: Policy,
+    agents: Agents,
+    cwd: String,
+    meter: Meter,
+    socket: Option<Socket>,
+    wake: bool,
+    next_read: Instant,
+    polls: BTreeMap<String, Instant>,
+    merge_enabled: bool,
+    _lock: File,
+}
+
+impl Service {
+    pub fn open(
+        path: &Path,
+        policy: Policy,
+        agents: Agents,
+        repo: &Path,
+        rates: Option<RateCard>,
+        merge_enabled: bool,
+    ) -> Result<Self, String> {
+        let cwd = repo
+            .canonicalize()
+            .map_err(|e| e.to_string())?
+            .into_os_string()
+            .into_string()
+            .map_err(|_| "invalid repository path")?;
+        let path = path.canonicalize().map_err(|e| e.to_string())?;
+        // Separate from SQLite's POSIX locks. Release automatically on process death.
+        let mut name = path.as_os_str().to_owned();
+        name.push(".executor.lock");
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(name)
+            .map_err(|e| e.to_string())?;
+        lock.try_lock()
+            .map_err(|e| format!("cannot acquire factory executor lock: {e}"))?;
+        let planner = &agents.roles[&Role::Planner];
+        require(
+            policy.planner.model == planner.tier
+                && policy.planner.effort == planner.effort
+                && policy.planner.runners == ["local"],
+            "planner policy does not match local deployment",
+        )?;
+        let mut db = Store::open_existing(&path, policy.clone())?;
+        db.service_init(&hash(&(
+            &cwd,
+            &agents.digest,
+            &rates,
+            merge_enabled,
+            include_str!("../codex/CODEX_VERSION"),
+        )))?;
+        let mut host = Self {
+            db,
+            policy,
+            agents,
+            cwd,
+            meter: Meter::default(),
+            socket: None,
+            wake: true,
+            next_read: Instant::now(),
+            polls: BTreeMap::new(),
+            merge_enabled,
+            _lock: lock,
+        };
+        host.drain()?;
+        runtime::recover(&mut host.db, now()?)?;
+        host.meter = Meter::restore(&host.db.snapshot()?.usage);
+        if let Some(rates) = rates {
+            host.meter = host.meter.with_rates(rates);
+        }
+        Ok(host)
+    }
+
+    fn drain(&mut self) -> Result<(), String> {
+        let mut recovered = false;
+        loop {
+            match self.db.consume() {
+                Ok(false) => return Ok(()),
+                Ok(true) => recovered = false,
+                Err(e) if e == "clock jump requires Recover" && !recovered => {
+                    runtime::recover(&mut self.db, now()?)?;
+                    recovered = true;
+                }
+                Err(e) if e.starts_with("rejected input: ") => eprintln!("{e}"),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    fn submit(&mut self, command: Command) -> Result<(), String> {
+        let snapshot = self.db.snapshot()?;
+        let input = Envelope {
+            source: "factory-service".into(),
+            id: hash(&(snapshot.version, &command)),
+            at: now()?,
+            schema: 1,
+            expected: None,
+            actor: Actor::Provider,
+            command,
+        };
+        self.db.enqueue(&input)?;
+        self.drain()
+    }
+    fn report(&mut self, run: u64, report: Report) -> Result<(), String> {
+        self.submit(Command::Observe { run, report })
+    }
+
+    fn launch(&mut self, key: &str, effect: Effect) -> Result<(), String> {
+        let Effect::Launch {
+            run,
+            issue,
+            spec,
+            head,
+            resume,
+            runner,
+        } = effect
+        else {
+            unreachable!()
+        };
+        let state = self.db.snapshot()?;
+        if !state.pending.contains_key(key) {
+            return Ok(());
+        }
+        let attempt = &state.runs[&run];
+        let role = Role::for_kind(spec.kind);
+        let agent = &self.agents.roles[&role];
+        if runner != "local" || agent.tier != spec.model || agent.effort != spec.effort {
+            return self.report(run, Report::Blocked("role policy mismatch".into()));
+        }
+        let prior = resume.as_deref().map(Binding::restore).transpose()?;
+        if prior
+            .as_ref()
+            .is_some_and(|b| Some(b.run()) != attempt.parent)
+        {
+            return Err("prior run binding mismatch".into());
+        }
+        let prompt = json!({"role":role,"repo":self.agents.repo,"base":self.agents.base,"head":head,
+      "project":state.project,"issue":issue,"run":run,"operation":key,"intent":state.issues[&issue].intent,
+      "allowed_paths":self.policy.paths,"task":spec,"prerequisites":attempt.deps,
+      "feedback":attempt.parent.and_then(|r|state.feedback.get(&r))});
+        let schema = if role == Role::Planner {
+            planner::schema()
+        } else if matches!(spec.kind, Kind::Check | Kind::Review) {
+            planner::evidence_schema()
+        } else {
+            codex::output_schema()
+        };
+        let result = self.socket.as_mut().ok_or("disconnected")?.launch(
+            &agent.model,
+            &agent.effort,
+            &self.cwd,
+            &agent.prompt,
+            &prompt.to_string(),
+            schema,
+            prior.as_ref().map(Binding::thread),
+        );
+        let (thread, turn) = match result {
+            Ok(ids) => ids,
+            Err(e) => {
+                eprintln!("launch {run} unresolved: {e}");
+                self.socket = None;
+                return self.report(run, Report::Unknown);
+            }
+        };
+        let binding = Binding::new(run, thread, turn)?;
+        let report = binding.started(agent.tier);
+        if let Report::Started { session, .. } = &report {
+            self.db.bind(key, session)?;
+        }
+        self.wake = true;
+        self.report(run, report)
+    }
+
+    fn dispatch(&mut self) -> Result<(), String> {
+        // Bound each batch so active sessions get observed under sustained load.
+        for _ in 0..32 {
+            if self.socket.is_none() {
+                break;
+            }
+            let Some((key, effect)) = self.db.service_claim()? else {
+                break;
+            };
+            match effect {
+                Effect::Launch { .. } => self.launch(&key, effect)?,
+                Effect::Cancel { run } => {
+                    if let Some(binding) = self.bound(run)? {
+                        if let Err(e) = self
+                            .socket
+                            .as_mut()
+                            .unwrap()
+                            .interrupt(binding.thread(), binding.turn())
+                        {
+                            eprintln!("interrupt {run} unresolved: {e}");
+                            self.socket = None;
+                        }
+                    }
+                    self.wake = true;
+                }
+                Effect::Merge { .. } if self.merge_enabled => {
+                    if let Err(e) = merge::request(
+                        &self.agents.repo,
+                        &self.agents.base,
+                        &self.policy,
+                        &self.db.snapshot()?,
+                        &effect,
+                    ) {
+                        eprintln!("guarded merge {key} requires reconciliation: {e}");
+                    }
+                }
+                Effect::Observe { .. } => {}
+                // Read-only effects are reconciled by key on this and later passes.
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn events(&mut self) {
+        if let Some(socket) = &mut self.socket {
+            for event in socket.events() {
+                self.meter.event(&event);
+                if event.get("id").is_some()
+                    || matches!(
+                        event["method"].as_str(),
+                        Some("thread/status/changed" | "turn/completed" | "thread/closed")
+                    )
+                {
+                    self.wake = true;
+                }
+            }
+        }
+    }
+
+    fn poll_github(&mut self) -> Result<(), String> {
+        let state = self.db.snapshot()?;
+        self.polls.retain(|k, _| state.pending.contains_key(k));
+        for (key, effect) in self.db.service_outstanding()? {
+            if matches!(
+                effect,
+                Effect::Launch { .. } | Effect::Cancel { .. } | Effect::Observe { .. }
+            ) || self
+                .polls
+                .get(&key)
+                .is_some_and(|due| *due > Instant::now())
+            {
+                continue;
+            }
+            let state = self.db.snapshot()?;
+            if state.pending.get(&key) != Some(&effect) {
+                continue;
+            }
+            // A concurrent publication can advance the head between the
+            // terminal read, inbox commit and this check, including on restart.
+            if let Effect::Check { run, parent } = &effect {
+                let r = &state.runs[run];
+                let task = &state.issues[&r.issue].tasks[&r.key];
+                if matches!(task.spec.kind, Kind::Check | Kind::Review)
+                    && self.db.assigned_head(*run)? != *parent
+                {
+                    self.submit(Command::Receipt {
+                        key,
+                        result: Receipt::Failed(
+                            "evidence was collected on an obsolete issue head".into(),
+                        ),
+                    })?;
+                    continue;
+                }
+            }
+            let receipt = github::poll(
+                &self.agents.repo,
+                &self.agents.base,
+                &self.policy,
+                &state,
+                &effect,
+            )?;
+            let wait = if matches!(effect, Effect::Merge { .. }) {
+                60
+            } else {
+                30
+            };
+            self.polls
+                .insert(key.clone(), Instant::now() + Duration::from_secs(wait));
+            if let Some(result) = receipt {
+                self.submit(Command::Receipt { key, result })?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn step(&mut self) -> Result<(), String> {
+        self.drain()?;
+        let state = self.db.snapshot()?;
+        let at = now()?;
+        if at.saturating_sub(state.now) > 3600 {
+            runtime::recover(&mut self.db, at)?;
+            self.wake = true;
+        } else if state
+            .issues
+            .values()
+            .flat_map(|i| i.tasks.values())
+            .any(|t| matches!(t.status,Status::Backoff(until) if until<=at))
+        {
+            self.submit(Command::Tick)?;
+        }
+        if self.socket.is_none() {
+            match Socket::connect(&self.agents.endpoint) {
+                Ok(s) => {
+                    self.socket = Some(s);
+                    self.wake = true;
+                }
+                Err(e) => {
+                    eprintln!("App Server unavailable: {e}");
+                    return self.poll_github();
+                }
+            }
+        }
+        if self.socket.as_mut().unwrap().pump().is_err() {
+            self.socket = None;
+            return self.poll_github();
+        }
+        self.events();
+        self.dispatch()?;
+        self.events();
+        if self.socket.is_some() && (self.wake || Instant::now() >= self.next_read) {
+            self.wake = false;
+            self.next_read = Instant::now() + Duration::from_secs(10);
+            self.observe()?;
+        }
+        self.poll_github()
+    }
+    pub fn run(&mut self) -> Result<(), String> {
+        loop {
+            self.step()?;
+            std::thread::sleep(if self.socket.is_some() {
+                Duration::from_millis(250)
+            } else {
+                Duration::from_secs(5)
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::factory::fixtures::{agree, policy};
+
+    #[test]
+    fn restart_pins_settings_and_excludes_competing_executors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("project.db");
+        let mut db = Store::open(&path, policy()).unwrap();
+        let mut command = agree(1);
+        command.at = now().unwrap();
+        db.enqueue(&command).unwrap();
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../factory/agents.toml");
+        let open = |merge| {
+            Service::open(
+                &path,
+                policy(),
+                Agents::load(&manifest).unwrap(),
+                tmp.path(),
+                None,
+                merge,
+            )
+        };
+        let host = open(false).unwrap();
+        assert!(open(false).err().unwrap().contains("executor lock"));
+        assert!(host.db.snapshot().unwrap().issues.contains_key(&1));
+        drop(host);
+        assert!(open(true).err().unwrap().contains("digest mismatch"));
+        let host = open(false).unwrap();
+        host.db.verify_replay().unwrap();
+        assert_eq!(host.db.snapshot().unwrap().runs.len(), 1);
+    }
+
+    #[test]
+    fn resolved_blocker_resumes_thread_and_verifies_evidence_on_fresh_turn() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("factory.db");
+        let mut db = Store::open(&path, policy()).unwrap();
+        db.apply(&agree(1)).unwrap();
+        db.claim_runtime().unwrap().unwrap();
+        let mut plan = fixtures::plan();
+        plan.tasks[0].kind = Kind::Check;
+        db.apply(&Envelope {
+            actor: Actor::Provider,
+            id: "plan".into(),
+            command: Command::Observe {
+                run: 1,
+                report: Report::Plan(plan),
+            },
+            ..agree(1)
+        })
+        .unwrap();
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../factory/agents.toml");
+        let mut host = Service::open(
+            &path,
+            policy(),
+            Agents::load(&manifest).unwrap(),
+            tmp.path(),
+            None,
+            false,
+        )
+        .unwrap();
+        for resume in [false, true] {
+            let answer = if resume {
+                let s = db.snapshot().unwrap();
+                assert!(matches!(s.issues[&1].tasks["a"].status, Status::Blocked(_)));
+                db.enqueue(&Envelope {
+                    id: "resolve".into(),
+                    expected: Some(s.version),
+                    at: now().unwrap(),
+                    command: Command::Resolve {
+                        issue: 1,
+                        key: Some("a".into()),
+                        reason: "fixed".into(),
+                    },
+                    ..agree(1)
+                })
+                .unwrap();
+                json!({"outcome":"submitted","reason":"","head":"main","evidence":"check passed"})
+            } else {
+                json!({"outcome":"blocked","reason":"missing file","head":"main","evidence":""})
+            };
+            let (socket, server) = codex::socket::tests::assignment(answer, resume);
+            host.socket = Some(socket);
+            host.step().unwrap();
+            if resume {
+                let s = db.snapshot().unwrap();
+                assert_eq!(s.runs[&3].phase, RunPhase::Unknown);
+                assert_eq!(s.claims().len(), 1);
+                assert!(host.socket.is_some());
+                host.step().unwrap();
+            }
+            server.join().unwrap();
+        }
+        host.dispatch().unwrap();
+        host.poll_github().unwrap();
+        let s = db.snapshot().unwrap();
+        assert_eq!(s.issues[&1].phase, Phase::Verified);
+        assert!(s.pending.is_empty());
+        assert_eq!(s.runs[&3].parent, Some(2));
+        db.verify_replay().unwrap();
+    }
+}

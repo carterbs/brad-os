@@ -1,6 +1,7 @@
 pub mod cloud_run_deploy;
 pub mod container_tests;
 pub mod doctor;
+pub mod factory;
 pub mod integration_tests_runner;
 pub mod precommit;
 pub mod qa_process;

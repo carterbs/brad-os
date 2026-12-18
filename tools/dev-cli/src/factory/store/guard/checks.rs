@@ -1,0 +1,454 @@
+use super::*;
+
+fn current(s: &Snapshot, id: u64) -> Result<(&Run, &Task), String> {
+    let r = s.runs.get(&id).ok_or("missing run")?;
+    let i = s.issues.get(&r.issue).ok_or("missing run issue")?;
+    let t = i.tasks.get(&r.key).ok_or("missing run task")?;
+    require(
+        i.revision == r.revision && t.last == Some(id),
+        "stale generation",
+    )?;
+    require(
+        r.deps.len() == t.spec.deps.len()
+            && t.spec.deps.iter().all(|k| {
+                i.tasks.get(k).is_some_and(
+                    |d| matches!(d.status,Status::Satisfied(v) if r.deps.get(k)==Some(&v)),
+                )
+            }),
+        "stale prerequisite",
+    )?;
+    Ok((r, t))
+}
+
+fn tasks(s: &Snapshot, p: &Policy) -> Result<(), String> {
+    let mut decisions = BTreeSet::new();
+    let mut prs = BTreeSet::new();
+    let digest = hash(p);
+    for (&issue, i) in &s.issues {
+        require(
+            i.digest == hash(&i.intent)
+                && i.policy_digest == digest
+                && nonempty(&i.decision)
+                && decisions.insert(&i.decision)
+                && i.previous_decisions.iter().all(|d| decisions.insert(d)),
+            "invalid agreement binding",
+        )?;
+        if let Some(pr) = &i.pr {
+            require(prs.insert(pr) && nonempty(pr), "duplicate PR")?;
+        }
+        if let Some(g) = &i.graph {
+            let plan = Plan {
+                project: s.project.clone(),
+                digest: i.digest.clone(),
+                tasks: i.tasks.values().map(|t| t.spec.clone()).collect(),
+            };
+            require(
+                plan.validate(p, &i.intent).as_ref() == Ok(g),
+                "invalid graph hash",
+            )?;
+        } else {
+            require(
+                i.tasks.len() == 1
+                    && i.tasks
+                        .get(&p.planner.key)
+                        .is_some_and(|t| t.spec == p.planner),
+                "invalid planning task",
+            )?;
+        }
+        if i.phase == Phase::Verified {
+            require(
+                i.pr.is_none()
+                    && i.tasks
+                        .values()
+                        .all(|t| matches!(t.spec.kind, Kind::Check | Kind::Review)),
+                "coding issue without merge",
+            )?;
+        }
+        for (key, t) in &i.tasks {
+            require(*key == t.spec.key, "task key mismatch")?;
+            if matches!(
+                i.phase,
+                Phase::Candidate | Phase::Merging | Phase::Merged(_) | Phase::Verified
+            ) {
+                require(
+                    matches!(t.status, Status::Satisfied(_)),
+                    "candidate missing evidence",
+                )?;
+            }
+            match t.status {
+                Status::Assigned(id)
+                | Status::Checking(id)
+                | Status::Integrating(id)
+                | Status::Satisfied(id) => {
+                    let (r, _) = current(s, id)?;
+                    require(r.issue == issue && r.key == *key, "wrong task generation")?;
+                    if matches!(t.status, Status::Assigned(_)) {
+                        require(
+                            r.stopped.is_none()
+                                || matches!(i.phase, Phase::Cancelled | Phase::Cancelling),
+                            "assigned stopped run",
+                        )?;
+                    } else {
+                        require(
+                            r.stopped.is_some() && r.quarantine.is_none(),
+                            "unverified task result",
+                        )?;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+fn live(s: &Snapshot, p: &Policy) -> Result<(), String> {
+    let mut slots = BTreeSet::new();
+    let mut tasks = BTreeSet::new();
+    let mut resources = BTreeSet::new();
+    let mut pools = BTreeMap::new();
+    for (&id, r) in &s.runs {
+        require(
+            r.stopped.is_some() == matches!(r.phase, RunPhase::Stopped(_)),
+            "inconsistent termination",
+        )?;
+        if r.stopped.is_some() {
+            continue;
+        }
+        let pool = p.runners.get(&r.runner).ok_or("unknown runner")?;
+        let n = pools.entry(&r.runner).or_insert(0usize);
+        *n += 1;
+        require(
+            *n <= pool.limit as usize
+                && r.slot < p.limit
+                && slots.insert(r.slot)
+                && tasks.insert((r.issue, &r.key)),
+            "conflicting live claim",
+        )?;
+        require(
+            r.resources.iter().all(|k| resources.insert(k)),
+            "exclusive resource overlap",
+        )?;
+        if r.phase != RunPhase::Draining {
+            let (_, t) = current(s, id)?;
+            require(
+                t.status == Status::Assigned(id)
+                    && t.spec.runners.contains(&r.runner)
+                    && r.resources == t.spec.resources
+                    && t.spec.model == r.model,
+                "invalid assignment",
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn effects(s: &Snapshot) -> Result<(), String> {
+    let mut launches = BTreeSet::new();
+    let mut release = false;
+    for e in s.pending.values() {
+        match e {
+            Effect::Launch {
+                run,
+                issue,
+                spec,
+                runner,
+                ..
+            } => {
+                let (r, t) = current(s, *run)?;
+                require(
+                    launches.insert(*run)
+                        && r.phase == RunPhase::Launching
+                        && r.issue == *issue
+                        && r.runner == *runner
+                        && t.spec == **spec
+                        && !s.paused.contains(issue)
+                        && matches!(s.issues[issue].phase, Phase::Planning | Phase::Active),
+                    "stale launch",
+                )?;
+            }
+            Effect::Cancel { run } | Effect::Observe { run } => require(
+                s.runs.get(run).is_some_and(|r| r.stopped.is_none()),
+                "stale control effect",
+            )?,
+            Effect::Check { run, .. } => require(
+                current(s, *run)?.1.status == Status::Checking(*run),
+                "stale check",
+            )?,
+            Effect::Publish { run, .. } => require(
+                current(s, *run)?.1.status == Status::Integrating(*run),
+                "stale publication",
+            )?,
+            Effect::Pr { issue, head }
+            | Effect::Gate { issue, head }
+            | Effect::Merge { issue, head, .. } => {
+                let i = s.issues.get(issue).ok_or("missing candidate")?;
+                require(
+                    i.head == *head
+                        && i.tasks
+                            .values()
+                            .all(|t| matches!(t.status, Status::Satisfied(_))),
+                    "stale candidate",
+                )?;
+                if let Effect::Merge { pr, base, .. } = e {
+                    require(
+                        i.pr.as_ref() == Some(pr)
+                            && nonempty(base)
+                            && matches!(i.phase, Phase::Merging | Phase::Cancelling),
+                        "stale merge",
+                    )?;
+                }
+            }
+            Effect::Release(op) => {
+                let b = s.ledger.active.as_ref().ok_or("unfrozen release")?;
+                require(
+                    !release && b.sha == op.sha && b.failure.is_none() && b.access.is_none(),
+                    "invalid release operation",
+                )?;
+                release = true;
+                match &op.action {
+                    ReleaseAction::MacQa => {}
+                    ReleaseAction::Upload(id)
+                    | ReleaseAction::Lookup(id)
+                    | ReleaseAction::PollGroup(id) => require(
+                        b.build.as_ref() == Some(id) && b.qa.as_deref().is_some_and(nonempty),
+                        "untested build",
+                    )?,
+                }
+            }
+        }
+    }
+    require(
+        s.runs
+            .iter()
+            .all(|(id, r)| (r.phase == RunPhase::Launching) == launches.contains(id)),
+        "missing launch",
+    )?;
+    require(release == s.ledger.pending(), "missing release effect")
+}
+
+pub(super) fn snapshot(s: &Snapshot, p: &Policy) -> Result<(), String> {
+    if s.version == 0 {
+        return require(s == &Snapshot::default(), "invalid genesis");
+    }
+    require(s.project == p.project, "wrong project")?;
+    tasks(s, p)?;
+    live(s, p)?;
+    effects(s)?;
+    let mut distributed = BTreeSet::new();
+    for b in s.ledger.archive.iter().chain(s.ledger.active.iter()) {
+        let members: BTreeSet<_> = b.issues.iter().collect();
+        require(
+            !members.is_empty()
+                && members.len() == b.issues.len()
+                && members.iter().all(|id| {
+                    s.issues
+                        .get(id)
+                        .is_some_and(|i| matches!(i.phase, Phase::Merged(_)))
+                }),
+            "invalid batch membership",
+        )?;
+        if b.access.is_some() {
+            require(
+                b.build.is_some()
+                    && b.qa.is_some()
+                    && members.iter().all(|id| distributed.insert(**id)),
+                "invalid distribution",
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn admissions(old: &Snapshot, new: &Snapshot, p: &Policy, input: &Envelope) -> Result<(), String> {
+    for (id, r) in &old.runs {
+        let next = new.runs.get(id).ok_or("deleted run")?;
+        require(
+            r.issue == next.issue
+                && r.key == next.key
+                && r.slot == next.slot
+                && r.runner == next.runner
+                && r.revision == next.revision
+                && r.deps == next.deps
+                && r.parent == next.parent
+                && r.model == next.model,
+            "mutated assignment",
+        )?;
+        if r.stopped.is_some() {
+            require(next == r, "altered terminal run")?;
+        } else if next.stopped.is_some() {
+            require(
+                matches!(&input.command,Command::Observe{run,report} if run==id&&!matches!(report,Report::Unknown|Report::Started{..})),
+                "unconfirmed stop",
+            )?;
+        }
+    }
+    let live: Vec<_> = new.runs.values().filter(|r| r.stopped.is_none()).collect();
+    for (id, r) in new
+        .runs
+        .iter()
+        .filter(|(id, _)| !old.runs.contains_key(*id))
+    {
+        require(
+            old.runs.last_key_value().is_none_or(|(last, _)| id > last)
+                && new.recovering.is_empty()
+                && r.phase == RunPhase::Launching,
+            "invalid admission generation",
+        )?;
+        if let Some((limit, pools)) = &new.capacity {
+            require(
+                live.len() <= *limit as usize && r.slot < *limit,
+                "global admission limit",
+            )?;
+            if let Some(max) = pools.get(&r.runner) {
+                require(
+                    live.iter().filter(|x| x.runner == r.runner).count() <= *max as usize,
+                    "runner admission limit",
+                )?;
+            }
+        }
+        require(p.runners.contains_key(&r.runner), "unknown runner")?;
+    }
+    Ok(())
+}
+
+fn delivery(old: &Snapshot, new: &Snapshot, p: &Policy, input: &Envelope) -> Result<(), String> {
+    for (k, e) in &new.pending {
+        if let Some(prior) = old.pending.get(k) {
+            require(prior == e, "effect mutated")?;
+            continue;
+        }
+        if let Effect::Merge {
+            issue, head, base, ..
+        } = e
+        {
+            let Command::Receipt {
+                key,
+                result:
+                    Receipt::Evidence {
+                        base: tested,
+                        checks,
+                        acceptance,
+                        protected: true,
+                        verified_tasks,
+                    },
+            } = &input.command
+            else {
+                return Err("merge without evidence".into());
+            };
+            let i = &new.issues[issue];
+            let gate = Effect::Gate {
+                issue: *issue,
+                head: head.clone(),
+            };
+            let current=i.tasks.iter().all(|(k,t)| {
+                matches!(t.status, Status::Satisfied(id) if verified_tasks.get(k) == Some(&id))
+            });
+            require(
+                old.pending.get(key) == Some(&gate)
+                    && base == tested
+                    && p.checks.is_subset(checks)
+                    && i.intent.criteria.is_subset(acceptance)
+                    && current,
+                "invalid merge evidence",
+            )?;
+        }
+    }
+    for (id, i) in &new.issues {
+        match old.issues.get(id) {
+            None => require(
+                input.actor == Actor::Dot
+                    && matches!(&input.command,
+                Command::Agree{issue,decision,digest,..} if issue==id && decision==&i.decision && digest==&i.digest),
+                "issue without agreement",
+            )?,
+            Some(previous) => {
+                if previous.digest != i.digest || previous.decision != i.decision {
+                    require(
+                        input.actor == Actor::Dot
+                            && matches!(&input.command,
+                        Command::Amend{issue,decision,digest,..} if issue==id && decision==&i.decision && digest==&i.digest),
+                        "intent without agreement",
+                    )?;
+                }
+                if matches!(previous.phase, Phase::Merged(_)) {
+                    require(previous == i, "altered merged issue")?;
+                }
+                if previous.head != i.head {
+                    let Command::Receipt {
+                        key,
+                        result: Receipt::Published(sha),
+                    } = &input.command
+                    else {
+                        return Err("unverified issue head".into());
+                    };
+                    require(
+                        matches!(old.pending.get(key),Some(Effect::Publish{run,parent,candidate})
+                        if old.runs.get(run).is_some_and(|r|r.issue==*id)
+                        && parent==&previous.head && candidate==sha && sha==&i.head),
+                        "publication parent or candidate changed",
+                    )?;
+                }
+            }
+        }
+        if let Phase::Merged(sha) = &i.phase {
+            if old.issues.get(id).is_some_and(|prev| prev.phase == i.phase) {
+                continue;
+            }
+            require(
+                matches!(&input.command,Command::Receipt{key,result:Receipt::Merged(v)} if v==sha&&matches!(old.pending.get(key),Some(Effect::Merge{issue,..}) if issue==id)),
+                "unconfirmed merge",
+            )?;
+        }
+    }
+    require(
+        new.ledger.archive.starts_with(&old.ledger.archive),
+        "altered release archive",
+    )?;
+    if let (Some(a), Some(b)) = (&old.ledger.active, &new.ledger.active) {
+        if a.sha == b.sha {
+            require(a.issues == b.issues, "frozen membership changed")?;
+        }
+    }
+    if old.ledger.boundary.is_some() && new.ledger.boundary != old.ledger.boundary {
+        let a = old.ledger.active.as_ref().ok_or("boundary without batch")?;
+        let Command::Release(ReleaseInput::Receipt {
+            operation,
+            status: ReleaseStatus::TesterAccess(receipt),
+        }) = &input.command
+        else {
+            return Err("unverified release boundary".into());
+        };
+        require(
+            new.ledger.boundary.as_ref() == Some(&a.sha)
+                && operation.sha == a.sha
+                && nonempty(receipt)
+                && old
+                    .pending
+                    .values()
+                    .any(|e| matches!(e,Effect::Release(op) if op==operation))
+                && matches!(&operation.action, ReleaseAction::PollGroup(build) if Some(build)==a.build.as_ref()),
+            "unverified release boundary",
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn transition(
+    old: &Snapshot,
+    new: &Snapshot,
+    p: &Policy,
+    input: &Envelope,
+) -> Result<(), String> {
+    require(
+        old.version.checked_add(1) == Some(new.version) && new.now == old.now.max(input.at),
+        "invalid sequence or clock",
+    )?;
+    require(
+        old.issues.keys().all(|id| new.issues.contains_key(id)),
+        "deleted issue",
+    )?;
+    snapshot(new, p)?;
+    admissions(old, new, p, input)?;
+    delivery(old, new, p, input)
+}

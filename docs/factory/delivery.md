@@ -8,7 +8,11 @@ Sol should keep straightforward work together, expose genuinely independent work
 
 Every worker follows the [repository workflow](../conventions/workflow.md) and [testing conventions](../conventions/testing.md). Build to meaningful interfaces, favor cohesive components, model invalid states explicitly and keep dependencies replaceable. Unit test business rules, integrate across real boundaries and reproduce bugs with regression tests. Use deterministic lint, compilation and architecture checks wherever possible. Verify user-visible behavior in the right environment. A model's confidence is insufficient evidence.
 
-## One PR per issue
+## One PR per code issue
+
+The [role prompts](../../factory/prompts) instruct each agent to create its own dedicated Git worktree. The host must enforce isolation. For code commits, set `BRAD_FACTORY_BRANCH=factory/task-{issue}-{run}` from the assigned IDs. The pre-commit hook then checks the registered linked worktree and exact branch before normal validation. This guard is opt-in.
+
+The Worker publishes a single-parent task commit on that branch and fast-forwards `factory/issue-{issue}` from the expected tip. Keep task branches for ancestry checks. The Integrator verifies the combined head and opens or reuses the PR. Check and Review submissions must carry evidence for the assigned head. They remain worker reports. Evidence-only issues can reach `Verified` without a PR or release membership.
 
 1. Branch the issue from a verified main revision. Each coding task gets its own branch based on a recorded issue head. Each run uses an isolated checkout. A resumed task keeps track of its prior commits. Tests, research and review may return evidence only.
 2. Workers test, self-review and repair within scope. Sol may schedule independent review per task, a cross-task review, a whole-issue review or none. Represent reviews as tasks with an exact subject and acceptance criteria. Never require unrelated workers to finish a wave.
@@ -17,11 +21,13 @@ Every worker follows the [repository workflow](../conventions/workflow.md) and [
 5. Reconcile by issue identity and head branch before creating a PR. Reuse the same PR through repairs. Collect issue-level evidence against the integrated candidate, including the planned reviews. Bind checks to current head, base or tested merge tree, intent, policy and check identity. New commits invalidate stale evidence.
 6. Require current acceptance evidence, required CI, satisfied reviews and no unresolved blocks. Update against a changed main base and retest. Use repository protections or a merge queue that enforces current-base checks, plus an expected-head guard. If the provider cannot enforce the required conditions, hold for reconciliation. Record the actual merge SHA exactly once.
 
+The service polls outstanding GitHub observations every 30 seconds and merge observations every 60 seconds. By default it only reads GitHub. With `--protected-merge`, it revalidates a freshly claimed merge against the recorded PR, head, base, required checks and branch protection before requesting `gh pr merge --merge --match-head-commit`. GitHub must enforce current-base checks. A command exit cannot establish success. Reconcile the merge commit, parents and base inclusion by polling without blindly resending.
+
 Dot may resolve an exception, return work for repair or replan within scope. Record her rationale against the candidate. A policy exception cannot bypass repository protection, authorize new intent or turn failed mandatory checks into passes. Never route routine engineering questions to the owner. Track unrelated discoveries as proposals.
 
 ## Release state machine
 
-The factory owns distribution after merge. Each project has its own release ledger. The initial target is a tested build available to the intended TestFlight tester. Actual device installation is a separate observation. A future policy adds automated smoke tests after distribution. Backend deployment requires its own policy.
+The reducer tracks release state after merge. Separate executors must supply verified history, run QA and perform distribution. Each project has its own release ledger. The initial target is a tested build available to the intended TestFlight tester. Actual device installation is a separate observation. A future policy adds automated smoke tests after distribution. Backend deployment requires its own policy.
 
 - **Accumulate.** Walk verified main history from the last distributed boundary in first-parent order. Count distinct merged factory issues once, regardless of task or commit count. Map PRs to their main inclusion commits. Account explicitly for unrelated commits and reverts. Stop on unexplained history changes.
 - **Freeze.** On reaching N choose the Nth eligible inclusion commit. On idle or authenticated demand with fewer than N, choose the latest eligible commit. No empty batches. Proposed idle means no runnable or active work, pending integrations, outstanding plans or retry timers for a configured quiet interval. Explicitly blocked work alone need not delay a release. Recheck at expiry.

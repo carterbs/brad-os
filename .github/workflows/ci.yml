@@ -12,6 +12,50 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  factory-verification:
+    name: Factory safety (TLC and Rust)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Check specification and implementation bindings
+        run: cargo test --locked -p dev-cli --test factory_contract
+      - name: Verify queue, recovery, merge and release models
+        run: |
+          curl --fail --location --retry 3 https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar -o "$RUNNER_TEMP/tla2tools.jar"
+          cargo run --locked -p dev-cli --example verify_factory -- "$RUNNER_TEMP/tla2tools.jar" "$RUNNER_TEMP/admission.dump"
+      - name: Exercise scheduler and durable host
+        env:
+          PROPTEST_RNG_SEED: "6182026"
+        run: |
+          cargo test --locked -p dev-cli --lib factory
+          cargo test --locked -p dev-cli --test factory_scheduler
+          cargo test --locked -p dev-cli --bin factory-worktree-check
+
+      - name: Check pinned Codex App Server schema and worker signals
+        run: |
+          version="$(cat tools/dev-cli/src/factory/codex/CODEX_VERSION)"
+          npm install --prefix "$RUNNER_TEMP/codex" --no-save --ignore-scripts --no-audit --no-fund "@openai/codex@$version"
+          export PATH="$RUNNER_TEMP/codex/node_modules/.bin:$PATH"
+          cargo test --locked -p dev-cli --test codex_signals -- --ignored
+          cargo test --locked -p dev-cli --test factory_service -- --ignored
+
+      - name: Run the two-task recovery smoke test
+        run: cargo run --locked -p dev-cli --example factory_smoke -- "$RUNNER_TEMP/smoke.db"
+      - name: Reject unsafe production mutations
+        run: cargo run --locked -p dev-cli --example factory_mutations -- "$RUNNER_TEMP/admission.dump"
+      - name: Prove the production admission predicates with Kani
+        run: |
+          cargo install --locked --version 0.68.0 kani-verifier
+          kani setup
+          kani tools/dev-cli/src/factory/admission_kani.rs --output-format terse
+
   validate:
     name: Validate (typecheck + lint + test + architecture)
     runs-on: ubuntu-latest

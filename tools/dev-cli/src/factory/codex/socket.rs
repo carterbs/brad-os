@@ -1,0 +1,528 @@
+//! Synchronous transport for a dedicated, trusted loopback App Server.
+//! The durable caller owns operation keys. Never retry an ambiguous launch.
+use serde_json::{json, Value};
+use std::net::{Ipv4Addr, TcpStream};
+use std::time::{Duration, Instant};
+use tungstenite::{client::client_with_config, protocol::WebSocketConfig, Message, WebSocket};
+
+const MAX_FRAME: usize = 8 * 1024 * 1024;
+const MAX_BUFFER: usize = 16 * 1024 * 1024;
+const TIMEOUT: Duration = Duration::from_secs(15);
+const INVALID: &str = "invalid Codex App Server message";
+pub(in crate::factory) const RPC_REJECTED: &str = "Codex request failed";
+const TRANSPORT: &str = "Codex App Server transport failure";
+
+trait Stream: std::io::Read + std::io::Write + Send {
+    fn timeout(&self, duration: Duration) -> std::io::Result<()>;
+}
+impl Stream for TcpStream {
+    fn timeout(&self, duration: Duration) -> std::io::Result<()> {
+        self.set_read_timeout(Some(duration))
+    }
+}
+
+pub struct Socket {
+    ws: WebSocket<Box<dyn Stream>>,
+    seq: u64,
+    pending: Vec<Value>,
+    buffered: usize,
+}
+
+fn id(v: &Value) -> Result<&str, String> {
+    v.as_str()
+        .filter(|s| !s.trim().is_empty() && s.len() <= 512 && !s.chars().any(char::is_control))
+        .ok_or_else(|| INVALID.into())
+}
+
+impl Socket {
+    pub fn connect(endpoint: &str) -> Result<Self, String> {
+        let port = endpoint
+            .strip_prefix("ws://127.0.0.1:")
+            .map(|s| s.strip_suffix('/').unwrap_or(s))
+            .filter(|s| s.bytes().all(|x| x.is_ascii_digit()))
+            .and_then(|s| s.parse::<u16>().ok())
+            .filter(|&p| p != 0)
+            .ok_or("expected ws://127.0.0.1:port")?;
+        // Dial the literal address. Do not resolve names or follow redirects.
+        let stream = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), TIMEOUT)
+            .map_err(|_| TRANSPORT)?;
+        stream
+            .set_read_timeout(Some(TIMEOUT))
+            .map_err(|_| TRANSPORT)?;
+        stream
+            .set_write_timeout(Some(TIMEOUT))
+            .map_err(|_| TRANSPORT)?;
+        Self::initialize(endpoint, Box::new(stream))
+    }
+
+    fn initialize(endpoint: &str, stream: Box<dyn Stream>) -> Result<Self, String> {
+        let config = WebSocketConfig::default()
+            .max_message_size(Some(MAX_FRAME))
+            .max_frame_size(Some(MAX_FRAME));
+        let (ws, _) = client_with_config(endpoint, stream, Some(config)).map_err(|_| TRANSPORT)?;
+        let mut client = Self {
+            ws,
+            seq: 0,
+            pending: Vec::new(),
+            buffered: 0,
+        };
+        let init = client.call(
+            "initialize",
+            json!({"clientInfo":{"name":"brados_factory","version":env!("CARGO_PKG_VERSION")}}),
+        )?;
+        let pin = include_str!("CODEX_VERSION").trim();
+        if init["userAgent"]
+            .as_str()
+            .and_then(|ua| ua.split_ascii_whitespace().next())
+            .and_then(|agent| agent.rsplit_once('/'))
+            .map(|(_, v)| v)
+            != Some(pin)
+        {
+            return Err("unsupported Codex App Server version".into());
+        }
+        client.send(json!({"method":"initialized","params":{}}))?;
+        Ok(client)
+    }
+
+    fn send(&mut self, frame: Value) -> Result<(), String> {
+        let text = frame.to_string();
+        if text.len() > MAX_FRAME {
+            return Err("oversized Codex request".into());
+        }
+        self.ws
+            .send(Message::text(text))
+            .map_err(|_| TRANSPORT.into())
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.seq = self.seq.checked_add(1).ok_or("request ID overflow")?;
+        let key = format!("factory-{}", self.seq);
+        self.send(json!({"id":key,"method":method,"params":params}))?;
+        self.receive(Some(&key), TIMEOUT)?
+            .ok_or_else(|| "Codex response timeout".into())
+    }
+
+    fn receive(&mut self, key: Option<&str>, timeout: Duration) -> Result<Option<Value>, String> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(None);
+            }
+            self.ws.get_ref().timeout(left).map_err(|_| TRANSPORT)?;
+            let text = match self.ws.read() {
+                Ok(Message::Text(text)) => text,
+                Ok(Message::Ping(_) | Message::Pong(_)) => continue,
+                Err(tungstenite::Error::Io(e))
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    return Ok(None)
+                }
+                _ => return Err(TRANSPORT.into()),
+            };
+            let mut frame: Value = serde_json::from_str(&text).map_err(|_| INVALID)?;
+            if frame.get("error").is_some() {
+                return Err(if key.is_some()
+                    && frame["id"].as_str() == key
+                    && frame["error"].is_object()
+                    && frame.get("result").is_none()
+                    && frame.get("method").is_none()
+                {
+                    RPC_REJECTED
+                } else {
+                    INVALID
+                }
+                .into());
+            }
+            if let Some(method) = frame.get("method") {
+                id(method)?;
+                if frame.get("result").is_some()
+                    || self.pending.len() >= 4096
+                    || self.buffered + text.len() > MAX_BUFFER
+                {
+                    return Err("invalid or excessive Codex events".into());
+                }
+                // Preserve requests, including approval prompts, without replying.
+                self.buffered += text.len();
+                self.pending.push(frame);
+            } else if key.is_some() && frame["id"].as_str() == key && frame["result"].is_object() {
+                return Ok(Some(frame["result"].take()));
+            } else {
+                return Err(INVALID.into());
+            }
+        }
+    }
+
+    pub fn events(&mut self) -> Vec<Value> {
+        self.buffered = 0;
+        std::mem::take(&mut self.pending)
+    }
+
+    pub fn pump(&mut self) -> Result<(), String> {
+        self.receive(None, Duration::from_millis(20)).map(|_| ())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn launch(
+        &mut self,
+        model: &str,
+        effort: &str,
+        cwd: &str,
+        instructions: &str,
+        prompt: &str,
+        schema: Value,
+        resume: Option<&str>,
+    ) -> Result<(String, String), String> {
+        if !std::path::Path::new(cwd).is_absolute()
+            || [model, effort, prompt].iter().any(|s| s.trim().is_empty())
+            || resume.is_some_and(|v| v.trim().is_empty())
+        {
+            return Err("invalid Codex assignment".into());
+        }
+        let mut params = json!({
+            "model":model,"modelProvider":"openai","cwd":cwd,"developerInstructions":instructions,
+            "config":{"model_reasoning_effort":effort},"sandbox":"workspace-write",
+            "approvalPolicy":"on-request","approvalsReviewer":"user"
+        });
+        let method = if let Some(thread) = resume {
+            params["threadId"] = json!(thread);
+            "thread/resume"
+        } else {
+            params["ephemeral"] = json!(false);
+            "thread/start"
+        };
+        let started = self.call(method, params)?;
+        let thread = id(&started["thread"]["id"])?;
+        if started["modelProvider"] != "openai"
+            || started["model"] != model
+            || started["reasoningEffort"] != effort
+            || started["cwd"] != cwd
+            || resume.is_some_and(|s| s != thread || started["thread"]["status"]["type"] != "idle")
+            || started["sandbox"]["type"] != "workspaceWrite"
+            || started["sandbox"]["networkAccess"] != false
+            || started["approvalPolicy"] != "on-request"
+            || started["approvalsReviewer"] != "user"
+        {
+            return Err("unexpected Codex execution settings".into());
+        }
+        let turn = self.call(
+            "turn/start",
+            json!({
+                "threadId":thread,"input":[{"type":"text","text":prompt}],
+                "outputSchema":schema,"model":model,"effort":effort
+            }),
+        )?;
+        Ok((thread.to_owned(), id(&turn["turn"]["id"])?.to_owned()))
+    }
+
+    pub fn read(&mut self, thread: &str) -> Result<Value, String> {
+        let mut reply = self.call(
+            "thread/read",
+            json!({"threadId":thread,"includeTurns":true}),
+        )?;
+        if id(&reply["thread"]["id"])? != thread {
+            return Err("unexpected Codex thread".into());
+        }
+        Ok(reply["thread"].take())
+    }
+
+    pub fn interrupt(&mut self, thread: &str, turn: &str) -> Result<(), String> {
+        self.call("turn/interrupt", json!({"threadId":thread,"turnId":turn}))
+            .map(|_| ())
+    }
+}
+
+#[cfg(test)]
+pub(in crate::factory) mod tests {
+    use super::*;
+    use std::{
+        cell::Cell,
+        collections::VecDeque,
+        io::{self, Read, Write},
+        sync::mpsc::{channel, Receiver, Sender},
+    };
+
+    // A duplex byte stream exercises WebSocket framing without binding a port.
+    struct Pipe {
+        tx: Sender<Vec<u8>>,
+        rx: Receiver<Vec<u8>>,
+        timeout: Cell<Duration>,
+        bytes: VecDeque<u8>,
+    }
+    impl Stream for Pipe {
+        fn timeout(&self, duration: Duration) -> io::Result<()> {
+            self.timeout.set(duration);
+            Ok(())
+        }
+    }
+    impl Read for Pipe {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            if self.bytes.is_empty() {
+                let data = self
+                    .rx
+                    .recv_timeout(self.timeout.get())
+                    .map_err(|_| io::ErrorKind::TimedOut)?;
+                self.bytes.extend(data);
+            }
+            self.bytes.read(out)
+        }
+    }
+    impl Write for Pipe {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            self.tx
+                .send(data.to_vec())
+                .map_err(|_| io::ErrorKind::BrokenPipe)?;
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    type Peer = WebSocket<Pipe>;
+
+    fn serve(
+        f: impl FnOnce(&mut Peer) + Send + 'static,
+    ) -> (Result<Socket, String>, std::thread::JoinHandle<()>) {
+        let (tx1, rx1) = channel();
+        let (tx2, rx2) = channel();
+        let pipe = |tx, rx| Pipe {
+            tx,
+            rx,
+            timeout: Cell::new(Duration::from_secs(3)),
+            bytes: VecDeque::new(),
+        };
+        let client = pipe(tx1, rx2);
+        let stream = pipe(tx2, rx1);
+        let handle = std::thread::spawn(move || {
+            let mut ws = tungstenite::accept(stream).unwrap();
+            f(&mut ws);
+        });
+        (
+            Socket::initialize("ws://127.0.0.1:8080", Box::new(client)),
+            handle,
+        )
+    }
+
+    fn take(ws: &mut Peer, method: &str) -> Value {
+        let m: Value = serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(m["method"], method);
+        m
+    }
+    fn reply(ws: &mut Peer, r: &Value, result: Value) {
+        ws.send(Message::text(
+            json!({"id":r["id"],"result":result}).to_string(),
+        ))
+        .unwrap();
+    }
+    fn init(ws: &mut Peer) {
+        let r = take(ws, "initialize");
+        reply(
+            ws,
+            &r,
+            json!({"userAgent":format!("app/{} test",include_str!("CODEX_VERSION").trim())}),
+        );
+        take(ws, "initialized");
+    }
+    pub(in crate::factory) fn assignment(
+        answer: Value,
+        resume: bool,
+    ) -> (Socket, std::thread::JoinHandle<()>) {
+        let (socket, server) = serve(move |ws| {
+            init(ws);
+            let r = take(
+                ws,
+                if resume {
+                    "thread/resume"
+                } else {
+                    "thread/start"
+                },
+            );
+            let mut config = settings();
+            config["model"] = r["params"]["model"].clone();
+            config["cwd"] = r["params"]["cwd"].clone();
+            if resume {
+                assert_eq!(r["params"]["threadId"], "task");
+            }
+            reply(ws, &r, config);
+            let r = take(ws, "turn/start");
+            let turn = if resume { "second" } else { "first" };
+            reply(ws, &r, json!({"turn":{"id":turn}}));
+            if resume {
+                let r = take(ws, "thread/read");
+                ws.send(Message::text(
+                    json!({"id":r["id"],"error":{"code":-32600,"message":"not ready"}}).to_string(),
+                ))
+                .unwrap();
+                ws.send(Message::text(
+                    json!({"method":"turn/completed","params":{}}).to_string(),
+                ))
+                .unwrap();
+            }
+            for _ in 0..2 {
+                let r = take(ws, "thread/read");
+                reply(
+                    ws,
+                    &r,
+                    json!({"thread":{"id":"task","status":{"type":"idle"},
+                    "turns":[{"id":turn,"status":"completed","items":[
+                        {"type":"agentMessage","text":answer.to_string()}]}]}}),
+                );
+            }
+        });
+        (socket.unwrap(), server)
+    }
+
+    fn settings() -> Value {
+        json!({"thread":{"id":"task","status":{"type":"idle"}},"modelProvider":"openai","model":"worker","reasoningEffort":"medium","cwd":"/worker",
+        "approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"workspaceWrite","networkAccess":false}})
+    }
+    fn launch(socket: &mut Socket, resume: Option<&str>) -> Result<(String, String), String> {
+        socket.launch(
+            "worker",
+            "medium",
+            "/worker",
+            "instructions",
+            "prompt",
+            json!({"type":"object"}),
+            resume,
+        )
+    }
+
+    #[test]
+    fn starts_resumes_and_buffers_requests_without_sending_approval() {
+        let (socket, server) = serve(|ws| {
+            init(ws);
+            for (method, turn) in [("thread/start", "one"), ("thread/resume", "two")] {
+                let r = take(ws, method);
+                assert_eq!(r["params"]["config"]["model_reasoning_effort"], "medium");
+                if method == "thread/resume" {
+                    assert_eq!(r["params"]["threadId"], "task");
+                }
+                reply(ws, &r, settings());
+                let r = take(ws, "turn/start");
+                assert_eq!(r["params"]["outputSchema"]["type"], "object");
+                ws.send(Message::text(json!({"id":2,"method":"item/commandExecution/requestApproval","params":{"turnId":turn}}).to_string())).unwrap();
+                reply(ws, &r, json!({"turn":{"id":turn}}));
+                ws.send(Message::text(
+                    json!({"method":"turn/completed","params":{}}).to_string(),
+                ))
+                .unwrap();
+                let r = take(ws, "thread/read");
+                assert_eq!(r["params"]["includeTurns"], true);
+                reply(ws, &r, json!({"thread":{"id":"task"}}));
+                let r = take(ws, "turn/interrupt");
+                assert_eq!(r["params"]["turnId"], turn);
+                reply(ws, &r, json!({}));
+            }
+        });
+        let mut s = socket.unwrap();
+        for (resume, turn) in [(None, "one"), (Some("task"), "two")] {
+            assert_eq!(
+                launch(&mut s, resume).unwrap(),
+                ("task".into(), turn.into())
+            );
+            s.pump().unwrap();
+            assert_eq!(s.read("task").unwrap()["id"], "task");
+            let events = s.events();
+            assert_eq!(events.len(), 2);
+            assert_eq!(events[0]["id"], 2);
+            assert_eq!(events[1]["method"], "turn/completed");
+            assert!(s.events().is_empty());
+            s.interrupt("task", turn).unwrap();
+        }
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn rejects_non_local_endpoints_and_wrong_version() {
+        for url in [
+            "wss://127.0.0.1:1",
+            "ws://localhost:1",
+            "ws://127.0.0.1:1@example.com",
+            "ws://127.0.0.1:0",
+            "ws://127.0.0.1:5555/path",
+        ] {
+            assert_eq!(
+                Socket::connect(url).err().as_deref(),
+                Some("expected ws://127.0.0.1:port")
+            );
+        }
+        let (socket, server) = serve(|ws| {
+            let r = take(ws, "initialize");
+            reply(ws, &r, json!({"userAgent":"app/old"}));
+        });
+        assert!(socket.is_err());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn incompatible_execution_settings_cannot_start_turn() {
+        let (socket, server) = serve(|ws| {
+            init(ws);
+            for key in [
+                "modelProvider",
+                "model",
+                "reasoningEffort",
+                "cwd",
+                "approvalPolicy",
+                "approvalsReviewer",
+                "thread",
+                "sandbox",
+            ] {
+                let r = take(ws, "thread/start");
+                let mut result = settings();
+                result[key] = Value::Null;
+                reply(ws, &r, result);
+            }
+            let r = take(ws, "thread/resume");
+            reply(ws, &r, settings());
+            let r = take(ws, "thread/resume");
+            let mut active = settings();
+            active["thread"]["status"]["type"] = json!("active");
+            reply(ws, &r, active);
+            let r = take(ws, "thread/read");
+            reply(ws, &r, json!({"thread":{"id":"different"}}));
+            take(ws, "thread/read");
+            ws.send(Message::text(r#"{"id":"other","result":{}}"#))
+                .unwrap();
+        });
+        let mut s = socket.unwrap();
+        for _ in 0..8 {
+            assert!(launch(&mut s, None).is_err());
+        }
+        assert!(launch(&mut s, Some("wrong")).is_err());
+        assert!(launch(&mut s, Some("task")).is_err());
+        assert!(s.read("task").is_err());
+        assert!(s.read("task").is_err());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn malformed_or_oversized_messages_fail_closed() {
+        let (socket, server) = serve(|ws| {
+            init(ws);
+            for reply in [
+                r#"{"error":{"message":"private diagnostic"}}"#,
+                r#"{"method":"event","result":{}}"#,
+                r#"{"method":"notification"}"#,
+                "invalid json",
+            ] {
+                take(ws, "thread/read");
+                ws.send(Message::text(reply)).unwrap();
+            }
+        });
+        let mut s = socket.unwrap();
+        assert!(launch(&mut s, Some(" ")).is_err());
+        assert!(s.send(json!("x".repeat(MAX_FRAME))).is_err());
+        assert_eq!(s.read("task").unwrap_err(), INVALID);
+        assert!(s.read("task").is_err());
+        s.buffered = MAX_BUFFER;
+        assert!(s.read("task").is_err());
+        assert!(s.read("task").is_err());
+        assert!(s.events().is_empty());
+        server.join().unwrap();
+    }
+}

@@ -1,0 +1,259 @@
+//! Focused mutation tests for scheduler transitions.
+//! See ../factory-mutations.md for the failure contract.
+use std::{
+    error::Error,
+    fs,
+    path::Path,
+    process::{Command, Output},
+};
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+const SOURCE: &str = "tools/dev-cli/src/factory";
+
+struct Mutation {
+    name: &'static str,
+    file: &'static str,
+    original: &'static str,
+    replacement: &'static str,
+    test: &'static str,
+    test_file: &'static str,
+    // Unique snippet beginning at the specific assertion we expect to kill this mutant.
+    assertion: &'static str,
+}
+
+const MUTATIONS: &[Mutation] = &[
+    Mutation {
+        name: "release a Codex claim before worker stop",
+        file: "codex/mod.rs",
+        original: "(Ownership::Stopped, Self::Submitted) => Report::Submitted,",
+        replacement: "(_, Self::Submitted) => Report::Submitted,",
+        test: "factory::codex::tests::reconcile_after_restart_requires_same_session_and_fresh_post_stop_evidence",
+        test_file: "codex/tests.rs",
+        assertion: "assert_eq!(change.unwrap().state.claims().len(), 1);\n        drop(db);",
+    },
+    Mutation {
+        name: "over-admit by one runner slot",
+        file: "queue.rs",
+        original: "runner.limit = runner.limit.min(*v);",
+        replacement: "runner.limit = runner.limit.min(v.saturating_add(1));",
+        test: "factory::queue::tests::recorded_capacity_applies_during_refill_and_diagnostics",
+        test_file: "queue.rs",
+        assertion: "assert_eq!(\n            s.wait_reason(&p, 1, \"plan\"),",
+    },
+    Mutation {
+        name: "release ownership after losing the receipt",
+        file: "queue.rs",
+        original: "r.phase = RunPhase::Unknown;",
+        replacement: "r.phase = RunPhase::Unknown; r.stopped = Some(self.now);",
+        test: "factory::queue::tests::unknown_occupies_one_of_five_until_final_receipt",
+        test_file: "queue.rs",
+        assertion: "assert_eq!(s.runs.len(), 5);\n        assert!(s",
+    },
+    Mutation {
+        name: "reserve without dispatch",
+        file: "queue.rs",
+        original: "self.emit(Effect::Launch {",
+        replacement: "drop(Effect::Launch {",
+        test: "factory::control_tests::proposal_is_inert_and_can_be_promoted_once",
+        test_file: "control_tests.rs",
+        assertion: "assert!(s\n        .pending\n        .values()\n        .any(|e| matches!(e,Effect::Launch",
+    },
+    Mutation {
+        name: "merge without evidence for the current attempt",
+        file: "integration.rs",
+        original: "verified_tasks.get(k)==Some(&r)",
+        replacement: "verified_tasks.get(k).is_none_or(|observed|observed==&r)",
+        test: "factory::tests::guarded_merge_cancellation_and_reconciliation",
+        test_file: "tests.rs",
+        assertion: "assert!(decide(\n        &s,\n        &input(\n            &s,\n            Command::Receipt {\n                key: gate.clone(),",
+    },
+    Mutation {
+        name: "advance the release boundary during processing",
+        file: "delivery.rs",
+        original: "Some(PollGroup(id))",
+        replacement: "self.boundary = Some(b.sha.clone()); Some(PollGroup(id))",
+        test: "factory::delivery::tests::freeze_and_reconcile",
+        test_file: "delivery/tests.rs",
+        assertion: r#"assert_eq!(l.boundary.as_deref(), Some("m0"));"#,
+    },
+];
+
+fn copy_sources(from: &Path, to: &Path) -> Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let dest = to.join(entry.file_name());
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            copy_sources(&entry.path(), &dest)?;
+        } else if kind.is_file()
+            && (entry.file_name() == "CODEX_VERSION"
+                || entry.path().extension().is_some_and(|ext| ext == "rs"))
+        {
+            fs::copy(entry.path(), dest)?;
+        }
+    }
+    Ok(())
+}
+
+fn stage(workspace: &Path) -> Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for file in ["Cargo.toml", "Cargo.lock"] {
+        fs::copy(root.join(file), workspace.join(file))?;
+    }
+    for package in ["arch-lint", "brados-cli", "dev-cli"] {
+        let path = Path::new("tools").join(package);
+        let src = root.join(&path);
+        let dest = workspace.join(&path);
+        copy_sources(&src.join("src"), &dest.join("src"))?;
+        fs::copy(src.join("Cargo.toml"), dest.join("Cargo.toml"))?;
+    }
+    Ok(())
+}
+
+fn test(workspace: &Path, cases: &[Mutation]) -> Result<Output> {
+    Ok(Command::new(env!("CARGO"))
+        .current_dir(workspace)
+        .args([
+            "test",
+            "--locked",
+            "--offline",
+            "-p",
+            "dev-cli",
+            "--lib",
+            "--target-dir",
+        ])
+        .arg(workspace.join("target"))
+        .args(["--", "--exact", "--test-threads=1", "--format=pretty"])
+        .args(cases.iter().map(|c| c.test))
+        .env("CARGO_PROFILE_TEST_DEBUG", "0")
+        .env("CARGO_INCREMENTAL", "1")
+        .env("CARGO_TERM_COLOR", "never")
+        .env("RUST_BACKTRACE", "0")
+        .output()?)
+}
+
+fn unique(source: &str, needle: &str) -> Result<usize> {
+    let mut matches = source.match_indices(needle);
+    match (matches.next(), matches.next()) {
+        (Some((index, _)), None) => Ok(index),
+        _ => Err(format!("expected exactly one source match for {needle:?}").into()),
+    }
+}
+
+fn verify(workspace: &Path, mutation: Option<&Mutation>) -> Result<()> {
+    let cases = mutation.map_or(MUTATIONS, std::slice::from_ref);
+    let output = test(workspace, cases)?;
+    let stdout = String::from_utf8(output.stdout)?;
+    let stderr = String::from_utf8(output.stderr)?;
+    let passed = if let Some(m) = mutation {
+        let path = format!("{SOURCE}/{}", m.test_file);
+        let source = fs::read_to_string(workspace.join(&path))?;
+        let offset = unique(&source, m.assertion)?;
+        let line = source[..offset].bytes().filter(|&b| b == b'\n').count() + 1;
+        let log = format!("{stdout}\n{stderr}");
+        output.status.code() == Some(101)
+            && stdout.contains(&format!("test {} ... FAILED", m.test))
+            && stdout.contains("test result: FAILED. 0 passed; 1 failed;")
+            && log.contains(&format!("panicked at {path}:{line}:"))
+            && log.contains("assertion")
+    } else {
+        output.status.success()
+            && cases
+                .iter()
+                .all(|m| stdout.contains(&format!("test {} ... ok", m.test)))
+    };
+    if !passed {
+        return Err(format!(
+            "unexpected test outcome ({})\n{stdout}\n{stderr}",
+            output.status
+        )
+        .into());
+    }
+    Ok(())
+}
+
+// Run the exact same production-vs-TLC comparison inside the isolated build.
+// A compiler error, a broken baseline or an incomplete dump cannot kill a mutant.
+fn differential(workspace: &Path, dump: &Path, mutated: bool) -> Result<()> {
+    let examples = workspace.join("tools/dev-cli/examples");
+    fs::create_dir_all(examples.join("verify_factory"))?;
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/verify_factory/admission.rs"),
+        examples.join("verify_factory/admission.rs"),
+    )?;
+    fs::write(
+        examples.join("probe.rs"),
+        r#"#[path="verify_factory/admission.rs"] mod admission;
+fn main()->Result<(),Box<dyn std::error::Error>> {
+    admission::verify(std::path::Path::new(&std::env::args_os().nth(1).unwrap()))
+}"#,
+    )?;
+    let result = Command::new(env!("CARGO"))
+        .current_dir(workspace)
+        .args([
+            "run",
+            "--locked",
+            "--offline",
+            "-p",
+            "dev-cli",
+            "--example",
+            "probe",
+            "--target-dir",
+        ])
+        .arg(workspace.join("target"))
+        .arg("--")
+        .arg(dump)
+        .env("CARGO_PROFILE_DEV_DEBUG", "0")
+        .output()?;
+    let stderr = String::from_utf8(result.stderr)?;
+    if mutated {
+        if result.status.code() != Some(1)
+            || !stderr.contains("TLC decision")
+            || !stderr.contains("Rust launches")
+        {
+            return Err(format!("missing TLC counterexample: {stderr}").into());
+        }
+        println!(
+            "Expected counterexample: {}",
+            stderr.lines().last().unwrap_or_default()
+        );
+    } else if !result.status.success() {
+        return Err(format!("TLC baseline failed: {stderr}").into());
+    }
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let workspace = temp.path();
+    stage(workspace)?;
+    println!("Checking unmodified scheduler");
+    verify(workspace, None)?;
+    let dump = std::env::args_os()
+        .nth(1)
+        .map(fs::canonicalize)
+        .transpose()?;
+    if let Some(path) = &dump {
+        differential(workspace, path, false)?;
+    }
+    for m in MUTATIONS {
+        println!("Injecting fault: {}", m.name);
+        let source = workspace.join(SOURCE).join(m.file);
+        let original = fs::read_to_string(&source)?;
+        let index = unique(&original, m.original)?;
+        if original[..index].contains("#[cfg(test)]\nmod tests {") {
+            return Err("mutation must target production code".into());
+        }
+        fs::write(&source, original.replacen(m.original, m.replacement, 1))?;
+        verify(workspace, Some(m))?;
+        if m.original.starts_with("runner.limit =") {
+            if let Some(path) = &dump {
+                differential(workspace, path, true)?;
+            }
+        }
+        fs::write(source, original)?;
+        println!("Killed by {}", m.test);
+    }
+    Ok(())
+}

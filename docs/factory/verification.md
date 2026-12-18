@@ -1,14 +1,166 @@
-# Verification plan for the Rust scheduler
+# Verifying the factory service and Rust scheduler
 
-This is a test specification. The factory has no new scheduler implementation or completed formal proof yet. The goal is to test the same [contract](scheduler.md) at three levels.
+This is a test specification. The [Rust implementation](../../tools/dev-cli/src/factory) includes bounded exhaustive models, property tests and SQLite recovery tests. The models establish finite safety results only. The goal is to test the same [contract](scheduler.md) at three levels.
 
-## Model before implementation
+## Reproduce the TLC verification
 
-Proposed starting point is TLA+ with TLC for protocol exploration, Rust property tests for transition traces and SQLite integration tests with fake providers. Consider Kani for bounded verification of the selection function. Record the model, exact bounds, tool versions, counterexamples and replay seeds. A finite model check covers only the explored states.
+Run these commands from the checkout root with Java 21 and Rust stable. The [verification runner](../../tools/dev-cli/examples/verify_factory.rs) verifies the SHA-256 of the official v1.7.4 release before executing TLC. The [CI workflow](../../.github/workflows/ci.yml) runs the same checks on pull requests to main.
 
-Represent the queue as a finite set of tasks with dependencies, current generation, status, claims, available slots, launch receipts and a pending outbox. Model provider-side running sessions separately from the local view. Add issue head, reviewed head, release boundary and frozen batch in a second model. Start with two issues, three tasks, two slots, two possible revisions, one retry and a batch threshold of two. Exercise each smaller capacity too.
+```sh
+curl -fsSL https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar -o /tmp/tla2tools.jar
+cargo test --locked -p dev-cli --test factory_contract
+cargo run --locked -p dev-cli --example verify_factory -- /tmp/tla2tools.jar /tmp/admission.dump
+cargo run --locked -p dev-cli --example factory_mutations -- /tmp/admission.dump
+export PROPTEST_RNG_SEED=6182026
+cargo test --locked -p dev-cli --lib factory
+cargo test --locked -p dev-cli --test factory_scheduler
+cargo test --locked -p dev-cli --bin factory-worktree-check
+```
 
-Initial state has no claims, no pending effects and no approval. Allow steps for agree, accept plan, reserve, send, start remotely, lose response, report, cancel, stop, reconcile, crash, restart, update ref, merge, freeze and distribute. Permit delayed, repeated and reordered receipts. Crash drops volatile state only. Model a worker surviving the coordinator. Allow duplicate outbound deliveries without assuming exactly-once networking.
+TLC 2.19 (5a47802), OpenJDK 21.0.13, breadth-first exploration with one worker, seed 42 and fingerprint polynomial 0 produced the following results. Each positive search exhausted its queue. A changed reachable count requires reviewing the state space and updating the runner.
+
+| Configuration | Generated | Distinct | Depth | Result |
+| --- | ---: | ---: | ---: | --- |
+| Admission | 2,304 | 1,152 | 1 | Exact launch order matched |
+| RoleDispatch | 375 | 45 | 9 | All 15 task and attempt combinations matched |
+| FactoryService | 168 | 84 | 12 | SQLite trace replay and restart matched |
+| IssueGate | 86 | 43 | 1 | All evidence combinations and issue outcomes matched |
+| CodexRead | 5,760 | 2,880 | 1 | Production classifier matched |
+| CodexSignals | 8,217 | 316 | 7 | Stop gate matched |
+| Queue0 | 89 | 32 | 8 | Safety and OneWorker passed |
+| Queue1 | 24,769 | 3,744 | 38 | Safety and OneWorker passed |
+| Queue2 | 100,617 | 13,728 | 38 | Safety and OneWorker passed |
+| Delivery | 11,537 | 1,888 | 23 | Safety passed |
+
+[Queue](../../formal/factory/Queue.tla) has two issues, three tasks, a fixed A → B dependency, one retry and zero through two slots. Pending and Sent represent the two durable outbox stages. The provider moves independently during coordinator downtime. An uncertain launch remains Sent until observed. Stale and duplicate receipts leave state unchanged. The three reachable counts match the independent [Rust model](../../tools/dev-cli/src/factory/model.rs).
+
+[Blind](../../formal/factory/Blind.cfg) deliberately permits unsafe resend at capacity one. TLC returned invariant exit code 12 for OneWorker. The shortest counterexample agrees to issue 1, accepts its plan, reserves A, sends the launch, starts A remotely without acknowledging it and resends blindly. State 7 has one claim and two external workers. CI requires this failure and prints the trace. A tool failure or a passing negative control fails CI.
+
+[Delivery](../../formal/factory/Delivery.tla) permits two patch revisions on each of two issue branches and a batch threshold of two. A branch position represents a commit. The model retains parent witnesses, stale head and base evidence, first-parent order, frozen and tested revisions, uploads and tester access. Demand and quiet expiry share one early trigger. This model retains more history than the Rust abstraction, so their state counts differ.
+
+## Factory service crash boundaries
+
+[FactoryService](../../formal/factory/FactoryService.tla) explores one agreed issue, one planner, one slot in use and a single downstream task. It retains the trace so TLC checks different histories even when their final database projections coincide. Each run permits zero or one process restart at any step. The two terminal inputs represent a confirmed blocker and an accepted plan. The model treats a remote turn as an external fact. It makes no claim about whether an agent's answer is true.
+
+The [service verifier](../../tools/dev-cli/examples/verify_factory/service.rs) starts each of the 84 prefixes with a fresh SQLite project. It calls the production service startup sequence, mailbox, claim, binding, journal, replay and recovery code. Provider sends are synthetic. It reads mailbox and journal positions separately to distinguish a durable command from its acknowledgment. It also probes duplicate inputs, attempted changes to a session binding and a second claim on an already sent assignment. The expected projection includes both mailbox positions, sent marker, provider launch count, binding, confirmed start, outcome, recovery barrier, live claims, reservations and restart count.
+
+| Trace step | Boundary |
+| --- | --- |
+| 1–3 | Accept the agreement into the mailbox, journal the decision and outbox atomically, then acknowledge consumption |
+| 4–7 | Claim once, start remotely, persist the turn binding, then report the start |
+| 8 or 9 | Queue a stopped blocker or a validated plan |
+| 10–11 | Commit the terminal decision and acknowledge consumption |
+| 12 | Reopen, drain durable input and reconcile prior sends |
+| 13 | Negative control only, blindly start a second turn after losing a binding |
+
+[UnsafeService](../../formal/factory/UnsafeService.cfg) must fail Safety at state 8 on trace `1, 2, 3, 4, 5, 12, 13`. A single durable claim would have started two remote turns. With normal recovery a lost unbound send can require operator reconciliation indefinitely. Safety here does not guarantee progress.
+
+[IssueGate](../../formal/factory/IssueGate.tla) checks the product of five yes/no facts covering base identity, passing CI, acceptance, protection and the current task generation. The [reducer comparison](../../tools/dev-cli/examples/verify_factory/issue_gate.rs) also exercises 11 lifecycle scenarios, including a non-code completion, repair, unmerged closures, stale base, ambiguous merge and confirmed inclusion. This model assumes trusted receipts and tests the reducer independently of GitHub's behavior.
+
+When changing the service protocol, update the model, its replay mapping, negative controls and integration fixtures in the same PR. Investigate counterexamples and review new state counts before changing the contract digest. These checks cover the specified bounded traces. They do not exhaust all service interleavings, transport failures, provider behavior or runtime configurations.
+
+## Compare production behavior with TLA+
+
+The verification runner reads TLC exports, calls the production reducer and fails on extra or missing observable behavior within these bounds.
+
+- [Queue mapping and replay](../../formal/factory/queue-refinement.md) covers 28,270 representative states and 154,817 steps. The checker decomposes atomic refill into legal reservations and checks that compatible capacity is used. It keeps the ready order, backoff and recovery barriers when identifying states.
+- [Delivery mapping and replay](../../formal/factory/delivery-refinement.md) compares both directions across 1,584 stable states and 2,968 observable edges. The provider supplies the authoritative conditional ref and merge guards.
+- [Admission](../../formal/factory/Admission.tla) specifies exact dispatch order for two waiting planners. The older issue has a larger ID. TLC enumerates both priorities, zero through three aging intervals, global and local limits zero through two and a shared-resource conflict flag. Each vector is replayed by holding capacity, agreeing to both issues and restoring capacity in Rust. This narrows the reservation choices permitted by Queue.
+- [RoleDispatch](../../formal/factory/RoleDispatch.tla) explores a task of each of five kinds, with an initial attempt and two retries. Each generation can be reserved, sent or stopped. Duplicate and stale sends and stops cannot change ownership. The [Rust comparison](../../tools/dev-cli/examples/verify_factory/roles.rs) checks the role on each launch, one live claim, retry parent IDs, stale stop handling and exhaustion. Planning maps to Planner, Code and Check to Worker, Review to Inspector and Integration to Integrator. Foreman never receives a task. The comparison covers role selection independently of the service's graph requirements and the provider's actual model availability.
+- [Kani](../../tools/dev-cli/factory-kani.md) checks production admission predicates directly. [Mutation tests](../../tools/dev-cli/factory-mutations.md) inject six production defects, including an over-admission that must produce a TLC mismatch. [SQLite checks](../../tools/dev-cli/factory-invariants.md) quarantine unsafe proposals before they become visible. [Two real local jobs](../../tools/dev-cli/factory-smoke.md) exercise restart and artifact handoff.
+
+These results are bounded. They do not prove arbitrary Rust executions equivalent to the models, fairness, provider honesty or independence of every hidden field. A new scheduling feature must extend the relevant model, projection, generated inputs and negative controls together. Stuttering is allowed. Deadlock freedom is outside these checks.
+
+## Codex App Server upgrades
+
+Treat the local Codex executable, its protocol, the two TLA+ models and the
+Rust adapter as one compatibility contract. CI exercises both the stdio
+client and the service's loopback WebSocket. Both check the version in the
+initialize response before issuing a turn. CI installs the exact
+[version](../../tools/dev-cli/src/factory/codex/CODEX_VERSION) and checks the
+[protocol digest](../../formal/factory/CODEX_SCHEMA_SHA256). Never float the
+version, silently downgrade, or use transcript text as a fallback.
+
+| App Server evidence | Model and Rust responsibility |
+| --- | --- |
+| Version, request IDs, transport errors, approval and completion notifications | [Client](../../tools/dev-cli/src/factory/codex/client.rs) and [Socket](../../tools/dev-cli/src/factory/codex/socket.rs) check the handshake and framing. Events prompt reads. They cannot authorize terminal reports. |
+| Fresh thread/read with includeTurns, thread and latest turn IDs, thread flags, turn status and error, item completeness and final answer | [CodexRead](../../formal/factory/CodexRead.tla) and [classifier](../../tools/dev-cli/src/factory/codex/snapshot.rs) distinguish Running, Attention, Uncertain, Submitted and Blocked. |
+| Current assignment, classified result and independent confirmation of stop | [CodexSignals](../../formal/factory/CodexSignals.tla) and [report gate](../../tools/dev-cli/src/factory/codex/mod.rs) keep uncertain ownership reserved. Submitted moves to Checking. Blocked requires explicit resolution. |
+
+Use this checklist for every version change, including patches.
+
+1. Compare both generated schemas and Codex release notes. Inspect new or
+   changed lifecycle states, request methods, enum values, optional fields,
+   defaults, history completeness and notification ordering. Record the old
+   and new versions and the effect of each change in the PR.
+2. Map every relevant state into the tables above. Update the TLA+ domains,
+   decision rules and invariants first, then the Rust client, classifier,
+   [TLC input translator](../../tools/dev-cli/examples/verify_factory/codex.rs)
+   and regression fixtures together. If semantics are unchanged, document
+   why the current abstraction covers the new version. Unrecognized or
+   contradictory evidence must keep ownership unresolved. No model inference.
+3. Review the [service observer](../../tools/dev-cli/src/factory/service/observe.rs), role prompts, planner and evidence schemas, thread resume settings, idle and tool status checks, and token usage counters. Check whether the service can still rely on a dedicated App Server for turn ownership. Review the reservation and role mapping whenever task kinds change.
+4. Exercise both outcomes, partial history, stale and duplicate messages,
+   failures, approval waits and lost connections. Include any newly observed
+   cases. Check recovery of in-flight assignments across the upgrade. Keep
+   the previous qualified worker available until those claims are resolved.
+5. Set the reviewed version and schema digest together. Run the pinned
+   loopback tests below, every command in the TLC section and repository
+   validation. Review any changed coverage counts. Update the contract
+   revision only after reviewing the diff and rerun the contract test.
+   Include results in the PR. Revert the pin if compatibility cannot be shown.
+
+Run from the repository root with a trusted candidate executable. Generate
+both schema trees in fresh directories outside the checkout.
+
+```sh
+work=$(mktemp -d)
+version=$(cat tools/dev-cli/src/factory/codex/CODEX_VERSION)
+npm install --prefix "$work/pin" --ignore-scripts --no-save --no-fund --no-audit "@openai/codex@$version"
+"$work/pin/node_modules/.bin/codex" app-server generate-json-schema --out "$work/base"
+codex --version
+codex app-server generate-json-schema --out "$work/candidate"
+diff -ru "$work/base" "$work/candidate"
+shasum -a 256 "$work/candidate/codex_app_server_protocol.schemas.json"
+# After reviewing the diff and updating the pins
+cargo test --locked -p dev-cli --test codex_signals -- --ignored
+cargo test --locked -p dev-cli --test factory_service -- --ignored
+npm run validate
+```
+
+The [transport smoke](../../tools/dev-cli/tests/codex_signals.rs) uses real
+Codex and scripted local Responses with no credentials. Always mock below
+App Server in CI. Keep the pinned executable, Rust client, scheduler and
+SQLite real. Check the outbound prompt and schema, both transcript roles and
+content, restart, retained claims, final task states and replay. An HTTP 403
+must yield systemError and a failed turn, retain ownership and schedule a read.
+
+The [service tests](../../tools/dev-cli/tests/factory_service.rs) run the real
+`factory-service` binary and pinned App Server on loopback. They replace only
+the Responses endpoint with scripted events. One test checks a planner and two
+worker requests, their models and output schemas, task outcomes and usage.
+The other kills the service after both worker bindings commit. The App Server
+finishes both turns while the service is offline. Restart must recover the
+same assignments, record one satisfied and one blocked check, release both
+claims and verify replay. Missing token notifications leave totals unknown.
+Neither test exercises a live model, GitHub writes or OS-level process fencing.
+
+The 2,880 modeled reads and 312 report observations exercise finite projections. They assume
+trusted responses and accurate stop evidence. They cannot prove arbitrary
+JSON, the process supervisor or OpenAI service behavior. See the
+[supervisor contract](../../tools/dev-cli/factory-codex.md) before activation.
+
+## Prevent accidental drift
+
+The [contract test](../../tools/dev-cli/tests/factory_contract.rs) exhaustively matches protocol enums and checks their names against [Contract.tla](../../formal/factory/Contract.tla). Revision binds the scheduler sources, formal models, verification code, both scheduler and service entry points, [agent configuration and prompts](../../factory) including Markdown, and CI policy to a SHA-256 digest. A changed file under those paths requires a contract review even for a refactor. Inspect the changed inputs, review the model and run the verification suite before recording the digest reported by the contract test. Never update a digest or a coverage count just to make a failure disappear. This detects source changes. It cannot prevent someone with control over the verifier or workflow from weakening it.
+
+The [GitHub ruleset](../../.github/main-ruleset.json) is an installation template. Checking it in has no effect on server settings. An administrator with repository administration write access can apply it once after checking for existing rules. It requires PRs and five up-to-date GitHub Actions checks on main. Keep the ruleset and job names synchronized.
+
+```sh
+gh api repos/carterbs/brad-os/rules/branches/main
+gh api --method POST repos/carterbs/brad-os/rulesets --input .github/main-ruleset.json
+gh api repos/carterbs/brad-os/rules/branches/main
+```
 
 ### Safety properties
 

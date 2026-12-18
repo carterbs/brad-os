@@ -1,0 +1,34 @@
+{
+  "project": "demo",
+  "limit": 2,
+  "aging": 60,
+  "runners": {
+    "local": {
+      "limit": 2,
+      "models": ["Luna", "Sol"],
+      "efforts": ["medium"],
+      "resume": true
+    }
+  },
+  "paths": ["src"],
+  "resources": ["simulator"],
+  "planner": {
+    "key": "plan",
+    "kind": "Planning",
+    "objective": "Plan the issue",
+    "evidence": "Validated task graph",
+    "deps": [],
+    "resources": [],
+    "model": "Sol",
+    "effort": "medium",
+    "rationale": "Review dependencies across components",
+    "runners": ["local"],
+    "paths": ["src"],
+    "criteria": [],
+    "review": null
+  },
+  "release_count": 10,
+  "idle": 300,
+  "checks": ["ci"],
+  "repair_limit": 2
+}

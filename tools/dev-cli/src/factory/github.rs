@@ -1,0 +1,796 @@
+//! Read-only GitHub.com observations for the polling host. Nothing here creates
+//! a branch, approves a change or requests a merge. Missing or ambiguous remote
+//! evidence never establishes failure or absence.
+use super::{Effect, Kind, Phase, Policy, Receipt, Snapshot, Status};
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Read,
+    process::{Command, Stdio},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+/// A poll has one wall-clock budget across all requests. API failures, missing
+/// refs, partial pages and timeouts leave the operation pending. Never persist
+/// raw responses or stderr (which can contain private repository data).
+pub fn poll(
+    repo: &str,
+    base: &str,
+    policy: &Policy,
+    state: &Snapshot,
+    effect: &Effect,
+) -> Result<Option<Receipt>, String> {
+    let deadline = Instant::now() + Duration::from_secs(45);
+    inspect(repo, base, policy, state, effect, |path| {
+        get(path, deadline)
+    })
+}
+
+pub(super) fn get(path: &str, deadline: Instant) -> Option<Value> {
+    if Instant::now() >= deadline {
+        return None;
+    }
+    const MAX: u64 = 4 * 1024 * 1024;
+    let mut child = Command::new("gh")
+        .args(["api", "--hostname", "github.com", "--method", "GET", path])
+        .env("GH_PROMPT_DISABLED", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let stdout = child.stdout.take()?;
+    let (tx, rx) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if stdout.take(MAX + 1).read_to_end(&mut bytes).is_ok() && bytes.len() as u64 <= MAX {
+            let _ = tx.send(bytes);
+        }
+    });
+    let result = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(25)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break false;
+            }
+        }
+    };
+    if !result {
+        return None;
+    }
+    let bytes = rx
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn valid_component(s: &str) -> bool {
+    !s.is_empty()
+        && !s.contains("..")
+        && s != "."
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+}
+fn valid_sha(s: &str) -> bool {
+    s.len() == 40
+        && s.bytes()
+            .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
+}
+fn oid(v: &Value) -> Option<&str> {
+    v.as_str().filter(|s| valid_sha(s))
+}
+
+fn target(repo: &str, base: &str) -> Result<(), String> {
+    if repo.split('/').count() != 2
+        || !repo.split('/').all(valid_component)
+        || !base.split('/').all(valid_component)
+    {
+        return Err("expected owner/repository and a branch name".into());
+    }
+    Ok(())
+}
+
+/// Recheck the original decision against a fresh provider view before the
+/// optional executor's one permitted send. The poller itself remains read-only.
+pub(super) fn revalidate(
+    repo: &str,
+    base: &str,
+    policy: &Policy,
+    state: &Snapshot,
+    effect: &Effect,
+    fetch: impl FnMut(&str) -> Option<Value>,
+) -> Result<(), String> {
+    target(repo, base)?;
+    policy.validate()?;
+    let Effect::Merge {
+        issue,
+        head,
+        base: expected,
+        pr,
+    } = effect
+    else {
+        return Err("expected a merge operation".into());
+    };
+    let i = state.issues.get(issue).ok_or("unknown merge issue")?;
+    if state.project != policy.project
+        || state.paused.contains(issue)
+        || !state.recovering.is_empty()
+        || !state.pending.values().any(|e| e == effect)
+        || i.phase != Phase::Merging
+        || i.pr.as_ref() != Some(pr)
+        || !pr
+            .parse::<u64>()
+            .is_ok_and(|n| n > 0 && n.to_string() == *pr)
+        || i.digest != super::hash(&i.intent)
+        || !valid_sha(expected)
+    {
+        return Err("merge authority changed".into());
+    }
+    let mut api = Api { repo, base, fetch };
+    match api.gate(policy, state, *issue, head) {
+        Some(Receipt::Evidence {
+            base: tested,
+            acceptance,
+            protected: true,
+            ..
+        }) if tested == *expected && i.intent.criteria.is_subset(&acceptance) => Ok(()),
+        _ => Err("merge evidence unavailable or changed".into()),
+    }
+}
+
+fn inspect(
+    repo: &str,
+    base: &str,
+    policy: &Policy,
+    state: &Snapshot,
+    effect: &Effect,
+    fetch: impl FnMut(&str) -> Option<Value>,
+) -> Result<Option<Receipt>, String> {
+    target(repo, base)?;
+    if !state.pending.values().any(|e| e == effect) {
+        return Ok(None);
+    }
+    Ok(Api { repo, base, fetch }.observe(policy, state, effect))
+}
+
+struct Api<'a, F> {
+    repo: &'a str,
+    base: &'a str,
+    fetch: F,
+}
+impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
+    fn read(&mut self, path: &str) -> Option<Value> {
+        (self.fetch)(&format!("repos/{}/{path}", self.repo))
+    }
+    fn tip(&mut self, name: &str) -> Option<String> {
+        let reference = self.read(&format!("git/ref/heads/{name}"))?;
+        if reference["ref"] != format!("refs/heads/{name}")
+            || reference["object"]["type"] != "commit"
+        {
+            return None;
+        }
+        Some(oid(&reference["object"]["sha"])?.into())
+    }
+    fn parents(&mut self, sha: &str) -> Option<Vec<String>> {
+        if !valid_sha(sha) {
+            return None;
+        }
+        let commit = self.read(&format!("git/commits/{sha}"))?;
+        if commit["sha"] != sha {
+            return None;
+        }
+        commit["parents"]
+            .as_array()?
+            .iter()
+            .map(|v| Some(oid(&v["sha"])?.into()))
+            .collect()
+    }
+    fn relation(&mut self, from: &str, to: &str) -> Option<&'static str> {
+        if !valid_sha(from) || !valid_sha(to) {
+            return None;
+        }
+        if from == to {
+            return Some("identical");
+        }
+        let comparison = self.read(&format!("compare/{from}...{to}"))?;
+        match comparison["status"].as_str()? {
+            "ahead" if comparison["merge_base_commit"]["sha"] == from => Some("ahead"),
+            "behind" if comparison["merge_base_commit"]["sha"] == to => Some("behind"),
+            "diverged" if oid(&comparison["merge_base_commit"]["sha"]).is_some() => {
+                Some("diverged")
+            }
+            _ => None,
+        }
+    }
+    fn contains(&mut self, tip: &str, commit: &str) -> bool {
+        matches!(self.relation(commit, tip), Some("ahead" | "identical"))
+    }
+    fn pr(&mut self, issue: u64, head: &str, known: Option<&str>) -> Option<Value> {
+        let branch = format!("factory/issue-{issue}");
+        let number = if let Some(id) = known {
+            id.parse::<u64>().ok()?
+        } else {
+            let owner = self.repo.split_once('/')?.0;
+            let list = self.read(&format!(
+                "pulls?state=all&head={owner}%3Afactory%2Fissue-{issue}&per_page=2"
+            ))?;
+            let [row] = list.as_array()?.as_slice() else {
+                return None;
+            };
+            row["number"].as_u64()?
+        };
+        let pr = self.read(&format!("pulls/{number}"))?;
+        (number != 0
+            && pr["number"] == number
+            && pr["head"]["repo"]["full_name"] == self.repo
+            && pr["head"]["ref"] == branch
+            && pr["head"]["sha"] == head
+            && valid_sha(head)
+            && pr["base"]["repo"]["full_name"] == self.repo
+            && pr["base"]["ref"] == self.base)
+            .then_some(pr)
+    }
+
+    // Only classic, strict protection with an explicit GitHub App for each
+    // required check is supported. A similarly named untrusted check cannot
+    // stand in for the protected context. Ambiguous pagination fails closed.
+    fn checks(&mut self, head: &str, policy: &Policy) -> Option<Result<BTreeSet<String>, String>> {
+        let branch = self.base.replace('/', "%2F");
+        let protection = self.read(&format!("branches/{branch}/protection"))?;
+        let required = &protection["required_status_checks"];
+        if required["strict"] != true || protection["enforce_admins"]["enabled"] != true {
+            return None;
+        }
+        let results = self.read(&format!(
+            "commits/{head}/check-runs?filter=latest&per_page=100"
+        ))?;
+        let checks = results["check_runs"].as_array()?;
+        if results["total_count"].as_u64()? != checks.len() as u64 {
+            return None;
+        }
+        let mut names = BTreeSet::new();
+        for req in required["checks"].as_array()? {
+            let name = req["context"].as_str()?;
+            let app = req["app_id"].as_u64()?;
+            let mut matching = checks
+                .iter()
+                .filter(|r| r["name"] == name && r["app"]["id"] == app);
+            let run = matching.next()?;
+            if app == 0
+                || matching.next().is_some()
+                || run["head_sha"] != head
+                || run["status"] != "completed"
+            {
+                return None;
+            }
+            match run["conclusion"].as_str()? {
+                "success" => {}
+                "failure" | "timed_out" | "action_required" => {
+                    return Some(Err(format!("required check failed: {name} on {head}")))
+                }
+                _ => return None,
+            }
+            names.insert(name.to_owned());
+        }
+        (!policy.checks.is_empty() && policy.checks.is_subset(&names)).then_some(Ok(names))
+    }
+
+    fn gate(
+        &mut self,
+        policy: &Policy,
+        state: &Snapshot,
+        issue: u64,
+        head: &str,
+    ) -> Option<Receipt> {
+        let i = state.issues.get(&issue)?;
+        if i.head != head || i.policy_digest != super::hash(policy) {
+            return None;
+        }
+        let pr = self.pr(issue, head, Some(i.pr.as_deref()?))?;
+        if pr["state"] == "closed" && pr["merged"] == false {
+            return Some(Receipt::PrClosed);
+        }
+        let base = oid(&pr["base"]["sha"])?;
+        if pr["state"] != "open"
+            || pr["draft"] != false
+            || pr["merged"] != false
+            || self.tip(&format!("factory/issue-{issue}"))? != head
+        {
+            return None;
+        }
+        match self.relation(base, head)? {
+            "behind" | "diverged" if self.tip(self.base)? == base => {
+                return Some(Receipt::Failed(format!(
+                    "issue branch needs update against base {base}"
+                )));
+            }
+            "ahead" => {}
+            _ => return None,
+        }
+        let checks = self.checks(head, policy)?;
+        if self.tip(self.base)? != base {
+            return None;
+        }
+        let checks = match checks {
+            Err(reason) => return Some(Receipt::Failed(reason)),
+            Ok(checks) if pr["mergeable_state"] == "clean" => checks,
+            _ => return None,
+        };
+        let mut verified_tasks = BTreeMap::new();
+        let mut acceptance = BTreeSet::new();
+        for (k, t) in &i.tasks {
+            let Status::Satisfied(run) = t.status else {
+                return None;
+            };
+            let r = state.runs.get(&run)?;
+            if r.revision != i.revision || r.issue != issue || r.key != *k || r.stopped.is_none() {
+                return None;
+            }
+            acceptance.extend(t.spec.criteria.iter().cloned());
+            verified_tasks.insert(k.clone(), run);
+        }
+        Some(Receipt::Evidence {
+            base: base.into(),
+            checks,
+            acceptance,
+            protected: true,
+            verified_tasks,
+        })
+    }
+    fn observe(&mut self, policy: &Policy, state: &Snapshot, effect: &Effect) -> Option<Receipt> {
+        match effect {
+            Effect::Check { run, parent } => {
+                let r = state.runs.get(run)?;
+                let issue = state.issues.get(&r.issue)?;
+                let task = issue.tasks.get(&r.key)?;
+                if task.status != Status::Checking(*run)
+                    || r.stopped.is_none()
+                    || r.revision != issue.revision
+                {
+                    return None;
+                }
+                // The reducer consumes a stale check by scheduling a fresh check
+                // without ever accepting the obsolete result.
+                if parent != &issue.head {
+                    return Some(Receipt::Failed("obsolete check parent".into()));
+                }
+                let candidate = match task.spec.kind {
+                    Kind::Code => {
+                        let sha = self.tip(&format!("factory/task-{}-{run}", r.issue))?;
+                        let parents = self.parents(&sha)?;
+                        let [actual] = parents.as_slice() else {
+                            return None;
+                        };
+                        if parent != actual {
+                            // A prior worker's publication might not have been
+                            // observed yet. Wait until the local tip catches up.
+                            return match self.relation(actual, parent)? {
+                                "ahead" | "diverged" => Some(Receipt::Failed(
+                                    "stale task parent; rebuild on current issue head".into(),
+                                )),
+                                _ => None,
+                            };
+                        }
+                        Some(sha)
+                    }
+                    Kind::Integration => {
+                        let pr = self.pr(r.issue, parent, issue.pr.as_deref())?;
+                        if pr["state"] == "closed" && pr["merged"] == false {
+                            return Some(Receipt::Failed("reopen the existing PR".into()));
+                        }
+                        if pr["state"] != "open" || pr["merged"] != false {
+                            return None;
+                        }
+                        None
+                    }
+                    Kind::Check | Kind::Review => None,
+                    Kind::Planning => return None,
+                };
+                Some(Receipt::Verified { candidate })
+            }
+            Effect::Publish {
+                run,
+                parent,
+                candidate,
+            } => {
+                let r = state.runs.get(run)?;
+                let issue = state.issues.get(&r.issue)?;
+                if issue.tasks.get(&r.key)?.status != Status::Integrating(*run) {
+                    return None;
+                }
+                if self.parents(candidate)?.as_slice() != std::slice::from_ref(parent) {
+                    return None;
+                }
+                let tip = self.tip(&format!("factory/issue-{}", r.issue))?;
+                if &tip == parent {
+                    return None;
+                }
+                match self.relation(candidate, &tip)? {
+                    "ahead" | "identical" if &issue.head == parent => {
+                        Some(Receipt::Published(candidate.clone()))
+                    }
+                    "diverged" if self.contains(&tip, parent) => Some(Receipt::LostRace),
+                    _ => None,
+                }
+            }
+            Effect::Pr { issue, head } => {
+                let pr = self.pr(*issue, head, None)?;
+                if pr["state"] == "closed" && pr["merged"] == false {
+                    return Some(Receipt::PrClosed);
+                }
+                (pr["state"] == "open" && pr["merged"] == false)
+                    .then(|| Receipt::PullRequest(pr["number"].to_string()))
+            }
+            Effect::Gate { issue, head } if state.issues.get(issue)?.phase == Phase::Candidate => {
+                self.gate(policy, state, *issue, head)
+            }
+            Effect::Merge {
+                issue,
+                head,
+                base,
+                pr,
+            } => {
+                let record = self.pr(*issue, head, Some(pr))?;
+                if record["state"] == "closed" && record["merged"] == false {
+                    return Some(Receipt::PrClosed);
+                }
+                if record["merged"] == false && record["state"] == "open" {
+                    let current = oid(&record["base"]["sha"])?;
+                    return (current != base && self.tip(self.base)? == current)
+                        .then_some(Receipt::BaseChanged);
+                }
+                if record["merged"] != true || record["state"] != "closed" {
+                    return None;
+                }
+                let sha = oid(&record["merge_commit_sha"])?;
+                let parents = self.parents(sha)?;
+                match parents.as_slice() {
+                    [first] if first == base => {}
+                    [first, second] if first == base && second == head => {}
+                    _ => return None,
+                }
+                let main = self.tip(self.base)?;
+                self.contains(&main, sha)
+                    .then(|| Receipt::Merged(sha.into()))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use crate::factory::{fixtures::*, *};
+    use serde_json::json;
+
+    pub(in crate::factory) fn sha(c: char) -> String {
+        c.to_string().repeat(40)
+    }
+    fn step(state: &Snapshot, command: crate::factory::Command) -> Snapshot {
+        decide(
+            state,
+            &Envelope {
+                command,
+                actor: Actor::Provider,
+                ..agree(1)
+            },
+            &policy(),
+        )
+        .unwrap()
+        .state
+    }
+    fn check() -> Snapshot {
+        let mut input = agree(1);
+        if let crate::factory::Command::Agree { head, .. } = &mut input.command {
+            *head = sha('a')
+        }
+        let s = decide(&Snapshot::default(), &input, &policy())
+            .unwrap()
+            .state;
+        let s = step(
+            &s,
+            crate::factory::Command::Observe {
+                run: 1,
+                report: Report::Plan(plan()),
+            },
+        );
+        step(
+            &s,
+            crate::factory::Command::Observe {
+                run: 2,
+                report: Report::Submitted,
+            },
+        )
+    }
+    fn only(s: &Snapshot) -> &Effect {
+        assert_eq!(s.pending.len(), 1);
+        s.pending.values().next().unwrap()
+    }
+    pub(in crate::factory) fn api(path: &str) -> Option<Value> {
+        let path = path.strip_prefix("repos/org/name/").unwrap();
+        Some(match path {
+            "git/ref/heads/factory/task-1-2" => {
+                json!({"ref":"refs/heads/factory/task-1-2","object":{"type":"commit","sha":sha('b')}})
+            }
+            "git/ref/heads/factory/issue-1" => {
+                json!({"ref":"refs/heads/factory/issue-1","object":{"type":"commit","sha":sha('b')}})
+            }
+            "git/ref/heads/main" => {
+                json!({"ref":"refs/heads/main","object":{"type":"commit","sha":sha('a')}})
+            }
+            "pulls/7" => {
+                json!({"number":7,"state":"open","draft":false,"merged":false,"mergeable_state":"clean",
+                "head":{"sha":sha('b'),"ref":"factory/issue-1","repo":{"full_name":"org/name"}},
+                "base":{"sha":sha('a'),"ref":"main","repo":{"full_name":"org/name"}}})
+            }
+            "branches/main/protection" => {
+                json!({"enforce_admins":{"enabled":true},"required_status_checks":{"strict":true,"checks":[{"context":"ci","app_id":123}]}})
+            }
+            p if p.starts_with("pulls?") => json!([{"number":7}]),
+            p if p == format!("git/commits/{}", sha('b')) => {
+                json!({"sha":sha('b'),"parents":[{"sha":sha('a')}]})
+            }
+            p if p.starts_with(&format!("commits/{}/check-runs?", sha('b'))) => {
+                json!({"total_count":1,"check_runs":[{"name":"ci","app":{"id":123},"head_sha":sha('b'),"status":"completed","conclusion":"success"}]})
+            }
+            p if p == format!("compare/{}...{}", sha('a'), sha('b')) => {
+                json!({"status":"ahead","merge_base_commit":{"sha":sha('a')}})
+            }
+            _ => return None,
+        })
+    }
+    fn observe(s: &Snapshot, f: impl FnMut(&str) -> Option<Value>) -> Option<Receipt> {
+        inspect("org/name", "main", &policy(), s, only(s), f).unwrap()
+    }
+    fn advance(s: &Snapshot, result: Receipt) -> Snapshot {
+        step(
+            s,
+            crate::factory::Command::Receipt {
+                key: s.pending.keys().next().unwrap().clone(),
+                result,
+            },
+        )
+    }
+    fn gate() -> Snapshot {
+        let mut s = check();
+        for expected in [
+            Receipt::Verified {
+                candidate: Some(sha('b')),
+            },
+            Receipt::Published(sha('b')),
+            Receipt::PullRequest("7".into()),
+        ] {
+            assert_eq!(observe(&s, api), Some(expected.clone()));
+            s = advance(&s, expected);
+        }
+        s
+    }
+    #[test]
+    fn checks_and_protection_are_bound_to_expected_commits_and_app() {
+        let s = gate();
+        assert!(matches!(observe(&s, api), Some(Receipt::Evidence { .. })));
+        for (field, bad) in [
+            ("/required_status_checks/strict", json!(false)),
+            ("/enforce_admins/enabled", json!(false)),
+            ("/check_runs/0/head_sha", json!(sha('c'))),
+            ("/check_runs/0/app/id", json!(55)),
+            ("/total_count", json!(101)),
+            ("/head/repo/full_name", json!("fork/name")),
+            ("/head/sha", json!(sha('d'))),
+            ("/base/sha", json!(sha('d'))),
+            ("/draft", json!(true)),
+        ] {
+            assert!(
+                observe(&s, |p| {
+                    let mut v = api(p)?;
+                    if let Some(slot) = v.pointer_mut(field) {
+                        *slot = bad.clone();
+                    }
+                    Some(v)
+                })
+                .is_none(),
+                "{field}"
+            );
+        }
+    }
+    fn merged(path: &str) -> Option<Value> {
+        if path.ends_with("/pulls/7") {
+            let mut pr = api(path)?;
+            pr["merged"] = json!(true);
+            pr["state"] = json!("closed");
+            pr["merge_commit_sha"] = json!(sha('c'));
+            Some(pr)
+        } else if path.ends_with("git/ref/heads/main") {
+            let mut branch = api(path)?;
+            branch["object"]["sha"] = json!(sha('c'));
+            Some(branch)
+        } else if path.ends_with(&format!("git/commits/{}", sha('c'))) {
+            Some(json!({"sha":sha('c'),"parents":[{"sha":sha('a')},{"sha":sha('b')}]}))
+        } else {
+            api(path)
+        }
+    }
+    pub(in crate::factory) fn merging() -> Snapshot {
+        let state = gate();
+        advance(&state, observe(&state, api).unwrap())
+    }
+
+    #[test]
+    fn merge_needs_matching_pr_parents_and_main_inclusion() {
+        let s = gate();
+        let s = advance(&s, observe(&s, api).unwrap());
+        assert!(observe(&s, api).is_none());
+        assert!(observe(&s, |p| if p.ends_with("/heads/main") {
+            api(p)
+        } else {
+            merged(p)
+        })
+        .is_none());
+        assert!(observe(&s, |p| {
+            let mut v = merged(p)?;
+            if v.get("parents").is_some() {
+                v["parents"][0]["sha"] = json!(sha('e'));
+            }
+            Some(v)
+        })
+        .is_none());
+        let receipt = observe(&s, merged).unwrap();
+        assert_eq!(
+            advance(&s, receipt).issues[&1].phase,
+            Phase::Merged(sha('c'))
+        );
+    }
+    #[test]
+    fn missing_refs_wrong_parent_and_multiple_prs_never_advance() {
+        let s = check();
+        assert_eq!(observe(&s, |_| None), None);
+        assert_eq!(
+            observe(&s, |p| {
+                let mut v = api(p)?;
+                if v.get("parents").is_some() {
+                    v["parents"][0]["sha"] = json!(sha('d'));
+                }
+                Some(v)
+            }),
+            None
+        );
+        let s = advance(&s, observe(&s, api).unwrap());
+        let s = advance(&s, observe(&s, api).unwrap());
+        assert!(observe(&s, |_| Some(json!([{"number":7},{"number":8}]))).is_none());
+        for (repo, base) in [
+            ("org/name?query", "main"),
+            ("org/name", "../other"),
+            ("org", "main"),
+        ] {
+            assert!(inspect(repo, base, &policy(), &s, only(&s), |_| panic!(
+                "unexpected call"
+            ))
+            .is_err());
+        }
+    }
+
+    #[test]
+    fn explicit_failures_require_exact_pr_and_check_identity() {
+        let s = gate();
+        let closed = |p: &str| {
+            let mut v = api(p)?;
+            if p.ends_with("pulls/7") {
+                v["state"] = json!("closed");
+            }
+            Some(v)
+        };
+        assert_eq!(
+            observe(&s, closed),
+            Some(Receipt::PrClosed)
+        );
+        let failure = |p: &str| {
+            let mut v = api(p)?;
+            if p.ends_with("pulls/7") {
+                v["mergeable_state"] = json!("blocked");
+            }
+            if v.get("check_runs").is_some() {
+                v["check_runs"][0]["conclusion"] = json!("failure");
+            }
+            Some(v)
+        };
+        assert!(
+            matches!(observe(&s,failure), Some(Receipt::Failed(reason)) if reason.contains("ci"))
+        );
+        assert!(observe(&s, |p| {
+            let mut v = failure(p)?;
+            if v.get("check_runs").is_some() {
+                v["check_runs"][0]["head_sha"] = json!(sha('f'));
+            }
+            Some(v)
+        })
+        .is_none());
+        assert!(matches!(observe(&s,|p|{
+            if p.contains("/compare/"){return Some(json!({"status":"diverged","merge_base_commit":{"sha":sha('f')}}))}
+            api(p)
+        }),Some(Receipt::Failed(reason)) if reason.contains("base")));
+        let merging = advance(&s, observe(&s, api).unwrap());
+        assert_eq!(
+            observe(&merging, closed),
+            Some(Receipt::PrClosed)
+        );
+        assert_eq!(
+            observe(&merging, |p| {
+                let mut v = api(p)?;
+                if p.ends_with("pulls/7") {
+                    v["base"]["sha"] = json!(sha('f'));
+                }
+                if p.ends_with("heads/main") {
+                    v["object"]["sha"] = json!(sha('f'));
+                }
+                Some(v)
+            }),
+            Some(Receipt::BaseChanged)
+        );
+    }
+
+    #[test]
+    fn issue_tip_can_advance_past_a_publication_before_poll() {
+        let s = check();
+        let publishing = advance(&s, observe(&s, api).unwrap());
+        for (status, expected) in [
+            ("ahead", Some(Receipt::Published(sha('b')))),
+            ("diverged", Some(Receipt::LostRace)),
+            ("unknown", None),
+        ] {
+            assert_eq!(
+                observe(&publishing, |p| {
+                    if p.ends_with("heads/factory/issue-1"){
+                    let mut v=api(p)?;
+                    v["object"]["sha"]=json!(sha('c'));
+                    Some(v)
+                }else if p.ends_with(&format!("compare/{}...{}",sha('b'),sha('c'))){
+                    Some(json!({"status":status,"merge_base_commit":{"sha":if status=="ahead"{sha('b')}else{sha('a')}}}))
+                }else if p.ends_with(&format!("compare/{}...{}",sha('a'),sha('c'))){
+                    Some(json!({"status":"ahead","merge_base_commit":{"sha":sha('a')}}))
+                }else{None}
+                .or_else(||api(p))
+                }),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn noncode_is_evidence_only_and_integration_needs_exact_pr() {
+        for kind in [Kind::Check, Kind::Review, Kind::Integration] {
+            let mut s = check();
+            s.issues
+                .get_mut(&1)
+                .unwrap()
+                .tasks
+                .get_mut("a")
+                .unwrap()
+                .spec
+                .kind = kind;
+            if kind == Kind::Integration {
+                assert_eq!(observe(&s, api), None);
+                assert_eq!(
+                    observe(&s, |p| {
+                        let mut v = api(p)?;
+                        if p.ends_with("pulls/7") {
+                            v["head"]["sha"] = json!(sha('a'));
+                        }
+                        Some(v)
+                    }),
+                    Some(Receipt::Verified { candidate: None })
+                );
+            } else {
+                assert_eq!(
+                    poll("org/name", "main", &policy(), &s, only(&s)).unwrap(),
+                    Some(Receipt::Verified { candidate: None })
+                );
+            }
+        }
+    }
+}

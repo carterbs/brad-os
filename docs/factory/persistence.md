@@ -1,8 +1,10 @@
 # SQLite storage, agent interface and recovery
 
-Companion to the [Rust scheduler](scheduler.md). This proposes a single local writer with bounded read-only queries. SQLite is authoritative for scheduling decisions. Git, CI, Codex and TestFlight remain authoritative for effects that actually occurred.
+Companion to the [Rust scheduler](scheduler.md). The [local service](../../tools/dev-cli/factory-service.md) holds a sibling `.executor.lock` for exclusive execution. It drains a durable mailbox before recovery. Enqueue confirms storage. Inspect events and state for the decision. SQLite is authoritative for scheduling decisions. Git, CI, Codex and TestFlight remain authoritative for effects that actually occurred.
 
 ## Records and keys
+
+The table describes logical records. The [SQLite store](../../tools/dev-cli/src/factory/store.rs) keeps one project per database, a serialized snapshot, ordered inbox and responses, events, live claims and a transactional outbox. It checks invariants before exposing effects and quarantines unsafe state. Service initialization pins the canonical workspace, resolved role and prompt digest, Codex version, optional rates and protected merge setting.
 
 Use project-scoped foreign keys and immutable IDs. Store UTC times, event sequences, revision hashes and integer durations separately. Keep artifacts outside the database by digest with a recorded location, sensitivity and retention class.
 
@@ -43,7 +45,7 @@ A local transaction cannot guarantee exactly-once external execution. Persist an
 
 ## Runtime adapter
 
-Local and cloud adapters normalize the same contract. Keep provider command lines and transport types out of the scheduler. Codex CLI and App Server are candidates. Require capability discovery for each version and host.
+The local service records the run, thread and turn binding after launch. App Server events wake fresh reads, with a ten-second fallback while connected. A lost binding or ambiguous launch retains ownership for reconciliation. GitHub reads can continue while Codex is disconnected. The table below describes the wider contract for local and future cloud adapters. Keep provider command lines and transport types out of the scheduler. Codex CLI and App Server are candidates. Require capability discovery for each version and host.
 
 | Operation | Contract |
 | --- | --- |
