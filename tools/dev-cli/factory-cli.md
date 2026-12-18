@@ -1,0 +1,63 @@
+# Factory operator CLI
+
+Run `cargo build -p dev-cli --bin factory-scheduler` at the repository root. Only trusted local operators may use this command. Access to the database grants all roles. Authenticate the source and actor before passing an envelope to `apply`. Never pipe model output or a remote request directly into this command.
+
+Use a private directory on encrypted local storage. Protect the policy, backups and JSON output too. The CLI accepts the resolved [Policy](src/factory/plan.rs) as JSON and checks it against the policy pinned at initialization. The [example](factory-policy.example.json) uses synthetic settings.
+
+```sh
+factory=target/debug/factory-scheduler
+policy=tools/dev-cli/factory-policy.example.json
+directory=$(mktemp -d)
+db="$directory/factory.db"
+
+"$factory" init "$db" "$policy"
+echo '{"source":"local","id":"p","actor":"Dot","expected":0,"at":1,"schema":1,"command":{"Propose":{"key":"a","text":"Sample"}}}' |
+  "$factory" apply "$db" "$policy"
+"$factory" snapshot "$db" "$policy"
+"$factory" events "$db" "$policy" 0 100
+"$factory" recover "$db" "$policy" 5000
+"$factory" backup "$db" "$policy" "$directory/copy.db"
+"$factory" verify-replay "$directory/copy.db" "$policy"
+```
+
+- Only `init` creates a project. Both initialization and backup require a fresh filename.
+- `apply` reads one [Envelope](src/factory/mod.rs) and returns the committed transition. Retry with identical content and the original source and ID. Use UTC seconds and the current snapshot version for writes.
+- `events` takes an exclusive cursor and a page size up to 1000.
+- On startup or wake, `recover` takes recorded UTC seconds and schedules reconciliation. This CLI never dispatches effects or contacts providers. A trusted host must drive the [adapter](src/factory/runtime.rs) and reconcile external operations, especially those since a restored backup.
+- `backup` includes committed WAL data and verifies replay against the copy. Discard a failed export. Keep an independent backup and test restoration in isolation before activating a service.
+
+## Implementation decisions
+
+The [scheduler](src/factory/mod.rs) implements the [behavioral contract](../../docs/factory/scheduler.md) as a library. One database represents one project. The CLI is an operator tool. The host supplies observations and runs effect executors. No model, network, filesystem or wall clock participates in a scheduling decision.
+
+- The trusted host resolves a project policy and pins it at creation. The JSON schema here is the scheduler's internal input. Open Factory Spec v0.2.0 parsing, inheritance, permissions and foreman resolution must happen upstream. Unknown policy fields fail closed. The example grants a local runner only. Do not enable cloud execution without a separate data allowlist.
+- Use a stable authenticated source and request ID. The host binds the role. Worker input may submit proposals. Only Dot can record agreement, amend intent, revise a graph, hold, resolve, cancel, change capacity or request release. Provider observations come from trusted adapters. Creation uses unique issue and decision IDs. Control and feedback use the current global version. A stale command needs fresh review and a new request ID. Compare the SHA-256 of the typed, compact JSON intent with the owner's decision evidence before ingestion. A hash alone cannot authenticate an owner.
+- The issue ID and its PR survive a new agreement. Amending intent drains old generations and requires fresh planning. Within the same intent, graph hashes ignore task submission order but preserve runner preference. Replacing the graph conservatively invalidates all tasks. Feedback invalidates the target and its transitive dependents. History remains in the inbox.
+- Capacity can shrink to zero for budget holds. The configured limits are ceilings. Reserved, launching, unknown and draining attempts count until definitive termination. Ready time survives capacity misses. Backoff uses 30 and 120 seconds. A third confirmed transient failure blocks. Repair limits are independent. Provide recorded ticks at deadlines and periodic recovery observations for missed callbacks. A forward jump over one hour requires recovery before ordinary ingestion.
+- SQLite schema 1 uses immediate transactions, WAL and synchronous FULL. The inbox retains typed observations and full responses, including rejections, for replay. The snapshot is indexed by live claims and pending operations. This simple representation favors auditability for a small local backlog. Retaining responses can grow quadratically as history grows. Plan retention and encrypted backups before sustained use. Treat an incompatible schema or policy as a migration requirement.
+
+## Host contract
+
+1. Start from a verified clean main revision. Record a provider `Release(Baseline)` before admitting work. Use a single executor per project. Open an existing database on restart. Call `runtime::recover` before dispatch. Unsent launches stay queued. Previously claimed launches require a lookup by original operation identity. A lookup that cannot establish ownership keeps the claim and allows independent tasks to use other slots.
+2. Use `runtime::drive_one` for worker effects. For a combined executor, `Store::claim` can claim **any** effect. Never discard a claimed effect. Committing the send marker makes a crash ambiguous even before the first network byte. Reconcile `Store::sent` with external truth before resuming external writes. Send results back as new envelopes. Pace unknown status queries and escalate persistent ambiguity. Never replay a send merely because a receipt is missing.
+3. A terminal report certifies actual termination and assignment identity. Verify the checkout, isolated workspace, model, effort, permissions and artifact digests. Keep sensitive artifacts outside the database. Redact identifiers, evidence and messages before ingestion. Usage samples use one-based sequence numbers within provider and session, including resume. Supply measured charges and estimates separately in currency millionths with the price version.
+4. Check receipts are keyed to a run and observed parent. Prepare and test candidates outside SQLite. Publish with an atomic expected-parent update. A lost race requires rebuilding. A PR executor must look up the issue and head branch before creating anything. Gate receipts attest the exact issue head in the operation, base, required checks, acceptance and current task run IDs, including reviews. The merge executor must enforce both expected head and current-base protection. Refuse unsupported protection. Use `Absent` only after definitive reconciliation. A confirmed matching merge wins over cancellation.
+5. After merge, submit verified `Release(Commit)` edges in first-parent order, including unrelated changes and reverts. Only the tester access receipt advances the distributed boundary. Each release operation includes a frozen SHA, attempt and action. Execute QA, signing and upload on a trusted Mac. Look up uncertain uploads before retrying.
+6. Event identity is project plus sequence. The local subscription queue filters summary prefixes and retries the earliest unacknowledged match. A separate authenticated transport owns signing material, callback validation and webhook delivery. An acknowledgement records transport receipt only.
+
+The repository includes a fake runtime and tests for these boundaries. Live Codex, Git hosting, CI, macOS QA, TestFlight and MCP transports require independent certification. No daemon, dispatch schedule or external integration is enabled by this change.
+
+## Verification
+
+Run from the repository root.
+
+```sh
+cargo test --locked -p dev-cli --lib factory
+cargo test --locked -p dev-cli --test factory_scheduler
+cargo test --workspace --locked
+npm run validate
+```
+
+The [finite models](src/factory/model.rs) exhaust reachable states by breadth-first search. With two issues, three tasks, one retry and capacities zero through two, the claim model visits 32, 3,744 and 13,728 states. The delivery model visits 240 states across two revisions. A negative control finds duplicate execution in six steps when blind resend is allowed. These are safety checks for the abstractions. Progress depends on fair execution, eventual provider evidence and compatible capacity. Neither the models nor fake adapters prove production behavior.
+
+Property tests generate and shrink traces. Reproduce a run with `PROPTEST_RNG_SEED=42 cargo test -p dev-cli --lib factory`. Preserve any minimized failure as a regression. SQLite tests use independent connections and abrupt process exit. A temporary Git repository exercises expected-parent updates. Full workspace tests require loopback sockets and a process reaper on Linux.

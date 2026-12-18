@@ -1,10 +1,12 @@
 # Software factory architecture
 
-**Design record • 18 December 2026 • No replacement runtime deployed**
+**Design record • 18 December 2026 • Local scheduler implemented • No production runtime deployed**
 
 The factory turns agreed product intent into verified changes. BradOS is the first application it builds, a personal iOS app with a backend. The factory runs on the owner's Mac and can delegate isolated work to cloud sessions. Its success measure is useful, verified software delivered per hour of owner attention.
 
 Start with the [decision register](decisions.md) for settled choices and open questions. The [Rust scheduler](scheduler.md), [storage and recovery](persistence.md), [delivery and events](delivery.md) and [verification plan](verification.md) specify the proposed implementation. When changing policy, update its decision, behavior and test together. Detailed algorithms are proposals unless recorded as accepted.
+
+The [implementation guide](../../tools/dev-cli/factory-cli.md) covers the local Rust scheduler, adapter contracts, verification and activation limits.
 
 ## Who does what
 

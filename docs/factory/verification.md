@@ -1,8 +1,36 @@
 # Verification plan for the Rust scheduler
 
-This is a test specification. The factory has no new scheduler implementation or completed formal proof yet. The goal is to test the same [contract](scheduler.md) at three levels.
+This is a test specification. The [Rust implementation](../../tools/dev-cli/src/factory) includes bounded exhaustive models, property tests and SQLite recovery tests. The models establish finite safety results only. The goal is to test the same [contract](scheduler.md) at three levels.
 
-## Model before implementation
+## Reproduce the TLC verification
+
+Run these commands from the checkout root with Java 21 and Rust stable. The [verification runner](../../tools/dev-cli/examples/verify_factory.rs) verifies the SHA-256 of the official v1.7.4 release before executing TLC. The [CI workflow](../../.github/workflows/ci.yml) runs the same checks on pull requests to main.
+
+```sh
+curl -fsSL https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar -o /tmp/tla2tools.jar
+cargo run --locked -p dev-cli --example verify_factory -- /tmp/tla2tools.jar
+cargo test --locked -p dev-cli --lib factory
+cargo test --locked -p dev-cli --test factory_scheduler
+```
+
+TLC 2.19 (5a47802), OpenJDK 21.0.13, breadth-first exploration with one worker, seed 42 and fingerprint polynomial 0 produced the following results. Each positive search exhausted its queue. A changed reachable count requires reviewing the state space and updating the runner.
+
+| Configuration | Generated | Distinct | Depth | Result |
+| --- | ---: | ---: | ---: | --- |
+| Queue0 | 89 | 32 | 8 | Safety and OneWorker passed |
+| Queue1 | 24,769 | 3,744 | 38 | Safety and OneWorker passed |
+| Queue2 | 100,617 | 13,728 | 38 | Safety and OneWorker passed |
+| Delivery | 11,537 | 1,888 | 23 | Safety passed |
+
+[Queue](../../formal/factory/Queue.tla) has two issues, three tasks, a fixed A → B dependency, one retry and zero through two slots. Pending and Sent represent the two durable outbox stages. The provider moves independently during coordinator downtime. An uncertain launch remains Sent until observed. Stale and duplicate receipts leave state unchanged. The three reachable counts match the independent [Rust model](../../tools/dev-cli/src/factory/model.rs).
+
+[Blind](../../formal/factory/Blind.cfg) deliberately permits unsafe resend at capacity one. TLC returned invariant exit code 12 for OneWorker. The shortest counterexample agrees to issue 1, accepts its plan, reserves A, sends the launch, starts A remotely without acknowledging it and resends blindly. State 7 has one claim and two external workers. CI requires this failure and prints the trace. A tool failure or a passing negative control fails CI.
+
+[Delivery](../../formal/factory/Delivery.tla) permits two patch revisions on each of two issue branches and a batch threshold of two. A branch position represents a commit. The model retains parent witnesses, stale head and base evidence, first-parent order, frozen and tested revisions, uploads and tester access. Demand and quiet expiry share one early trigger. This model retains more history than the Rust abstraction, so their state counts differ.
+
+These checks cover finite safety properties. They do not prove refinement of Rust or SQLite, liveness, receipt authenticity or correctness of external providers. Time, retry delays, selection order, database transactions and actual Git updates are exercised separately by the Rust tests. Stuttering is allowed and deadlock freedom is outside these checks.
+
+## Model scope
 
 Proposed starting point is TLA+ with TLC for protocol exploration, Rust property tests for transition traces and SQLite integration tests with fake providers. Consider Kani for bounded verification of the selection function. Record the model, exact bounds, tool versions, counterexamples and replay seeds. A finite model check covers only the explored states.
 

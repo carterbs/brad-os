@@ -1,0 +1,807 @@
+//! One project per database. The snapshot is a materialized view of the ordered
+//! inbox. Retain responses (including rejections) for exact retries. Only active
+//! claims and sendable effects are indexed separately.
+use super::*;
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use std::{path::Path, time::Duration};
+
+mod subscriptions;
+
+const SCHEMA: &str = "
+CREATE TABLE project(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    policy TEXT NOT NULL, snapshot TEXT NOT NULL);
+CREATE TABLE inbox(seq INTEGER PRIMARY KEY, source TEXT NOT NULL, id TEXT NOT NULL,
+    request TEXT NOT NULL, observed TEXT NOT NULL, response TEXT NOT NULL, UNIQUE(source,id));
+CREATE TABLE events(seq INTEGER PRIMARY KEY, cause INTEGER NOT NULL REFERENCES inbox(seq),
+    revision INTEGER NOT NULL, at INTEGER NOT NULL, summary TEXT NOT NULL);
+CREATE TABLE claims(task TEXT PRIMARY KEY NOT NULL, slot INTEGER NOT NULL UNIQUE);
+CREATE TABLE outbox(key TEXT PRIMARY KEY NOT NULL, cause INTEGER NOT NULL REFERENCES inbox(seq),
+    effect TEXT NOT NULL, launch TEXT UNIQUE, sent INTEGER NOT NULL DEFAULT 0, retired INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX active ON outbox(sent,cause,key) WHERE retired=0;
+PRAGMA user_version=1;";
+
+#[derive(Debug, Clone, Eq, PartialEq, serde::Serialize)]
+pub struct Event {
+    pub sequence: u64,
+    pub revision: u64,
+    pub at: u64,
+    pub summary: String,
+}
+
+pub struct Store {
+    conn: Connection,
+    policy: Policy,
+}
+
+fn error(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+fn read(conn: &Connection) -> Result<Snapshot, String> {
+    let bytes: String = conn
+        .query_row("SELECT snapshot FROM project WHERE singleton=1", [], |r| {
+            r.get(0)
+        })
+        .map_err(error)?;
+    serde_json::from_str(&bytes).map_err(error)
+}
+
+/// Check the indexes against the authoritative snapshot in the same transaction.
+/// A missing claim or effect must never look like spare capacity on restart.
+fn verified(conn: &Connection) -> Result<Snapshot, String> {
+    let state = read(conn)?;
+    let mut claims = conn
+        .prepare("SELECT task,slot FROM claims")
+        .map_err(error)?;
+    let rows = claims
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(error)?;
+    let indexed = rows
+        .collect::<rusqlite::Result<BTreeSet<(String, u32)>>>()
+        .map_err(error)?;
+    if indexed != state.claims().into_iter().collect() {
+        return Err("claim index disagrees with snapshot".into());
+    }
+    let mut stmt = conn
+        .prepare("SELECT key,effect FROM outbox WHERE retired=0")
+        .map_err(error)?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .map_err(error)?;
+    let mut count = 0;
+    for row in rows {
+        let (key, json) = row.map_err(error)?;
+        if state.pending.get(&key) != Some(&serde_json::from_str(&json).map_err(error)?) {
+            return Err("stale effect".into());
+        }
+        count += 1;
+    }
+    if count != state.pending.len() {
+        return Err("missing pending effect".into());
+    }
+    Ok(state)
+}
+
+fn sent(conn: &Connection, key: &str) -> Result<bool, String> {
+    conn.query_row(
+        "SELECT sent FROM outbox WHERE key=? AND retired=0",
+        [key],
+        |r| r.get(0),
+    )
+    .map_err(error)
+}
+
+fn sendable(state: &Snapshot, effect: &Effect) -> bool {
+    let issue = match effect {
+        Effect::Observe { .. } | Effect::Cancel { .. } => return true,
+        _ if !state.recovering.is_empty() => return false,
+        Effect::Launch { issue, .. }
+        | Effect::Gate { issue, .. }
+        | Effect::Pr { issue, .. }
+        | Effect::Merge { issue, .. } => issue,
+        Effect::Check { run, .. } | Effect::Publish { run, .. } => {
+            let Some(r) = state.runs.get(run) else {
+                return false;
+            };
+            &r.issue
+        }
+        Effect::Release(_) => return true,
+    };
+    !state.paused.contains(issue)
+        && state.issues.get(issue).is_some_and(|i| {
+            !matches!(
+                i.phase,
+                Phase::Cancelling | Phase::Cancelled | Phase::Merged(_) | Phase::Blocked(_)
+            )
+        })
+}
+
+impl Store {
+    pub fn open(path: &Path, policy: Policy) -> Result<Self, String> {
+        Self::connect(path, policy, true)
+    }
+
+    pub fn open_existing(path: &Path, policy: Policy) -> Result<Self, String> {
+        Self::connect(path, policy, false)
+    }
+
+    fn connect(path: &Path, policy: Policy, create: bool) -> Result<Self, String> {
+        policy.validate()?;
+        use rusqlite::OpenFlags;
+        let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE;
+        if create {
+            flags |= OpenFlags::SQLITE_OPEN_CREATE;
+        }
+        let mut conn = Connection::open_with_flags(path, flags).map_err(error)?;
+        conn.busy_timeout(Duration::from_secs(5)).map_err(error)?;
+        conn.execute_batch(
+            "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;",
+        )
+        .map_err(error)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(error)?;
+        let version: u32 = tx
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(error)?;
+        let pinned = serde_json::to_string(&policy).map_err(error)?;
+        match version {
+            0 if create => {
+                if tx
+                    .query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema)", [], |r| {
+                        r.get::<_, bool>(0)
+                    })
+                    .map_err(error)?
+                {
+                    return Err("unrecognized database".into());
+                }
+                tx.execute_batch(SCHEMA).map_err(error)?;
+                tx.execute_batch(subscriptions::SCHEMA).map_err(error)?;
+                tx.execute(
+                    "INSERT INTO project VALUES(1,?,?)",
+                    params![
+                        pinned,
+                        serde_json::to_string(&Snapshot::default()).map_err(error)?
+                    ],
+                )
+                .map_err(error)?;
+            }
+            1 => {
+                if !tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM project WHERE singleton=1 AND policy=?)",
+                        [pinned],
+                        |r| r.get::<_, bool>(0),
+                    )
+                    .map_err(error)?
+                {
+                    return Err("missing project or incompatible policy".into());
+                }
+                verified(&tx)?;
+            }
+            _ => return Err("unsupported scheduler schema".into()),
+        }
+        tx.commit().map_err(error)?;
+        Ok(Self { conn, policy })
+    }
+
+    pub fn snapshot(&self) -> Result<Snapshot, String> {
+        read(&self.conn)
+    }
+
+    /// Enrich a recovery observation with durable send evidence atomically.
+    pub fn restart(&mut self, input: &Envelope) -> Result<Transition, String> {
+        require(
+            matches!(input.command, Command::Recover),
+            "expected Recover",
+        )?;
+        self.apply(input)
+    }
+
+    /// The caller authenticates and binds the actor and source before ingress.
+    pub fn apply(&mut self, input: &Envelope) -> Result<Transition, String> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(error)?;
+        let body = serde_json::to_string(input).map_err(error)?;
+        let previous: Option<(String, String)> = tx
+            .query_row(
+                "SELECT request,response FROM inbox WHERE source=? AND id=?",
+                params![input.source, input.id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(error)?;
+        if let Some((request, response)) = previous {
+            if request != body {
+                return Err("conflicting input identity".into());
+            }
+            return serde_json::from_str(&response).map_err(error)?;
+        }
+        let old = verified(&tx)?;
+        if old.version > 0
+            && input.at.saturating_sub(old.now) > 3600
+            && !matches!(input.command, Command::Recover)
+        {
+            return Err("clock jump requires Recover".into());
+        }
+        let mut observed = input.clone();
+        match input.command {
+            Command::Restart { .. }
+            | Command::CancelObserved { .. }
+            | Command::WithdrawMerge { .. } => return Err("internal command".into()),
+            Command::Feedback {
+                issue,
+                ref key,
+                ref reason,
+            } => {
+                for (operation, effect) in &old.pending {
+                    if matches!(effect,Effect::Merge{issue:id,..} if *id==issue)
+                        && !sent(&tx, operation)?
+                    {
+                        observed.command = Command::WithdrawMerge {
+                            issue,
+                            operation: operation.clone(),
+                            key: key.clone(),
+                            reason: reason.clone(),
+                        };
+                    }
+                }
+            }
+            Command::Cancel(issue) => {
+                let mut unsent = BTreeSet::new();
+                for (key, effect) in &old.pending {
+                    let affected = match effect {
+                        Effect::Merge { issue: id, .. } | Effect::Pr { issue: id, .. } => {
+                            issue == *id
+                        }
+                        Effect::Publish { run, .. } => {
+                            old.runs.get(run).is_some_and(|r| r.issue == issue)
+                        }
+                        _ => false,
+                    };
+                    if affected && !sent(&tx, key)? {
+                        unsent.insert(key.clone());
+                    }
+                }
+                observed.command = Command::CancelObserved { issue, unsent };
+            }
+            Command::Recover => {
+                let mut unsent = BTreeSet::new();
+                for (key, effect) in &old.pending {
+                    if let Effect::Launch { run, .. } = effect {
+                        if !sent(&tx, key)? {
+                            unsent.insert(*run);
+                        }
+                    }
+                }
+                observed.expected.get_or_insert(old.version);
+                observed.command = Command::Restart { unsent };
+            }
+            _ => {}
+        }
+        let result = decide(&old, &observed, &self.policy);
+        tx.execute(
+            "INSERT INTO inbox(source,id,request,observed,response) VALUES(?,?,?,?,?)",
+            params![
+                input.source,
+                input.id,
+                body,
+                serde_json::to_string(&observed).map_err(error)?,
+                serde_json::to_string(&result).map_err(error)?
+            ],
+        )
+        .map_err(error)?;
+        let cause = tx.last_insert_rowid();
+        if let Ok(change) = &result {
+            let next = &change.state;
+            tx.execute(
+                "UPDATE project SET snapshot=?",
+                [serde_json::to_string(next).map_err(error)?],
+            )
+            .map_err(error)?;
+            tx.execute("DELETE FROM claims", []).map_err(error)?;
+            for (task, slot) in next.claims() {
+                tx.execute("INSERT INTO claims VALUES(?,?)", params![task, slot])
+                    .map_err(error)?;
+            }
+            for summary in &change.events {
+                tx.execute(
+                    "INSERT INTO events(cause,revision,at,summary) VALUES(?,?,?,?)",
+                    params![cause, next.version, input.at, summary],
+                )
+                .map_err(error)?;
+            }
+            for key in old
+                .pending
+                .keys()
+                .filter(|k| !next.pending.contains_key(*k))
+            {
+                tx.execute("UPDATE outbox SET retired=1 WHERE key=?", [key])
+                    .map_err(error)?;
+            }
+            for (key, effect) in &next.pending {
+                match old.pending.get(key) {
+                    None => {
+                        tx.execute(
+                            "INSERT INTO outbox(key,cause,effect,launch) VALUES(?,?,?,?)",
+                            params![
+                                key,
+                                cause,
+                                serde_json::to_string(effect).map_err(error)?,
+                                match effect {
+                                    Effect::Launch { run, .. } => Some(run.to_string()),
+                                    _ => None,
+                                }
+                            ],
+                        )
+                        .map_err(error)?;
+                    }
+                    Some(prev) if prev != effect => return Err("effect key reused".into()),
+                    _ => {}
+                }
+            }
+        }
+        tx.commit().map_err(error)?;
+        result
+    }
+
+    /// Return the original operation key, including after launch retirement.
+    /// None proves the launch was never claimed. Missing rows are an error.
+    pub fn launch_key(&self, run: u64) -> Result<Option<String>, String> {
+        self.conn
+            .query_row(
+                "SELECT CASE WHEN sent THEN key END FROM outbox WHERE launch=?",
+                [run.to_string()],
+                |r| r.get(0),
+            )
+            .map_err(error)
+    }
+
+    pub fn claim_runtime(&mut self) -> Result<Option<(String, Effect)>, String> {
+        self.claim_matching(|e| {
+            matches!(
+                e,
+                Effect::Launch { .. } | Effect::Observe { .. } | Effect::Cancel { .. }
+            )
+        })
+    }
+
+    /// This is the send linearization point. A crash after commit is ambiguous
+    /// even if the transport had not yet seen a byte. Never retry on timeout.
+    pub fn claim(&mut self) -> Result<Option<(String, Effect)>, String> {
+        self.claim_matching(|_| true)
+    }
+
+    fn claim_matching(
+        &mut self,
+        accept: impl Fn(&Effect) -> bool,
+    ) -> Result<Option<(String, Effect)>, String> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(error)?;
+        let state = verified(&tx)?;
+        let selected = {
+            let mut stmt = tx
+                .prepare("SELECT key FROM outbox WHERE sent=0 AND retired=0 ORDER BY cause,key")
+                .map_err(error)?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(error)?;
+            let mut selected = None;
+            for row in rows {
+                let key = row.map_err(error)?;
+                let effect = &state.pending[&key];
+                if accept(effect) && sendable(&state, effect) {
+                    selected = Some((key, effect.clone()));
+                    break;
+                }
+            }
+            selected
+        };
+        if let Some((key, _)) = &selected {
+            tx.execute("UPDATE outbox SET sent=1 WHERE key=?", [key])
+                .map_err(error)?;
+        }
+        tx.commit().map_err(error)?;
+        Ok(selected)
+    }
+
+    /// Query providers by these keys on restart. Never send them again.
+    pub fn sent(&self) -> Result<Vec<(String, Effect)>, String> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT key,effect FROM outbox WHERE sent=1 AND retired=0 ORDER BY cause,key")
+            .map_err(error)?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))
+            .map_err(error)?;
+        rows.map(|row| {
+            let (key, json) = row.map_err(error)?;
+            Ok((key, serde_json::from_str(&json).map_err(error)?))
+        })
+        .collect()
+    }
+
+    /// Evidence for a local cancellation receipt. Only retired launches that
+    /// never passed claim() can be proven absent without asking the provider.
+    pub fn unsent_cancelled(&self) -> Result<Vec<u64>, String> {
+        let state = self.snapshot()?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT effect FROM outbox WHERE sent=0 AND retired=1 ORDER BY cause,key")
+            .map_err(error)?;
+        let mut runs = Vec::new();
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(error)?;
+        for row in rows {
+            if let Effect::Launch { run, .. } =
+                serde_json::from_str(&row.map_err(error)?).map_err(error)?
+            {
+                if state
+                    .runs
+                    .get(&run)
+                    .is_some_and(|r| r.phase == RunPhase::Draining)
+                {
+                    runs.push(run);
+                }
+            }
+        }
+        Ok(runs)
+    }
+
+    /// Verify a restored database or audit a reducer upgrade offline. No effects
+    /// leave this read transaction. Include rejections in replay ordering.
+    pub fn verify_replay(&self) -> Result<(), String> {
+        let tx = self.conn.unchecked_transaction().map_err(error)?;
+        let mut state = Snapshot::default();
+        let mut stmt = tx
+            .prepare("SELECT seq,observed,response FROM inbox ORDER BY seq")
+            .map_err(error)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, u64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(error)?;
+        for row in rows {
+            let (seq, request, response) = row.map_err(error)?;
+            let input = serde_json::from_str(&request).map_err(error)?;
+            let actual = decide(&state, &input, &self.policy);
+            if serde_json::to_string(&actual).map_err(error)? != response {
+                return Err(format!("replay mismatch at input {seq}"));
+            }
+            if let Ok(change) = actual {
+                state = change.state;
+            }
+        }
+        if state != verified(&tx)? {
+            return Err("snapshot disagrees with replay".into());
+        }
+        Ok(())
+    }
+
+    pub fn events(&self, after: u64, limit: u32) -> Result<Vec<Event>, String> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT seq,revision,at,summary FROM events WHERE seq>? ORDER BY seq LIMIT ?")
+            .map_err(error)?;
+        let rows = stmt
+            .query_map(params![after, limit.min(1000)], |r| {
+                Ok(Event {
+                    sequence: r.get(0)?,
+                    revision: r.get(1)?,
+                    at: r.get(2)?,
+                    summary: r.get(3)?,
+                })
+            })
+            .map_err(error)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(error)
+    }
+
+    /// Export a consistent copy including committed WAL frames. Verify and
+    /// reconcile separately before restoring to an active service.
+    pub fn backup(&self, path: &Path) -> Result<(), String> {
+        self.conn
+            .execute(
+                "VACUUM INTO ?",
+                [path.to_str().ok_or("invalid backup path")?],
+            )
+            .map_err(error)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::factory::fixtures::{agree, policy};
+    fn single_slot() -> Policy {
+        Policy {
+            limit: 1,
+            ..policy()
+        }
+    }
+    use std::sync::{Arc, Barrier};
+    use tempfile::tempdir;
+
+    #[test]
+    fn independent_connections_race_for_last_slot_and_send() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("state");
+        let gate = Arc::new(Barrier::new(2));
+        let writers = [1, 2].map(|n| {
+            let gate = gate.clone();
+            let mut db = Store::open(&path, single_slot()).unwrap();
+            std::thread::spawn(move || {
+                gate.wait();
+                db.apply(&agree(n)).unwrap();
+                db.claim().unwrap()
+            })
+        });
+        let results = writers.map(|w| w.join().unwrap());
+        assert_eq!(results.iter().flatten().count(), 1);
+        let db = Store::open(&path, single_slot()).unwrap();
+        let state = db.snapshot().unwrap();
+        assert_eq!(state.version, 2);
+        assert_eq!(state.claims().len(), 1);
+        assert_eq!(db.sent().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn rollback_and_recovery_at_each_send_boundary() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("db");
+        let open = || Store::open(&path, single_slot()).unwrap();
+        let mut db = open();
+        let first = agree(1);
+        db.conn
+            .execute_batch(
+                "CREATE TEMP TRIGGER fail_insert BEFORE INSERT ON outbox
+            BEGIN SELECT RAISE(ABORT,'simulated failure'); END;",
+            )
+            .unwrap();
+        assert!(db.apply(&first).is_err());
+        drop(db);
+        let mut db = open();
+        assert_eq!(db.snapshot().unwrap().version, 0);
+        assert!(db.events(0, 20).unwrap().is_empty());
+        assert!(db.claim().unwrap().is_none());
+
+        let response = db.apply(&first).unwrap();
+        drop(db);
+        let mut db = open();
+        let effect = db.claim().unwrap().unwrap();
+        drop(db);
+        let mut db = open();
+        assert_eq!(db.sent().unwrap(), vec![effect]);
+        assert!(db.claim().unwrap().is_none());
+        db.apply(&agree(2)).unwrap();
+        assert_eq!(db.apply(&first).unwrap(), response);
+        let mut conflict = first;
+        conflict.at += 1;
+        assert!(db.apply(&conflict).is_err());
+        assert_eq!(db.snapshot().unwrap().version, 2);
+
+        let events = db.events(0, 10).unwrap();
+        assert!(!events.is_empty());
+        assert_eq!(db.events(events[0].sequence, 10).unwrap(), events[1..]);
+        assert_eq!(db.events(0, 1).unwrap(), events[..1]);
+
+        let copy = dir.path().join("backup");
+        db.backup(&copy).unwrap();
+        let restored = Store::open(&copy, single_slot()).unwrap();
+        assert_eq!(db.snapshot().unwrap(), restored.snapshot().unwrap());
+        assert_eq!(db.sent().unwrap(), restored.sent().unwrap());
+        restored.verify_replay().unwrap();
+        assert!(restored.unsent_cancelled().unwrap().is_empty());
+        restored
+            .conn
+            .execute_batch("UPDATE inbox SET response='{}'")
+            .unwrap();
+        assert!(restored.verify_replay().is_err());
+    }
+
+    #[test]
+    fn fail_closed_on_corrupt_or_incompatible_state() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("db");
+        let open = || Store::open(&path, single_slot());
+        let mut db = open().unwrap();
+        let mut invalid = agree(2);
+        invalid.schema = 0;
+        let rejection = db.apply(&invalid).unwrap_err();
+        assert_eq!(db.apply(&invalid).unwrap_err(), rejection);
+        assert!(db.apply(&agree(2)).is_err());
+        db.conn
+            .execute_batch("UPDATE project SET policy='{}'")
+            .unwrap();
+        assert!(open().is_err());
+        db.conn.execute_batch("PRAGMA user_version=9").unwrap();
+        assert!(open().is_err());
+        db.conn.execute_batch("PRAGMA user_version=0").unwrap();
+        assert!(open().is_err());
+    }
+
+    #[test]
+    fn cancellation_fences_unsent_launch_and_distinguishes_lost_receipt() {
+        for send in [false, true] {
+            let dir = tempdir().unwrap();
+            let mut db = Store::open(&dir.path().join("db"), single_slot()).unwrap();
+            let mut cmd = agree(1);
+            let first = db.apply(&cmd).unwrap().state;
+            let run = *first.runs.keys().next().unwrap();
+            if send {
+                db.claim().unwrap().unwrap();
+            }
+            cmd.id = "cancel".into();
+            cmd.command = Command::Cancel(1);
+            cmd.expected = Some(first.version);
+            db.apply(&cmd).unwrap();
+            assert_eq!(
+                db.unsent_cancelled().unwrap(),
+                if send { vec![] } else { vec![run] }
+            );
+            assert!(!matches!(
+                db.claim().unwrap(),
+                Some((_, Effect::Launch { .. }))
+            ));
+        }
+    }
+
+    #[test]
+    fn restart_reconciles_only_dispatched_launches() {
+        let dir = tempdir().unwrap();
+        let mut db = Store::open(&dir.path().join("db"), policy()).unwrap();
+        db.apply(&agree(1)).unwrap();
+        db.apply(&agree(2)).unwrap();
+        let (key, _) = db.claim_runtime().unwrap().unwrap();
+        assert_eq!(db.launch_key(1).unwrap(), Some(key));
+        assert_eq!(db.launch_key(2).unwrap(), None);
+        let cmd = Envelope {
+            id: "startup".into(),
+            actor: Actor::Provider,
+            command: Command::Recover,
+            ..agree(3)
+        };
+        let recovered = db.restart(&cmd).unwrap();
+        assert_eq!(recovered.state.recovering, BTreeSet::from([1]));
+        assert_eq!(db.restart(&cmd).unwrap(), recovered);
+        assert!(matches!(
+            db.claim_runtime().unwrap(),
+            Some((_, Effect::Observe { run: 1 }))
+        ));
+        assert!(db.claim_runtime().unwrap().is_none());
+        db.verify_replay().unwrap();
+    }
+
+    #[test]
+    fn rejects_forged_recovery_clock_jumps_and_broken_indexes() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("db");
+        assert!(Store::open_existing(&path, policy()).is_err());
+        drop(Store::open(&path, policy()).unwrap());
+        let mut db = Store::open_existing(&path, policy()).unwrap();
+        db.apply(&agree(1)).unwrap();
+        let mut cmd = Envelope {
+            actor: Actor::Provider,
+            command: Command::Restart {
+                unsent: BTreeSet::new(),
+            },
+            ..agree(2)
+        };
+        assert!(db.apply(&cmd).is_err());
+        cmd.command = Command::Tick;
+        cmd.at = 3601;
+        assert!(db.apply(&cmd).is_err());
+        cmd.command = Command::Recover;
+        db.restart(&cmd).unwrap();
+        db.conn
+            .execute_batch("UPDATE outbox SET retired=1")
+            .unwrap();
+        assert!(db.claim().is_err());
+        db.conn
+            .execute_batch("UPDATE outbox SET retired=0,effect='invalid'")
+            .unwrap();
+        assert!(db.claim().is_err());
+        db.conn.execute_batch("DELETE FROM claims").unwrap();
+        assert!(Store::open(&path, policy()).is_err());
+    }
+
+    #[test]
+    fn cancellation_retracts_only_unsent_writes() {
+        for send in [false, true] {
+            let dir = tempdir().unwrap();
+            let mut db = Store::open(&dir.path().join("db"), policy()).unwrap();
+            db.apply(&agree(1)).unwrap();
+            for (run, report) in [
+                (1, Report::Plan(crate::factory::fixtures::plan())),
+                (2, Report::Submitted),
+            ] {
+                assert!(matches!(
+                    db.claim().unwrap(),
+                    Some((_, Effect::Launch { .. }))
+                ));
+                db.apply(&Envelope {
+                    actor: Actor::Provider,
+                    id: format!("stop-{run}"),
+                    command: Command::Observe { run, report },
+                    ..agree(1)
+                })
+                .unwrap();
+            }
+            let (key, check) = db.claim().unwrap().unwrap();
+            assert!(matches!(check, Effect::Check { .. }));
+            let result = Receipt::Verified {
+                candidate: Some("tested".into()),
+            };
+            db.apply(&Envelope {
+                actor: Actor::Provider,
+                id: "verified".into(),
+                command: Command::Receipt { key, result },
+                ..agree(1)
+            })
+            .unwrap();
+            if send {
+                assert!(matches!(
+                    db.claim().unwrap(),
+                    Some((_, Effect::Publish { .. }))
+                ));
+            }
+            let cancel = Envelope {
+                id: "cancel".into(),
+                expected: Some(db.snapshot().unwrap().version),
+                command: Command::Cancel(1),
+                ..agree(1)
+            };
+            let state = db.apply(&cancel).unwrap().state;
+            assert_eq!(
+                state.issues[&1].phase,
+                if send {
+                    Phase::Cancelling
+                } else {
+                    Phase::Cancelled
+                }
+            );
+            assert_eq!(db.sent().unwrap().len(), usize::from(send));
+            assert!(db.claim().unwrap().is_none());
+            db.verify_replay().unwrap();
+        }
+    }
+
+    #[test]
+    fn abrupt_exit_preserves_ambiguous_send() {
+        const VAR: &str = "BRADOS_FACTORY_CRASH_TEST_CHILD";
+        if let Some(path) = std::env::var_os(VAR) {
+            let mut db = Store::open(Path::new(&path), single_slot()).unwrap();
+            db.apply(&agree(1)).unwrap();
+            db.claim().unwrap().unwrap();
+            // No Store or Connection destructors, and an unfinished transaction.
+            db.conn
+                .execute_batch("BEGIN IMMEDIATE; DELETE FROM outbox;")
+                .unwrap();
+            std::process::exit(77);
+        }
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("db");
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "factory::store::tests::abrupt_exit_preserves_ambiguous_send",
+            ])
+            .env(VAR, &path)
+            .output()
+            .unwrap();
+        assert_eq!(child.status.code(), Some(77), "{child:?}");
+        let mut db = Store::open(&path, single_slot()).unwrap();
+        assert_eq!(db.sent().unwrap().len(), 1);
+        assert!(db.claim().unwrap().is_none());
+        db.verify_replay().unwrap();
+    }
+}

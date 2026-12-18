@@ -12,6 +12,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  factory-verification:
+    name: Factory safety (TLC and Rust)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Verify queue, recovery, merge and release models
+        run: |
+          curl --fail --location --retry 3 https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar -o "$RUNNER_TEMP/tla2tools.jar"
+          cargo run --locked -p dev-cli --example verify_factory -- "$RUNNER_TEMP/tla2tools.jar"
+      - name: Exercise scheduler and durable host
+        run: |
+          cargo test --locked -p dev-cli --lib factory
+          cargo test --locked -p dev-cli --test factory_scheduler
+
   validate:
     name: Validate (typecheck + lint + test + architecture)
     runs-on: ubuntu-latest
