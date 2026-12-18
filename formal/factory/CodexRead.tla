@@ -3,7 +3,7 @@ EXTENDS Naturals
 \* Finite thread/read projection. Inputs include inconsistent combinations.
 VARIABLE observation
 Identities == {"Match", "WrongThread", "WrongTurn", "Duplicate", "Superseded"}
-Threads == {"Idle", "Running", "Approval", "Input", "Unloaded"}
+Threads == {"Idle", "Running", "Approval", "Input", "Unloaded", "SystemError"}
 Turns == {"Completed", "InProgress", "Interrupted", "Failed"}
 Answers == {"Submit", "Block", "Malformed", "Commentary", "Missing", "Conflict"}
 

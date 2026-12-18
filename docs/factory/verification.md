@@ -21,7 +21,7 @@ TLC 2.19 (5a47802), OpenJDK 21.0.13, breadth-first exploration with one worker, 
 | Configuration | Generated | Distinct | Depth | Result |
 | --- | ---: | ---: | ---: | --- |
 | Admission | 2,304 | 1,152 | 1 | Exact launch order matched |
-| CodexRead | 4,800 | 2,400 | 1 | Production classifier matched |
+| CodexRead | 5,760 | 2,880 | 1 | Production classifier matched |
 | CodexSignals | 8,217 | 316 | 7 | Stop gate matched |
 | Queue0 | 89 | 32 | 8 | Safety and OneWorker passed |
 | Queue1 | 24,769 | 3,744 | 38 | Safety and OneWorker passed |
@@ -101,7 +101,12 @@ npm run validate
 ```
 
 The [transport smoke](../../tools/dev-cli/tests/codex_signals.rs) uses real
-Codex and scripted local Responses with no credentials. The 2,400 modeled
+Codex and scripted local Responses with no credentials. Always mock below
+App Server in CI. Keep the pinned executable, Rust client, scheduler and
+SQLite real. Check the outbound prompt and schema, both transcript roles and
+content, restart, retained claims, final task states and replay. An HTTP 403
+must yield systemError and a failed turn, retain ownership and schedule a read.
+The 2,880 modeled
 reads and 312 report observations exercise finite projections. They assume
 trusted responses and accurate stop evidence. They cannot prove arbitrary
 JSON, the process supervisor or OpenAI service behavior. See the

@@ -1,14 +1,22 @@
-//! Opt-in transport smoke. Requires the Codex executable and loopback sockets.
+//! CI transcript replay. Requires the Codex executable and loopback sockets.
 //! cargo test -p dev-cli --test codex_signals -- --ignored --nocapture
 #![cfg(unix)]
-use dev_cli::factory::codex::{classify, output_schema, Client, Signal};
+use dev_cli::factory::{
+    codex::{classify, output_schema, Binding, Client, Ownership, Signal},
+    store::Store,
+    *,
+};
+#[path = "../src/factory/fixtures.rs"]
+mod fixtures;
+
 use serde_json::{json, Value};
 use std::{
+    collections::{BTreeMap, BTreeSet},
     env, fs,
     io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
     os::unix::net::UnixStream,
-    process::{Child, Command, Stdio},
+    process::{Child, Command as Process, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -17,7 +25,7 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 
 // A local Responses endpoint with exactly one scripted reply per turn.
 // Check what Codex sent on the wire, including the requested output schema.
-fn respond(listener: &TcpListener, idx: u64, result: Value) {
+fn respond(listener: &TcpListener, idx: u64, prompt: &str, result: Option<&Value>) {
     let deadline = Instant::now() + TIMEOUT;
     let mut socket = loop {
         match listener.accept() {
@@ -56,6 +64,15 @@ fn respond(listener: &TcpListener, idx: u64, result: Value) {
     assert_eq!(request["text"]["format"]["strict"], true);
     assert_eq!(request["model"], "fixture/model");
     assert_eq!(request["stream"], true);
+    let user = request["input"].as_array().unwrap().last().unwrap();
+    assert_eq!(user["role"], "user");
+    assert_eq!(user["content"][0]["type"], "input_text");
+    assert_eq!(user["content"][0]["text"], prompt);
+    let Some(result) = result else {
+        let body = r#"{"error":{"type":"invalid_request_error","message":"Forbidden"}}"#;
+        write!(socket,"HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+        return;
+    };
     let id = format!("response_{idx}");
     let item = json!({"id":format!("message_{idx}"),"type":"message","role":"assistant",
         "status":"completed","content":[{"type":"output_text","text":result.to_string()}]});
@@ -114,11 +131,21 @@ impl Server {
 
 #[test]
 #[ignore = "requires installed Codex App Server and permission to bind loopback"]
-fn completed_turn_outcomes_survive_thread_read() {
+fn replay_two_assignments_through_codex_and_sqlite() {
+    replay(false);
+}
+
+#[test]
+#[ignore = "requires installed Codex App Server and permission to bind loopback"]
+fn forbidden_gateway_cannot_release_a_claim() {
+    replay(true);
+}
+
+fn replay(forbidden: bool) {
     let home = tempfile::tempdir().unwrap();
     use sha2::{Digest, Sha256};
     let schemas = home.path().join("schemas");
-    assert!(Command::new("codex")
+    assert!(Process::new("codex")
         .args(["app-server", "generate-json-schema", "--out"])
         .arg(&schemas)
         .env_clear()
@@ -146,12 +173,14 @@ model_provider = "fixture"
 name = "fixture"
 base_url = "http://{}/v1"
 wire_api = "responses"
+request_max_retries = 0
+stream_max_retries = 0
 "#,
             listener.local_addr().unwrap()
         ),
     )
     .unwrap();
-    let mut child = Command::new("codex")
+    let mut child = Process::new("codex")
         .args(["app-server", "--listen", "stdio://"])
         .env_clear()
         .env("PATH", env::var_os("PATH").unwrap())
@@ -179,6 +208,35 @@ wire_api = "responses"
         json!({"clientInfo":{"name":"factory-smoke","title":"Factory","version":"1"}}),
     );
     server.send(json!({"method":"initialized","params":{}}));
+    // Only the planner and Responses endpoint are scripted. Both worker
+    // assignments originate in the durable scheduler's launch outbox.
+    let database = tempfile::tempdir().unwrap();
+    let path = database.path().join("scheduler.db");
+    let mut db = Store::open(&path, fixtures::policy()).unwrap();
+    db.apply(&fixtures::agree(1)).unwrap();
+    let mut plan = fixtures::plan();
+    plan.tasks[0].objective =
+        "Check whether 2 + 2 equals 4. If correct, submit the result for verification.".into();
+    let mut second = fixtures::spec();
+    second.key = "b".into();
+    second.objective =
+        "Check the invoice total. The required invoice was not supplied. Report the blocker."
+            .into();
+    plan.tasks.push(second);
+    let observe = |id, at, run, report| Envelope {
+        schema: 1,
+        source: "runtime".into(),
+        actor: Actor::Provider,
+        expected: None,
+        id,
+        at,
+        command: dev_cli::factory::Command::Observe { run, report },
+    };
+    let (id, Effect::Launch { run, .. }) = db.claim_runtime().unwrap().unwrap() else {
+        panic!("missing planner")
+    };
+    db.apply(&observe(id, 1, run, Report::Plan(plan))).unwrap();
+    assert_eq!(db.snapshot().unwrap().claims().len(), 2);
     let mut threads = std::collections::BTreeSet::new();
     for (idx, outcome, reason, expected) in [
         (2, "submitted", "", Signal::Submitted),
@@ -189,6 +247,11 @@ wire_api = "responses"
             Signal::Blocked("missing input".into()),
         ),
     ] {
+        let (operation, Effect::Launch { run, spec, .. }) = db.claim_runtime().unwrap().unwrap()
+        else {
+            panic!("missing worker")
+        };
+        assert_eq!(spec.key, if outcome == "submitted" { "a" } else { "b" });
         let start = server.call(
             idx,
             "thread/start",
@@ -202,11 +265,73 @@ wire_api = "responses"
             &initialized,
         )
         .unwrap();
-        let turn_id = client.start(thread_id, "signal fixture").unwrap();
-        respond(&listener, idx, json!({"outcome":outcome,"reason":reason}));
+        let prompt = format!(
+            "{} Use no tools. Answer using only the required structured outcome.",
+            spec.objective
+        );
+        let turn_id = client.start(thread_id, &prompt).unwrap();
+        let binding = Binding::new(run, thread_id.into(), turn_id.clone()).unwrap();
+        db.apply(&observe(operation, idx, run, binding.started(spec.model)))
+            .unwrap();
+        let reply = json!({"outcome":outcome,"reason":reason});
+        respond(&listener, idx, &prompt, (!forbidden).then_some(&reply));
         let snapshot = client.wait(thread_id, &turn_id).unwrap();
+        if forbidden {
+            assert_eq!(snapshot["status"]["type"], "systemError");
+            assert_eq!(snapshot["turns"][0]["status"], "failed");
+            let (signal, change) = binding
+                .reconcile(&mut db, &mut client, Ownership::Unresolved, idx + 1)
+                .unwrap();
+            assert!(matches!(signal, Signal::Uncertain(_)));
+            let state = change.unwrap().state;
+            assert_eq!(state.runs[&run].phase, RunPhase::Unknown);
+            assert_eq!(state.claims().len(), 2);
+            assert!(state
+                .pending
+                .values()
+                .any(|e| matches!(e,Effect::Observe{run:id} if *id==run)));
+            db.verify_replay().unwrap();
+            return;
+        }
         assert_eq!(snapshot["status"]["type"], "idle");
         assert_eq!(snapshot["turns"][0]["status"], "completed");
+        let items = snapshot["turns"][0]["items"].as_array().unwrap();
+        let [user, agent] = items.as_slice() else {
+            panic!("unexpected transcript items")
+        };
+        assert_eq!(user["type"], "userMessage");
+        assert_eq!(user["content"][0]["text"], prompt);
+        assert_eq!(agent["type"], "agentMessage");
+        assert_eq!(agent["text"], reply.to_string());
         assert_eq!(classify(&snapshot, thread_id, &turn_id), expected);
+        drop(db);
+        db = Store::open_existing(&path, fixtures::policy()).unwrap();
+        runtime::recover(&mut db, idx + 1).unwrap();
+        let state = db.snapshot().unwrap();
+        let restored = Binding::restore(state.runs[&run].session.as_ref().unwrap()).unwrap();
+        assert_eq!(binding, restored);
+        assert!(state
+            .claims()
+            .iter()
+            .any(|(_, slot)| *slot == state.runs[&run].slot));
+        // The scripted endpoint returns only a message, never a tool call.
+        // The idle dedicated thread has no other executor or child processes.
+        let (signal, change) = restored
+            .reconcile(&mut db, &mut client, Ownership::Stopped, idx + 2)
+            .unwrap();
+        assert_eq!(signal, expected);
+        let state = change.unwrap().state;
+        let status = &state.issues[&1].tasks[&spec.key].status;
+        match signal {
+            Signal::Submitted => assert_eq!(*status, Status::Checking(run)),
+            Signal::Blocked(_) => assert!(matches!(status, Status::Blocked(_))),
+            _ => panic!("unexpected outcome"),
+        }
+        eprintln!(
+            "run {run} -> {status:?}, {} claims remain",
+            state.claims().len()
+        );
     }
+    assert!(db.snapshot().unwrap().claims().is_empty());
+    db.verify_replay().unwrap();
 }

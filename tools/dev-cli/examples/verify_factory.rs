@@ -29,7 +29,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     // The queue counts also match the independent Rust exploration.
     for (case, distinct) in [
         ("Admission", 1152),
-        ("CodexRead", 2400),
+        ("CodexRead", 2880),
         ("CodexSignals", 316),
         ("Queue0", 32),
         ("Queue1", 3744),

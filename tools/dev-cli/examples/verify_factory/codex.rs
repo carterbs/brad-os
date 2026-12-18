@@ -92,6 +92,7 @@ pub fn verify_reads(dump: &Path) -> Result<(), Box<dyn Error>> {
             "Approval" => json!({"type":"active","activeFlags":["waitingOnApproval"]}),
             "Input" => json!({"type":"active","activeFlags":["waitingOnUserInput"]}),
             "Unloaded" => json!({"type":"notLoaded"}),
+            "SystemError" => json!({"type":"systemError"}),
             _ => return Err("unknown thread".into()),
         };
         let state = match turn {
@@ -149,7 +150,7 @@ pub fn verify_reads(dump: &Path) -> Result<(), Box<dyn Error>> {
             return Err(format!("read mismatch {line}: Rust returned {actual}").into());
         }
     }
-    if seen.len() != 2400 {
+    if seen.len() != 2880 {
         return Err(format!("incomplete read vectors: {}", seen.len()).into());
     }
     println!(

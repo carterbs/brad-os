@@ -54,10 +54,12 @@ cargo run --locked -p dev-cli --example verify_factory -- /path/to/tla2tools.jar
 
 The second command uses an installed Codex executable, temporary home and a
 loopback Responses fixture with no credentials. Tested with 0.172.0-alpha.2.
-It checks the output schema on the wire and both outcomes through actual
-App Server threads. Run it before adopting another Codex build.
+It dispatches two assignments from the SQLite outbox, checks the exact user
+and agent messages through the App Server, reopens the database and verifies
+Checking and Blocked with zero claims remaining. A separate HTTP 403 replay
+verifies that an unavailable gateway keeps the claim and queues observation. Run it before adopting another Codex build.
 
-Follow the [upgrade checklist](../../docs/factory/verification.md#codex-app-server-upgrades) before changing the pin. CI compares 2,400 CodexRead snapshots with the Rust classifier and checks the pinned transport smoke, transport fixtures, SQLite recovery and the bounded
+Follow the [upgrade checklist](../../docs/factory/verification.md#codex-app-server-upgrades) before changing the pin. CI compares 2,880 CodexRead snapshots with the Rust classifier and checks the pinned transport smoke, transport fixtures, SQLite recovery and the bounded
 `CodexSignals` model. TLC compares the typed report decision for two successive
 assignments against Rust. The model assumes authenticated identity and accurate
 stop evidence. It does not verify the JSON parser or the external service.
