@@ -14,7 +14,7 @@ Full bootstrap: [Local Dev Quickstart](docs/guides/local-dev-quickstart.md)
 
 For credential-free Linux development, see [Codex Cloud setup](docs/guides/codex-cloud-setup.md). Run commands from the active checkout root. Git pre-commit hooks retain validation and Gitleaks checks.
 
-For approved GitHub backlog work, follow the [factory conventions](docs/conventions/factory.md). Use `$brados-plan` for planning and `$brados-work` for implementation or review feedback.
+The [software factory design](docs/factory/README.md) describes a future local scheduler. The old GitHub backlog automations have been retired from this repository. Do not dispatch work from stale labels, schedules or cached skills.
 
 ## Build Completion Gate
 
