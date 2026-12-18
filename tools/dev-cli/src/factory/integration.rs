@@ -103,6 +103,8 @@ impl Snapshot {
                     t.status = Status::Waiting;
                     t.retries = 0;
                     t.repairs = 0;
+                } else if matches!(i.phase, Phase::Blocked(_)) && i.graph.is_some() {
+                    i.phase = Phase::Active;
                 } else if matches!(i.phase, Phase::Blocked(_)) {
                     i.phase = Phase::Planning;
                     i.tasks =
@@ -135,7 +137,7 @@ impl Snapshot {
         )?;
         let i = self.get(id)?;
         require(
-            matches!(i.phase, Phase::Active | Phase::Candidate),
+            matches!(i.phase, Phase::Active | Phase::Candidate | Phase::Verified),
             "issue not repairable",
         )?;
         let run = i
@@ -213,7 +215,16 @@ impl Snapshot {
                     .values()
                     .all(|t| matches!(t.status, Status::Satisfied(_)))
                 {
-                    i.phase = Phase::Candidate;
+                    i.phase = if i.pr.is_none()
+                        && i.tasks
+                            .values()
+                            .all(|t| matches!(t.spec.kind, Kind::Check | Kind::Review))
+                    {
+                        self.events.push(format!("issue {id} evidence verified"));
+                        Phase::Verified
+                    } else {
+                        Phase::Candidate
+                    };
                 }
             }
             if i.phase == Phase::Candidate
@@ -341,6 +352,24 @@ impl Snapshot {
                     base,
                     pr,
                 });
+            }
+            (Gate { issue, .. } | Pr { issue, .. } | Merge { issue, .. }, PrClosed) => {
+                let i = self.get(issue)?;
+                if i.phase != Phase::Cancelling {
+                    i.phase = Phase::Blocked("PR closed without merge".into());
+                    self.events.push(format!("Dot: issue {issue} PR closed"));
+                }
+            }
+            (Gate { issue, .. }, Failed(reason)) => {
+                let i = self.get(issue)?;
+                let key = i
+                    .tasks
+                    .iter()
+                    .filter(|(_, t)| t.spec.kind == Kind::Code)
+                    .max_by_key(|(_, t)| t.last)
+                    .map(|(k, _)| k.clone())
+                    .ok_or("missing repair target")?;
+                self.repair(p, issue, key, reason)?;
             }
             (Merge { issue, .. }, Merged(sha)) => {
                 require(nonempty(&sha), "missing inclusion")?;

@@ -7,6 +7,7 @@ use std::{path::Path, time::Duration};
 
 mod guard;
 mod subscriptions;
+pub mod service;
 pub use guard::Incident;
 
 const SCHEMA: &str = "

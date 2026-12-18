@@ -1,8 +1,34 @@
 # Codex worker signals
 
-The local Rust library in `factory::codex` handles one non-planning assignment per
-dedicated initialized App Server connection. The host chooses an authorized OpenAI
-model. No second model interprets the transcript.
+The [local service](factory-service.md) uses one dedicated App Server over a
+loopback WebSocket for several assignments. The lower-level stdio client handles
+one non-planning assignment per initialized connection. Both use structured
+turn evidence. No model interprets the transcript for the scheduler.
+
+## Service assignments
+
+The [manifest](../../factory/agents.toml) pins role settings and references
+the prompts. The service selects the model and effort from the task kind.
+Planner produces a graph, Worker handles Code and Check, Inspector handles
+Review and Integrator handles Integration. Foreman stays outside dispatch.
+The [RoleDispatch model](../../formal/factory/RoleDispatch.tla) and production
+comparison check all five task kinds through two retries.
+
+The service records the operation key before sending and binds the returned
+thread and turn to the run. On resume, the new run needs its own turn.
+Notifications only wake observation. The service reads the bound thread,
+checks that the latest turn matches uniquely, that the thread is idle and
+that known tool calls have stopped, then reads again for the result.
+Both reads must confirm quiescence. This relies on exclusive App Server
+ownership. These observations cannot prove that detached OS processes
+have stopped. Enforce isolation and process containment on the host.
+
+Planner output includes a task list. Check and Review require the assigned
+`head` and an `evidence` string with a concrete result of at most 4,096 UTF-8
+bytes on submission, empty when blocked. A head mismatch keeps the outcome
+uncertain. Treat reported evidence as untrusted and retain independent
+repository checks. Code, Integration and the stdio client use the simpler
+answer below.
 
 | Evidence | Result |
 | --- | --- |
@@ -17,6 +43,8 @@ fixed description to avoid persisting sensitive text. No transcript or model
 claim can satisfy verification checks.
 
 ## Supervisor contract
+
+For a host using the stdio client directly, supply the following controls.
 
 1. Claim the launch through the scheduler outbox. Initialize an isolated local
    App Server and start or resume a thread. Enforce model, effort, checkout,
@@ -40,26 +68,43 @@ claim can satisfy verification checks.
    `Checking`. A blocker enters `Blocked`. A live wait or uncertainty requires
    continued observation. Escalate unresolved ownership without blind retries.
 
-The library does not provision worktrees, launch a production supervisor,
-implement descendant fencing, or deliver external notifications. A caller
-must supply these services. The scheduler command alone does not start Codex.
+The stdio client leaves worktree provisioning, process supervision, descendant
+fencing and external notifications to its caller. The scheduler command alone
+does not start Codex.
 
 ## Verification
 
 ```sh
 cargo test --locked -p dev-cli --lib factory::codex
 cargo test --locked -p dev-cli --test codex_signals -- --ignored
+cargo test --locked -p dev-cli --test factory_service -- --ignored
 cargo run --locked -p dev-cli --example verify_factory -- /path/to/tla2tools.jar
 ```
 
-The second command uses an installed Codex executable, temporary home and a
-loopback Responses fixture with no credentials. Tested with 0.172.0-alpha.2.
-It dispatches two assignments from the SQLite outbox, checks the exact user
+CI explicitly runs both ignored integration suites on Unix with the
+[pinned Codex executable](src/factory/codex/CODEX_VERSION) on PATH.
+They use temporary homes and a loopback Responses fixture without live credentials.
+
+The [stdio suite](tests/codex_signals.rs) dispatches two assignments from the SQLite outbox, checks the exact user
 and agent messages through the App Server, reopens the database and verifies
 Checking and Blocked with zero claims remaining. A separate HTTP 403 replay
-verifies that an unavailable gateway keeps the claim and queues observation. Run it before adopting another Codex build.
+verifies that an unavailable gateway keeps the claim and queues observation.
 
-Follow the [upgrade checklist](../../docs/factory/verification.md#codex-app-server-upgrades) before changing the pin. CI compares 2,880 CodexRead snapshots with the Rust classifier and checks the pinned transport smoke, transport fixtures, SQLite recovery and the bounded
+The [service suite](tests/factory_service.rs) starts the real App Server and
+`factory-service` processes. Its normal path checks one planner turn, two
+independent worker turns and their token totals. Its crash path enqueues
+the agreement, kills the service with two bound worker turns and lets the
+App Server finish both before restart. It checks for duplicate requests,
+verifies durable bindings and SQLite replay, and expects unknown totals for
+usage missed during downtime. Both paths end with one satisfied check, one
+blocked check and no outstanding claims.
+
+Follow the [upgrade checklist](../../docs/factory/verification.md#codex-app-server-upgrades) before changing the pin. Review both transports, the generated schema digest,
+role prompts, output schemas, ownership checks and usage semantics together.
+The service pins its deployment configuration in SQLite. Reconcile outstanding
+assignments and plan a migration before changing that configuration.
+
+CI compares 2,880 CodexRead snapshots with the Rust classifier and checks the pinned transport smoke, transport fixtures, SQLite recovery and the bounded
 `CodexSignals` model. TLC compares the typed report decision for two successive
 assignments against Rust. The model assumes authenticated identity and accurate
 stop evidence. It does not verify the JSON parser or the external service.

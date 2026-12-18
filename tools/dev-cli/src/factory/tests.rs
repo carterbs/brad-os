@@ -354,3 +354,33 @@ fn feedback_before_send_retracts_merge_transactionally() {
     ));
     db.verify_replay().unwrap();
 }
+
+#[test]
+fn gate_failure_repairs_existing_issue_and_closed_pr_waits_for_resolution() {
+    let mut s = setup(plan());
+    candidate(&mut s);
+    receipt(&mut s, Receipt::PullRequest("7".into()));
+    let mut repair = s.clone();
+    receipt(&mut repair, Receipt::Failed("ci failed".into()));
+    assert_eq!(repair.issues[&1].phase, Phase::Active);
+    assert_eq!(repair.issues[&1].pr.as_deref(), Some("7"));
+    assert_eq!(repair.feedback[&2], "ci failed");
+    assert_eq!(repair.issues[&1].tasks["a"].status, Status::Assigned(3));
+    receipt(&mut s, Receipt::PrClosed);
+    assert!(matches!(s.issues[&1].phase, Phase::Blocked(_)));
+    assert!(s.pending.is_empty());
+    let mut resolve = input(
+        &s,
+        Command::Resolve {
+            issue: 1,
+            key: None,
+            reason: "reopened".into(),
+        },
+    );
+    resolve.actor = Actor::Dot;
+    s = decide(&s, &resolve, &policy()).unwrap().state;
+    assert!(matches!(
+        s.pending.values().next(),
+        Some(Effect::Gate { issue: 1, .. })
+    ));
+}

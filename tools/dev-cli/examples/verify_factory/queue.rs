@@ -64,7 +64,7 @@ impl World {
         for (&id, item) in &self.state.issues {
             v.approval[id as usize - 1] = match item.phase {
                 Phase::Planning => "Agreed",
-                Phase::Active | Phase::Candidate => "Planned",
+                Phase::Active | Phase::Candidate | Phase::Verified => "Planned",
                 Phase::Cancelling | Phase::Cancelled => "Cancelled",
                 _ => return Err(format!("unexpected issue phase {:?}", item.phase)),
             };

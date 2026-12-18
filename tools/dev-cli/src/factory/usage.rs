@@ -10,6 +10,8 @@ pub struct Usage {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sample {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex: Option<super::meter::Turn>,
     pub run: u64,
     pub source: String,
     pub session: String,
@@ -54,6 +56,13 @@ impl Counters {
 }
 
 impl Usage {
+    pub fn samples(&self) -> impl Iterator<Item = &Sample> {
+        self.streams
+            .values()
+            .flat_map(|v| v.values())
+            .flat_map(|s| s.values())
+    }
+
     pub fn record(&mut self, s: Sample) -> Result<(), String> {
         if s.seq == 0
             || [&s.session, &s.source, &s.currency, &s.price_version]
@@ -88,6 +97,14 @@ impl Usage {
             // Compare across unavailable readings too. An out-of-order receipt
             // must sit between all earlier and later measured counters.
             for old in stream.values() {
+                if old
+                    .codex
+                    .as_ref()
+                    .zip(s.codex.as_ref())
+                    .is_some_and(|(a, b)| a.id == b.id)
+                {
+                    return Err("duplicate Codex turn".into());
+                }
                 if old.cumulative != s.cumulative
                     || old.included_cached != s.included_cached
                     || old.included_reasoning != s.included_reasoning
@@ -159,6 +176,7 @@ mod tests {
 
     fn sample(seq: u64, input: u64) -> Sample {
         Sample {
+            codex: None,
             run: seq,
             source: "local".into(),
             session: "s".into(),

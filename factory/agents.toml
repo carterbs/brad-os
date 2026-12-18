@@ -1,0 +1,35 @@
+# Trusted local deployment. Model IDs select App Server models. Tiers bind
+# assignments to the scheduler policy. Restart only with the pinned configuration.
+repo = "carterbs/brad-os"
+base = "main"
+endpoint = "ws://127.0.0.1:4500"
+
+[roles.foreman]
+model = "gpt-5.4"
+tier = "Sol"
+effort = "medium"
+prompt = "prompts/foreman.md"
+
+[roles.planner]
+model = "gpt-5.4"
+tier = "Sol"
+effort = "medium"
+prompt = "prompts/planner.md"
+
+[roles.worker]
+model = "gpt-5.4-mini"
+tier = "Luna"
+effort = "medium"
+prompt = "prompts/worker.md"
+
+[roles.inspector]
+model = "gpt-5.4"
+tier = "Sol"
+effort = "medium"
+prompt = "prompts/inspector.md"
+
+[roles.integrator]
+model = "gpt-5.4"
+tier = "Sol"
+effort = "medium"
+prompt = "prompts/integrator.md"

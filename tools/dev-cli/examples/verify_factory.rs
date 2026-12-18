@@ -5,8 +5,14 @@ mod admission;
 mod codex;
 #[path = "verify_factory/delivery.rs"]
 mod delivery;
+#[path = "verify_factory/issue_gate.rs"]
+mod issue_gate;
 #[path = "verify_factory/queue.rs"]
 mod queue;
+#[path = "verify_factory/roles.rs"]
+mod roles;
+#[path = "verify_factory/service.rs"]
+mod service;
 
 use sha2::{Digest, Sha256};
 use std::{env, error::Error, fs, path::Path, process::Command};
@@ -29,6 +35,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     // The queue counts also match the independent Rust exploration.
     for (case, distinct) in [
         ("Admission", 1152),
+        ("RoleDispatch", 45),
+        ("FactoryService", 84),
+        ("UnsafeService", 0),
+        ("IssueGate", 43),
         ("CodexRead", 2880),
         ("CodexSignals", 316),
         ("Queue0", 32),
@@ -39,6 +49,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     ] {
         let spec = match case {
             "Admission" => "Admission.tla",
+            "RoleDispatch" => "RoleDispatch.tla",
+            "FactoryService" | "UnsafeService" => "FactoryService.tla",
+            "IssueGate" => "IssueGate.tla",
             "CodexRead" => "CodexRead.tla",
             "CodexSignals" => "CodexSignals.tla",
             "Delivery" => "Delivery.tla",
@@ -62,7 +75,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         let log = String::from_utf8(output.stdout)?;
         println!("--- {case} ---\n{log}");
         eprint!("{}", String::from_utf8_lossy(&output.stderr));
-        let passed = if case == "Blind" {
+        let passed = if case == "UnsafeService" {
+            output.status.code() == Some(12)
+                && log.contains("Invariant Safety is violated.")
+                && log.contains("State 8:")
+                && log.contains("trace = <<1, 2, 3, 4, 5, 12, 13>>")
+                && log.contains("external = 2")
+        } else if case == "Blind" {
             output.status.code() == Some(12)
                 && log.contains("Invariant OneWorker is violated.")
                 && log.contains("State 7:")
@@ -80,6 +99,15 @@ fn main() -> Result<(), Box<dyn Error>> {
             if let Some(output) = env::args_os().nth(2) {
                 fs::copy(&vectors, output)?;
             }
+        }
+        if passed && case == "RoleDispatch" {
+            roles::verify(&dir.join("vectors.dump"))?;
+        }
+        if passed && case == "FactoryService" {
+            service::verify(&dir.join("vectors.dump"))?;
+        }
+        if passed && case == "IssueGate" {
+            issue_gate::verify(&dir.join("vectors.dump"))?;
         }
         if passed && case == "CodexRead" {
             codex::verify_reads(&dir.join("vectors.dump"))?;

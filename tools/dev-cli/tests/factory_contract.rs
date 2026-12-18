@@ -1,6 +1,6 @@
 //! Changing either side requires an explicit, reviewable contract update.
 //! No build step rewrites the specification.
-use dev_cli::factory::*;
+use dev_cli::factory::{agents::Role, *};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -23,10 +23,12 @@ macro_rules! inventory {
 fn protocol_alphabet_matches_specification() {
     let declarations = [
         inventory!(Actor, Dot, Provider, Worker),
-        inventory!(Kind, Planning, Code, Check, Review),
+        inventory!(Kind, Planning, Code, Check, Review, Integration),
+        inventory!(Role, Foreman, Planner, Worker, Inspector, Integrator),
         inventory!(Model, Luna, Sol, Astra),
         inventory!(
-            Phase, Planning, Active, Candidate, Merging, Merged, Blocked, Cancelling, Cancelled
+            Phase, Planning, Active, Verified, Candidate, Merging, Merged, Blocked, Cancelling,
+            Cancelled
         ),
         inventory!(
             Status,
@@ -65,6 +67,7 @@ fn protocol_alphabet_matches_specification() {
         inventory!(Effect, Launch, Observe, Cancel, Check, Publish, Pr, Gate, Merge, Release),
         inventory!(
             Receipt,
+            PrClosed,
             Failed,
             Verified,
             Published,
@@ -108,14 +111,16 @@ fn check(declaration: &str) {
         "Review the changed protocol and its refinement before updating Contract.tla. Expected {declaration}");
 }
 
-fn collect(path: &Path, files: &mut Vec<PathBuf>) {
+// Deployment prompts are executable inputs, including Markdown.
+fn collect(path: &Path, files: &mut Vec<PathBuf>, deployment: bool) {
     assert!(!path.is_symlink(), "symlink in verified sources: {path:?}");
     if path.is_dir() {
         for entry in fs::read_dir(path).unwrap() {
-            collect(&entry.unwrap().path(), files);
+            collect(&entry.unwrap().path(), files, deployment);
         }
-    } else if !matches!(path.extension().and_then(|s| s.to_str()), Some("md"))
-        && path.file_name().unwrap() != "Contract.tla"
+    } else if deployment
+        || (!matches!(path.extension().and_then(|s| s.to_str()), Some("md"))
+            && path.file_name().unwrap() != "Contract.tla")
     {
         files.push(path.to_owned());
     }
@@ -126,9 +131,13 @@ fn implementation_and_proof_are_bound_to_contract() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut files = vec![];
     for name in [
+        "factory",
         "formal/factory",
         "tools/dev-cli/src/factory",
         "tools/dev-cli/src/bin/factory-scheduler.rs",
+        "tools/dev-cli/src/bin/factory-service.rs",
+        "tools/dev-cli/src/bin/factory-worktree-check.rs",
+        "hooks/pre-commit",
         "tools/dev-cli/examples/verify_factory",
         "tools/dev-cli/examples/verify_factory.rs",
         "tools/dev-cli/examples/factory_smoke.rs",
@@ -136,11 +145,12 @@ fn implementation_and_proof_are_bound_to_contract() {
         "tools/dev-cli/tests/factory_contract.rs",
         "tools/dev-cli/tests/codex_signals.rs",
         "tools/dev-cli/tests/factory_scheduler.rs",
+        "tools/dev-cli/tests/factory_service.rs",
         "tools/dev-cli/Cargo.toml",
         ".github/workflows/ci.yml",
         ".github/main-ruleset.json",
     ] {
-        collect(&root.join(name), &mut files);
+        collect(&root.join(name), &mut files, name == "factory");
     }
     files.sort();
     let mut hash = Sha256::new();

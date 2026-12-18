@@ -1,4 +1,4 @@
-//! Structural validation only. Sol owns semantic adequacy.
+//! Structural validation only. The planner owns semantic adequacy.
 use super::*;
 use sha2::{Digest, Sha256};
 
@@ -15,6 +15,7 @@ pub enum Kind {
     Code,
     Check,
     Review,
+    Integration,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -143,11 +144,8 @@ impl Policy {
                 return Err(format!("invalid runner: {name}"));
             }
         }
-        if self.planner.kind != Kind::Planning
-            || self.planner.model != Model::Sol
-            || !self.planner.deps.is_empty()
-        {
-            return Err("expected independent Sol planner".into());
+        if self.planner.kind != Kind::Planning || !self.planner.deps.is_empty() {
+            return Err("expected independent planner".into());
         }
         self.planner.validate(self)
     }
@@ -390,7 +388,7 @@ mod tests {
             |p| p.aging = 0,
             |p| p.checks.clear(),
             |p| p.paths = BTreeSet::from(["..".into()]),
-            |p| p.planner.model = Model::Astra,
+            |p| p.planner.kind = Kind::Code,
             |p| p.runners.get_mut("local").unwrap().efforts.clear(),
             |p| p.runners.get_mut("local").unwrap().models = BTreeSet::from([Model::Sol]),
         ];

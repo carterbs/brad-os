@@ -1,8 +1,12 @@
 //! Deterministic factory transitions. Use store::Store for durable ingestion.
 //! Only trusted adapters may construct provider observations and Dot commands.
 //! All deadlines are seconds on the recorded logical clock.
+pub mod agents;
 pub mod codex;
+pub mod github;
+pub mod meter;
 pub mod runtime;
+pub mod service;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 mod plan;
@@ -53,6 +57,7 @@ pub struct Issue {
 pub enum Phase {
     Planning,
     Active,
+    Verified,
     Candidate,
     Merging,
     Merged(String),
@@ -259,6 +264,7 @@ pub enum Command {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Receipt {
+    PrClosed,
     Failed(String),
     Verified {
         candidate: Option<String>,
@@ -552,7 +558,7 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
         && s.issues.values().all(|i| {
             matches!(
                 i.phase,
-                Phase::Merged(_) | Phase::Cancelled | Phase::Blocked(_)
+                Phase::Merged(_) | Phase::Verified | Phase::Cancelled | Phase::Blocked(_)
             ) || i.tasks.values().all(|t| {
                 matches!(
                     t.status,

@@ -249,16 +249,13 @@ fn main() -> Result<()> {
     drive_one(&mut db, &mut local, 7)?.ok_or("missing test")?;
     let done = check(&mut db, &mut local, "test", 8)?;
     assert_eq!(done.runs.len(), 3);
-    assert_eq!(done.issues[&1].phase, Phase::Candidate);
+    assert_eq!(done.issues[&1].phase, Phase::Verified);
     assert!(done.issues[&1]
         .tasks
         .values()
         .all(|t| matches!(t.status, Status::Satisfied(_))));
-    assert!(matches!(
-        done.pending.values().next(),
-        Some(Effect::Pr { issue: 1, .. })
-    ));
+    assert!(done.pending.is_empty());
     db.verify_replay()?;
-    println!("Replay verified. Both jobs satisfied. PR pending locally.");
+    println!("Replay verified. Both jobs satisfied. No PR required.");
     Ok(())
 }

@@ -55,11 +55,20 @@ fn tasks(s: &Snapshot, p: &Policy) -> Result<(), String> {
                 "invalid planning task",
             )?;
         }
+        if i.phase == Phase::Verified {
+            require(
+                i.pr.is_none()
+                    && i.tasks
+                        .values()
+                        .all(|t| matches!(t.spec.kind, Kind::Check | Kind::Review)),
+                "coding issue without merge",
+            )?;
+        }
         for (key, t) in &i.tasks {
             require(*key == t.spec.key, "task key mismatch")?;
             if matches!(
                 i.phase,
-                Phase::Candidate | Phase::Merging | Phase::Merged(_)
+                Phase::Candidate | Phase::Merging | Phase::Merged(_) | Phase::Verified
             ) {
                 require(
                     matches!(t.status, Status::Satisfied(_)),

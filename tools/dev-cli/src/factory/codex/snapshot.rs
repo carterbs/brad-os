@@ -12,21 +12,34 @@ struct Answer {
 }
 
 pub(super) fn classify(thread: &Value, thread_id: &str, turn_id: &str) -> Signal {
+    match terminal(thread, thread_id, turn_id) {
+        Ok(text) => answer(text),
+        Err(signal) => signal,
+    }
+}
+
+pub(in crate::factory) fn terminal<'a>(
+    thread: &'a Value,
+    thread_id: &str,
+    turn_id: &str,
+) -> Result<&'a str, Signal> {
     if thread_id.trim().is_empty() || turn_id.trim().is_empty() || thread["id"] != thread_id {
-        return Signal::Uncertain("unexpected thread or missing identity");
+        return Err(Signal::Uncertain("unexpected thread or missing identity"));
     }
     let Some((turn, history)) = thread["turns"].as_array().and_then(|t| t.split_last()) else {
-        return Signal::Uncertain("missing turn history");
+        return Err(Signal::Uncertain("missing turn history"));
     };
     if turn["id"] != turn_id || history.iter().any(|t| t["id"] == turn_id) {
-        return Signal::Uncertain("latest turn identity not unique or mismatched");
+        return Err(Signal::Uncertain(
+            "latest turn identity not unique or mismatched",
+        ));
     }
     if !turn["error"].is_null() {
-        return Signal::Uncertain("turn has an error");
+        return Err(Signal::Uncertain("turn has an error"));
     }
     let status = &thread["status"];
     match (status["type"].as_str(), turn["status"].as_str()) {
-        (Some("active"), Some("inProgress")) => match status["activeFlags"].as_array() {
+        (Some("active"), Some("inProgress")) => Err(match status["activeFlags"].as_array() {
             Some(flags) if flags.is_empty() => Signal::Running,
             Some(flags)
                 if flags
@@ -36,19 +49,21 @@ pub(super) fn classify(thread: &Value, thread_id: &str, turn_id: &str) -> Signal
                 Signal::Attention("Codex is waiting for approval or user input")
             }
             _ => Signal::Uncertain("unrecognized active flags"),
-        },
-        (Some("idle"), Some("completed")) if status.get("activeFlags").is_none() => answer(turn),
-        _ => Signal::Uncertain("thread and turn do not confirm execution state"),
+        }),
+        (Some("idle"), Some("completed")) if status.get("activeFlags").is_none() => text(turn),
+        _ => Err(Signal::Uncertain(
+            "thread and turn do not confirm execution state",
+        )),
     }
 }
 
-fn answer(turn: &Value) -> Signal {
+fn text(turn: &Value) -> Result<&str, Signal> {
     // TurnItemsView defaults to full in the 0.172.0-alpha.2 schema.
     if turn.get("itemsView").is_some_and(|v| v != "full") {
-        return Signal::Uncertain("partial turn items");
+        return Err(Signal::Uncertain("partial turn items"));
     }
     let Some((last, earlier)) = turn["items"].as_array().and_then(|a| a.split_last()) else {
-        return Signal::Uncertain("missing agent answer");
+        return Err(Signal::Uncertain("missing agent answer"));
     };
     // Some providers omit the phase or emit null. Only the final item of a
     // completed turn may use that compatibility path.
@@ -61,11 +76,16 @@ fn answer(turn: &Value) -> Signal {
             .iter()
             .any(|item| item["type"] == "agentMessage" && item["phase"] == "final_answer")
     {
-        return Signal::Uncertain("ambiguous terminal answer");
+        return Err(Signal::Uncertain("ambiguous terminal answer"));
     }
-    // Serde can decode structs from arrays. Require an object on the wire.
-    let Some(answer) = last["text"]
+    last["text"]
         .as_str()
+        .ok_or(Signal::Uncertain("missing answer text"))
+}
+
+pub(in crate::factory) fn answer(text: &str) -> Signal {
+    // Serde can decode structs from arrays. Require an object on the wire.
+    let Some(answer) = Some(text)
         .filter(|s| s.trim_start().starts_with('{'))
         .and_then(|s| serde_json::from_str::<Answer>(s).ok())
     else {

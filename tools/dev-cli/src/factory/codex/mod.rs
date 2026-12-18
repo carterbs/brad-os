@@ -5,7 +5,8 @@ use super::{store::Store, Actor, Command, Envelope, Kind, Report, Transition};
 use serde_json::{json, Value};
 
 mod client;
-mod snapshot;
+pub(super) mod snapshot;
+pub mod socket;
 pub use client::Client;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +88,14 @@ impl Binding {
     pub fn restore(session: &str) -> Result<Self, String> {
         let b: Self = serde_json::from_str(session).map_err(|_| "invalid Codex binding")?;
         Self::new(b.run, b.thread, b.turn)
+    }
+
+    pub fn turn(&self) -> &str {
+        &self.turn
+    }
+
+    pub fn run(&self) -> u64 {
+        self.run
     }
 
     pub fn thread(&self) -> &str {
