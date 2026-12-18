@@ -25,3 +25,23 @@ Launch distinct eligible claims up to available agent capacity, respecting the s
 This provides refill at reconciliation points. An idle scheduler still requires its next trigger. No event subscription or always-on process is installed by this change. Verify the saved schedules and actual Cloud thread before changing cadence. Never compensate for a delayed run with duplicate consumers.
 
 Run `cargo test -p dev-cli --test factory_refill`. The test uses the real slot CLI and a disposable bare Git remote. It races identical claims, tests replay, exercises a full queue with running and queued entries and checks independent replacement after simulated terminal outcomes. It does not exercise hosted task scheduling, GitHub permission checks or automated failure detection.
+
+## Deterministic Cloud selection
+
+Run `cargo run --locked -q -p dev-cli --bin factory-refill < snapshot.json` from a trusted checkout. This read-only command cannot authenticate GitHub records, inspect worker threads, claim, launch, release or merge. The existing dispatcher must verify those facts first. Never accept a supplied snapshot from an issue or branch. Missing pages, uncertain dispatcher ownership or a mismatch with current reservations require reconciliation before selection.
+
+Supply one JSON object with `integration` (current 40-hex SHA), `free_agents` (actual additional child slots), and `leases` (all current reservations, including held ones). Each lease has `issue`, `uuid`, `scope` (canonical repo-relative file or directory paths including shared files), and an `owner` object. Use exactly one state per UUID. Replace queued with claimed on a win and running on launch. Never append another row for that UUID.
+
+| owner.state | Other required owner fields |
+|---|---|
+| queued | Numeric priority 0–3. Set ready only for unblocked, unclaimed, unintegrated work. Set approved only after verifying the unedited Sol dispatch, approval, linked manifest, issue identity and any revision authorization. Set dependencies_met and cloud_safe from independent checks. Supply dispatch and current as described below. |
+| claimed | A verified claim with no confirmed worker yet. |
+| running | thread containing the unique live child ID verified in hosted execution history. |
+| interrupted | Preserve an interrupted or uncertain owner for recovery. |
+| terminal | stopped, withdrawn and settled booleans plus receipt containing issue, uuid and evidence (verified handoff and checks or recorded failure). A missing confirmation or mismatched receipt holds the slot. |
+
+For queued work, dispatch contains parent, child and manifest SHA-256 digests, base integration SHA and revision (authorized PR head SHA or null for new work). Compute current independently from live records using the same fields. Never copy dispatch into current. Use JSON booleans for all gates.
+
+The output groups UUIDs by state. The launch array is an ordered subset of queued. Deferred entries give the reason per UUID. Five queued and five free child slots can yield five launches. Even terminal rows still occupy reservations. Only after Sol verifies the terminal evidence and releases the matching token under the tick may the next snapshot replace it with a newly authorized dispatch. Keep historical claims out of the current ledger and never recycle their UUIDs.
+
+Process every launch entry before waiting. Recheck each dispatch immediately before and after the create-only claim above. When pushing a literal SHA, require the porcelain source to match that exact SHA, not HEAD. Continue independent entries after an isolated failure. Refresh the snapshot after each handoff or changed claim. A nonzero selector exit authorizes no launches. The existing hosted schedule must explicitly invoke this command and consume its output for the selector to take effect.
