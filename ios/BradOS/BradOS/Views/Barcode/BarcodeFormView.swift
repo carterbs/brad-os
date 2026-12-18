@@ -25,7 +25,12 @@ struct BarcodeFormView: View {
     ]
 
     private var isEditing: Bool { editingBarcode != nil }
-    private var isFormValid: Bool { !label.isEmpty && !value.isEmpty }
+    private var payloadUnchanged: Bool {
+        editingBarcode?.value == value && editingBarcode?.barcodeType == barcodeType
+    }
+    private var isFormValid: Bool {
+        !label.isEmpty && (payloadUnchanged || barcodeType.validationMessage(for: value) == nil)
+    }
 
     init(viewModel: BarcodeWalletViewModel, editingBarcode: Barcode? = nil) {
         self.viewModel = viewModel
@@ -143,8 +148,13 @@ struct BarcodeFormView: View {
                     .foregroundColor(Theme.textPrimary)
                 TextField("e.g. 657701658", text: $value)
                     .textFieldStyle(BarcodeTextFieldStyle())
-                    .autocapitalization(.allCharacters)
+                    .textInputAutocapitalization(.never)
                     .disableAutocorrection(true)
+                if !value.isEmpty, let message = barcodeType.validationMessage(for: value) {
+                    Text(message)
+                        .font(.caption)
+                        .foregroundColor(Theme.textSecondary)
+                }
             }
 
             // Barcode type picker
@@ -219,12 +229,13 @@ struct BarcodeFormView: View {
     // MARK: - Save
 
     private func save() async {
+        guard isFormValid else { return }
         if let barcode = editingBarcode {
             let success = await viewModel.updateBarcode(
                 id: barcode.id,
                 label: label,
-                value: value,
-                barcodeType: barcodeType,
+                value: payloadUnchanged ? nil : value,
+                barcodeType: payloadUnchanged ? nil : barcodeType,
                 color: selectedColor
             )
             if success { dismiss() }
