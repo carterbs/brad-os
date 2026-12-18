@@ -18,11 +18,6 @@ struct BarcodeImageView: View {
             ) {
                 Image(uiImage: image)
                     .interpolation(.none)
-                    // Keep the bitmap at its pixel-aligned natural point size. The renderer
-                    // already accounts for the screen scale; fitting the raster again can
-                    // stretch barcode modules onto fractional physical pixels.
-                    .fixedSize()
-                    .frame(width: image.size.width, height: image.size.height)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
             } else {
                 // Fallback if rendering fails
