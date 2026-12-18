@@ -2,6 +2,7 @@ import UIKit
 import BradOSCore
 import Foundation
 import Testing
+import Vision
 @testable import Brad_OS
 
 @Suite
@@ -76,23 +77,47 @@ struct BarcodeRendererTests {
         let displayScale: CGFloat = 3
         let cases: [(String, BarcodeType)] = [
             (String(repeating: "A", count: 32), .code39),
-            (String(repeating: "1", count: 40), .code128),
+            ("Ab" + String(repeating: "12c", count: 12) + "12", .code128),
         ]
 
-        for (value, type) in cases {
-            let image = BarcodeRenderer.generate(
+        for width in [CGFloat(360), CGFloat(393)] {
+            for (value, type) in cases {
+                let image = BarcodeRenderer.generate(
+                    value: value,
+                    type: type,
+                    size: CGSize(width: width, height: 140),
+                    displayScale: displayScale
+                )
+
+                #expect(image?.cgImage != nil)
+                #expect(image?.scale == displayScale)
+                #expect(image?.size.width == width)
+                #expect(image?.size.height == 140)
+                #expect(image?.cgImage?.width == Int(width * displayScale))
+                #expect(image?.cgImage?.height == 420)
+            }
+        }
+    }
+
+    @Test("decodes exact linear and QR payloads, including leading zeros")
+    func decodesExactPayloads() throws {
+        let cases: [(String, BarcodeType, VNBarcodeSymbology)] = [
+            ("00A123", .code39, .code39),
+            ("00123Abc", .code128, .code128),
+            ("0009876", .qr, .qr),
+        ]
+
+        for (value, type, symbology) in cases {
+            let image = try #require(BarcodeRenderer.generate(
                 value: value,
                 type: type,
-                size: CGSize(width: 360, height: 140),
-                displayScale: displayScale
-            )
-
-            #expect(image?.cgImage != nil)
-            #expect(image?.scale == displayScale)
-            #expect(image?.size.width == 360)
-            #expect(image?.size.height == 140)
-            #expect(image?.cgImage?.width == 1080)
-            #expect(image?.cgImage?.height == 420)
+                size: CGSize(width: 393, height: 200),
+                displayScale: 3
+            )?.cgImage)
+            let request = VNDetectBarcodesRequest()
+            request.symbologies = [symbology]
+            try VNImageRequestHandler(cgImage: image).perform([request])
+            #expect(request.results?.first?.payloadStringValue == value)
         }
     }
 }
