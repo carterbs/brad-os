@@ -225,6 +225,13 @@ impl Snapshot {
         Ok(())
     }
 
+    pub(super) fn clear_attention(&mut self, run: u64) {
+        if self.attention.remove(&run) {
+            self.events
+                .push(format!("Dot: run {run} attention cleared"));
+        }
+    }
+
     fn retract_worker_effects(&mut self, id: u64, stopped: bool) {
         self.pending.retain(|_, e| match e {
             Effect::Launch { run, .. } | Effect::Observe { run } => *run != id,
@@ -246,6 +253,7 @@ impl Snapshot {
             }
         }
         for run in cancel {
+            self.clear_attention(run);
             self.retract_worker_effects(run, false);
             self.emit(Effect::Cancel { run });
         }
@@ -263,6 +271,7 @@ impl Snapshot {
                 if !draining {
                     r.phase = RunPhase::Unknown;
                 }
+                self.clear_attention(run);
                 self.retract_worker_effects(run, false);
                 self.events.push(format!("run {run} ownership unknown"));
                 self.emit(Effect::Observe { run });
@@ -275,6 +284,7 @@ impl Snapshot {
                 if mismatch {
                     r.quarantine = Some("unverified runtime identity".into());
                     r.phase = RunPhase::Draining;
+                    self.clear_attention(run);
                     self.events.push(format!("run {run} quarantined"));
                 } else {
                     r.session = Some(session);
@@ -303,6 +313,7 @@ impl Snapshot {
                 let key = r.key.clone();
                 let revision = r.revision;
                 let quarantine = r.quarantine.clone();
+                self.clear_attention(run);
                 self.retract_worker_effects(run, true);
                 let issue = self.issues.get_mut(&id).ok_or("missing issue")?;
                 if issue.revision != revision || (draining && quarantine.is_none()) {

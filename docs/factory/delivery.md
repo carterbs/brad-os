@@ -40,6 +40,8 @@ Example with N = 10. Issues 1â€“10 freeze at main commit M10. While QA runs, 11â
 
 ## Dot and the local service
 
+The [local MCP server](../../factory/mcp/README.md) supports trusted stdio clients, cursor reads and resource subscriptions. Workers use [unattended instructions](../../factory/prompts/unattended.md). A terminal question explicitly addressed to Dot is stored separately from the public journal. A live approval wait keeps its claim and can only be answered through an authorized runtime client. A stopped blocked task can be resumed with foreman feedback. Reconcile current blockers on reconnect even if a notification was missed. The tunnel and remote wake-up path are pending.
+
 Expose narrow, authenticated tools for summary, ready work, issue or run evidence, proposal submission, agreement capture, hold or resume, exception resolution and release requests. Separate read, worker-report and privileged foreman permissions. Require an actor, expected revision and idempotency key for writes. No general shell or SQL endpoint. Cloud workers receive only the required assignment data.
 
 **Proposed path.** Run an authenticated HTTP MCP server on the Mac. A [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) supplies an outbound connection for discovery and subscription. Under [MCP Events](https://developers.openai.com/plugins/build/mcp-events), implement event listing, subscription and unsubscribe. Store filters, expiry, callback and protected signing secret. Verify callbacks, send signed outbound HTTPS webhooks, restrict destinations and reject redirects to private addresses. Verify account permissions and end-to-end delivery before enabling it. A local stdio server alone cannot establish that cloud subscription.

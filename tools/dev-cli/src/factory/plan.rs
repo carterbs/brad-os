@@ -154,7 +154,8 @@ impl Policy {
 impl Spec {
     fn validate(&self, p: &Policy) -> Result<(), String> {
         let key = &self.key;
-        if !identifier(key)
+        if key.len() > 128
+            || !identifier(key)
             || blank(&self.objective)
             || blank(&self.evidence)
             || blank(&self.rationale)
@@ -283,6 +284,18 @@ mod tests {
 
     fn validate(plan: &Plan) -> Result<String, String> {
         plan.validate(&policy(), &intent())
+    }
+
+    #[test]
+    fn task_keys_fit_foreman_resolution_commands() {
+        let mut graph = plan();
+        graph.tasks[0].key = "a".repeat(128);
+        assert!(validate(&graph).is_ok());
+        graph.tasks[0].key.push('b');
+        assert!(validate(&graph).is_err());
+        let mut p = policy();
+        p.planner.key = "p".repeat(129);
+        assert!(p.validate().is_err());
     }
 
     #[test]

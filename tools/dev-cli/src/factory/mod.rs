@@ -26,6 +26,9 @@ pub struct Snapshot {
     pub ordinal: u32,
     pub links: BTreeMap<String, u64>,
     pub recovering: BTreeSet<u64>,
+    /// Waiting for a human response still occupies the worker's slot.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub attention: BTreeSet<u64>,
     pub version: u64,
     pub now: u64,
     pub project: String,
@@ -242,6 +245,10 @@ pub enum Command {
     Observe {
         run: u64,
         report: Report,
+    },
+    Attention {
+        run: u64,
+        waiting: bool,
     },
     Usage(Sample),
     Receipt {
@@ -525,6 +532,28 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
             require(s.runs.contains_key(&run), "unknown run")?;
             s.recovering.remove(&run);
             s.observe(p, run, report)?;
+        }
+        Attention { run, waiting } => {
+            let r = s.runs.get(&run).ok_or("unknown run")?;
+            require(
+                r.phase == RunPhase::Running
+                    && r.stopped.is_none()
+                    && r.session.as_deref().is_some_and(nonempty)
+                    && s.issues.get(&r.issue).is_some_and(|i| {
+                        i.revision == r.revision
+                            && i.tasks
+                                .get(&r.key)
+                                .is_some_and(|t| t.status == Status::Assigned(run))
+                    }),
+                "attention requires a bound running assignment",
+            )?;
+            if waiting {
+                if s.attention.insert(run) {
+                    s.events.push(format!("Dot: run {run} awaiting input"));
+                }
+            } else {
+                s.clear_attention(run);
+            }
         }
         Usage(sample) => {
             require(s.runs.contains_key(&sample.run), "unknown run")?;

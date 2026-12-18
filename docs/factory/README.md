@@ -12,7 +12,7 @@ Before changing Codex or the runtime boundary, follow the [App Server upgrade ch
 
 ## Who does what
 
-The diagram includes planned external services. Dot remains the owner's conversational foreman. The local service implements the SQLite queue, Codex dispatch and GitHub reconciliation. Host isolation, authenticated remote access, release execution and notification transport require separate provisioning.
+The [foreman MCP server](../../factory/mcp/README.md) supports local stdio and journal replay. The diagram includes planned external services. Dot remains the owner's conversational foreman. The local service implements the SQLite queue, Codex dispatch and GitHub reconciliation. Host isolation, authenticated remote access, release execution and notification transport require separate provisioning.
 
 ```text
 Owner <--> Dot (cloud foreman, product conversation and exceptions)

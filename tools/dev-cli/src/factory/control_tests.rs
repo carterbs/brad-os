@@ -309,3 +309,71 @@ fn cancellation_drains_unknown_owner_and_closes_permanently() {
     assert!(apply(&s, Actor::Dot, resolve(None)).is_err());
     assert!(apply(&s, Actor::Dot, revised()).is_err());
 }
+
+#[test]
+fn issue_resolution_cannot_acknowledge_a_live_wait_or_task_blocker() {
+    let s = report(
+        &planning(),
+        1,
+        Report::Started {
+            session: "session".into(),
+            model: Model::Sol,
+        },
+    );
+    let waiting = apply(
+        &s,
+        Actor::Provider,
+        Command::Attention {
+            run: 1,
+            waiting: true,
+        },
+    )
+    .unwrap();
+    assert!(apply(&waiting, Actor::Dot, resolve(None)).is_err());
+    let blocked = report(&waiting, 1, Report::Blocked("missing dependency".into()));
+    assert!(apply(&blocked, Actor::Dot, resolve(None)).is_err());
+    let resumed = dot(&blocked, resolve(Some("plan")));
+    assert_assigned(&resumed, "plan", 2);
+    assert_eq!(resumed.runs[&2].parent, Some(1));
+    assert_eq!(resumed.feedback[&1], "dependency restored");
+}
+
+#[test]
+fn resolving_a_task_preserves_an_independent_issue_hold() {
+    let blocked = report(&active(), 2, Report::Blocked("missing dependency".into()));
+    let held = dot(
+        &blocked,
+        Command::Hold {
+            issue: 1,
+            reason: "scope review".into(),
+        },
+    );
+    let fixed = dot(&held, resolve(Some("a")));
+    assert!(fixed.paused.contains(&1));
+    assert!(fixed.pending.is_empty() && fixed.claims().is_empty());
+    assert_eq!(fixed.issues[&1].tasks["a"].status, Status::Waiting);
+    let resumed = dot(
+        &fixed,
+        Command::Resolve {
+            issue: 1,
+            key: None,
+            reason: "scope unchanged".into(),
+        },
+    );
+    assert_assigned(&resumed, "a", 3);
+    assert_eq!(resumed.runs[&3].parent, Some(2));
+    assert_eq!(resumed.feedback[&2], "dependency restored");
+    assert!(apply(&resumed, Actor::Dot, resolve(None)).is_err());
+}
+
+#[test]
+fn keyed_invalid_plan_resolution_reopens_planning_with_feedback() {
+    let mut invalid = plan();
+    invalid.tasks.clear();
+    let blocked = report(&planning(), 1, Report::Plan(invalid));
+    let resumed = dot(&blocked, resolve(Some("plan")));
+    assert_eq!(resumed.issues[&1].phase, Phase::Planning);
+    assert_assigned(&resumed, "plan", 2);
+    assert_eq!(resumed.runs[&2].parent, Some(1));
+    assert_eq!(resumed.feedback[&1], "dependency restored");
+}

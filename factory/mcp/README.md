@@ -1,0 +1,75 @@
+# Factory MCP
+
+Local Rust MCP server for one project and one trusted client over stdio. It exposes the existing scheduler mailbox and journal. It never starts a model, sends a provider receipt, executes a shell command, claims an outbox effect or merges a PR. A separate [factory service](../../tools/dev-cli/factory-service.md) consumes commands. The scheduler remains the sole authority for state changes.
+
+## Run locally
+
+Run from the workspace root. Supply an existing initialized database and its exact pinned policy.
+
+```sh
+cargo build --locked -p factory-mcp
+target/debug/factory-mcp "$DB" "$POLICY"
+```
+
+The default interface is read-only. Only the trusted launcher can enable foreman operations. This local version relies on OS identity, private stdio pipes and filesystem permissions. It has no HTTP listener, remote authentication or tunnel. Do not give workers database access or let untrusted clients control the launch configuration. Use an isolated service account and private storage outside writable checkouts.
+
+For a local MCP client that supports TOML, configure the program using absolute paths. Provide the [foreman instructions](../prompts/foreman.md) to the foreman separately. Registering a tool server does not install an agent prompt.
+
+```toml
+[mcp_servers.factory]
+command = "/opt/factory/bin/factory-mcp"
+args = ["/private/factory/project.db", "/private/factory/policy.json", "--foreman", "/private/factory/approvals.json"]
+```
+
+The approval registry belongs to the trusted operator. Load it at startup and restart MCP after changing it. Start with an empty decisions array. Add an entry only for an independently confirmed owner decision, with the actual project, issue ID, verified full base SHA, priority from 0 through 3 and exact approved intent. An optional proposal key must already exist at consumption time. The following is synthetic.
+
+```json
+{"project":"demo","decisions":[{
+  "decision":"owner-1","issue":7,"priority":1,
+  "head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "intent":{"outcome":"Check date handling","constraints":"Read only","criteria":["Confirm inclusive boundaries"]}
+}]}
+```
+
+An approval is a capability to submit that exact decision. Revoking it requires stopping the existing MCP process. Already queued commands remain durable. A future authenticated owner-decision source can supply this registry. The foreman cannot write approval records over MCP.
+
+## Tools
+
+| Read tool | Arguments |
+| --- | --- |
+| list_issues | Empty object. Includes inert proposals and the current version |
+| get_issue | issue |
+| get_blockers | Empty object. Only a foreman sees worker questions |
+| get_usage | Optional issue |
+| get_request | request_id. Returns not_found, queued, applied or rejected |
+| list_events | after, limit from 1 through 100 |
+
+All writes also require a unique stable request_id and the expected_version returned by a fresh snapshot read. Use case-sensitive ASCII identifiers up to 128 bytes with letters, digits, dots, hyphens or underscores. Text and resolution reasons must be nonblank and at most 4096 UTF-8 bytes.
+
+| Foreman tool | Additional arguments |
+| --- | --- |
+| propose_issue | key, text |
+| approve_issue | decision |
+| hold_issue | issue, reason |
+| resolve_blocker | issue, reason, optional task key named key |
+| cancel_issue | issue |
+
+A queued response confirms durable intake. Poll get_request after submission. If the reply is lost, retry with the same ID and identical fields. The host recovers the original timestamp. The scheduler checks the version again at consumption, so two commands racing on one version can produce one rejection. Reconcile with current state before choosing a fresh ID. Never use MCP request IDs as a substitute for application idempotency keys.
+
+## Escalation and recovery
+
+1. Subscribe to the MCP resource `factory://events/latest`. Read it for the latest journal sequence. `notifications/resources/updated` is a wake-up hint for connected clients. Multiple events can share a hint.
+2. On startup, reconnect, every wake and periodically, call list_events with the last handled sequence (initially zero). Page with next_after until caught up. Save your cursor per project only after processing. Recheck get_blockers even when there are no new events. Clients without resource subscriptions can poll. These operations do not consume a shared event cursor.
+3. An AwaitingInput run holds its slot. Answer live approvals only through an authorized runtime client. Never resolve a running turn as if it stopped. Unknown ownership, draining and quarantine require reconciliation.
+4. A stopped Blocked task can include an explicitly addressed, untrusted worker question. The question stays in a separate local SQLite table and is only returned to the foreman for the blocked run. Use the issue and key with resolve_blocker. Its reason becomes feedback for the next attempt. A separate hold remains in force until explicitly lifted with a keyless resolution. Store no credentials, personal information or sensitive diagnostics in questions or responses.
+
+Resource notifications are session-local. Cloud delivery requires the planned authenticated transport and an active client or supported event subscription. If Dot is offline the journal persists, but this server cannot wake an offline cloud agent. Run the service and MCP on the same machine. Never share the SQLite file across hosts.
+
+## Verify
+
+```sh
+cargo test --locked -p factory-mcp
+cargo test --locked -p dev-cli --lib factory
+```
+
+The subprocess tests exercise real stdio, SQLite, idempotent intake, live notifications, reconnection, read-only isolation and resolution. See the [formal verification guide](../../docs/factory/verification.md) for the attention model and contract checks. The trusted manifest now pins shared unattended instructions, so review the deployment digest before upgrading a running project.

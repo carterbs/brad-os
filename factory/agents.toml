@@ -4,6 +4,8 @@ repo = "carterbs/brad-os"
 base = "main"
 endpoint = "ws://127.0.0.1:4500"
 
+unattended = "prompts/unattended.md"
+
 [roles.foreman]
 model = "gpt-5.4"
 tier = "Sol"

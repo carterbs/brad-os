@@ -68,6 +68,8 @@ The first service startup pins the canonical workspace path, resolved roles and 
 
 ## Submit and observe
 
+Use the [foreman MCP server](../../factory/mcp/README.md) for a local client. The shared unattended prompt in the deployment manifest is prepended to each dispatched role. A change to the effective prompts changes the deployment digest. The server does not install the foreman prompt into a cloud account or handle live runtime approvals.
+
 Use a second operator terminal with the same paths. Send one [envelope](src/factory/mod.rs) per invocation. You can enqueue before starting the executor. This example encodes an agreement for a fresh demo project. Only use it after obtaining that exact approval. Replace the decision reference with the actual record and supply the verified base SHA. Executing it with a running service can spend quota.
 
 ```sh

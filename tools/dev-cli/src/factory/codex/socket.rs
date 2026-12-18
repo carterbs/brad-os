@@ -326,6 +326,26 @@ pub(in crate::factory) mod tests {
         );
         take(ws, "initialized");
     }
+    pub(in crate::factory) fn input_waits() -> (Socket, std::thread::JoinHandle<()>) {
+        let (socket, server) = serve(|ws| {
+            init(ws);
+            for flags in [
+                json!(["waitingOnApproval"]),
+                json!(["waitingOnUserInput"]),
+                json!([]),
+            ] {
+                let request = take(ws, "thread/read");
+                reply(
+                    ws,
+                    &request,
+                    json!({"thread":{"id":"thread","status":{"type":"active","activeFlags":flags},
+                    "turns":[{"id":"turn","status":"inProgress","items":[]}]}}),
+                );
+            }
+        });
+        (socket.unwrap(), server)
+    }
+
     pub(in crate::factory) fn assignment(
         answer: Value,
         resume: bool,

@@ -101,6 +101,16 @@ fn stage(workspace: &Path) -> Result<()> {
     for file in ["Cargo.toml", "Cargo.lock"] {
         fs::copy(root.join(file), workspace.join(file))?;
     }
+    // Keep workspace membership and the lockfile identical in the staged checkout.
+    let mcp = Path::new("factory/mcp");
+    copy_sources(
+        &root.join(mcp).join("src"),
+        &workspace.join(mcp).join("src"),
+    )?;
+    fs::copy(
+        root.join(mcp).join("Cargo.toml"),
+        workspace.join(mcp).join("Cargo.toml"),
+    )?;
     for package in ["arch-lint", "brados-cli", "dev-cli"] {
         let path = Path::new("tools").join(package);
         let src = root.join(&path);

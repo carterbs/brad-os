@@ -1,0 +1,186 @@
+//! MCP discovery. The request handler must enforce the same restrictions
+//! independently, including UTF-8 byte lengths and permission to write.
+use serde_json::{json, Value};
+
+fn identifier() -> Value {
+    json!({"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9._-]{1,128}$"})
+}
+
+fn number() -> Value {
+    json!({"type":"integer","minimum":0,"maximum":u64::MAX})
+}
+
+fn text() -> Value {
+    json!({"type":"string","minLength":1,"maxLength":4096,"description":"1 to 4096 UTF-8 bytes."})
+}
+
+fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
+    json!({
+        "name":name,
+        "description":description,
+        "inputSchema":{
+            "type":"object",
+            "properties":properties,
+            "required":required,
+            "additionalProperties":false
+        }
+    })
+}
+
+fn command(name: &str, description: &str, mut properties: Value, required: &[&str]) -> Value {
+    properties["request_id"] = identifier();
+    properties["request_id"]["description"] =
+        json!("Stable idempotency key. Reuse only for the identical request.");
+    properties["expected_version"] = number();
+    properties["expected_version"]["description"] = json!("Current scheduler snapshot version.");
+    let mut keys = vec!["request_id", "expected_version"];
+    keys.extend_from_slice(required);
+    tool(name, description, properties, &keys)
+}
+
+pub fn tools(write: bool) -> Value {
+    let mut entries = vec![
+        tool(
+            "get_issue",
+            "Read the current state of one issue.",
+            json!({"issue":number()}),
+            &["issue"],
+        ),
+        tool("list_issues", "List factory issues.", json!({}), &[]),
+        tool("get_blockers", "List outstanding blockers.", json!({}), &[]),
+        tool(
+            "get_usage",
+            "Read factory usage, optionally scoped to one issue.",
+            json!({"issue":number()}),
+            &[],
+        ),
+        tool(
+            "list_events",
+            "Read the next page of events after the supplied sequence. Start at zero.",
+            json!({"after":number(),"limit":{"type":"integer","minimum":1,"maximum":100}}),
+            &["after", "limit"],
+        ),
+        tool(
+            "get_request",
+            "Look up an earlier request by its idempotency key.",
+            json!({"request_id":identifier()}),
+            &["request_id"],
+        ),
+    ];
+    if write {
+        entries.extend([
+            command(
+                "propose_issue",
+                "Record a proposal for consideration. This does not authorize work.",
+                json!({"key":identifier(),"text":text()}),
+                &["key","text"],
+            ),
+            command(
+                "approve_issue",
+                "Create an issue from the exact owner-approved intent registered under this decision in the trusted deployment registry.",
+                json!({"decision":identifier()}),
+                &["decision"],
+            ),
+            command(
+                "hold_issue",
+                "Suspend dispatch for an issue and record the reason.",
+                json!({"issue":number(),"reason":text()}),
+                &["issue","reason"],
+            ),
+            command(
+                "resolve_blocker",
+                "Answer a stopped Blocked task by key. Omit key to resume a held or blocked issue. Cannot answer a live approval dialog.",
+                json!({"issue":number(),"key":identifier(),"reason":text()}),
+                &["issue","reason"],
+            ),
+            command(
+                "cancel_issue",
+                "Request cancellation and reconciliation of outstanding work.",
+                json!({"issue":number()}),
+                &["issue"],
+            ),
+        ]);
+    }
+    Value::Array(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_only_discovery_excludes_commands_and_forbids_extra_fields() {
+        let read = tools(false);
+        let all = tools(true);
+        let published = all.as_array().unwrap();
+        assert_eq!(read.as_array().unwrap(), &published[..6]);
+        assert_eq!(published.len(), 11);
+        for (entry, (name, required, optional)) in published.iter().zip([
+            ("get_issue", vec!["issue"], None),
+            ("list_issues", vec![], None),
+            ("get_blockers", vec![], None),
+            ("get_usage", vec![], Some("issue")),
+            ("list_events", vec!["after", "limit"], None),
+            ("get_request", vec!["request_id"], None),
+            (
+                "propose_issue",
+                vec!["request_id", "expected_version", "key", "text"],
+                None,
+            ),
+            (
+                "approve_issue",
+                vec!["request_id", "expected_version", "decision"],
+                None,
+            ),
+            (
+                "hold_issue",
+                vec!["request_id", "expected_version", "issue", "reason"],
+                None,
+            ),
+            (
+                "resolve_blocker",
+                vec!["request_id", "expected_version", "issue", "reason"],
+                Some("key"),
+            ),
+            (
+                "cancel_issue",
+                vec!["request_id", "expected_version", "issue"],
+                None,
+            ),
+        ]) {
+            assert_eq!(entry["name"], name);
+            assert!(!entry["description"].as_str().unwrap().is_empty());
+            let schema = &entry["inputSchema"];
+            assert_eq!(schema["type"], "object");
+            assert_eq!(schema["additionalProperties"], false);
+            assert_eq!(schema["required"], json!(required));
+            let fields = schema["properties"].as_object().unwrap();
+            assert_eq!(
+                fields.len(),
+                required.len() + usize::from(optional.is_some())
+            );
+            for key in required.into_iter().chain(optional) {
+                let field = &fields[key];
+                match key {
+                    "limit" => {
+                        assert_eq!(field, &json!({"type":"integer","minimum":1,"maximum":100}))
+                    }
+                    "issue" | "after" | "expected_version" => {
+                        assert_eq!(field["type"], "integer");
+                        assert_eq!(field["minimum"], 0);
+                        assert_eq!(field["maximum"].as_u64(), Some(u64::MAX));
+                    }
+                    "text" | "reason" => {
+                        assert_eq!(field["minLength"], 1);
+                        assert_eq!(field["maxLength"], 4096);
+                    }
+                    _ => {
+                        assert_eq!(field["type"], "string");
+                        assert_eq!(field["pattern"], "^[A-Za-z0-9._-]{1,128}$");
+                        assert_eq!(field["maxLength"], 128);
+                    }
+                }
+            }
+        }
+    }
+}

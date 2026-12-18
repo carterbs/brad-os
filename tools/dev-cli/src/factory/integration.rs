@@ -35,6 +35,7 @@ impl Snapshot {
             }
             _ => return Err("unsupported control".into()),
         };
+        let paused = self.paused.contains(&id);
         let i = self.get(id)?;
         require(
             !matches!(
@@ -100,17 +101,33 @@ impl Snapshot {
                         matches!(t.status, Status::Blocked(_)),
                         "task is not blocked",
                     )?;
+                    let prior = t.last.ok_or("blocked task has no prior attempt")?;
                     t.status = Status::Waiting;
                     t.retries = 0;
                     t.repairs = 0;
-                } else if matches!(i.phase, Phase::Blocked(_)) && i.graph.is_some() {
-                    i.phase = Phase::Active;
-                } else if matches!(i.phase, Phase::Blocked(_)) {
-                    i.phase = Phase::Planning;
-                    i.tasks =
-                        BTreeMap::from([(p.planner.key.clone(), Task::new(p.planner.clone()))]);
+                    // An invalid graph blocks both the bootstrap task and issue.
+                    if t.spec.kind == Kind::Planning && matches!(i.phase, Phase::Blocked(_)) {
+                        i.phase = Phase::Planning;
+                    }
+                    self.feedback.insert(prior, reason.clone());
+                } else {
+                    require(
+                        paused || matches!(i.phase, Phase::Blocked(_)),
+                        "issue is not paused or blocked",
+                    )?;
+                    if matches!(i.phase, Phase::Blocked(_)) {
+                        if i.graph.is_some() {
+                            i.phase = Phase::Active;
+                        } else {
+                            i.phase = Phase::Planning;
+                            i.tasks = BTreeMap::from([(
+                                p.planner.key.clone(),
+                                Task::new(p.planner.clone()),
+                            )]);
+                        }
+                    }
+                    self.paused.remove(&id);
                 }
-                self.paused.remove(&id);
                 self.events.push(format!("issue {id} resolved: {reason}"));
             }
             Cancel(_) => {
