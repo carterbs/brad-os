@@ -27,10 +27,17 @@ enum BarcodeRenderer {
 
         guard let outputImage = filter.outputImage else { return nil }
 
-        // Scale to requested size (nearest-neighbor for crisp bars)
-        let scaleX = size.width / outputImage.extent.width
-        let scaleY = size.height / outputImage.extent.height
-        let scaledImage = outputImage.transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
+        let quietZoneModules: CGFloat = filterName == "CIQRCodeGenerator" ? 4 : 10
+        let sourceExtent = outputImage.extent.integral
+        let paddedExtent = sourceExtent.insetBy(dx: -quietZoneModules, dy: -quietZoneModules)
+        let whiteBackground = CIImage(color: CIColor.white).cropped(to: paddedExtent)
+        let paddedImage = outputImage.composited(over: whiteBackground)
+            .transformed(by: CGAffineTransform(translationX: quietZoneModules, y: quietZoneModules))
+
+        // Preserve module edges by scaling each source pixel by an integer amount.
+        let scale = floor(min(size.width / paddedExtent.width, size.height / paddedExtent.height))
+        guard scale >= 1 else { return nil }
+        let scaledImage = paddedImage.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
 
         guard let cgImage = context.createCGImage(scaledImage, from: scaledImage.extent) else { return nil }
         return UIImage(cgImage: cgImage)
@@ -79,14 +86,21 @@ enum BarcodeRenderer {
             return nil
         }
 
-        let scale = size.width / calculateCode39Width(encoded)
+        // Code 39 requires a quiet zone of at least 10 narrow elements on each side.
+        let quietZoneUnits: CGFloat = 10
+        let totalWidth = calculateCode39Width(encoded) + quietZoneUnits * 2
+        let scale = floor(size.width / totalWidth)
+        guard scale >= 1 else { return nil }
 
         // Render
         let renderer = UIGraphicsImageRenderer(size: size)
         return renderer.image { ctx in
             ctx.cgContext.setFillColor(UIColor.white.cgColor)
             ctx.cgContext.fill(CGRect(origin: .zero, size: size))
+            ctx.cgContext.saveGState()
+            ctx.cgContext.translateBy(x: quietZoneUnits * scale, y: 0)
             drawCode39Bars(encoded, scale: scale, size: size, context: ctx.cgContext)
+            ctx.cgContext.restoreGState()
         }
     }
 
