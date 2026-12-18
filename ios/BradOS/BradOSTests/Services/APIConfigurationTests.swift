@@ -70,4 +70,29 @@ struct BarcodeRendererTests {
         #expect(qr == nil)
         #expect(code39 == nil)
     }
+
+    @Test("keeps long linear barcode modules on physical pixel boundaries")
+    func rendersLongLinearBarcodesAtDisplayScale() {
+        let displayScale: CGFloat = 3
+        let cases: [(String, BarcodeType)] = [
+            (String(repeating: "A", count: 32), .code39),
+            (String(repeating: "1", count: 40), .code128),
+        ]
+
+        for (value, type) in cases {
+            let image = BarcodeRenderer.generate(
+                value: value,
+                type: type,
+                size: CGSize(width: 360, height: 140),
+                displayScale: displayScale
+            )
+
+            #expect(image?.cgImage != nil)
+            #expect(image?.scale == displayScale)
+            #expect(image?.size.width == 360)
+            #expect(image?.size.height == 140)
+            #expect(image?.cgImage?.width == 1080)
+            #expect(image?.cgImage?.height == 420)
+        }
+    }
 }

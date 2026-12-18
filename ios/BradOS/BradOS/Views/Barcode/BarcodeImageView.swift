@@ -6,18 +6,19 @@ struct BarcodeImageView: View {
     let value: String
     let barcodeType: BarcodeType
     var height: CGFloat = 120
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         GeometryReader { geometry in
             if let image = BarcodeRenderer.generate(
                 value: value,
                 type: barcodeType,
-                size: CGSize(width: geometry.size.width, height: height)
+                size: CGSize(width: geometry.size.width, height: height),
+                displayScale: displayScale
             ) {
                 Image(uiImage: image)
                     .interpolation(.none)
-                    .resizable()
-                    .scaledToFit()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
             } else {
                 // Fallback if rendering fails
                 VStack(spacing: Theme.Spacing.space2) {
