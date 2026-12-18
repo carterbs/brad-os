@@ -1,6 +1,8 @@
 //! Run TLC in isolated directories so concurrent checks never share state.
 #[path = "verify_factory/admission.rs"]
 mod admission;
+#[path = "verify_factory/attention.rs"]
+mod attention;
 #[path = "verify_factory/codex.rs"]
 mod codex;
 #[path = "verify_factory/delivery.rs"]
@@ -36,6 +38,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     for (case, distinct) in [
         ("Admission", 1152),
         ("RoleDispatch", 45),
+        ("Attention", 40),
         ("FactoryService", 84),
         ("UnsafeService", 0),
         ("IssueGate", 43),
@@ -50,6 +53,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let spec = match case {
             "Admission" => "Admission.tla",
             "RoleDispatch" => "RoleDispatch.tla",
+            "Attention" => "Attention.tla",
             "FactoryService" | "UnsafeService" => "FactoryService.tla",
             "IssueGate" => "IssueGate.tla",
             "CodexRead" => "CodexRead.tla",
@@ -102,6 +106,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         if passed && case == "RoleDispatch" {
             roles::verify(&dir.join("vectors.dump"))?;
+        }
+        if passed && case == "Attention" {
+            attention::verify(&dir.join("vectors.dump"))?;
         }
         if passed && case == "FactoryService" {
             service::verify(&dir.join("vectors.dump"))?;

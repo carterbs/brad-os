@@ -120,7 +120,7 @@ fn reply(socket: &mut TcpStream, req: &Value, seen: &mut BTreeSet<&'static str>)
             assert_eq!(prompt["task"]["key"], "b");
             assert_eq!(prompt["task"]["objective"], "Check missing invoice");
             assert!(seen.insert("b"));
-            json!({"outcome":"blocked","reason":"Missing invoice","head":prompt["head"],"evidence":""})
+            json!({"outcome":"blocked","reason":"DOT: Missing invoice. Can I use a synthetic fixture?","head":prompt["head"],"evidence":""})
         }
     };
     let id = format!("response_{}", seen.len());
@@ -331,6 +331,15 @@ fn replay(crash: bool) {
     assert!(matches!(tasks["b"].status, Status::Blocked(_)));
     assert_eq!(state.usage.samples().count(), 3);
     assert_eq!(state.runs.len(), 3);
+    assert_eq!(
+        db.question(3).unwrap().as_deref(),
+        Some("Missing invoice. Can I use a synthetic fixture?")
+    );
+    assert!(db
+        .events(0, 100)
+        .unwrap()
+        .iter()
+        .all(|e| !e.summary.contains("Missing invoice")));
     assert_eq!(restarted, crash);
     let output = isolated(SERVICE, &home)
         .arg("usage")

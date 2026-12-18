@@ -99,19 +99,22 @@ impl Service {
             }
             let report = match signal {
                 Err(Signal::Running | Signal::Attention(_)) => {
-                    if matches!(signal, Err(Signal::Attention(_))) {
-                        eprintln!("run {run} awaiting operator input");
+                    if !draining {
+                        if attempt.phase != RunPhase::Running {
+                            self.report(run, binding.started(attempt.model))?;
+                        }
+                        let waiting = matches!(signal, Err(Signal::Attention(_)));
+                        if state.attention.contains(&run) != waiting {
+                            self.submit(Command::Attention { run, waiting })?;
+                        }
                     }
-                    if attempt.phase == RunPhase::Running {
-                        continue;
-                    }
-                    binding.started(attempt.model)
+                    continue;
                 }
                 _ if draining && confirmed => Report::Cancelled,
                 Ok(text) if !draining && confirmed => {
                     let issue = &state.issues[&attempt.issue];
                     let kind = issue.tasks[&attempt.key].spec.kind;
-                    if kind == Kind::Planning {
+                    let outcome = if kind == Kind::Planning {
                         planner::resolve(text, &self.agents, issue, &self.policy)
                     } else if matches!(kind, Kind::Check | Kind::Review) {
                         let assigned = self.db.assigned_head(run)?;
@@ -123,7 +126,22 @@ impl Service {
                         }
                     } else {
                         codex::snapshot::answer(text).report(Ownership::Stopped)
+                    };
+                    if matches!(outcome, Report::Blocked(_)) {
+                        if let Some(question) = foreman_question(text) {
+                            // Usage ingestion may have drained a concurrent hold.
+                            // A superseded turn no longer owns a foreman question.
+                            if let Err(e) = self.db.record_question(run, &question) {
+                                if !matches!(
+                                    self.db.snapshot()?.runs[&run].phase,
+                                    RunPhase::Draining | RunPhase::Stopped(_)
+                                ) {
+                                    return Err(e);
+                                }
+                            }
+                        }
                     }
+                    outcome
                 }
                 _ => Report::Unknown,
             };
@@ -175,6 +193,20 @@ fn stopped(snapshot: &Value, binding: &Binding) -> bool {
         && prior.iter().all(|old| old["id"] != binding.turn())
         && matches!(turn["status"].as_str(), Some("completed" | "interrupted"))
         && quiet(turn)
+}
+
+// Only an explicitly addressed, validated terminal question may cross the
+// foreman boundary. Provider errors and approval dialogs are never forwarded.
+fn foreman_question(text: &str) -> Option<String> {
+    let result: Value = serde_json::from_str(text).ok()?;
+    if result["outcome"] != "blocked" {
+        return None;
+    }
+    let question = result["reason"].as_str()?.strip_prefix("DOT: ")?;
+    (!question.trim().is_empty()
+        && question.len() <= 480
+        && !question.chars().any(char::is_control))
+    .then(|| question.to_owned())
 }
 
 #[cfg(test)]
@@ -357,5 +389,55 @@ mod tests {
         let state = service.db.snapshot().unwrap();
         assert_eq!(state.issues[&1].phase, Phase::Cancelled);
         assert!(state.claims().is_empty());
+    }
+
+    #[test]
+    fn active_approval_and_input_flags_notify_once_until_clear() {
+        let root = tempdir().unwrap();
+        let mut service = host(root.path());
+        let (key, _) = service.db.service_claim().unwrap().unwrap();
+        service
+            .db
+            .bind(&key, &json!(binding(1)).to_string())
+            .unwrap();
+        runtime::recover(&mut service.db, now().unwrap()).unwrap();
+        let (socket, server) = codex::socket::tests::input_waits();
+        service.socket = Some(socket);
+        for waiting in [true, true, false] {
+            service.observe().unwrap();
+            let s = service.db.snapshot().unwrap();
+            assert_eq!(s.attention.contains(&1), waiting);
+            assert_eq!(s.claims().len(), 1);
+        }
+        server.join().unwrap();
+        assert_eq!(
+            service
+                .db
+                .events(0, 100)
+                .unwrap()
+                .iter()
+                .filter(|e| e.summary.contains("awaiting input"))
+                .count(),
+            1
+        );
+        service.db.verify_replay().unwrap();
+    }
+
+    #[test]
+    fn questions_require_opt_in_and_a_short_single_line() {
+        let text = |reason: &str| json!({"outcome":"blocked","reason":reason}).to_string();
+        assert_eq!(
+            foreman_question(&text("DOT: Need guidance?")).as_deref(),
+            Some("Need guidance?")
+        );
+        for reason in [
+            "ordinary diagnostic",
+            "DOT: ",
+            "DOT: a\nb",
+            &format!("DOT: {}", "a".repeat(481)),
+        ] {
+            assert!(foreman_question(&text(reason)).is_none());
+        }
+        assert!(foreman_question(r#"{"outcome":"submitted","reason":"DOT: test"}"#).is_none());
     }
 }

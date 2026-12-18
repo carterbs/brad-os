@@ -140,7 +140,10 @@ impl Agents {
             .parse::<DocumentMut>()
             .map_err(|e| format!("invalid agents TOML: {e}"))?;
         let settings = doc.as_table();
-        reject_unknown(settings, &["repo", "base", "endpoint", "roles"])?;
+        reject_unknown(
+            settings,
+            &["repo", "base", "endpoint", "roles", "unattended"],
+        )?;
         let repo = field(settings, "repo")?;
         let base = field(settings, "base")?;
         let endpoint = field(settings, "endpoint")?;
@@ -166,13 +169,23 @@ impl Agents {
             .and_then(|v| v.as_table())
             .ok_or("missing roles")?;
         reject_unknown(config, &ROLES.map(|(name, _)| name))?;
+        let common = if settings.contains_key("unattended") {
+            Some(read_prompt(root, &field(settings, "unattended")?)?)
+        } else {
+            None
+        };
         let mut roles = BTreeMap::new();
         for (name, role) in ROLES {
             let table = config
                 .get(name)
                 .and_then(|v| v.as_table())
                 .ok_or_else(|| format!("missing role {name}"))?;
-            let agent = Agent::resolve(root, table).map_err(|e| format!("{name}: {e}"))?;
+            let mut agent = Agent::resolve(root, table).map_err(|e| format!("{name}: {e}"))?;
+            if role != Role::Foreman {
+                if let Some(text) = &common {
+                    agent.prompt = format!("{text}\n\n{}", agent.prompt);
+                }
+            }
             roles.insert(role, agent);
         }
         // Hash the effective values, including prompt bytes. Relocating the
@@ -303,5 +316,22 @@ mod tests {
         assert!(load(&root, &doc.replace("worker.md", "escape.md"))
             .unwrap_err()
             .contains("inside"));
+    }
+
+    #[test]
+    fn unattended_instructions_pinned_for_all_dispatched_roles() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../factory");
+        let settings = Agents::load(&root.join("agents.toml")).unwrap();
+        let common = read_prompt(&root.canonicalize().unwrap(), "prompts/unattended.md").unwrap();
+        for (role, agent) in settings.roles {
+            assert_eq!(agent.prompt.starts_with(&common), role != Role::Foreman);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let doc = format!("unattended='shared.md'\n{}", config(dir.path()));
+        assert!(load(dir.path(), &doc).is_err());
+        fs::write(dir.path().join("shared.md"), "first").unwrap();
+        let initial = load(dir.path(), &doc).unwrap();
+        fs::write(dir.path().join("shared.md"), "second").unwrap();
+        assert_ne!(initial.digest, load(dir.path(), &doc).unwrap().digest);
     }
 }

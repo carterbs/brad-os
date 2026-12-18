@@ -232,6 +232,14 @@ pub(super) fn snapshot(s: &Snapshot, p: &Policy) -> Result<(), String> {
         return require(s == &Snapshot::default(), "invalid genesis");
     }
     require(s.project == p.project, "wrong project")?;
+    require(
+        s.attention.iter().all(|id| {
+            s.runs.get(id).is_some_and(|r| {
+                r.phase == RunPhase::Running && r.stopped.is_none() && r.session.is_some()
+            })
+        }),
+        "invalid live attention",
+    )?;
     tasks(s, p)?;
     live(s, p)?;
     effects(s)?;

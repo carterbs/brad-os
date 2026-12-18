@@ -35,6 +35,7 @@ jobs:
           PROPTEST_RNG_SEED: "6182026"
         run: |
           cargo test --locked -p dev-cli --lib factory
+          cargo test --locked -p factory-mcp
           cargo test --locked -p dev-cli --test factory_scheduler
           cargo test --locked -p dev-cli --bin factory-worktree-check
 

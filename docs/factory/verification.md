@@ -15,6 +15,7 @@ export PROPTEST_RNG_SEED=6182026
 cargo test --locked -p dev-cli --lib factory
 cargo test --locked -p dev-cli --test factory_scheduler
 cargo test --locked -p dev-cli --bin factory-worktree-check
+cargo test --locked -p factory-mcp
 ```
 
 TLC 2.19 (5a47802), OpenJDK 21.0.13, breadth-first exploration with one worker, seed 42 and fingerprint polynomial 0 produced the following results. Each positive search exhausted its queue. A changed reachable count requires reviewing the state space and updating the runner.
@@ -23,6 +24,7 @@ TLC 2.19 (5a47802), OpenJDK 21.0.13, breadth-first exploration with one worker, 
 | --- | ---: | ---: | ---: | --- |
 | Admission | 2,304 | 1,152 | 1 | Exact launch order matched |
 | RoleDispatch | 375 | 45 | 9 | All 15 task and attempt combinations matched |
+| Attention | 80 | 40 | 1 | Wait, clear, recovery and claim ownership matched |
 | FactoryService | 168 | 84 | 12 | SQLite trace replay and restart matched |
 | IssueGate | 86 | 43 | 1 | All evidence combinations and issue outcomes matched |
 | CodexRead | 5,760 | 2,880 | 1 | Production classifier matched |
@@ -37,6 +39,12 @@ TLC 2.19 (5a47802), OpenJDK 21.0.13, breadth-first exploration with one worker, 
 [Blind](../../formal/factory/Blind.cfg) deliberately permits unsafe resend at capacity one. TLC returned invariant exit code 12 for OneWorker. The shortest counterexample agrees to issue 1, accepts its plan, reserves A, sends the launch, starts A remotely without acknowledging it and resends blindly. State 7 has one claim and two external workers. CI requires this failure and prints the trace. A tool failure or a passing negative control fails CI.
 
 [Delivery](../../formal/factory/Delivery.tla) permits two patch revisions on each of two issue branches and a batch threshold of two. A branch position represents a commit. The model retains parent witnesses, stale head and base evidence, first-parent order, frozen and tested revisions, uploads and tester access. Demand and quiet expiry share one early trigger. This model retains more history than the Rust abstraction, so their state counts differ.
+
+## Foreman escalation
+
+[Attention](../../formal/factory/Attention.tla) checks two generations with and without an existing wait against ten provider or control inputs. The [production comparison](../../tools/dev-cli/examples/verify_factory/attention.rs) checks slot identity, notification edges, phase and rejection of stale or unauthorized observations. Only a confirmed stop releases the claim. A recovered or uncertain session needs a fresh observation. A live wait and a stopped blocker have distinct resolution paths.
+
+The [local MCP tests](../../factory/mcp/tests/stdio.rs) check the real process, separate SQLite connections, wake-ups, cursor replay across disconnect, private question visibility and resolution feedback. Live cloud delivery, client scheduling, OS permissions and model compliance with the unattended prompt remain external assumptions.
 
 ## Factory service crash boundaries
 

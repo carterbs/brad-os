@@ -384,3 +384,120 @@ fn gate_failure_repairs_existing_issue_and_closed_pr_waits_for_resolution() {
         Some(Effect::Gate { issue: 1, .. })
     ));
 }
+
+#[test]
+fn attention_is_provider_only_durable_and_edge_triggered() {
+    use crate::factory::store::Store;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("attention.db");
+    let mut db = Store::open(&path, policy()).unwrap();
+    let s = db.apply(&agree(1)).unwrap().state;
+    assert!(serde_json::to_value(&s).unwrap().get("attention").is_none());
+    let waiting = Command::Attention {
+        run: 1,
+        waiting: true,
+    };
+    assert!(decide(&s, &input(&s, waiting.clone()), &policy()).is_err());
+    let s = db
+        .apply(&input(
+            &s,
+            Command::Observe {
+                run: 1,
+                report: Report::Started {
+                    session: "worker".into(),
+                    model: Model::Sol,
+                },
+            },
+        ))
+        .unwrap()
+        .state;
+    for actor in [Actor::Dot, Actor::Worker] {
+        let unauthorized = Envelope {
+            actor,
+            ..input(&s, waiting.clone())
+        };
+        assert_eq!(
+            decide(&s, &unauthorized, &policy()).unwrap_err(),
+            "unauthorized"
+        );
+    }
+    let first = db.apply(&input(&s, waiting.clone())).unwrap();
+    assert_eq!(first.events, ["Dot: run 1 awaiting input"]);
+    assert_eq!(first.state.claims(), s.claims());
+    drop(db);
+    let mut db = Store::open_existing(&path, policy()).unwrap();
+    let s = db.snapshot().unwrap();
+    assert_eq!(s.attention, BTreeSet::from([1]));
+    let again = db.apply(&input(&s, waiting)).unwrap();
+    assert!(again.events.is_empty());
+    let clear = Command::Attention {
+        run: 1,
+        waiting: false,
+    };
+    let cleared = db.apply(&input(&again.state, clear.clone())).unwrap();
+    assert_eq!(cleared.events, ["Dot: run 1 attention cleared"]);
+    assert!(cleared.state.attention.is_empty());
+    assert_eq!(cleared.state.claims(), s.claims());
+    assert!(db
+        .apply(&input(&cleared.state, clear))
+        .unwrap()
+        .events
+        .is_empty());
+    db.verify_replay().unwrap();
+}
+
+#[test]
+fn attention_clears_on_loss_of_running_status_without_releasing_live_claims() {
+    let mut s = setup(plan());
+    let started = Report::Started {
+        session: "worker".into(),
+        model: Model::Luna,
+    };
+    observe(&mut s, 2, started.clone());
+    let waiting = Command::Attention {
+        run: 2,
+        waiting: true,
+    };
+    step(&mut s, waiting.clone());
+    observe(&mut s, 2, started);
+    assert_eq!(s.attention, BTreeSet::from([2]));
+    for command in [
+        Command::Recover,
+        Command::Cancel(1),
+        Command::Hold {
+            issue: 1,
+            reason: "pause".into(),
+        },
+        Command::Observe {
+            run: 2,
+            report: Report::Unknown,
+        },
+        Command::Observe {
+            run: 2,
+            report: Report::Started {
+                session: "wrong".into(),
+                model: Model::Luna,
+            },
+        },
+        Command::Observe {
+            run: 2,
+            report: Report::Submitted,
+        },
+    ] {
+        let mut env = input(&s, command);
+        if matches!(env.command, Command::Hold { .. } | Command::Cancel(_)) {
+            env.actor = Actor::Dot;
+        }
+        let transition = decide(&s, &env, &policy()).unwrap();
+        let after = transition.state;
+        assert!(transition
+            .events
+            .iter()
+            .any(|e| e == "Dot: run 2 attention cleared"));
+        assert!(after.attention.is_empty());
+        if after.runs[&2].stopped.is_none() {
+            assert_eq!(after.claims(), s.claims());
+        }
+        assert!(decide(&after, &input(&after, waiting.clone()), &policy()).is_err());
+    }
+}
