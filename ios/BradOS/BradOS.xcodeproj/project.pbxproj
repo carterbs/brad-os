@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		C0A1D9516A3A4B8CA0010001 /* BarcodeScannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A1D9516A3A4B8CA0010003 /* BarcodeScannerView.swift */; };
+		C0A1D9516A3A4B8CA0010002 /* BarcodeScannerSymbologyMapperTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A1D9516A3A4B8CA0010004 /* BarcodeScannerSymbologyMapperTests.swift */; };
 		01578F385EE7B6429AD6B91E /* APIResponse.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA5622DD239A1E87AD387720 /* APIResponse.swift */; };
 		01F1BB6C4022A65EAC116B83 /* TTSAudioEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4969BBC9A12B2A735D9E5B4D /* TTSAudioEngine.swift */; };
 		066415228315231B0DA4DF30 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EBA2C21147E61C0F1E7FAD9D /* ContentView.swift */; };
@@ -224,6 +226,8 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		C0A1D9516A3A4B8CA0010003 /* BarcodeScannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BarcodeScannerView.swift; sourceTree = "<group>"; };
+		C0A1D9516A3A4B8CA0010004 /* BarcodeScannerSymbologyMapperTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BarcodeScannerSymbologyMapperTests.swift; sourceTree = "<group>"; };
 		014DCF40F81D11A32F788B9D /* ActivityCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActivityCard.swift; sourceTree = "<group>"; };
 		0252A1C42662F80CBE1F03C1 /* HealthKitSyncService+HistorySync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "HealthKitSyncService+HistorySync.swift"; sourceTree = "<group>"; };
 		036F3271B04DC3280015ECBB /* GuidedMeditationActiveView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GuidedMeditationActiveView.swift; sourceTree = "<group>"; };
@@ -427,6 +431,7 @@
 		0227672F60D6846EBE3D4F93 /* Barcode */ = {
 			isa = PBXGroup;
 			children = (
+				C0A1D9516A3A4B8CA0010003 /* BarcodeScannerView.swift */,
 				B56D40A2CFF8BE7D734D6938 /* BarcodeDisplaySheet.swift */,
 				1AE87A13F207E1549739EDF4 /* BarcodeFormView.swift */,
 				6278C739A47C0BD6899B3431 /* BarcodeImageView.swift */,
@@ -446,6 +451,7 @@
 		2429A679BEF58E13C9B8F1CF /* Views */ = {
 			isa = PBXGroup;
 			children = (
+				C0A1D9516A3A4B8CA0010004 /* BarcodeScannerSymbologyMapperTests.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -1046,6 +1052,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				C0A1D9516A3A4B8CA0010001 /* BarcodeScannerView.swift in Sources */,
 				078665BDD870050102B96F0F /* APIClient+Wellness.swift in Sources */,
 				438EC2DC4A8F43C064B08055 /* APIClient+WellnessData.swift in Sources */,
 				86360C6CAB6A97BB187A4F57 /* APIClient+Workouts.swift in Sources */,
@@ -1189,6 +1196,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				C0A1D9516A3A4B8CA0010002 /* BarcodeScannerSymbologyMapperTests.swift in Sources */,
 				90C3C7E4A0CB4580EFDC3E5F /* APIClientCalendarTests.swift in Sources */,
 				AEB700564657D38CDC082451 /* APIConfigurationTests.swift in Sources */,
 				BCD64D738324F3AF716B33BA /* AppTestDoubles.swift in Sources */,

@@ -1,5 +1,7 @@
+import AVFoundation
 import SwiftUI
 import BradOSCore
+import VisionKit
 
 /// Form for adding or editing a barcode
 struct BarcodeFormView: View {
@@ -12,6 +14,8 @@ struct BarcodeFormView: View {
     @State private var value = ""
     @State private var barcodeType: BarcodeType = .code128
     @State private var selectedColor = "#6366F1"
+    @State private var isScannerPresented = false
+    @State private var isCameraAccessUnavailable = false
 
     private let colorPresets: [(name: String, hex: String)] = [
         ("Indigo", "#6366F1"),
@@ -70,6 +74,17 @@ struct BarcodeFormView: View {
                     .fontWeight(.semibold)
                     .disabled(!isFormValid || viewModel.isSaving)
                 }
+            }
+            .sheet(isPresented: $isScannerPresented) {
+                BarcodeScannerSheet { scannedValue, scannedType in
+                    value = scannedValue
+                    barcodeType = scannedType
+                }
+            }
+            .alert("Camera unavailable", isPresented: $isCameraAccessUnavailable) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Allow camera access to scan a barcode, or enter its value manually.")
             }
             .onAppear {
                 if let barcode = editingBarcode {
@@ -150,6 +165,11 @@ struct BarcodeFormView: View {
                     .textFieldStyle(BarcodeTextFieldStyle())
                     .textInputAutocapitalization(.never)
                     .disableAutocorrection(true)
+                Button(action: requestCameraScan) {
+                    Label("Scan with Camera", systemImage: "barcode.viewfinder")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundColor(Theme.interactivePrimary)
+                }
                 if !value.isEmpty, let message = barcodeType.validationMessage(for: value) {
                     Text(message)
                         .font(.caption)
@@ -227,6 +247,29 @@ struct BarcodeFormView: View {
     }
 
     // MARK: - Save
+
+    private func requestCameraScan() {
+        Task { @MainActor in
+            guard DataScannerViewController.isSupported else {
+                isCameraAccessUnavailable = true
+                return
+            }
+
+            let status = AVCaptureDevice.authorizationStatus(for: .video)
+            let isAuthorized: Bool
+            if status == .notDetermined {
+                isAuthorized = await AVCaptureDevice.requestAccess(for: .video)
+            } else {
+                isAuthorized = status == .authorized
+            }
+
+            guard isAuthorized, DataScannerViewController.isAvailable else {
+                isCameraAccessUnavailable = true
+                return
+            }
+            isScannerPresented = true
+        }
+    }
 
     private func save() async {
         guard isFormValid else { return }
