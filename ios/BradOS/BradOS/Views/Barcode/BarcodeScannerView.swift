@@ -85,7 +85,7 @@ private struct BarcodeScannerRepresentable: UIViewControllerRepresentable {
         scanner.delegate = context.coordinator
         Task {
             do {
-                try await scanner.startScanning()
+                try scanner.startScanning()
             } catch {
                 onUnavailable()
             }
@@ -132,7 +132,7 @@ private struct BarcodeScannerRepresentable: UIViewControllerRepresentable {
         private static func scanResult(from item: RecognizedItem) -> (value: String, type: BarcodeType)? {
             guard case .barcode(let barcode) = item,
                   let value = barcode.payloadStringValue,
-                  let type = BarcodeScannerSymbologyMapper.barcodeType(for: barcode.symbology) else {
+                  let type = BarcodeScannerSymbologyMapper.barcodeType(for: barcode.observation.symbology) else {
                 return nil
             }
             return (value, type)
