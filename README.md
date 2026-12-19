@@ -74,20 +74,14 @@ brad-os/
 
 ## Development
 
-See **[Local Dev Quickstart](docs/guides/local-dev-quickstart.md)** for the full 5-minute bootstrap flow.
+Choose the path that matches what you need to verify:
 
-```bash
-npm install              # Install dependencies (also sets up git hooks)
-npm run validate         # Full check: typecheck + lint + test + architecture
-npm run qa:start         # Launch simulator + standalone API + OTel
-npm run build            # Build the unified API
-npm run test:integration:emulator # Standalone API + disposable Firestore emulator
-npm run test:integration:container # Build and smoke-test the Cloud Run image
-npm run typecheck        # TypeScript compilation
-npm run lint             # Oxlint checks
-npm run lint:cleanup:ts-eslint:list # Scoped TypeScript eslint cleanup profiles
-npm run test             # Unit tests
-```
+- **Fast repository validation:** `npm run validate:quick` runs typechecking and linting for quick feedback while editing.
+- **Full repository validation:** `npm run validate` runs typechecking, linting, tests, and architecture checks.
+- **Credential-free API integration tests:** `npm run test:integration:emulator` runs the standalone API against a fresh, disposable Firestore emulator without accessing shared development data. See [Codex Cloud setup](docs/guides/codex-cloud-setup.md) for the credential-free environment and setup steps.
+- **Interactive iOS QA:** On macOS with Xcode and authorized Google credentials, `npm run qa:start` starts the simulator, loopback API, and OTel collector, then builds and launches the app. The API reads and writes shared `dev_*` Firestore collections, so QA data is visible to other local QA sessions. See [Local Dev Quickstart](docs/guides/local-dev-quickstart.md) and [iOS Build and Run](docs/guides/ios-build-and-run.md) before starting.
+
+For a full local bootstrap, start with the [Local Dev Quickstart](docs/guides/local-dev-quickstart.md). Install dependencies with `npm install`; useful additional commands include `npm run build`, `npm run test:integration:container`, `npm run typecheck`, `npm run lint`, `npm run lint:cleanup:ts-eslint:list`, and `npm run test`.
 
 ## iOS App
 

@@ -1,0 +1,160 @@
+//! Run TLC in isolated directories so concurrent checks never share state.
+#[path = "verify_factory/admission.rs"]
+mod admission;
+#[path = "verify_factory/artifacts.rs"]
+mod artifacts;
+#[path = "verify_factory/attention.rs"]
+mod attention;
+#[path = "verify_factory/codex.rs"]
+mod codex;
+#[path = "verify_factory/delivery.rs"]
+mod delivery;
+#[path = "verify_factory/foreman.rs"]
+mod foreman;
+#[path = "verify_factory/issue_gate.rs"]
+mod issue_gate;
+#[path = "verify_factory/queue.rs"]
+mod queue;
+#[path = "verify_factory/recovery.rs"]
+mod recovery;
+#[path = "verify_factory/roles.rs"]
+mod roles;
+#[path = "verify_factory/service.rs"]
+mod service;
+#[path = "verify_factory/wake.rs"]
+mod wake;
+
+use sha2::{Digest, Sha256};
+use std::{env, error::Error, fs, path::Path, process::Command};
+
+const SHA256: &str = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88";
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let jar = env::args_os()
+        .nth(1)
+        .ok_or("provide the path to tla2tools.jar")?;
+    let bytes = fs::read(jar)?;
+    if format!("{:x}", Sha256::digest(&bytes)) != SHA256 {
+        return Err("unexpected TLA+ tool digest".into());
+    }
+    let temp = tempfile::tempdir()?;
+    let jar = temp.path().join("tla2tools.jar");
+    fs::write(&jar, bytes)?;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../formal/factory");
+    // Pin reachable counts to catch accidental weakening of Next or a vacuous Init.
+    // The queue counts also match the independent Rust exploration.
+    for (case, distinct) in [
+        ("Admission", 1152),
+        ("Artifacts", 4104),
+        ("RoleDispatch", 45),
+        ("Attention", 40),
+        ("Wake", 46080),
+        ("Foreman", 96),
+        ("TaskRecovery", 1920),
+        ("FactoryService", 84),
+        ("UnsafeService", 0),
+        ("IssueGate", 43),
+        ("CodexRead", 2880),
+        ("CodexSignals", 316),
+        ("Queue0", 32),
+        ("Queue1", 3744),
+        ("Queue2", 13728),
+        ("Delivery", 1888),
+        ("Blind", 0),
+    ] {
+        let spec = match case {
+            "Admission" => "Admission.tla",
+            "Artifacts" => "Artifacts.tla",
+            "RoleDispatch" => "RoleDispatch.tla",
+            "Attention" => "Attention.tla",
+            "Wake" => "Wake.tla",
+            "Foreman" => "Foreman.tla",
+            "TaskRecovery" => "TaskRecovery.tla",
+            "FactoryService" | "UnsafeService" => "FactoryService.tla",
+            "IssueGate" => "IssueGate.tla",
+            "CodexRead" => "CodexRead.tla",
+            "CodexSignals" => "CodexSignals.tla",
+            "Delivery" => "Delivery.tla",
+            _ => "Queue.tla",
+        };
+        let config = format!("{case}.cfg");
+        let dir = temp.path().join(case);
+        fs::create_dir(&dir)?;
+        for name in [spec, &config, "Contract.tla"] {
+            fs::copy(root.join(name), dir.join(name))?;
+        }
+        let output = Command::new("java")
+            .current_dir(&dir)
+            .args(["-XX:+UseParallelGC", "-Xmx1g", "-cp"])
+            .arg(&jar)
+            .args([
+                "tlc2.TLC", "-workers", "1", "-fp", "0", "-seed", "42", "-dump", "vectors",
+                "-config", &config, spec,
+            ])
+            .output()?;
+        let log = String::from_utf8(output.stdout)?;
+        println!("--- {case} ---\n{log}");
+        eprint!("{}", String::from_utf8_lossy(&output.stderr));
+        let passed = if case == "UnsafeService" {
+            output.status.code() == Some(12)
+                && log.contains("Invariant Safety is violated.")
+                && log.contains("State 8:")
+                && log.contains("trace = <<1, 2, 3, 4, 5, 12, 13>>")
+                && log.contains("external = 2")
+        } else if case == "Blind" {
+            output.status.code() == Some(12)
+                && log.contains("Invariant OneWorker is violated.")
+                && log.contains("State 7:")
+                && log.contains("\"Duplicate\"")
+        } else {
+            output.status.success()
+                && log.contains("Model checking completed. No error has been found.")
+                && log.contains(&format!(
+                    ", {distinct} distinct states found, 0 states left on queue."
+                ))
+        };
+        if passed && case == "Admission" {
+            let vectors = dir.join("vectors.dump");
+            admission::verify(&vectors)?;
+            if let Some(output) = env::args_os().nth(2) {
+                fs::copy(&vectors, output)?;
+            }
+        }
+        if passed && case == "Artifacts" {
+            artifacts::verify(&dir.join("vectors.dump"))?;
+        }
+        if passed && case == "RoleDispatch" {
+            roles::verify(&dir.join("vectors.dump"))?;
+        }
+        if passed && case == "Attention" {
+            attention::verify(&dir.join("vectors.dump"))?;
+        }
+        if passed && case == "Wake" {
+            wake::verify(&dir.join("vectors.dump"))?;
+        }
+        if passed && case == "Foreman" {
+            foreman::verify(&dir.join("vectors.dump"))?;
+        }
+        if passed && case == "TaskRecovery" {
+            recovery::verify(&dir.join("vectors.dump"))?;
+        }
+        if passed && case == "FactoryService" {
+            service::verify(&dir.join("vectors.dump"))?;
+        }
+        if passed && case == "IssueGate" {
+            issue_gate::verify(&dir.join("vectors.dump"))?;
+        }
+        if passed && case == "CodexRead" {
+            codex::verify_reads(&dir.join("vectors.dump"))?;
+        }
+        if passed && case == "CodexSignals" {
+            codex::verify(&dir.join("vectors.dump"))?;
+        }
+        if !passed {
+            return Err(format!("unexpected TLC result for {case}: {}", output.status).into());
+        }
+    }
+    queue::verify(&root, &jar)?;
+    delivery::verify(&root, &jar)?;
+    Ok(())
+}
