@@ -173,6 +173,11 @@ mod tests {
                     tier,
                     effort: "medium".into(),
                     prompt: "Test".into(),
+                    capabilities: vec![crate::factory::agents::ProviderCapability {
+                        tier,
+                        model: "configured".into(),
+                        effort: "medium".into(),
+                    }],
                 },
             )
         })

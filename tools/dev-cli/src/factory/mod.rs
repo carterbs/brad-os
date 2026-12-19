@@ -36,6 +36,9 @@ pub struct Snapshot {
     pub issues: BTreeMap<u64, Issue>,
     pub runs: BTreeMap<u64, Run>,
     pub pending: BTreeMap<String, Effect>,
+    /// Durable, replayable foreman handoff requests, indexed by request ID.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub overrides: BTreeMap<String, OverrideRequest>,
     pub ledger: Ledger,
     pub proposals: BTreeMap<String, String>,
     #[serde(skip)]
@@ -76,6 +79,66 @@ pub struct Task {
     pub last: Option<u64>,
     pub retries: u32,
     pub repairs: u32,
+    /// Foreman-approved execution overlay. The validated plan and its digest
+    /// remain immutable; only runtime routing reads this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_override: Option<TaskSettingsOverride>,
+    /// A live handoff keeps its original claim until a verified checkpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_override: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskSettingsOverride {
+    pub request_id: String,
+    pub model: Model,
+    pub effort: String,
+    pub provider_model: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub enum OverrideTarget {
+    Queued,
+    Running { run: u64 },
+    Stopped { run: u64 },
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverrideStatus {
+    Queued,
+    CheckpointRequested,
+    CheckpointSending,
+    CheckpointSent,
+    CheckpointVerified,
+    SuccessorLaunching,
+    SuccessorRunning,
+    Completed,
+    Blocked,
+    Cancelled,
+    Superseded,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OverrideRequest {
+    pub request_id: String,
+    pub issue: u64,
+    pub task: String,
+    pub actor: Actor,
+    pub expected_version: u64,
+    pub target: OverrideTarget,
+    pub settings: TaskSettingsOverride,
+    pub reason: String,
+    pub status: OverrideStatus,
+    pub previous_run: Option<u64>,
+    pub successor_run: Option<u64>,
+    pub checkpoint_digest: Option<String>,
+    pub actual_tier: Option<Model>,
+    pub actual_model: Option<String>,
+    pub actual_effort: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Status {
@@ -99,6 +162,18 @@ pub struct Run {
     pub parent: Option<u64>,
     pub session: Option<String>,
     pub model: Model,
+    #[serde(default)]
+    pub effort: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_provider_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actual_provider_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actual_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub override_request: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint_digest: Option<String>,
     pub resources: BTreeSet<String>,
     pub phase: RunPhase,
     pub assigned: u64,
@@ -118,6 +193,16 @@ pub enum RunPhase {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Report {
     Started { session: String, model: Model },
+    /// The trusted App Server adapter verified the exact effective launch
+    /// settings in its thread/resume response.
+    StartedSettings {
+        session: String,
+        model: Model,
+        provider_model: String,
+        effort: String,
+    },
+    /// The exact active turn is idle, uniquely bound and tool-quiescent.
+    Checkpointed { session: String, digest: String },
     Unknown,
     Submitted,
     Transient,
@@ -135,6 +220,7 @@ pub enum Effect {
         head: String,
         resume: Option<String>,
     },
+    Checkpoint { run: u64, request_id: String },
     Observe {
         run: u64,
     },
@@ -237,6 +323,17 @@ pub enum Command {
         run: u64,
         action: Recovery,
     },
+    OverrideTask {
+        issue: u64,
+        task: String,
+        target: OverrideTarget,
+        model: Model,
+        effort: String,
+        provider_model: String,
+        reason: String,
+    },
+    CheckpointAttempt { run: u64, request_id: String },
+    CheckpointAck { run: u64, request_id: String },
     Resolve {
         issue: u64,
         key: Option<String>,
@@ -324,6 +421,8 @@ impl Task {
             last: None,
             retries: 0,
             repairs: 0,
+            settings_override: None,
+            pending_override: None,
         }
     }
 }
@@ -338,6 +437,7 @@ impl Snapshot {
     fn emit(&mut self, e: Effect) {
         let kind = match e {
             Effect::Launch { .. } => "launch",
+            Effect::Checkpoint { .. } => "checkpoint",
             Effect::Cancel { .. } => "cancel",
             Effect::Observe { .. } => "observe",
             Effect::Check { .. } => "check",
@@ -429,6 +529,7 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
         | Revise { .. }
         | Hold { .. }
         | RecoverTask { .. }
+        | OverrideTask { .. }
         | Resolve { .. }
         | Cancel(_)
         | CancelObserved { .. }
@@ -602,6 +703,27 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
                 s.links.insert(proposal, issue);
             }
         }
+        OverrideTask {
+            issue,
+            task,
+            target,
+            model,
+            effort,
+            provider_model,
+            reason,
+        } => s.override_task(
+            input,
+            p,
+            issue,
+            &task,
+            target,
+            model,
+            effort,
+            provider_model,
+            reason,
+        )?,
+        CheckpointAttempt { run, request_id } => s.checkpoint_attempt(run, &request_id)?,
+        CheckpointAck { run, request_id } => s.checkpoint_ack(run, &request_id)?,
         ContinueArtifact { issue, run, reason } => {
             let attempt = s.runs.get(&run).ok_or("missing artifact run")?;
             let current = s.issues.get(&issue).ok_or("missing issue")?;

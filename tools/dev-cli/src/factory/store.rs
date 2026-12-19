@@ -104,6 +104,18 @@ fn sendable(state: &Snapshot, effect: &Effect) -> bool {
         | Effect::Gate { issue, .. }
         | Effect::Pr { issue, .. }
         | Effect::Merge { issue, .. } => issue,
+        Effect::Checkpoint { run, .. } => {
+            let Some(attempt) = state.runs.get(run) else {
+                return false;
+            };
+            if attempt.phase != RunPhase::Running
+                || state.attention.contains(run)
+                || attempt.stopped.is_some()
+            {
+                return false;
+            }
+            &attempt.issue
+        }
         Effect::Check { run, .. } | Effect::Publish { run, .. } => {
             let Some(r) = state.runs.get(run) else {
                 return false;
@@ -449,7 +461,10 @@ impl Store {
         self.claim_matching(|e| {
             matches!(
                 e,
-                Effect::Launch { .. } | Effect::Observe { .. } | Effect::Cancel { .. }
+                Effect::Launch { .. }
+                    | Effect::Observe { .. }
+                    | Effect::Cancel { .. }
+                    | Effect::Checkpoint { .. }
             )
         })
     }

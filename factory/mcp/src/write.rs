@@ -1,7 +1,9 @@
 //! Legacy approvals and a separately enabled, trusted foreman port.
 mod accept;
 mod recover;
+mod override_task;
 pub use accept::Port;
+pub use override_task::override_task;
 use dev_cli::factory::{hash, store::Store, Actor, Command, Envelope, Intent};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -66,13 +68,84 @@ fn receipt(id: &str, status: &str) -> Value {
 }
 
 pub fn status(db: &Store, mut args: Value) -> Result<Value, String> {
-    let key = string(&mut args, "request_id", true)?;
-    end(args)?;
+    status_scoped(db, &mut args, false)
+}
+
+pub fn status_foreman(db: &Store, mut args: Value) -> Result<Value, String> {
+    status_scoped(db, &mut args, true)
+}
+
+fn status_scoped(db: &Store, args: &mut Value, foreman: bool) -> Result<Value, String> {
+    let key = string(args, "request_id", true)?;
+    end(std::mem::take(args))?;
     let found = db.mailbox_status(SOURCE, &key)?;
-    Ok(receipt(
-        &key,
-        found.as_ref().map_or("not_found", |(_, s)| s.as_str()),
-    ))
+    let mut value = receipt(&key, found.as_ref().map_or("not_found", |(_, s)| s.as_str()));
+    if foreman {
+        if let Some((saved, _)) = found {
+            if let Command::OverrideTask {
+                issue,
+                task,
+                target,
+                model,
+                effort,
+                provider_model,
+                reason,
+            } = saved.command
+            {
+                let snapshot = db.snapshot()?;
+                let request = snapshot.overrides.get(&key);
+                let fallback_previous_run = match &target {
+                    dev_cli::factory::OverrideTarget::Running { run }
+                    | dev_cli::factory::OverrideTarget::Stopped { run } => Some(*run),
+                    dev_cli::factory::OverrideTarget::Queued => snapshot
+                        .issues
+                        .get(&issue)
+                        .and_then(|current| current.tasks.get(&task))
+                        .and_then(|current| current.last),
+                };
+                let (handoff, checkpoint_digest, previous_run, successor_run, actual_tier, actual_model, actual_effort) =
+                    request.map_or((
+                        if value["status"] == "rejected" { "rejected" } else { "queued" },
+                        None, fallback_previous_run, None, None, None, None
+                    ), |request| {
+                        let handoff = match request.status {
+                            dev_cli::factory::OverrideStatus::Queued => "queued",
+                            dev_cli::factory::OverrideStatus::CheckpointRequested => "checkpoint_requested",
+                            dev_cli::factory::OverrideStatus::CheckpointSending => "checkpoint_sending",
+                            dev_cli::factory::OverrideStatus::CheckpointSent => "checkpoint_sent",
+                            dev_cli::factory::OverrideStatus::CheckpointVerified => "checkpoint_verified",
+                            dev_cli::factory::OverrideStatus::SuccessorLaunching => "successor_launching",
+                            dev_cli::factory::OverrideStatus::SuccessorRunning => "successor_running",
+                            dev_cli::factory::OverrideStatus::Completed => "completed",
+                            dev_cli::factory::OverrideStatus::Blocked => "blocked",
+                            dev_cli::factory::OverrideStatus::Cancelled => "cancelled",
+                            dev_cli::factory::OverrideStatus::Superseded => "superseded",
+                        };
+                        (
+                            handoff,
+                            request.checkpoint_digest.clone(),
+                            request.previous_run,
+                            request.successor_run,
+                            request.actual_tier,
+                            request.actual_model.clone(),
+                            request.actual_effort.clone(),
+                        )
+                    });
+                value["override"] = json!({
+                    "actor":saved.actor,
+                    "issue":issue,
+                    "task":task,
+                    "target":target,
+                    "reason":reason,
+                    "requested":{"tier":model,"effort":effort,"provider_model":provider_model},
+                    "actual":{"tier":actual_tier,"provider_model":actual_model,"effort":actual_effort},
+                    "handoff":{"status":handoff,"previous_run":previous_run,
+                        "successor_run":successor_run,"checkpoint_digest":checkpoint_digest}
+                });
+            }
+        }
+    }
+    Ok(value)
 }
 
 impl Registry {

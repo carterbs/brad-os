@@ -4,7 +4,7 @@ mod protocol;
 mod read;
 mod tools;
 mod write;
-use dev_cli::factory::{store::Store, Policy};
+use dev_cli::factory::{agents::Agents, store::Store, Policy};
 use serde_json::json;
 use std::{
     env,
@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 
-const HELP: &str = "factory-mcp DB POLICY.json [--foreman APPROVALS.json | --dot APPROVALS.json [--accept PORT.json [--recovery]]]";
+const HELP: &str = "factory-mcp DB POLICY.json [--foreman APPROVALS.json | --dot APPROVALS.json [--accept PORT.json [--recovery [--models AGENTS.toml]]]]";
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     if args == ["--help"] {
@@ -27,6 +27,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err(HELP.into());
     };
     let policy: Policy = serde_json::from_reader(File::open(policy)?)?;
+    let (extra, model_manifest) = match extra {
+        [flag, _, accept, _, recovery, models, path]
+            if flag == "--dot"
+                && accept == "--accept"
+                && recovery == "--recovery"
+                && models == "--models" => (&extra[..5], Some(path.as_str())),
+        _ => (extra, None),
+    };
     let recovery = matches!(extra,[flag,_,accept,_,last] if flag=="--dot" && accept=="--accept" && last=="--recovery");
     let extra = if recovery { &extra[..4] } else { extra };
     let (extra, port) = match extra {
@@ -37,6 +45,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => (extra, None),
     };
     let dot = matches!(extra, [flag,_] if flag=="--dot");
+    let model_config = match model_manifest {
+        Some(path) if recovery && dot && port.is_some() => {
+            Some(Agents::load(Path::new(path))?)
+        }
+        Some(_) => return Err(HELP.into()),
+        None => None,
+    };
     let project = policy.project.clone();
     let registry = match extra {
         [] => None,
@@ -48,7 +63,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut db = Store::open_existing(Path::new(path), policy.clone())?;
     // Use a separate connection for notification hints. A slow client never
     // holds a SQLite transaction. The journal remains the source of truth.
-    let watcher = Store::open_existing(Path::new(path), policy)?;
+    let watcher = Store::open_existing(Path::new(path), policy.clone())?;
     let cursor = Arc::new(Mutex::new(None));
     let subscription = cursor.clone();
     thread::spawn(move || loop {
@@ -76,6 +91,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if recovery {
         listed.as_array_mut().unwrap().extend(tools::recovery());
+    }
+    if model_config.is_some() {
+        listed
+            .as_array_mut()
+            .unwrap()
+            .push(tools::override_task_model());
     }
     let current_registry = || {
         write::Registry::load(
@@ -179,7 +200,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     view["project"] = json!(project);
                     Ok(view)
                 }
+                "get_request" if dot => write::status_foreman(&db, args),
                 "get_request" => write::status(&db, args),
+                "override_task_model" if dot && recovery => write::override_task(
+                    &mut db,
+                    &policy,
+                    model_config.as_ref().ok_or("task override configuration unavailable")?,
+                    args,
+                ),
                 "propose_issue" | "approve_issue" | "continue_artifact" | "cancel_issue"
                 | "resolve_blocker" | "hold_issue" => registry
                     .as_ref()

@@ -64,10 +64,24 @@ fn protocol_alphabet_matches_specification() {
             WithdrawMerge,
             Feedback,
             ContinueArtifact,
-            Release
+            Release,
+            OverrideTask,
+            CheckpointAttempt,
+            CheckpointAck
         ),
-        inventory!(Report, Started, Unknown, Submitted, Transient, Blocked, Cancelled, Plan),
-        inventory!(Effect, Launch, Observe, Cancel, Check, Publish, Pr, Gate, Merge, Release),
+        inventory!(
+            Report,
+            Started,
+            Unknown,
+            Submitted,
+            Transient,
+            Blocked,
+            Cancelled,
+            Plan,
+            StartedSettings,
+            Checkpointed
+        ),
+        inventory!(Effect, Launch, Observe, Cancel, Check, Publish, Pr, Gate, Merge, Release, Checkpoint),
         inventory!(
             Receipt,
             PrClosed,

@@ -64,6 +64,30 @@ pub fn accept_proposal() -> Value {
         &["proposal","digest","decision"])
 }
 
+pub fn override_task_model() -> Value {
+    let target = json!({"oneOf":[
+        {"type":"object","properties":{"state":{"const":"queued"}},
+            "required":["state"],"additionalProperties":false},
+        {"type":"object","properties":{"state":{"const":"running"},"run":number()},
+            "required":["state","run"],"additionalProperties":false},
+        {"type":"object","properties":{"state":{"const":"stopped"},"run":number()},
+            "required":["state","run"],"additionalProperties":false}
+    ]});
+    command(
+        "override_task_model",
+        "Trusted Dot only. Change settings for one exact task. Queued or confirmed-stopped tasks are updated directly; a running task keeps its claim until its exact App Server turn is checkpointed and stopped. The approved task graph and worker role remain unchanged. Read live_get_request for requested versus verified launch settings and handoff status.",
+        json!({
+            "issue":number(),
+            "task":identifier(),
+            "target":target,
+            "model":{"type":"string","enum":["Luna","Sol","Astra"]},
+            "effort":{"type":"string","enum":["minimal","low","medium","high","xhigh","max"]},
+            "reason":text()
+        }),
+        &["issue","task","target","model","effort","reason"],
+    )
+}
+
 pub fn tools(write: bool) -> Value {
     let mut entries = vec![
         tool(

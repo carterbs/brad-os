@@ -20,6 +20,61 @@ fn current(s: &Snapshot, id: u64) -> Result<(&Run, &Task), String> {
     Ok((r, t))
 }
 
+fn routed_spec(task: &Task) -> Spec {
+    let mut spec = task.spec.clone();
+    if let Some(settings) = &task.settings_override {
+        spec.model = settings.model;
+        spec.effort = settings.effort.clone();
+    }
+    spec
+}
+
+fn settings_match(s: &Snapshot, run: &Run, task: &Task, id: u64) -> bool {
+    match (
+        task.settings_override.as_ref(),
+        run.override_request.as_deref(),
+    ) {
+        (None, None) => {
+            run.model == task.spec.model
+                && run.effort == task.spec.effort
+                && run.expected_provider_model.is_none()
+        }
+        (Some(settings), Some(request_id)) => {
+            let request = s.overrides.get(request_id);
+            let target_matches = request.is_some_and(|request| match request.target {
+                OverrideTarget::Running { run: previous } => {
+                    request.previous_run == Some(previous)
+                        && run.parent == Some(previous)
+                        && request.checkpoint_digest.is_some()
+                }
+                OverrideTarget::Stopped { run: previous } => {
+                    request.previous_run == Some(previous) && run.parent == Some(previous)
+                }
+                OverrideTarget::Queued => request.previous_run == run.parent,
+            });
+            let request_matches = request.is_some_and(|request| {
+                request.request_id == request_id
+                    && request.actor == Actor::Dot
+                    && request.issue == run.issue
+                    && request.task == run.key
+                    && request.successor_run == Some(id)
+                    && request.settings == *settings
+                    && matches!(
+                        request.status,
+                        OverrideStatus::SuccessorLaunching | OverrideStatus::SuccessorRunning
+                    )
+            });
+            settings.request_id == request_id
+                && request_matches
+                && target_matches
+                && run.model == settings.model
+                && run.effort == settings.effort
+                && run.expected_provider_model.as_deref() == Some(settings.provider_model.as_str())
+        }
+        _ => false,
+    }
+}
+
 fn tasks(s: &Snapshot, p: &Policy) -> Result<(), String> {
     let mut decisions = BTreeSet::new();
     let mut prs = BTreeSet::new();
@@ -135,7 +190,7 @@ fn live(s: &Snapshot, p: &Policy) -> Result<(), String> {
                 t.status == Status::Assigned(id)
                     && t.spec.runners.contains(&r.runner)
                     && r.resources == t.spec.resources
-                    && t.spec.model == r.model,
+                    && settings_match(s, r, t, id),
                 "invalid assignment",
             )?;
         }
@@ -156,12 +211,14 @@ fn effects(s: &Snapshot) -> Result<(), String> {
                 ..
             } => {
                 let (r, t) = current(s, *run)?;
+                let assigned_spec = routed_spec(t);
                 require(
                     launches.insert(*run)
                         && r.phase == RunPhase::Launching
                         && r.issue == *issue
                         && r.runner == *runner
-                        && t.spec == **spec
+                        && assigned_spec == **spec
+                        && settings_match(s, r, t, *run)
                         && !s.paused.contains(issue)
                         && matches!(s.issues[issue].phase, Phase::Planning | Phase::Active),
                     "stale launch",
@@ -171,6 +228,23 @@ fn effects(s: &Snapshot) -> Result<(), String> {
                 s.runs.get(run).is_some_and(|r| r.stopped.is_none()),
                 "stale control effect",
             )?,
+            Effect::Checkpoint { run, request_id } => {
+                let (r, t) = current(s, *run)?;
+                let request = s.overrides.get(request_id);
+                require(
+                    matches!(r.phase, RunPhase::Running | RunPhase::Unknown)
+                        && r.issue > 0
+                        && t.status == Status::Assigned(*run)
+                        && t.pending_override.as_deref() == Some(request_id)
+                        && request.is_some_and(|request| {
+                            request.previous_run == Some(*run)
+                                && request.status == OverrideStatus::CheckpointRequested
+                        })
+                        && !s.attention.contains(run)
+                        && matches!(s.issues[&r.issue].phase, Phase::Planning | Phase::Active),
+                    "stale checkpoint request",
+                )?;
+            }
             Effect::Check { run, .. } => require(
                 current(s, *run)?.1.status == Status::Checking(*run),
                 "stale check",

@@ -13,6 +13,8 @@ mod delivery;
 mod foreman;
 #[path = "verify_factory/issue_gate.rs"]
 mod issue_gate;
+#[path = "verify_factory/override_task.rs"]
+mod override_task;
 #[path = "verify_factory/queue.rs"]
 mod queue;
 #[path = "verify_factory/recovery.rs"]
@@ -54,6 +56,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("FactoryService", 84),
         ("UnsafeService", 0),
         ("IssueGate", 43),
+        ("TaskOverride", 42),
         ("CodexRead", 2880),
         ("CodexSignals", 316),
         ("Queue0", 32),
@@ -72,6 +75,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             "TaskRecovery" => "TaskRecovery.tla",
             "FactoryService" | "UnsafeService" => "FactoryService.tla",
             "IssueGate" => "IssueGate.tla",
+            "TaskOverride" | "UnsafeTaskOverride" => "TaskOverride.tla",
             "CodexRead" => "CodexRead.tla",
             "CodexSignals" => "CodexSignals.tla",
             "Delivery" => "Delivery.tla",
@@ -144,6 +148,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         if passed && case == "IssueGate" {
             issue_gate::verify(&dir.join("vectors.dump"))?;
         }
+        if passed && case == "TaskOverride" {
+            override_task::verify(&dir.join("vectors.dump"))?;
+        }
         if passed && case == "CodexRead" {
             codex::verify_reads(&dir.join("vectors.dump"))?;
         }
@@ -156,5 +163,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     queue::verify(&root, &jar)?;
     delivery::verify(&root, &jar)?;
+    override_task::verify_unsafe(&root, &jar, temp.path())?;
     Ok(())
 }

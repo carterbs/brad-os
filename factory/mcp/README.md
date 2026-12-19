@@ -25,6 +25,8 @@ args = ["/private/factory/project.db", "/private/factory/policy.json", "--forema
 
 For [single-step approval](../../docs/factory/scheduler.md#foreman-agreement), start a dedicated private client with `factory-mcp DB POLICY.json --dot APPROVALS.json --accept PORT.json`. Omit `--accept` to disable it. The launcher authenticates the client outside MCP. Every caller of this port is trusted as Dot. Never attach it to worker sessions or a shared public endpoint. Use a private launcher environment with read access to the configured Git remote.
 
+To expose task recovery and model override, append `--recovery --models AGENTS.toml`. The loaded manifest is the trusted deployment capability list and must match the service's pinned Agents configuration. The override tool is absent unless the invocation is a trusted Dot launch with the acceptance port, recovery enabled and a valid manifest. It does not start a model or send provider messages; the factory service remains the sole effect executor.
+
 ```json
 {"project":"demo","repository":"https://github.com/owner/project.git","retired":[]}
 ```
@@ -83,6 +85,11 @@ All writes also require a unique stable request_id and the expected_version retu
 | hold_issue | issue, reason |
 | resolve_blocker | issue, reason, optional task key named key |
 | cancel_issue | issue |
+| override_task_model | issue, task, exact target, model tier, effort, reason |
+
+`override_task_model` is available only on the trusted Dot launch described above. Its required `request_id` and `expected_version` follow the common write contract. `target` is exactly `{"state":"queued"}`, `{"state":"running","run":N}` or `{"state":"stopped","run":N}`. Use the exact run ID from a fresh issue read. The requested model is a scheduler tier (`Luna`, `Sol` or `Astra`); the trusted role manifest maps that tier and effort to a provider model. A live run keeps its claim until the service verifies a quiet stop for the saved thread and turn. An ambiguous interrupt is reconciled against that binding and is never sent twice.
+
+For request readback, call `live_get_request` with the same `request_id`. Its foreman-only `override` object separates requested tier/provider model/effort from actual settings, and reports actor, rationale, old run, successor run, checkpoint digest and handoff status. `checkpoint_sending` means the one-shot was durably spent; an ambiguous result is reconciled without another interrupt, and the old claim remains live until the provider proves the stop. Actual settings remain null until the service verifies the successor's effective provider settings. Queued intake does not prove that the handoff completed. Reconcile a delayed request before taking another action.
 
 A queued response confirms durable intake. Poll get_request after submission. If the reply is lost, retry with the same ID and identical fields. The host recovers the original timestamp. The scheduler checks the version again at consumption, so two commands racing on one version can produce one rejection. Reconcile with current state before choosing a fresh ID. Never use MCP request IDs as a substitute for application idempotency keys.
 

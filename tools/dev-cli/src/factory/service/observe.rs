@@ -1,5 +1,22 @@
 use super::*;
 impl Service {
+    fn confirm_started(&mut self, run: u64, binding: &Binding) -> Result<(), String> {
+        let state = self.db.snapshot()?;
+        let attempt = state.runs.get(&run).ok_or("unknown run")?;
+        let task = state.issues[&attempt.issue]
+            .tasks
+            .get(&attempt.key)
+            .ok_or("unknown task")?;
+        let provider_model = self
+            .agents
+            .provider_model(task.spec.kind, attempt.model, &attempt.effort)
+            .ok_or("provider settings unavailable during reconciliation")?;
+        self.report(
+            run,
+            binding.started_settings(attempt.model, provider_model, &attempt.effort),
+        )
+    }
+
     pub(super) fn bound(&self, run: u64) -> Result<Option<Binding>, String> {
         let Some(key) = self.db.launch_key(run)? else {
             return Ok(None);
@@ -64,7 +81,7 @@ impl Service {
                 continue;
             };
             match &attempt.session {
-                None => self.report(run, binding.started(attempt.model))?,
+                None => self.confirm_started(run, &binding)?,
                 Some(session) if Binding::restore(session)? != binding => {
                     return Err("session binding does not match launch".into())
                 }
@@ -117,11 +134,22 @@ impl Service {
                     .samples()
                     .any(|s| s.run == run && s.source == "codex")
             {
-                let role = state.issues[&attempt.issue]
+                let task = state.issues[&attempt.issue]
                     .tasks
-                    .get(&attempt.key)
-                    .map(|t| Role::for_kind(t.spec.kind));
-                let model = role.map_or("unavailable", |r| self.agents.roles[&r].model.as_str());
+                    .get(&attempt.key);
+                let model = attempt
+                    .actual_provider_model
+                    .as_deref()
+                    .or_else(|| {
+                        task.and_then(|task| {
+                            self.agents.provider_model(
+                                task.spec.kind,
+                                attempt.model,
+                                &attempt.effort,
+                            )
+                        })
+                    })
+                    .unwrap_or("unavailable");
                 let sample = self.meter.sample(
                     run,
                     binding.thread(),
@@ -135,7 +163,7 @@ impl Service {
                 Err(Signal::Running | Signal::Attention(_)) => {
                     if !draining {
                         if attempt.phase != RunPhase::Running {
-                            self.report(run, binding.started(attempt.model))?;
+                            self.confirm_started(run, &binding)?;
                         }
                         let waiting = matches!(signal, Err(Signal::Attention(_)));
                         if state.attention.contains(&run) != waiting {
@@ -145,6 +173,34 @@ impl Service {
                     continue;
                 }
                 _ if draining && confirmed => Report::Cancelled,
+                _ if !draining
+                    && confirmed
+                    && state.overrides.values().any(|request| {
+                        request.previous_run == Some(run)
+                            && request.target == (OverrideTarget::Running { run })
+                            && matches!(
+                                request.status,
+                                OverrideStatus::CheckpointRequested
+                                    | OverrideStatus::CheckpointSending
+                                    | OverrideStatus::CheckpointSent
+                            )
+                    }) =>
+                {
+                    let session = attempt
+                        .session
+                        .clone()
+                        .ok_or("checkpoint has no bound session")?;
+                    let digest = hash(&(
+                        attempt.issue,
+                        &attempt.key,
+                        attempt.revision,
+                        run,
+                        binding.thread(),
+                        binding.turn(),
+                        &snapshot,
+                    ));
+                    Report::Checkpointed { session, digest }
+                }
                 Ok(text) if !draining && confirmed => {
                     let issue = &state.issues[&attempt.issue];
                     let kind = issue.tasks[&attempt.key].spec.kind;
@@ -333,6 +389,11 @@ mod tests {
             model: "model".into(),
             effort: p.planner.effort.clone(),
             prompt: "plan".into(),
+            capabilities: vec![crate::factory::agents::ProviderCapability {
+                tier: p.planner.model,
+                model: "model".into(),
+                effort: p.planner.effort.clone(),
+            }],
         };
         let agents = Agents {
             roles: BTreeMap::from([(Role::Planner, planner)]),

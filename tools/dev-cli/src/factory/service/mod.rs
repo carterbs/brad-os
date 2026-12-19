@@ -155,7 +155,17 @@ impl Service {
         let attempt = &state.runs[&run];
         let role = Role::for_kind(spec.kind);
         let agent = &self.agents.roles[&role];
-        if runner != "local" || agent.tier != spec.model || agent.effort != spec.effort {
+        let Some(provider_model) = self
+            .agents
+            .provider_model(spec.kind, spec.model, &spec.effort)
+        else {
+            return self.report(run, Report::Blocked("provider model and effort unavailable".into()));
+        };
+        if runner != "local"
+            || attempt.expected_provider_model.as_deref().is_some_and(|expected| expected != provider_model)
+            || attempt.override_request.is_none()
+                && (agent.tier != spec.model || agent.effort != spec.effort)
+        {
             return self.report(run, Report::Blocked("role policy mismatch".into()));
         }
         let prior = resume.as_deref().map(Binding::restore).transpose()?;
@@ -220,8 +230,8 @@ impl Service {
         };
         let result = self.socket.as_mut().ok_or("disconnected")?.launch(
             access.as_ref(),
-            &agent.model,
-            &agent.effort,
+            provider_model,
+            &spec.effort,
             &self.cwd,
             &instructions,
             &prompt.to_string(),
@@ -237,8 +247,8 @@ impl Service {
             }
         };
         let binding = Binding::new(run, thread, turn)?;
-        let report = binding.started(agent.tier);
-        if let Report::Started { session, .. } = &report {
+        let report = binding.started_settings(spec.model, provider_model, &spec.effort);
+        if let Report::Started { session, .. } | Report::StartedSettings { session, .. } = &report {
             self.db.bind(key, session)?;
         }
         self.wake = true;
@@ -256,6 +266,61 @@ impl Service {
             };
             match effect {
                 Effect::Launch { .. } => self.launch(&key, effect)?,
+                Effect::Checkpoint { run, request_id } => {
+                    let state = self.db.snapshot()?;
+                    let valid = state.pending.contains_key(&key)
+                        && state.overrides.get(&request_id).is_some_and(|request| {
+                            request.status == OverrideStatus::CheckpointRequested
+                                && request.previous_run == Some(run)
+                        })
+                        && state.runs.get(&run).is_some_and(|attempt| {
+                            attempt.phase == RunPhase::Running && attempt.stopped.is_none()
+                        });
+                    if !valid {
+                        continue;
+                    }
+                    match self.bound(run)? {
+                        Some(binding) => {
+                            self.submit(Command::CheckpointAttempt {
+                                run,
+                                request_id: request_id.clone(),
+                            })?;
+                            let attempted = self.db.snapshot()?;
+                            if !attempted.overrides.get(&request_id).is_some_and(|request| {
+                                request.status == OverrideStatus::CheckpointSending
+                            }) || !attempted.runs.get(&run).is_some_and(|attempt| {
+                                attempt.phase == RunPhase::Running && attempt.stopped.is_none()
+                            }) {
+                                continue;
+                            }
+                            let result = self
+                                .socket
+                                .as_mut()
+                                .ok_or("disconnected")?
+                                .interrupt(binding.thread(), binding.turn());
+                            match result {
+                                Ok(()) => {
+                                    let state = self.db.snapshot()?;
+                                    if state.overrides.get(&request_id).is_some_and(|request| {
+                                        request.status == OverrideStatus::CheckpointSending
+                                    }) {
+                                        self.submit(Command::CheckpointAck { run, request_id })?;
+                                    }
+                                }
+                                Err(error) => {
+                                    eprintln!("checkpoint {run} unresolved: {error}");
+                                    // The one-shot was durably spent before send.
+                                    // Reconnect and observe this exact binding only.
+                                    self.socket = None;
+                                }
+                            }
+                            self.wake = true;
+                        }
+                        None => {
+                            self.report(run, Report::Unknown)?;
+                        }
+                    }
+                }
                 Effect::Cancel { run } => {
                     if let Some(binding) = self.bound(run)? {
                         if let Err(e) = self
@@ -311,7 +376,10 @@ impl Service {
         for (key, effect) in self.db.service_outstanding()? {
             if matches!(
                 effect,
-                Effect::Launch { .. } | Effect::Cancel { .. } | Effect::Observe { .. }
+                Effect::Launch { .. }
+                    | Effect::Cancel { .. }
+                    | Effect::Observe { .. }
+                    | Effect::Checkpoint { .. }
             ) || self
                 .polls
                 .get(&key)

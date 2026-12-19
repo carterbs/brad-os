@@ -95,6 +95,25 @@ The enqueue command exits silently on success. This acknowledges storage in the 
 
 Read-only issues reach Verified once all evidence checks succeed. This records worker attestations bound to assigned heads. It does not independently reproduce the claimed test results. Inspect the original thread by its run binding for detailed evidence or blocker reasons. A pending approval retains capacity and needs operator attention. A blocked terminal answer frees the slot. Resolve the affected task to permit another turn.
 
+## Change a stalled task's model or effort
+
+Model changes are explicit, task-scoped Dot actions. They do not create an issue, change the approved graph or alter default role settings. Before enabling the tool, add each allowed `(tier, model, effort)` combination to the matching role's trusted `agents.toml` and confirm the runner policy permits that tier and effort. For example, the following explicitly allows Astra at high effort for Worker tasks; it does not enable other role/model combinations:
+
+```toml
+[[roles.worker.capabilities]]
+tier = "Astra"
+model = "gpt-5.4"
+effort = "high"
+```
+
+Use the same manifest for `factory-service` and the authenticated Dot MCP process. Restart both after a capability change so their deployment digests agree. Start MCP with its acceptance port, `--recovery` and `--models /private/path/agents.toml`. The model override tool is not exposed by a normal or worker MCP launch.
+
+After checking the current issue/task and exact run, submit `live_override_task_model` with `request_id`, `expected_version`, `issue`, `task`, `target`, scheduler `model` tier, `effort` and a short `reason`. Use a queued target for ready work, a running target for the exact active run, or a stopped target for an exact bound run with confirmed stop evidence. Do not guess a latest run or refresh to a different target after a stale response; reconcile first.
+
+For an active run the service keeps the old claim and first durably spends the one-shot before sending one interrupt for the exact saved thread and turn. An ambiguous send is never retried. Readback reports `checkpoint_sending` until stop reconciliation; if the provider still appears active, the claim remains occupied. Restart reconciliation reads the existing binding; only a fresh, complete, quiet stopped turn allows ordinary admission to create one successor under the same issue/task/revision. The successor resumes the saved thread and workspace, with the old run as parent. Unrelated runs keep their bindings and claims. Unknown ownership, attention, an active tool, incomplete history or a missing stop record leaves the claim occupied and blocks the successor.
+
+Poll `live_get_request` with the same request ID. Read requested and actual provider settings separately, along with old/successor run IDs, checkpoint digest and handoff status. Actual settings remain unknown until the service confirms the effective provider model and effort at launch. A mismatch blocks and quarantines the attempt. Identical retries are safe; changing the request body under the same ID is rejected. The isolated synthetic coverage is documented in [factory verification](../../docs/factory/verification.md#task-model-override).
+
 A proposal cannot launch work. Only a verified Dot agreement can create an issue. The planner supplies dependencies and acceptance evidence. The host selects model and effort by role. Code plans require exactly one integration task depending on all other tasks. For each issue, examine the following evidence before allowing external writes.
 
 - Each code run publishes a single-parent commit on `factory/task-{issue}-{run}`. The parent must match the expected issue head. Update `factory/issue-{issue}` conditionally and retain task branches for ancestry checks.

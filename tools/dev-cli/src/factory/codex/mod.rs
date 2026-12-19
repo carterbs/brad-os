@@ -86,6 +86,20 @@ impl Binding {
         }
     }
 
+    pub fn started_settings(
+        &self,
+        model: super::Model,
+        provider_model: &str,
+        effort: &str,
+    ) -> Report {
+        Report::StartedSettings {
+            session: json!(self).to_string(),
+            model,
+            provider_model: provider_model.into(),
+            effort: effort.into(),
+        }
+    }
+
     pub fn restore(session: &str) -> Result<Self, String> {
         let b: Self = serde_json::from_str(session).map_err(|_| "invalid Codex binding")?;
         Self::new(b.run, b.thread, b.turn)

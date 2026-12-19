@@ -43,6 +43,14 @@ pub struct Agent {
     pub effort: String,
     pub prompt: String,
     pub tier: Model,
+    pub capabilities: Vec<ProviderCapability>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProviderCapability {
+    pub tier: Model,
+    pub model: String,
+    pub effort: String,
 }
 
 #[derive(Clone, Debug)]
@@ -103,7 +111,7 @@ fn read_prompt(root: &Path, relative: &str) -> Result<String, String> {
 
 impl Agent {
     fn resolve(root: &Path, table: &Table) -> Result<Self, String> {
-        reject_unknown(table, &["model", "tier", "effort", "prompt"])?;
+        reject_unknown(table, &["model", "tier", "effort", "prompt", "capabilities"])?;
         let tier = match field(table, "tier")?.as_str() {
             "Luna" => Model::Luna,
             "Sol" => Model::Sol,
@@ -121,16 +129,67 @@ impl Agent {
             return Err("invalid model ID or reasoning effort".into());
         }
         let prompt = read_prompt(root, &field(table, "prompt")?)?;
+        let mut capabilities = vec![ProviderCapability {
+            tier,
+            model: model.clone(),
+            effort: effort.clone(),
+        }];
+        if let Some(value) = table.get("capabilities") {
+            let entries = value
+                .as_array_of_tables()
+                .ok_or("invalid provider capabilities")?;
+            for entry in entries {
+                reject_unknown(entry, &["tier", "model", "effort"])?;
+                let tier = match field(entry, "tier")?.as_str() {
+                    "Luna" => Model::Luna,
+                    "Sol" => Model::Sol,
+                    "Astra" => Model::Astra,
+                    _ => return Err("unknown scheduler tier".into()),
+                };
+                let model = field(entry, "model")?;
+                let effort = field(entry, "effort")?;
+                if !token(&model)
+                    || !matches!(
+                        effort.as_str(),
+                        "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+                    )
+                    || capabilities
+                        .iter()
+                        .any(|known| known.tier == tier && known.effort == effort)
+                {
+                    return Err("invalid or duplicate provider capability".into());
+                }
+                capabilities.push(ProviderCapability {
+                    tier,
+                    model,
+                    effort,
+                });
+            }
+        }
         Ok(Self {
             tier,
             model,
             effort,
             prompt,
+            capabilities,
         })
+    }
+
+    pub fn provider_model(&self, tier: Model, effort: &str) -> Option<&str> {
+        self.capabilities
+            .iter()
+            .find(|capability| capability.tier == tier && capability.effort == effort)
+            .map(|capability| capability.model.as_str())
     }
 }
 
 impl Agents {
+    pub fn provider_model(&self, kind: Kind, tier: Model, effort: &str) -> Option<&str> {
+        self.roles
+            .get(&Role::for_kind(kind))?
+            .provider_model(tier, effort)
+    }
+
     pub fn load(path: &Path) -> Result<Self, String> {
         let manifest = path
             .canonicalize()
@@ -333,5 +392,51 @@ mod tests {
         let initial = load(dir.path(), &doc).unwrap();
         fs::write(dir.path().join("shared.md"), "second").unwrap();
         assert_ne!(initial.digest, load(dir.path(), &doc).unwrap().digest);
+    }
+
+    #[test]
+    fn provider_capabilities_are_explicit_exact_role_model_effort_pairs() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let base = config(root);
+        let extended = format!(
+            "{base}\n[[roles.worker.capabilities]]\ntier='Astra'\nmodel='gpt-5.4'\neffort='high'\n"
+        );
+        let initial = load(root, &base).unwrap();
+        let capable = load(root, &extended).unwrap();
+        assert_ne!(initial.digest, capable.digest);
+        assert_eq!(
+            capable.provider_model(Kind::Code, Model::Astra, "high"),
+            Some("gpt-5.4")
+        );
+        assert_eq!(
+            capable.provider_model(Kind::Code, Model::Astra, "medium"),
+            None
+        );
+        assert_eq!(
+            capable.provider_model(Kind::Review, Model::Astra, "high"),
+            None
+        );
+        assert_eq!(
+            capable.roles[&Role::Worker].prompt,
+            initial.roles[&Role::Worker].prompt
+        );
+        assert!(load(
+            root,
+            &format!(
+                "{extended}[[roles.worker.capabilities]]\ntier='Astra'\nmodel='other'\neffort='high'\n"
+            )
+        )
+        .is_err());
+        assert!(load(
+            root,
+            &format!("{extended}[[roles.worker.capabilities]]\nunknown='bad'\n")
+        )
+        .is_err());
+        assert!(load(
+            root,
+            &format!("{base}\n[roles.worker.capabilities]\ntier='Astra'\nmodel='gpt-5.4'\neffort='high'\n")
+        )
+        .is_err());
     }
 }
