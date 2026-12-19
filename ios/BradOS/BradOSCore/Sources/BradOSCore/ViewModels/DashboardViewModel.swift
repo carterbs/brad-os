@@ -4,10 +4,15 @@ import Foundation
 /// Manages independent loading states for each card and parallel data fetching
 @MainActor
 public class DashboardViewModel: ObservableObject {
+    private var activitiesDate: Date?
+    private var activitiesRequestID = 0
     private static let mealPlanSessionIdKey = "mealPlanSessionId"
 
     // MARK: - Published State
 
+    @Published public private(set) var todayActivities: [CalendarActivity] = []
+    @Published public private(set) var activitiesError: APIError?
+    @Published public private(set) var isLoadingActivities = false
     @Published public var workout: Workout?
     @Published public var latestStretchSession: StretchSession?
     @Published public var latestMeditationSession: MeditationSession?
@@ -57,7 +62,7 @@ public class DashboardViewModel: ObservableObject {
 
     /// Load all dashboard data in parallel
     /// Each card shows its own loading state independently
-    public func loadDashboard() async {
+    public func loadDashboard(date: Date = Date()) async {
         isLoading = true
         error = nil
         workoutError = nil
@@ -65,12 +70,14 @@ public class DashboardViewModel: ObservableObject {
         meditationError = nil
 
         // Load all data concurrently - each method manages its own loading state
+        async let loadActivities: Void = loadTodayActivities(date: date)
         async let loadWorkout: Void = loadTodaysWorkout()
         async let loadStretch: Void = loadLatestStretch()
         async let loadMeditation: Void = loadLatestMeditation()
         async let loadMeals: Void = loadMealPlan()
 
         // Await all tasks - errors are handled individually
+        await loadActivities
         await loadWorkout
         await loadStretch
         await loadMeditation
@@ -104,6 +111,43 @@ public class DashboardViewModel: ObservableObject {
     }
 
     // MARK: - Private Loading Methods
+
+    private func loadTodayActivities(date now: Date) async {
+        activitiesRequestID += 1
+        let requestID = activitiesRequestID
+        isLoadingActivities = true
+        defer {
+            if requestID == activitiesRequestID { isLoadingActivities = false }
+        }
+        let calendar = Calendar.current
+        if let previousDate = activitiesDate, !calendar.isDate(previousDate, inSameDayAs: now) {
+            todayActivities = []
+        }
+        do {
+            let data = try await apiClient.getCalendarData(
+                year: calendar.component(.year, from: now),
+                month: calendar.component(.month, from: now),
+                timezoneOffset: TimeZone.current.secondsFromGMT() / 60
+            )
+            guard requestID == activitiesRequestID else { return }
+            let formatter = DateFormatter()
+            formatter.calendar = Calendar(identifier: .gregorian)
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = "yyyy-MM-dd"
+            todayActivities = (data.days[formatter.string(from: now)]?.activities ?? [])
+                .sorted { ($0.date, $0.id) < ($1.date, $1.id) }
+            activitiesDate = now
+            activitiesError = nil
+        } catch let apiError as APIError {
+            guard requestID == activitiesRequestID else { return }
+            todayActivities = []
+            activitiesError = apiError
+        } catch {
+            guard requestID == activitiesRequestID else { return }
+            todayActivities = []
+            activitiesError = APIError.network(error)
+        }
+    }
 
     private func loadTodaysWorkout() async {
         isLoadingWorkout = true

@@ -1,8 +1,10 @@
 //! Synchronous transport for a dedicated, trusted loopback App Server.
 //! The durable caller owns operation keys. Never retry an ambiguous launch.
+use crate::factory::service::identity;
 use serde_json::{json, Value};
 use std::net::{Ipv4Addr, TcpStream};
 use std::time::{Duration, Instant};
+use tungstenite::client::IntoClientRequest;
 use tungstenite::{client::client_with_config, protocol::WebSocketConfig, Message, WebSocket};
 
 pub(crate) enum ArtifactAccess {
@@ -80,8 +82,33 @@ fn id(v: &Value) -> Result<&str, String> {
         .ok_or_else(|| INVALID.into())
 }
 
+fn handshake(
+    endpoint: &str,
+    load: impl FnOnce() -> Result<String, &'static str>,
+) -> Result<tungstenite::handshake::client::Request, String> {
+    let mut request = endpoint.into_client_request().map_err(|_| TRANSPORT)?;
+    if endpoint == identity::ENDPOINT {
+        let cap = load()?;
+        let cap = cap.trim();
+        if cap.is_empty() || cap.chars().any(char::is_whitespace) {
+            return Err(TRANSPORT.into());
+        }
+        let mut header = tungstenite::http::HeaderValue::from_str(&format!("Bearer {cap}"))
+            .map_err(|_| TRANSPORT)?;
+        header.set_sensitive(true);
+        request.headers_mut().insert("Authorization", header);
+    }
+    Ok(request)
+}
+
 impl Socket {
     pub fn connect(endpoint: &str) -> Result<Self, String> {
+        Self::dial(endpoint, false)
+    }
+    pub(in crate::factory) fn connect_host() -> Result<Self, String> {
+        Self::dial(identity::ENDPOINT, true)
+    }
+    fn dial(endpoint: &str, host: bool) -> Result<Self, String> {
         let port = endpoint
             .strip_prefix("ws://127.0.0.1:")
             .map(|s| s.strip_suffix('/').unwrap_or(s))
@@ -89,6 +116,9 @@ impl Socket {
             .and_then(|s| s.parse::<u16>().ok())
             .filter(|&p| p != 0)
             .ok_or("expected ws://127.0.0.1:port")?;
+        if port == 4572 && (!host || endpoint != identity::ENDPOINT) {
+            return Err(TRANSPORT.into());
+        }
         // Dial the literal address. Do not resolve names or follow redirects.
         let stream = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), TIMEOUT)
             .map_err(|_| TRANSPORT)?;
@@ -105,7 +135,10 @@ impl Socket {
         let config = WebSocketConfig::default()
             .max_message_size(Some(MAX_FRAME))
             .max_frame_size(Some(MAX_FRAME));
-        let (ws, _) = client_with_config(endpoint, stream, Some(config)).map_err(|_| TRANSPORT)?;
+        let request = handshake(endpoint, || {
+            std::fs::read_to_string(format!("{}/private/ws", identity::ROOT)).map_err(|_| TRANSPORT)
+        })?;
+        let (ws, _) = client_with_config(request, stream, Some(config)).map_err(|_| TRANSPORT)?;
         let mut client = Self {
             ws,
             seq: 0,
@@ -214,6 +247,7 @@ impl Socket {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn launch(
         &mut self,
+        profile: Option<&str>,
         artifact: Option<&ArtifactAccess>,
         model: &str,
         effort: &str,
@@ -235,7 +269,17 @@ impl Socket {
             "approvalPolicy":"on-request","approvalsReviewer":"user"
         });
         if let Some(access) = artifact {
+            if profile.is_some() {
+                return Err("artifact cannot use GitHub profile".into());
+            }
             access.configure(&mut params, cwd)?;
+        } else if let Some(name) = profile {
+            if !["code", "integration", "read"].contains(&name) {
+                return Err("unexpected role".into());
+            }
+            params.as_object_mut().unwrap().remove("sandbox");
+            params["config"]["default_permissions"] = json!(name);
+            params["config"]["shell_environment_policy"] = json!({"inherit":"all","set":{"GH_CONFIG_DIR":format!("{}/{name}",identity::ROOT)}});
         }
         let method = if let Some(thread) = resume {
             params["threadId"] = json!(thread);
@@ -255,7 +299,12 @@ impl Socket {
                 !access.matches(&started)
             } else {
                 started["sandbox"]["type"] != "workspaceWrite"
-                    || started["sandbox"]["networkAccess"] != false
+                    || started["sandbox"]["networkAccess"] != profile.is_some()
+                    || profile.is_some_and(|name| {
+                        started["activePermissionProfile"]["id"] != name
+                            || started["activePermissionProfile"]["extends"] != ":workspace"
+                            || started["sandbox"]["writableRoots"] != json!([])
+                    })
             }
             || started["approvalPolicy"] != "on-request"
             || started["approvalsReviewer"] != "user"
@@ -449,6 +498,18 @@ pub(in crate::factory) mod tests {
             };
             reply(ws, &r, config);
             let r = take(ws, "turn/start");
+            if resume && bytes.is_none() {
+                let prompt: Value =
+                    serde_json::from_str(r["params"]["input"][0]["text"].as_str().unwrap())
+                        .unwrap();
+                let feedback = prompt["feedback"].as_str().unwrap();
+                assert!(
+                    feedback == "fixed"
+                        || (feedback.starts_with("fixed\n")
+                            && feedback.contains("1. Use local data")
+                            && feedback.contains("2. Try an empty fixture"))
+                );
+            }
             if let (Some(path), Some(data)) = (output, bytes) {
                 assert_eq!(
                     r["params"]["outputSchema"]["properties"]["sha256"]["type"],
@@ -490,12 +551,74 @@ pub(in crate::factory) mod tests {
         (socket.unwrap(), server)
     }
 
+    #[test]
+    fn private_handshake_is_pinned_and_redacted() {
+        let request = handshake(identity::ENDPOINT, || Ok("synthetic\n".into())).unwrap();
+        let field = &request.headers()["Authorization"];
+        assert!(field.is_sensitive());
+        assert!(field == "Bearer synthetic");
+        for bad in ["", " \n", "two words", "line\r\nheader"] {
+            assert!(handshake(identity::ENDPOINT, || Ok(bad.into())).is_err());
+        }
+        assert!(handshake(identity::ENDPOINT, || Err(TRANSPORT)).is_err());
+        let plain = handshake("ws://127.0.0.1:4500", || panic!()).unwrap();
+        assert!(!plain.headers().contains_key("Authorization"));
+        for endpoint in [identity::ENDPOINT, "ws://127.0.0.1:04572/"] {
+            assert!(Socket::connect(endpoint).is_err());
+        }
+    }
+
+    #[test]
+    fn live_requires_exact_workspace_profile() {
+        for (name, network, extends, extra, ok) in [
+            ("code", true, ":workspace", false, true),
+            ("other", true, ":workspace", false, false),
+            ("code", false, ":workspace", false, false),
+            ("code", true, ":read-only", false, false),
+            ("code", true, ":workspace", true, false),
+        ] {
+            let (socket, server) = serve(move |ws| {
+                init(ws);
+                let r = take(ws, "thread/start");
+                assert!(r["params"].get("sandbox").is_none());
+                assert_eq!(r["params"]["config"]["default_permissions"], "code");
+                assert_eq!(
+                    r["params"]["config"]["shell_environment_policy"]["set"],
+                    json!({"GH_CONFIG_DIR":format!("{}/code",identity::ROOT)})
+                );
+                let mut t = settings();
+                t["cwd"] = json!("/worker");
+                t["sandbox"]["networkAccess"] = json!(network);
+                t["sandbox"]["writableRoots"] = if extra { json!(["/tmp"]) } else { json!([]) };
+                t["activePermissionProfile"] = json!({"id":name,"extends":extends});
+                reply(ws, &r, t);
+                if ok {
+                    let r = take(ws, "turn/start");
+                    reply(ws, &r, json!({"turn":{"id":"turn"}}));
+                }
+            });
+            let result = socket.unwrap().launch(
+                Some("code"),
+                None,
+                "worker",
+                "medium",
+                "/worker",
+                "instructions",
+                "prompt",
+                json!({}),
+                None,
+            );
+            assert_eq!(result.is_ok(), ok);
+            server.join().unwrap();
+        }
+    }
     fn settings() -> Value {
         json!({"thread":{"id":"task","status":{"type":"idle"}},"modelProvider":"openai","model":"worker","reasoningEffort":"medium","cwd":"/worker",
         "approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"workspaceWrite","networkAccess":false}})
     }
     fn launch(socket: &mut Socket, resume: Option<&str>) -> Result<(String, String), String> {
         socket.launch(
+            None,
             None,
             "worker",
             "medium",

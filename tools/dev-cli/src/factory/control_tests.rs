@@ -377,3 +377,48 @@ fn keyed_invalid_plan_resolution_reopens_planning_with_feedback() {
     assert_eq!(resumed.runs[&2].parent, Some(1));
     assert_eq!(resumed.feedback[&1], "dependency restored");
 }
+
+#[test]
+fn scoped_revision_replaces_the_graph_and_fences_old_results() {
+    let mut graph = plan();
+    let mut dependent = spec();
+    dependent.key = "after".into();
+    dependent.deps.insert("a".into());
+    graph.tasks.push(dependent);
+    let s = report(&planning(), 1, Report::Plan(graph));
+    let b = codex::Binding::new(2, "task".into(), "first".into()).unwrap();
+    let s = report(&s, 2, b.started(Model::Luna));
+    let s = report(&s, 2, Report::Blocked("scope".into()));
+    assert_eq!(s.issues[&1].tasks["after"].status, Status::Waiting);
+    let mut revised = intent();
+    revised.constraints = "Synthetic fixtures only".into();
+    let s = dot(
+        &s,
+        Command::Propose {
+            key: "new".into(),
+            text: serde_json::to_string(&revised).unwrap(),
+        },
+    );
+    let action = Command::RecoverTask {
+        issue: 1,
+        key: "a".into(),
+        run: 2,
+        action: Recovery::Revise {
+            current_digest: hash(&intent()),
+            proposal: "new".into(),
+            digest: hash(&revised),
+            owner_decision: "fresh".into(),
+        },
+    };
+    let next = dot(&s, action.clone());
+    assert_eq!(next.issues[&1].tasks.len(), 1);
+    assert_eq!(next.issues[&1].revision, s.issues[&1].revision + 1);
+    assert!(next.issues[&1].graph.is_none());
+    assert_eq!(next.issues[&1].head, s.issues[&1].head);
+    assert_eq!(next.runs[&2], s.runs[&2]);
+    assert_assigned(&next, "plan", 3);
+    assert!(apply(&next, Actor::Dot, action).is_err());
+    let late = report(&next, 2, Report::Submitted);
+    assert_assigned(&late, "plan", 3);
+    assert_eq!(late.issues[&1], next.issues[&1]);
+}

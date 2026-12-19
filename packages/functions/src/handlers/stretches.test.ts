@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import '../__tests__/supertest-loopback.setup.js';
+import { describe, it, expect, vi } from 'vitest';
 import request from 'supertest';
 import type { StretchRegion } from '../shared.js';
 import {
@@ -47,9 +48,6 @@ function createTestRegion(overrides: Partial<StretchRegion> = {}): StretchRegion
 }
 
 describe('Stretches Handler', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
 
   describe('GET /stretches', () => {
     it('should return all regions with stretches', async () => {

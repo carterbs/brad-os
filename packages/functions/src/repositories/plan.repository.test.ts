@@ -8,16 +8,17 @@ import {
   setupFirebaseMock,
 } from '../test-utils/index.js';
 
+const firebaseTestDoubles = createFirestoreMocks();
+setupFirebaseMock(firebaseTestDoubles);
+const { PlanRepository } = await import('./plan.repository.js');
+
 describe('PlanRepository', () => {
   let mockDb: Partial<Firestore>;
   let mockCollection: Partial<CollectionReference>;
   let mockDocRef: Partial<DocumentReference>;
   let mockMesocyclesCollection: Partial<CollectionReference>;
-  let PlanRepository: typeof import('./plan.repository.js').PlanRepository;
 
-  beforeEach(async () => {
-    vi.resetModules();
-
+  beforeEach(() => {
     const mocks = createFirestoreMocks();
     mockDocRef = mocks.mockDocRef;
     mockCollection = mocks.mockCollection;
@@ -38,10 +39,6 @@ describe('PlanRepository', () => {
     };
     mocks.mockDb = mockDb;
 
-    setupFirebaseMock(mocks);
-
-    const module = await import('./plan.repository.js');
-    PlanRepository = module.PlanRepository;
   });
 
   describe('create', () => {

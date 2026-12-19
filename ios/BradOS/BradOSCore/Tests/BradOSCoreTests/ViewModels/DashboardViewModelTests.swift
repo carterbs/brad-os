@@ -4,6 +4,88 @@ import Testing
 @Suite("DashboardViewModel")
 struct DashboardViewModelTests {
 
+    @Test("Dashboard shows only today's calendar activities with completion intact")
+    @MainActor
+    func loadsTodayActivities() async {
+        let mock = MockAPIClient()
+        let today = Date()
+        let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: today) ?? today
+        let completed = CalendarActivity(id: "stretch", type: .stretch, date: today, completedAt: today, summary: ActivitySummary())
+        let old = CalendarActivity(id: "old", type: .meditation, date: yesterday, summary: ActivitySummary())
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        mock.mockCalendarData = CalendarData(startDate: "", endDate: "", days: [
+            formatter.string(from: today): CalendarDayData(date: today, activities: [completed]),
+            formatter.string(from: yesterday): CalendarDayData(date: yesterday, activities: [old])
+        ])
+        let vm = DashboardViewModel(apiClient: mock)
+        await vm.loadDashboard()
+        #expect(vm.todayActivities.map(\.id) == ["stretch"])
+        #expect(vm.todayActivities.first?.completedAt == today)
+    }
+
+    @Test("Empty calendar produces no activities")
+    @MainActor
+    func emptyCalendar() async {
+        let vm = DashboardViewModel(apiClient: MockAPIClient.empty)
+        await vm.loadDashboard()
+        #expect(vm.todayActivities.isEmpty)
+    }
+
+    @Test("Failed refresh after midnight clears yesterday's activities")
+    @MainActor
+    func failedRefreshAfterMidnight() async {
+        let mock = MockAPIClient()
+        let day = Date()
+        let nextDay = Calendar.current.date(byAdding: .day, value: 1, to: day) ?? day
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        let activity = CalendarActivity(id: "stretch", type: .stretch, date: day, completedAt: day, summary: ActivitySummary())
+        mock.mockCalendarData = CalendarData(startDate: "", endDate: "", days: [
+            formatter.string(from: day): CalendarDayData(date: day, activities: [activity])
+        ])
+        let vm = DashboardViewModel(apiClient: mock)
+        await vm.loadDashboard(date: day)
+        #expect(vm.todayActivities.count == 1)
+        mock.shouldFail = true
+        await vm.loadDashboard(date: nextDay)
+        #expect(vm.todayActivities.isEmpty)
+        #expect(vm.activitiesError != nil)
+    }
+
+    @Test("Older calendar responses cannot replace the current day", arguments: [false, true])
+    @MainActor
+    func outOfOrderCalendarResponses(olderFails: Bool) async {
+        let requests = ControlledCalendarRequests()
+        let mock = MockAPIClient()
+        mock.calendarDataHandler = { try await requests.request() }
+        let vm = DashboardViewModel(apiClient: mock)
+        let day = Date()
+        let nextDay = Calendar.current.date(byAdding: .day, value: 1, to: day) ?? day
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        let activity = CalendarActivity(id: "new", type: .stretch, date: nextDay, summary: ActivitySummary())
+        let data = CalendarData(startDate: "", endDate: "", days: [
+            formatter.string(from: nextDay): CalendarDayData(date: nextDay, activities: [activity])
+        ])
+
+        let older = Task { await vm.loadDashboard(date: day) }
+        await requests.waitForCount(1)
+        let newer = Task { await vm.loadDashboard(date: nextDay) }
+        await requests.waitForCount(2)
+        await requests.complete(1, with: .success(data))
+        await newer.value
+        #expect(vm.todayActivities.map(\.id) == ["new"])
+        await requests.complete(0, with: olderFails ? .failure(APIError.validation("old")) : .success(data))
+        await older.value
+        #expect(vm.todayActivities.map(\.id) == ["new"])
+        #expect(vm.activitiesError == nil)
+        #expect(!vm.isLoadingActivities)
+    }
+
     // MARK: - Loading States
 
     @Test("initial state has no data")
@@ -322,5 +404,24 @@ private final class RecordingMealPlanCacheService: MealPlanCacheServiceProtocol,
 
     func isCached(sessionId: String) -> Bool {
         cachedSession?.id == sessionId
+    }
+}
+
+private actor ControlledCalendarRequests {
+    private var pending: [Int: CheckedContinuation<CalendarData, Error>] = [:]
+    private var count = 0
+
+    func request() async throws -> CalendarData {
+        let index = count
+        count += 1
+        return try await withCheckedThrowingContinuation { pending[index] = $0 }
+    }
+
+    func waitForCount(_ expected: Int) async {
+        while pending.count < expected { await Task.yield() }
+    }
+
+    func complete(_ index: Int, with result: Result<CalendarData, Error>) {
+        pending.removeValue(forKey: index)?.resume(with: result)
     }
 }

@@ -85,7 +85,6 @@ describe('WorkoutSetService', () => {
   });
 
   beforeEach(() => {
-    vi.clearAllMocks();
 
     vi.mocked(WorkoutSetRepository).mockImplementation(() => mockWorkoutSetRepo as unknown as WorkoutSetRepository);
     vi.mocked(WorkoutRepository).mockImplementation(() => mockWorkoutRepo as unknown as WorkoutRepository);

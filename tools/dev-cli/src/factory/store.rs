@@ -7,6 +7,8 @@ use std::{path::Path, time::Duration};
 
 mod artifacts;
 pub use artifacts::artifact_visible;
+pub mod cutover;
+mod epochs;
 mod guard;
 pub mod service;
 mod subscriptions;
@@ -38,6 +40,16 @@ pub struct Store {
     policy: Policy,
 }
 
+fn check_pin(conn: &Connection, expected: &str) -> Result<(), String> {
+    let matches: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM service_config WHERE singleton=1 AND digest=?)",
+            [expected],
+            |row| row.get(0),
+        )
+        .map_err(error)?;
+    require(matches, "service pin mismatch")
+}
 fn error(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
@@ -262,10 +274,24 @@ impl Store {
 
     /// The caller authenticates and binds the actor and source before ingress.
     pub fn apply(&mut self, input: &Envelope) -> Result<Transition, String> {
+        require(
+            !matches!(input.command, Command::ReconcileIssueHead { .. })
+                && input.actor != Actor::Reconciler,
+            "reserved host operation",
+        )?;
+        self.ingest(input)
+    }
+    pub(super) fn require_pin(&self, expected: &str) -> Result<(), String> {
+        check_pin(&self.conn, expected)
+    }
+    pub(super) fn ingest(&mut self, input: &Envelope) -> Result<Transition, String> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(error)?;
+        if let Command::ReconcileIssueHead { request, .. } = &input.command {
+            check_pin(&tx, &request.service_pin)?;
+        }
         let body = serde_json::to_string(input).map_err(error)?;
         let previous: Option<(String, String)> = tx
             .query_row(
@@ -545,6 +571,7 @@ impl Store {
         let tx = self.conn.unchecked_transaction().map_err(error)?;
         require(!guard::quarantined(&tx)?, "dispatch quarantined")?;
         let mut state = Snapshot::default();
+        let mut history = epochs::History::load(&tx, &self.policy)?;
         let mut stmt = tx
             .prepare("SELECT seq,observed,response FROM inbox ORDER BY seq")
             .map_err(error)?;
@@ -560,14 +587,16 @@ impl Store {
         for row in rows {
             let (seq, request, response) = row.map_err(error)?;
             let input = serde_json::from_str(&request).map_err(error)?;
-            let actual = decide(&state, &input, &self.policy);
+            let actual = decide(&state, &input, history.policy());
             if serde_json::to_string(&actual).map_err(error)? != response {
                 return Err(format!("replay mismatch at input {seq}"));
             }
             if let Ok(change) = actual {
                 state = change.state;
             }
+            history.after(seq, &mut state)?;
         }
+        history.finish()?;
         if state != verified(&tx)? {
             return Err("snapshot disagrees with replay".into());
         }

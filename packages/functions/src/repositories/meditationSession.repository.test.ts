@@ -8,28 +8,26 @@ import {
   setupFirebaseMock,
 } from '../test-utils/index.js';
 
+vi.mock('node:crypto', () => ({
+  randomUUID: vi.fn().mockReturnValue('mock-uuid-5678'),
+}));
+
+const firebaseTestDoubles = createFirestoreMocks();
+setupFirebaseMock(firebaseTestDoubles);
+const { MeditationSessionRepository } = await import('./meditationSession.repository.js');
+
 describe('MeditationSessionRepository', () => {
   let mockDb: Partial<Firestore>;
   let mockCollection: Partial<CollectionReference>;
   let mockDocRef: Partial<DocumentReference>;
-  let MeditationSessionRepository: typeof import('./meditationSession.repository.js').MeditationSessionRepository;
 
-  beforeEach(async () => {
-    vi.resetModules();
-
+  beforeEach(() => {
     const mocks = createFirestoreMocks();
     mockDb = mocks.mockDb;
     mockCollection = mocks.mockCollection;
+
     mockDocRef = mocks.mockDocRef;
 
-    setupFirebaseMock(mocks);
-
-    vi.doMock('node:crypto', () => ({
-      randomUUID: vi.fn().mockReturnValue('mock-uuid-5678'),
-    }));
-
-    const module = await import('./meditationSession.repository.js');
-    MeditationSessionRepository = module.MeditationSessionRepository;
   });
 
   describe('create', () => {

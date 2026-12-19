@@ -15,6 +15,8 @@ mod foreman;
 mod issue_gate;
 #[path = "verify_factory/queue.rs"]
 mod queue;
+#[path = "verify_factory/recovery.rs"]
+mod recovery;
 #[path = "verify_factory/roles.rs"]
 mod roles;
 #[path = "verify_factory/service.rs"]
@@ -47,7 +49,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("RoleDispatch", 45),
         ("Attention", 40),
         ("Wake", 46080),
-        ("Foreman", 96),
+        ("Foreman", 128),
+        ("TaskRecovery", 2560),
+        ("Reconcile", 520),
         ("FactoryService", 84),
         ("UnsafeService", 0),
         ("IssueGate", 43),
@@ -66,6 +70,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             "Attention" => "Attention.tla",
             "Wake" => "Wake.tla",
             "Foreman" => "Foreman.tla",
+            "Reconcile" => "Reconcile.tla",
+            "TaskRecovery" => "TaskRecovery.tla",
             "FactoryService" | "UnsafeService" => "FactoryService.tla",
             "IssueGate" => "IssueGate.tla",
             "CodexRead" => "CodexRead.tla",
@@ -130,6 +136,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         if passed && case == "Foreman" {
             foreman::verify(&dir.join("vectors.dump"))?;
+        }
+        if passed && case == "TaskRecovery" {
+            recovery::verify(&dir.join("vectors.dump"))?;
         }
         if passed && case == "FactoryService" {
             service::verify(&dir.join("vectors.dump"))?;

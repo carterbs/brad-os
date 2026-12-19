@@ -13,6 +13,7 @@ use std::{
     path::Path,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+pub(in crate::factory) mod identity;
 mod merge;
 mod observe;
 mod planner;
@@ -33,11 +34,41 @@ pub struct Service {
     socket: Option<Socket>,
     wake: bool,
     next_read: Instant,
+    retry_protection: Instant,
     polls: BTreeMap<String, Instant>,
     merge_enabled: bool,
     _lock: File,
 }
 
+pub(super) fn executor_lock(path: &Path) -> Result<File, String> {
+    // Separate from SQLite's POSIX locks. Release automatically on process death.
+    let mut name = path.as_os_str().to_owned();
+    name.push(".executor.lock");
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(name)
+        .map_err(|e| e.to_string())?;
+    lock.try_lock()
+        .map_err(|e| format!("cannot acquire factory executor lock: {e}"))?;
+    Ok(lock)
+}
+pub(super) fn service_pin(
+    cwd: &str,
+    agents: &str,
+    rates: &Option<RateCard>,
+    merge: bool,
+) -> String {
+    hash(&(
+        cwd,
+        agents,
+        rates,
+        merge,
+        include_str!("../codex/CODEX_VERSION"),
+    ))
+}
 impl Service {
     pub fn open(
         path: &Path,
@@ -54,18 +85,23 @@ impl Service {
             .into_string()
             .map_err(|_| "invalid repository path")?;
         let path = path.canonicalize().map_err(|e| e.to_string())?;
-        // Separate from SQLite's POSIX locks. Release automatically on process death.
-        let mut name = path.as_os_str().to_owned();
-        name.push(".executor.lock");
-        let lock = File::options()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(name)
-            .map_err(|e| e.to_string())?;
-        lock.try_lock()
-            .map_err(|e| format!("cannot acquire factory executor lock: {e}"))?;
+        identity::verify(
+            &path,
+            &policy,
+            &agents,
+            &cwd,
+            merge_enabled,
+            rates.is_some(),
+        )?;
+        if agents.endpoint == identity::ENDPOINT {
+            identity::check_profiles(Path::new(identity::ROOT))?;
+        }
+        let lock = executor_lock(&path)?;
+        require(
+            !agents.repo.eq_ignore_ascii_case(github::BRADOS)
+                || (agents.repo == github::BRADOS && agents.base == github::INTEGRATION),
+            "BradOS issue delivery requires integration",
+        )?;
         let planner = &agents.roles[&Role::Planner];
         require(
             policy.planner.model == planner.tier
@@ -74,13 +110,12 @@ impl Service {
             "planner policy does not match local deployment",
         )?;
         let mut db = Store::open_existing(&path, policy.clone())?;
-        db.service_init(&hash(&(
-            &cwd,
-            &agents.digest,
-            &rates,
-            merge_enabled,
-            include_str!("../codex/CODEX_VERSION"),
-        )))?;
+        let expected = service_pin(&cwd, &agents.digest, &rates, merge_enabled);
+        if agents.endpoint == identity::ENDPOINT {
+            // This host must already have the separately reviewed cutover receipt.
+            db.require_pin(&expected)?;
+        }
+        db.service_init(&expected)?;
         let mut host = Self {
             db,
             policy,
@@ -90,6 +125,7 @@ impl Service {
             socket: None,
             wake: true,
             next_read: Instant::now(),
+            retry_protection: Instant::now(),
             polls: BTreeMap::new(),
             merge_enabled,
             _lock: lock,
@@ -218,7 +254,19 @@ impl Service {
         } else {
             agent.prompt.clone()
         };
+        let profile = if artifact.is_none() && self.agents.endpoint == identity::ENDPOINT {
+            let role = identity::profile(spec.kind);
+            if let Err(error) = identity::check_profiles(Path::new(identity::ROOT))
+                .and_then(|_| identity::provision(role))
+            {
+                return self.report(run, Report::Blocked(error));
+            }
+            Some(role)
+        } else {
+            None
+        };
         let result = self.socket.as_mut().ok_or("disconnected")?.launch(
+            profile,
             access.as_ref(),
             &agent.model,
             &agent.effort,
@@ -251,7 +299,22 @@ impl Service {
             if self.socket.is_none() {
                 break;
             }
-            let Some((key, effect)) = self.db.service_claim()? else {
+            let claim = if self.agents.repo == github::BRADOS {
+                self.db.guarded_claim(|| {
+                    if Instant::now() < self.retry_protection {
+                        return false;
+                    }
+                    if github::integration_ready(&self.policy) {
+                        return true;
+                    }
+                    eprintln!("launch held: integration protection unverified");
+                    self.retry_protection = Instant::now() + Duration::from_secs(30);
+                    false
+                })?
+            } else {
+                self.db.service_claim()?
+            };
+            let Some((key, effect)) = claim else {
                 break;
             };
             match effect {
@@ -377,7 +440,13 @@ impl Service {
             self.submit(Command::Tick)?;
         }
         if self.socket.is_none() {
-            match Socket::connect(&self.agents.endpoint) {
+            let connection = if self.agents.endpoint == identity::ENDPOINT {
+                identity::check_profiles(Path::new(identity::ROOT))?;
+                Socket::connect_host()
+            } else {
+                Socket::connect(&self.agents.endpoint)
+            };
+            match connection {
                 Ok(s) => {
                     self.socket = Some(s);
                     self.wake = true;
@@ -415,6 +484,13 @@ impl Service {
 }
 
 #[cfg(test)]
+fn fixture_agents(manifest: &Path) -> Agents {
+    let mut a = Agents::load(manifest).unwrap();
+    a.repo = "fixture/offline".into();
+    a.digest = hash(&(&a.repo, &a.base, &a.endpoint, &a.roles));
+    a
+}
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::factory::fixtures::{agree, policy};
@@ -450,6 +526,74 @@ mod tests {
 
     #[test]
     fn resolved_blocker_resumes_thread_and_verifies_evidence_on_fresh_turn() {
+        recovery_roundtrip(false);
+    }
+
+    #[test]
+    #[ignore = "requires FACTORY_MCP_BIN, fake provider only"]
+    fn recovery_through_real_stdio() {
+        recovery_roundtrip(true);
+    }
+
+    fn resolve_over_mcp(root: &Path, version: u64) {
+        use std::{
+            io::Write,
+            process::{Command as Process, Stdio},
+        };
+        std::fs::write(root.join("policy"), serde_json::to_vec(&policy()).unwrap()).unwrap();
+        std::fs::write(
+            root.join("registry"),
+            json!({"project":policy().project,"decisions":[]}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("port"),
+            json!({"project":policy().project,"repository":root,"retired":[]}).to_string(),
+        )
+        .unwrap();
+        let mut child = Process::new(std::env::var("FACTORY_MCP_BIN").unwrap())
+            .current_dir(root)
+            .args([
+                "factory.db",
+                "policy",
+                "--dot",
+                "registry",
+                "--accept",
+                "port",
+                "--recovery",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        for message in [
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}}),
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"live_resolve_stopped_task","arguments":{
+                "request_id":"fixture-recovery","expected_version":version,"issue":1,"task":"a","run":2,
+                "rationale":"fixed","options":["Use local data","Try an empty fixture"]}}}),
+        ] {
+            writeln!(stdin, "{message}").unwrap();
+        }
+        drop(stdin);
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        let frame: Value = serde_json::from_str(
+            std::str::from_utf8(&out.stdout)
+                .unwrap()
+                .lines()
+                .last()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(frame["result"]["isError"], false, "{frame}");
+        let receipt: Value =
+            serde_json::from_str(frame["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(receipt["status"], "queued");
+    }
+
+    fn recovery_roundtrip(mcp: bool) {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("factory.db");
         let mut db = Store::open(&path, policy()).unwrap();
@@ -471,7 +615,7 @@ mod tests {
         let mut host = Service::open(
             &path,
             policy(),
-            Agents::load(&manifest).unwrap(),
+            fixture_agents(&manifest),
             tmp.path(),
             None,
             false,
@@ -481,18 +625,22 @@ mod tests {
             let answer = if resume {
                 let s = db.snapshot().unwrap();
                 assert!(matches!(s.issues[&1].tasks["a"].status, Status::Blocked(_)));
-                db.enqueue(&Envelope {
-                    id: "resolve".into(),
-                    expected: Some(s.version),
-                    at: now().unwrap(),
-                    command: Command::Resolve {
-                        issue: 1,
-                        key: Some("a".into()),
-                        reason: "fixed".into(),
-                    },
-                    ..agree(1)
-                })
-                .unwrap();
+                if mcp {
+                    resolve_over_mcp(tmp.path(), s.version);
+                } else {
+                    db.enqueue(&Envelope {
+                        id: "resolve".into(),
+                        expected: Some(s.version),
+                        at: now().unwrap(),
+                        command: Command::Resolve {
+                            issue: 1,
+                            key: Some("a".into()),
+                            reason: "fixed".into(),
+                        },
+                        ..agree(1)
+                    })
+                    .unwrap();
+                }
                 json!({"outcome":"submitted","reason":"","head":"main","evidence":"check passed"})
             } else {
                 json!({"outcome":"blocked","reason":"missing file","head":"main","evidence":""})
@@ -515,6 +663,16 @@ mod tests {
         assert_eq!(s.issues[&1].phase, Phase::Verified);
         assert!(s.pending.is_empty());
         assert_eq!(s.runs[&3].parent, Some(2));
+        if mcp {
+            assert!(s.feedback[&2].contains("2. Try an empty fixture"));
+            assert_eq!(
+                db.mailbox_status("foreman-mcp", "fixture-recovery")
+                    .unwrap()
+                    .unwrap()
+                    .1,
+                "applied"
+            );
+        }
         db.verify_replay().unwrap();
     }
 }

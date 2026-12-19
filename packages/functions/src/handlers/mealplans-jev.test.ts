@@ -1,3 +1,4 @@
+import '../__tests__/supertest-loopback.setup.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import type {
@@ -181,7 +182,6 @@ function expectNoUnrelatedMealPlanCalls(): void {
 
 describe('mealplans Jev API flow', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
     mockFetch.mockReset();
     persistedSession = createDraftSession();
     mockSessionRepo.findById.mockImplementation(
