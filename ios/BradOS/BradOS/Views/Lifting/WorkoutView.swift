@@ -41,15 +41,23 @@ struct WorkoutView: View {
 
     var body: some View {
         ZStack {
-            ScrollView {
-                if isLoading {
-                    loadingContent
-                } else if let error = error {
-                    errorContent(error)
-                } else if let workout = workout {
-                    workoutContent(workout)
-                } else {
-                    emptyContent
+            ScrollViewReader { scrollProxy in
+                ScrollView {
+                    if isLoading {
+                        loadingContent
+                    } else if let error = error {
+                        errorContent(error)
+                    } else if let workout = workout {
+                        workoutContent(workout)
+                    } else {
+                        emptyContent
+                    }
+                }
+                .onChange(of: workout?.id) { _, _ in
+                    restoreExercisePosition(using: scrollProxy)
+                }
+                .onChange(of: workout?.exercises?.map(\.exerciseId) ?? []) { _, _ in
+                    restoreExercisePosition(using: scrollProxy)
                 }
             }
 
@@ -312,6 +320,16 @@ struct WorkoutView: View {
         return formatter.string(from: date)
     }
 
+    private func restoreExercisePosition(using scrollProxy: ScrollViewProxy) {
+        guard let state = stateManager.currentState,
+              state.workoutId == workoutId,
+              let exerciseId = state.currentExerciseId,
+              workout?.exercises?.contains(where: { $0.exerciseId == exerciseId }) == true else {
+            return
+        }
+        scrollProxy.scrollTo(exerciseId, anchor: .top)
+    }
+
     // MARK: - Floating Action Buttons
 
     @ViewBuilder
@@ -360,6 +378,7 @@ struct WorkoutView: View {
                         Task { await removeSet(exerciseId: exercise.exerciseId) }
                     }
                 )
+                .id(exercise.exerciseId)
             }
         }
     }
