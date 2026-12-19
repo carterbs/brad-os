@@ -1,25 +1,39 @@
 import SwiftUI
 import BradOSCore
 
+struct MealPlanDaySelection: Equatable {
+    let deliveryId: UUID
+    let dayIndex: Int?
+}
+
 /// Layout B: Today's meals in a large focus card + horizontal day chips below
 /// Tap a chip to swap it into the focus card with animation.
 struct TodayFocusView: View {
     let plan: [MealPlanEntry]
     let changedSlots: Set<String>
     var prepAheadMealIds: Set<String> = []
+    let widgetSelection: MealPlanDaySelection?
 
     @State private var selectedDayIndex: Int
 
     private let dayNames = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
     private let fullDayNames = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 
-    init(plan: [MealPlanEntry], changedSlots: Set<String>, prepAheadMealIds: Set<String> = []) {
+    init(
+        plan: [MealPlanEntry],
+        changedSlots: Set<String>,
+        prepAheadMealIds: Set<String> = [],
+        widgetSelection: MealPlanDaySelection? = nil
+    ) {
         self.plan = plan
         self.changedSlots = changedSlots
         self.prepAheadMealIds = prepAheadMealIds
+        self.widgetSelection = widgetSelection
         // Default to today
         let weekday = Calendar.current.component(.weekday, from: Date())
-        _selectedDayIndex = State(initialValue: (weekday + 5) % 7)
+        let currentDayIndex = (weekday + 5) % 7
+        let requestedDayIndex = widgetSelection?.dayIndex.flatMap { (0..<7).contains($0) ? $0 : nil }
+        _selectedDayIndex = State(initialValue: requestedDayIndex ?? currentDayIndex)
     }
 
     var body: some View {
@@ -68,7 +82,19 @@ struct TodayFocusView: View {
                 .padding(.horizontal, 2)
             }
             .onAppear {
-                proxy.scrollTo(currentDayIndex, anchor: .center)
+                proxy.scrollTo(selectedDayIndex, anchor: .center)
+            }
+            .onChange(of: selectedDayIndex) { _, dayIndex in
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    proxy.scrollTo(dayIndex, anchor: .center)
+                }
+            }
+            .onChange(of: widgetSelection) { _, selection in
+                guard let selection else { return }
+                let requestedDayIndex = selection.dayIndex.flatMap { (0..<7).contains($0) ? $0 : nil }
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    selectedDayIndex = requestedDayIndex ?? currentDayIndex
+                }
             }
         }
     }

@@ -47,7 +47,7 @@ struct MealPlanWidgetEntryView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .widgetURL(URL(string: "brados://mealplan"))
+        .widgetURL(destinationURL)
     }
 
     private var displayedMeals: [WidgetMealSlot] {
@@ -106,7 +106,11 @@ struct MealPlanWidgetEntryView: View {
                 .foregroundColor(ThemeColors.mutedInk)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .widgetURL(URL(string: "brados://mealplan"))
+        .widgetURL(destinationURL)
+    }
+
+    private var destinationURL: URL? {
+        entry.route?.url ?? URL(string: "brados://mealplan")
     }
 
     private var mealPlanColor: Color {
