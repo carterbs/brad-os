@@ -102,6 +102,8 @@ A proposal cannot launch work. Only a verified Dot agreement can create an issue
 - A pending Merge effect records the expected PR, head and base. Wait for it before merging. To authorize the service for a new deployment, append `--protected-merge` to every run command, including the first. This allows one `gh pr merge --merge --match-head-commit` request per newly claimed merge, following a fresh gate check. GitHub binds the head. Strict branch protection must enforce freshness against the base because the CLI cannot atomically pin both. The repository ruleset template alone does not expose the classic protection endpoint this adapter requires. Reconcile uncertain writes before any retry. The poller checks the recorded merge commit and inclusion on the base. It cannot certify arbitrary rewritten history.
 - Release history, macOS QA, signing, TestFlight distribution and notification delivery require separate executors. See the [host contract](factory-cli.md#host-contract).
 
+Integration-to-main promotion and its internal TestFlight delivery are a separate, explicitly invoked trusted-Mac workflow. The scheduler service does not perform those writes. Follow the [promotion runbook](../../docs/factory/delivery.md#on-demand-integration-promotion) after verifying the main-to-integration sync PR.
+
 ## Costs and recovery
 
 Usage groups runs and Codex turns by task, issue and PR. The service subtracts the previous cumulative thread reading to measure each resumed turn. Missing observations, missing baselines and invalid counters can leave totals unknown. An API-equivalent estimate never establishes the provider charge. Without a rate card, estimates remain null.

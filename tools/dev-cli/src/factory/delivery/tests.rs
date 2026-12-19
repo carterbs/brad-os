@@ -228,3 +228,32 @@ fn demand_for_later_inclusions_survives_distribution() {
     assert_eq!(next.sha, "m3");
     assert_eq!(l.active.unwrap().issues, vec![3]);
 }
+
+#[test]
+fn manual_demand_freezes_an_unrelated_promotion_commit() {
+    let mut l = Ledger::default();
+    step(&mut l, Baseline("main-before".into()));
+    step(
+        &mut l,
+        Commit {
+            parent: "main-before".into(),
+            sha: "promotion-merge".into(),
+            change: MainChange::Other("integration promotion".into()),
+        },
+    );
+    let qa = step(&mut l, Demand).unwrap();
+    assert_eq!(qa.sha, "promotion-merge");
+    assert!(l.active.as_ref().unwrap().issues.is_empty());
+    let upload = step(&mut l, report(&qa, verified())).unwrap();
+    assert_eq!(upload.action, ReleaseAction::Upload("b".into()));
+    let poll = step(&mut l, report(&upload, ReleaseStatus::Processing)).unwrap();
+    let result = step(
+        &mut l,
+        report(
+            &poll,
+            ReleaseStatus::TesterAccess("internal group receipt".into()),
+        ),
+    );
+    assert!(result.is_none());
+    assert_eq!(l.boundary.as_deref(), Some("promotion-merge"));
+}

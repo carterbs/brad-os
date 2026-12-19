@@ -38,6 +38,62 @@ The reducer tracks release state after merge. Separate executors must supply ver
 
 Example with N = 10. Issues 1–10 freeze at main commit M10. While QA runs, 11–13 merge. A duplicate callback for issue 10 changes nothing. Availability of M10 advances the cursor only through M10. If the queue then drains, idle can trigger a three-issue release. Never move the tested boundary to M13 because it is now the latest commit.
 
+## On-demand integration promotion
+
+Ordinary issues keep the existing main-based workflow. Integration promotion is a separate, explicit command on the trusted Mac. It does not enable merge writes on the scheduler service and does not deploy the backend.
+
+Build the operator once and prove its disposable path before using any live command:
+
+```sh
+cargo build --locked -p dev-cli --bin factory-promotion
+target/debug/factory-promotion simulate
+```
+
+The simulation creates temporary Git repositories and local state, then uses mocked GitHub, Mac QA and TestFlight providers. It reports the reviewed SHA pair, completed sync PR and merge SHA, integration-only commits, changed paths, affected CI checks, QA result, build identity, internal tester-access receipt and write-attempt counts. The run proves failed required checks block merge and upload, a changed integration head invalidates prior review and QA, and uncertain PR, merge, upload and group writes reconcile without duplicate attempts.
+
+Create a private configuration file, a fresh state file for each promotion operation, and an artifact directory outside the checkout. Retain prior state records for reconciliation and audit; never reset an operation with a pending external write. If a newer main-to-integration sync is needed, update `sync_pr` and start a fresh state file while reusing the single current open promotion PR. Point `root` at the trusted BradOS checkout, `policy` at the trusted local factory policy, and the Xcode/App Store Connect settings at existing local files. For example:
+
+```json
+{
+  "repository": "carterbs/brad-os",
+  "root": "/Users/operator/workspaces/brad-os",
+  "state": "/Users/operator/.local/share/brad-factory/promotion.json",
+  "sync_pr": 123,
+  "policy": "/Users/operator/.local/share/brad-factory/policy.json",
+  "build": {
+    "export_options": "/Users/operator/.local/share/brad-factory/ExportOptions.plist",
+    "testflight": {
+      "bundle_id": "com.bradcarter.brad-os",
+      "version": "1.0.0",
+      "initial_build_number": 1,
+      "internal_group": "BradOS Internal",
+      "key_id": "LOCAL_KEY_ID",
+      "issuer_id": "LOCAL_ISSUER_ID",
+      "private_key_path": "/Users/operator/.appstoreconnect/private_keys/AuthKey_LOCAL_KEY_ID.p8"
+    }
+  }
+}
+```
+
+Run each step from the trusted Mac checkout. Review the `preview` JSON before opening the PR. It requires the recorded sync PR to be merged, its main head to equal current main, and its exact merge commit to remain in integration history. It fetches both refs, rejects empty or conflicting candidates, and prints the commits, net changed paths and checks affected by those paths.
+
+```sh
+factory=target/debug/factory-promotion
+config="$HOME/.local/share/brad-factory/promotion.json"
+"$factory" preview --config "$config"
+"$factory" open-pr --config "$config"
+"$factory" gates --config "$config"
+"$factory" qa --config "$config"
+"$factory" merge --config "$config" --execute-protected-merge
+"$factory" deliver --config "$config" --execute-internal-testflight
+```
+
+The operator reuses the single `integration` to `main` PR. Its gates require the current source pair, complete successful check runs from the required GitHub Apps, a current approving review from someone other than the PR author, mergeability, strict classic branch protection, administrator enforcement and stale-review dismissal. Ruleset-only, incomplete or ambiguous provider evidence holds the operation. Mac QA runs the existing QA sweep in a detached worktree of the exact integration head. A source change clears that evidence and requires a fresh review and QA run. The merge request includes GitHub's expected-head guard; strict protection enforces current-base checks. The operator reads the actual merge commit, verifies its exact two parents, fetches main and confirms inclusion before recording the SHA.
+
+`deliver` rechecks the recorded merge commit and its inclusion on main on every invocation. Each invocation advances one persisted release-ledger step; rerun it to build, reconcile processing and confirm tester access until the output reports `delivered: true`. It builds that exact SHA in a private Mac worktree, runs the QA sweep, archives and exports with local Xcode signing settings, and uploads through `xcrun altool`. The App Store Connect key stays in its existing local `.p8` file named `AuthKey_<key-id>.p8`; the uploader points `altool` at that key's directory without copying it. Delivery proceeds only when the exact configured version and build are visible in the existing internal-only group. An uncertain upload that is not yet visible remains held; the operator never resends it based on a single absent lookup. The workflow does not publish to the App Store, distribute externally or deploy Cloud Run.
+
+State records a pending operation before each provider write and uses a local exclusive lock. If a PR, merge, upload or group-assignment response is uncertain, rerun the same command to reconcile provider state; it will not issue a second write while the first remains unresolved. Keep the state, Xcode export settings, QA artifacts and signing key outside the checkout with local-only permissions. Do not edit or delete a pending state record to retry a write. The required branch protection, GitHub write access, Mac simulator tools, signing key, app and existing internal group must already be available. The command stops when any evidence or permission is missing.
+
 ## Dot and the local service
 
 The [local MCP server](../../factory/mcp/README.md) supports trusted stdio clients, cursor reads and resource subscriptions. Workers use [unattended instructions](../../factory/prompts/unattended.md). A terminal question explicitly addressed to Dot is stored separately from the public journal. A live approval wait keeps its claim and can only be answered through an authorized runtime client. A stopped blocked task can be resumed with foreman feedback. Reconcile current blockers on reconnect even if a notification was missed. The tunnel and remote wake-up path are pending.

@@ -267,7 +267,11 @@ impl Ledger {
             self.idle_since = None
         }
         let quiet = idle && now.saturating_sub(*self.idle_since.get_or_insert(now)) >= p.idle;
-        if self.active.is_none() && !self.outstanding.is_empty() {
+        let undelivered_tip = self.tip.as_ref().is_some_and(|tip| {
+            self.boundary.as_ref() != Some(tip)
+                && matches!(self.commits.get(tip), Some(MainChange::Other(_)))
+        });
+        if self.active.is_none() && (!self.outstanding.is_empty() || (demand && undelivered_tip)) {
             count = self.outstanding.len();
             let sha = if triggers.is_empty() {
                 if count >= p.release_count as usize {
@@ -280,13 +284,19 @@ impl Ledger {
                 if demand || self.demand_queued {
                     triggers.push("demand".into())
                 }
-                if let Some((floor, n)) = self.revert_floor.as_ref().filter(|(_, n)| count <= *n) {
+                if count == 0 {
+                    self.tip.clone().ok_or("missing tip")?
+                } else if let Some((floor, n)) =
+                    self.revert_floor.as_ref().filter(|(_, n)| count <= *n)
+                {
                     count = *n;
                     floor.clone()
                 } else {
                     let id = self.outstanding[..count].last().ok_or("empty release")?;
                     self.merged.get(id).ok_or("missing inclusion")?.clone()
                 }
+            } else if count == 0 {
+                self.tip.clone().ok_or("missing tip")?
             } else {
                 self.tip.clone().ok_or("missing tip")?
             };
