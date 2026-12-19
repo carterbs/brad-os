@@ -9,6 +9,8 @@ mod attention;
 mod codex;
 #[path = "verify_factory/delivery.rs"]
 mod delivery;
+#[path = "verify_factory/foreman.rs"]
+mod foreman;
 #[path = "verify_factory/issue_gate.rs"]
 mod issue_gate;
 #[path = "verify_factory/queue.rs"]
@@ -45,6 +47,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("RoleDispatch", 45),
         ("Attention", 40),
         ("Wake", 46080),
+        ("Foreman", 96),
         ("FactoryService", 84),
         ("UnsafeService", 0),
         ("IssueGate", 43),
@@ -62,6 +65,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             "RoleDispatch" => "RoleDispatch.tla",
             "Attention" => "Attention.tla",
             "Wake" => "Wake.tla",
+            "Foreman" => "Foreman.tla",
             "FactoryService" | "UnsafeService" => "FactoryService.tla",
             "IssueGate" => "IssueGate.tla",
             "CodexRead" => "CodexRead.tla",
@@ -123,6 +127,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         if passed && case == "Wake" {
             wake::verify(&dir.join("vectors.dump"))?;
+        }
+        if passed && case == "Foreman" {
+            foreman::verify(&dir.join("vectors.dump"))?;
         }
         if passed && case == "FactoryService" {
             service::verify(&dir.join("vectors.dump"))?;

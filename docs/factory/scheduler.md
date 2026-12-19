@@ -28,6 +28,21 @@ A snapshot contains the committed sequence, logical clock, project policy versio
 
 ## State machines
 
+### Foreman agreement
+
+Dot brings the owner a short proposal with the outcome, constraints and acceptance criteria. Dot interprets the answer in that conversation. A clear yes is sufficient. Rejection or silence leaves the proposal inert. Ask about ambiguity or changed scope in that same conversation. Approval applies separately to each selected idea.
+
+The required MCP operation is `live_accept_proposal`. One call submits the agreement for planning. No per-ticket operator registration, separate approval in Codex, transcript scraping or second confirmation is part of this protocol.
+
+- Authenticate the foreman at the transport or exclusive launcher boundary. Bind the principal to a single project. Never accept the caller's role, project or an approval flag as authority. A shared connector available to other agents cannot grant this role merely by naming a tool.
+- Dot supplies an immutable proposal key, reviewed intent digest, decision reference, stable request ID and expected scheduler version. The reference is for audit and deduplication. Dot's authenticated action attests to agreement. The factory does not infer consent from the text of a message.
+- Store the structured intent before review. Recompute its digest over the exact outcome, constraints, criteria and optional artifact type. Reject missing, changed, superseded or already linked proposals. The host resolves the protected main SHA, allocates a fresh issue ID and applies project priority policy. No caller-selected refs, replacement intent or executable instructions in the approval payload.
+- Durably enqueue one existing Dot `Agree` command with those bindings. The scheduler transaction consumes the decision, links the proposal and creates one issue with one planning task. Admission can wait for capacity. Keep all worker limits, verification, CI and protected merge rules unchanged.
+- Return a durable receipt. After a timeout or restart, look up the same request before retrying. Identical retries return the original status. Reject reuse with different arguments. A concurrent loser must reconcile the existing link or refresh after a stale version. A queued receipt does not prove adoption. Surface a failed submission to Dot.
+- A rejection creates no work. A material change needs a fresh proposal and agreement. Legacy registered approvals remain valid only for their original scope.
+
+The [admission model](../../formal/factory/Foreman.tla) starts after authentication and intent binding. It checks the reducer. The [current MCP adapter](../../factory/mcp/README.md) still requires registration. Do not advertise this operation until the foreman-only boundary and exact proposal binding are implemented and tested.
+
 ### Intent and issue
 
 Proposals are inert. An authorized approval command records the exact outcome, constraints, acceptance criteria, project, digest and decision reference. Atomically consume the approval once, link any proposal and create one issue plus a Sol planning task. Direct agreement needs no prior proposal. No PR, comment, model output or label can manufacture approval.

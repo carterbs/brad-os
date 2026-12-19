@@ -21,6 +21,8 @@ command = "/opt/factory/bin/factory-mcp"
 args = ["/private/factory/project.db", "/private/factory/policy.json", "--foreman", "/private/factory/approvals.json"]
 ```
 
+The [foreman agreement specification](../../docs/factory/scheduler.md#foreman-agreement) requires a single authenticated Dot action. This version implements the legacy registration path below. It does not expose `live_accept_proposal`.
+
 The approval registry belongs to the trusted operator. Load it at startup and restart MCP after changing it. Start with an empty decisions array. Add an entry only for an independently confirmed owner decision, with the actual project, issue ID, verified full base SHA, priority from 0 through 3 and exact approved intent. An optional proposal key must already exist at consumption time. The following is synthetic.
 
 ```json
