@@ -1,47 +1,24 @@
 # Today Dashboard
 
 ## Data Flow
-TodayDashboardView -> DashboardViewModel (BradOSCore) -> APIClient -> various handlers
-TodayCoachCard -> TodayCoachClient -> todayCoachApp handler -> TodayCoachDataService + TodayCoachService (OpenAI)
+
+TodayDashboardView -> DashboardViewModel (BradOSCore) -> APIClient -> factual calendar, workout and meal handlers.
 
 ## iOS Layer
-- **Views:**
-  - `ios/BradOS/BradOS/Views/Today/TodayDashboardView.swift` (main container)
-  - `ios/BradOS/BradOS/Views/Today/TodayCoachCard.swift` (AI briefing card)
-  - `ios/BradOS/BradOS/Views/Today/TodayCoachCard+Content.swift`
-  - `ios/BradOS/BradOS/Views/Today/TodayCoachDetailView.swift` (expanded view)
-  - `ios/BradOS/BradOS/Views/Today/TodayCoachDetailView+Sections.swift`
-  - `ios/BradOS/BradOS/Views/Today/TodayCoachDetailView+Helpers.swift`
-  - `ios/BradOS/BradOS/Views/Today/WorkoutDashboardCard.swift`
-  - `ios/BradOS/BradOS/Views/Today/MealPlanDashboardCard.swift`
-  - `ios/BradOS/BradOS/Views/Today/ReadinessCard.swift`
-  - `ios/BradOS/BradOS/Views/Today/RecoveryDetailView.swift`
-- **ViewModels:** `ios/BradOS/BradOSCore/Sources/BradOSCore/ViewModels/DashboardViewModel.swift`
-- **Services:** `ios/BradOS/BradOS/Services/TodayCoachClient.swift`
-- **Models:** `ios/BradOS/BradOS/Models/TodayCoachModels.swift`
 
-## Backend Layer
-- **Handlers:** `packages/functions/src/handlers/today-coach.ts`
-- **Services:**
-  - `packages/functions/src/services/today-coach-data.service.ts` (aggregates all activity data)
-  - `packages/functions/src/services/today-coach.service.ts` (OpenAI integration)
-- **Types:** `packages/functions/src/types/today-coach.ts`
+- `ios/BradOS/BradOS/Views/Today/TodayDashboardView.swift` displays today's activities, workout and finalized meal plan.
+- `ios/BradOS/BradOS/Views/Today/ReadinessCard.swift` displays stored recovery data and opens its detail view.
+- `ios/BradOS/BradOS/Views/Today/WorkoutDashboardCard.swift` shows workout status.
+- `ios/BradOS/BradOS/Views/Today/MealPlanDashboardCard.swift` shows today's meals and prep-ahead entries.
+- `ios/BradOS/BradOSCore/Sources/BradOSCore/ViewModels/DashboardViewModel.swift` loads calendar activities, workout and meal data independently.
 
-## Key Endpoints
-- `POST /today-coach/recommend` -- AI-generated daily wellness briefing
+Calendar activities retain their recorded completion timestamps. Workout navigation opens the selected workout and meal navigation opens the JEV meal tab. Health data remains available through the recovery card and Health tab.
 
-## Notes
-- Today is a hub that aggregates lifting, meals, stretching, meditation, and recovery
-- DashboardViewModel loads workout and meal plan data
-- TodayCoachClient calls the AI endpoint, which uses stored cycling activity as passive workload context alongside recovery, lifting, stretching, meditation, and weight data
-- AI uses OpenAI (GPT) to generate personalized daily briefings with sections for each activity domain
-- Recovery data can come from request body (iOS HealthKit) or fallback to Firestore
-- 5-minute foreground reload interval to avoid redundant API calls
+The iOS dashboard no longer requests Today Coach recommendations. Backend retirement is tracked separately.
 
 ## See Also
-- [Lifting](lifting.md) — workout data aggregated in daily briefing
-- [Cycling Data](cycling.md) — stored Strava rides used as coaching context
-- [Meal Planning](meal-planning.md) — meal plan data shown on dashboard
-- [Stretching](stretching.md) — stretch status in daily briefing
-- [Meditation](meditation.md) — meditation status in daily briefing
-- [Health](health.md) — recovery/readiness data for coach recommendations
+
+- [Lifting](lifting.md)
+- [Cycling Data](cycling.md)
+- [Meal Planning](meal-planning.md)
+- [Health](health.md)

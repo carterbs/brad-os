@@ -12,7 +12,7 @@ enum CacheTTL {
     static let short: TimeInterval = 300
     /// 15 minutes — moderate change rate (cycling data, recovery, calendar)
     static let medium: TimeInterval = 900
-    /// 30 minutes — slow changing data (FTP, training block, health history)
+    /// 30 minutes — slow changing data (FTP, health history)
     static let long: TimeInterval = 1800
 }
 
