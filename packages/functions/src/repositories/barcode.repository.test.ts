@@ -9,24 +9,21 @@ import {
 } from '../test-utils/index.js';
 import type { Barcode } from '../shared.js';
 
+const firebaseTestDoubles = createFirestoreMocks();
+setupFirebaseMock(firebaseTestDoubles);
+const { BarcodeRepository } = await import('./barcode.repository.js');
+
 describe('BarcodeRepository', () => {
   let mockDb: Partial<Firestore>;
   let mockCollection: Partial<CollectionReference>;
   let mockDocRef: Partial<DocumentReference>;
-  let BarcodeRepository: typeof import('./barcode.repository.js').BarcodeRepository;
 
-  beforeEach(async () => {
-    vi.resetModules();
-
+  beforeEach(() => {
     const mocks = createFirestoreMocks();
     mockDb = mocks.mockDb;
     mockCollection = mocks.mockCollection;
     mockDocRef = mocks.mockDocRef;
 
-    setupFirebaseMock(mocks);
-
-    const module = await import('./barcode.repository.js');
-    BarcodeRepository = module.BarcodeRepository;
   });
 
   describe('create', () => {

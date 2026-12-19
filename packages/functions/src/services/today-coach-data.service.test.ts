@@ -113,7 +113,6 @@ import { buildTodayCoachContext } from './today-coach-data.service.js';
 
 describe('Today Coach Data Service', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-02-10T12:00:00.000Z'));
 

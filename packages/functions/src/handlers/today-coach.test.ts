@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import '../__tests__/supertest-loopback.setup.js';
+import { describe, it, expect, vi } from 'vitest';
 import request from 'supertest';
 import type { Response } from 'supertest';
 import { type ApiResponse } from '../__tests__/utils/index.js';
@@ -47,9 +48,6 @@ vi.mock('../services/today-coach.service.js', () => mockTodayCoachService);
 import { todayCoachApp } from './today-coach.js';
 
 describe('Today Coach Handler', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
 
   it('should export the todayCoachApp Express app', () => {
     expect(todayCoachApp).toBeDefined();

@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import '../__tests__/supertest-loopback.setup.js';
+import { describe, it, expect, vi } from 'vitest';
 import request from 'supertest';
 import type { Response } from 'supertest';
 import { type ApiResponse, createPlan, createPlanDay, createPlanDayExercise, createMesocycle, createExercise, createMockPlanRepository, createMockPlanDayRepository, createMockPlanDayExerciseRepository, createMockMesocycleRepository, createMockExerciseRepository } from '../__tests__/utils/index.js';
@@ -41,9 +42,6 @@ vi.mock('../services/index.js', () => ({
 import { plansApp } from './plans.js';
 
 describe('Plans Handler', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
 
   // ============ Plans CRUD ============
 
