@@ -1,19 +1,31 @@
 -------------------------- MODULE Foreman ---------------------------
 EXTENDS Naturals, Contract
-\* One inert proposal. The port supplies the principal. Dot is trusted to
-\* interpret conversation, never a worker or a string claiming to be Dot.
-\* A prior adoption may consume this reference or link this proposal.
+\* Dot is trusted to interpret the owner's conversation. Workers cannot
+\* create approvals or rejection decisions by naming themselves.
 VARIABLE decision
-Accept(actor,current,exists,intact,spent,linked) ==
-    actor = "Dot" /\ current /\ exists /\ intact /\ ~spent /\ ~linked
+Operations == {"Accept", "Reject"}
+Sources == {"Proposal", "Chat"}
+Accept(actor,current,source,exists,intact,spent,linked,rejected) ==
+    actor = "Dot" /\ current /\ source = "Proposal" /\ exists /\ intact
+    /\ ~spent /\ ~linked /\ ~rejected
+Reject(actor,current,source,exists,intact,spent,linked,rejected) ==
+    actor = "Dot" /\ current /\ intact /\ ~spent /\ ~linked /\ ~rejected
+    \* Chat rejection is pre-submission; Proposal requires the exact stored proposal.
+    /\ (source = "Chat" \/ (source = "Proposal" /\ exists))
 Init ==
-    \E actor \in Actor, current,exists,intact,spent,linked \in BOOLEAN :
-        decision = <<actor,current,exists,intact,spent,linked,
-                     Accept(actor,current,exists,intact,spent,linked)>>
+    \E operation \in Operations, actor \in Actor, source \in Sources,
+       current,exists,intact,spent,linked,rejected \in BOOLEAN :
+        decision = <<operation,actor,current,source,exists,intact,spent,
+                     linked,rejected,
+                     IF operation = "Accept"
+                     THEN Accept(actor,current,source,exists,intact,spent,linked,rejected)
+                     ELSE Reject(actor,current,source,exists,intact,spent,linked,rejected)>>
 Next == UNCHANGED decision
 Safety ==
-    LET refused == decision[1] \in {"Worker","Provider"}
-                   \/ ~decision[2] \/ ~decision[3] \/ ~decision[4]
-                   \/ decision[5] \/ decision[6]
-    IN decision[7] = ~refused
+    LET expected == IF decision[1] = "Accept"
+                    THEN Accept(decision[2],decision[3],decision[4],decision[5],
+                                decision[6],decision[7],decision[8],decision[9])
+                    ELSE Reject(decision[2],decision[3],decision[4],decision[5],
+                                decision[6],decision[7],decision[8],decision[9])
+    IN decision[10] = expected
 ====================================================================

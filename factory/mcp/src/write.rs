@@ -99,22 +99,29 @@ impl Registry {
         Ok(registry)
     }
     pub fn needs_attention(&self, db: &Store) -> Result<Value, String> {
-        db.foreman_needs_attention(
-            self.decisions
-                .iter()
-                .map(|d| (d.issue, d.decision.as_str(), d.proposal.as_deref())),
-        )
+        db.foreman_needs_attention(self.decisions.iter().map(|d| {
+            (
+                d.issue,
+                d.decision.as_str(),
+                d.proposal.as_deref(),
+                &d.intent,
+            )
+        }))
         .map(Value::Bool)
         .map_err(|_| UNAVAILABLE.into())
     }
 
     // Only expose references for current, unadopted proposals to this authenticated foreman.
-    pub fn available(&self, view: &Value) -> Vec<Value> {
-        self.decisions.iter().filter_map(|d|{
+    pub fn available(&self, view: &Value, db: &Store) -> Result<Vec<Value>, String> {
+        let state = db.snapshot().map_err(|_| UNAVAILABLE)?;
+        Ok(self.decisions.iter().filter_map(|d|{
             let key=d.proposal.as_ref()?;
-            if view["proposals"].get(key).is_none() || view["links"].get(key).is_some(){return None}
+            if view["proposals"].get(key).is_none()
+                || view["links"].get(key).is_some()
+                || state.rejects_decision(&d.decision, d.proposal.as_deref(), &d.intent)
+            {return None}
             Some(json!({"proposal":key,"decision":d.decision,"issue":d.issue,"intent":d.intent,"head":d.head}))
-        }).collect()
+        }).collect())
     }
     pub fn submit(&self, db: &mut Store, name: &str, mut args: Value) -> Result<Value, String> {
         let key = string(&mut args, "request_id", true)?;
@@ -131,6 +138,13 @@ impl Registry {
                     .iter()
                     .find(|d| d.decision == decision)
                     .ok_or("no registered owner agreement")?;
+                if db.snapshot().map_err(|_| UNAVAILABLE)?.rejects_decision(
+                    &d.decision,
+                    d.proposal.as_deref(),
+                    &d.intent,
+                ) {
+                    return Err("decision or proposal was rejected".into());
+                }
                 Command::Agree {
                     issue: d.issue,
                     intent: d.intent.clone(),
@@ -373,12 +387,24 @@ mod tests {
 #[test]
 fn registered_proposals_only() {
     let registry=Registry::load(json!({"project":"demo","decisions":[{"decision":"only","proposal":"key","issue":1,"priority":1,"head":"a".repeat(40),"intent":{"outcome":"test","criteria":["ok"],"constraints":"local"}}]}).to_string().as_bytes(),"demo").unwrap();
-    assert!(registry.available(&json!({"proposals":{}})).is_empty());
+    let temp = tempfile::tempdir().unwrap();
+    let policy = serde_json::from_str(include_str!(
+        "../../../tools/dev-cli/factory-policy.example.json"
+    ))
+    .unwrap();
+    let store = Store::open(&temp.path().join("db"), policy).unwrap();
     assert!(registry
-        .available(&json!({"proposals":{"key":"ok"},"links":{"key":1}}))
+        .available(&json!({"proposals":{}}), &store)
+        .unwrap()
+        .is_empty());
+    assert!(registry
+        .available(&json!({"proposals":{"key":"ok"},"links":{"key":1}}), &store)
+        .unwrap()
         .is_empty());
     assert_eq!(
-        registry.available(&json!({"proposals":{"key":"ok"},"links":{}}))[0]["decision"],
+        registry
+            .available(&json!({"proposals":{"key":"ok"},"links":{}}), &store)
+            .unwrap()[0]["decision"],
         "only"
     );
 }

@@ -3,6 +3,7 @@
 use dev_cli::factory::store::Store;
 use serde_json::{json, Value};
 use std::{
+    collections::BTreeSet,
     fs,
     io::{BufRead, BufReader, Write},
     path::Path,
@@ -98,11 +99,16 @@ impl Client {
     }
 
     fn request(&mut self, id: u64, method: &str, params: Value) -> Value {
+        let response = self.request_raw(id, method, params);
+        assert!(response.get("error").is_none(), "{response}");
+        response["result"].clone()
+    }
+
+    fn request_raw(&mut self, id: u64, method: &str, params: Value) -> Value {
         self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}));
         let response = self.receive();
         assert_eq!(response["id"], id, "{response}");
-        assert!(response.get("error").is_none(), "{response}");
-        response["result"].clone()
+        response
     }
 
     fn call(&mut self, id: u64, name: &str, args: Value) -> Value {
@@ -110,6 +116,18 @@ impl Client {
         assert_eq!(result["isError"], false, "{result}");
         serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
     }
+
+    fn assert_no_frame(&self) {
+        match self.lines.recv_timeout(Duration::from_millis(350)) {
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Ok(frame) => panic!("unexpected MCP notification: {frame}"),
+            Err(error) => panic!("MCP stream closed unexpectedly: {error}"),
+        }
+    }
+}
+
+fn tool_call_failed(response: &Value) -> bool {
+    response.get("error").is_some() || response["result"]["isError"] == true
 }
 
 fn fixture() -> (tempfile::TempDir, Store, impl Fn() -> Client) {
@@ -645,4 +663,401 @@ fn dot_accepts_exact_proposal_once_with_no_operator_registration() {
         fs::read_to_string(registry).unwrap(),
         r#"{"project":"demo","decisions":[]}"#
     );
+}
+
+#[test]
+fn dot_records_both_rejection_sources_durably_without_work_or_wakeups() {
+    let (dir, mut store, _) = fixture();
+    let root = dir.path();
+    let db = root.join("state.db");
+    let policy = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tools/dev-cli/factory-policy.example.json");
+    let approvals = root.join("approvals.json");
+    let port = root.join("port.json");
+    fs::write(
+        &port,
+        json!({"project":"demo","repository":root.to_string_lossy(),"retired":[]}).to_string(),
+    )
+    .unwrap();
+    let start_dot = || Client::configured(&db, &policy, &approvals, "--dot", Some(&port));
+    let mut dot = start_dot();
+    let names = dot.request(2, "tools/list", json!({}))["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .map(str::to_owned)
+        .collect::<BTreeSet<_>>();
+    assert!(names.contains("live_reject_idea"));
+    assert!(names.contains("live_list_rejections"));
+
+    for mode in ["viewer", "worker"] {
+        let mut client = Client::configured(&db, &policy, Path::new(""), mode, None);
+        let listed = client.request(2, "tools/list", json!({}))["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .map(str::to_owned)
+            .collect::<BTreeSet<_>>();
+        assert!(!listed.contains("live_reject_idea"));
+        assert!(!listed.contains("live_list_rejections"));
+        for (id, name, arguments) in [
+            (3, "live_reject_idea", json!({"idea":"forbidden"})),
+            (4, "live_list_rejections", json!({})),
+            (5, "reject_idea", json!({"idea":"forbidden"})),
+            (6, "list_rejections", json!({})),
+        ] {
+            let response =
+                client.request_raw(id, "tools/call", json!({"name":name,"arguments":arguments}));
+            assert!(
+                tool_call_failed(&response),
+                "{mode} invoked {name}: {response}"
+            );
+        }
+    }
+    let mut legacy = Client::start(&db, &policy, &approvals);
+    let legacy_tools = legacy.request(2, "tools/list", json!({}))["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .map(str::to_owned)
+        .collect::<BTreeSet<_>>();
+    assert!(!legacy_tools.contains("reject_idea"));
+    assert!(!legacy_tools.contains("list_rejections"));
+    for (id, name) in [(3, "reject_idea"), (4, "list_rejections")] {
+        let response = legacy.request_raw(id, "tools/call", json!({"name":name,"arguments":{}}));
+        assert!(tool_call_failed(&response));
+    }
+
+    let approved_intent = json!({
+        "outcome":"Add a date range filter",
+        "constraints":"Keep the history view local",
+        "criteria":["Users can choose an inclusive start and end date"]
+    });
+    let original_idea = approved_intent.to_string();
+    dot.call(
+        3,
+        "live_propose_issue",
+        json!({"key":"pilot","text":original_idea,"request_id":"proposal","expected_version":0}),
+    );
+    assert!(store.consume().unwrap());
+    let before_view = dot.call(4, "live_list_issues", json!({}));
+    let digest = before_view["reviewable"]["pilot"]["digest"].clone();
+    let stale_approval = json!({
+        "project":"demo",
+        "decisions":[{
+            "decision":"legacy-pilot",
+            "issue":7,
+            "proposal":"pilot",
+            "priority":1,
+            "head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "intent":approved_intent
+        }]
+    });
+    fs::write(&approvals, stale_approval.to_string()).unwrap();
+    assert_eq!(dot.call(5, "live_needs_attention", json!({})), true);
+
+    let resource = json!({"uri":"factory://events/latest"});
+    dot.request(6, "resources/subscribe", resource);
+    let before = store.snapshot().unwrap();
+    let event_head = store.event_head().unwrap();
+    let sent = store.sent().unwrap();
+    let outstanding = store.service_outstanding().unwrap();
+    let rejection = json!({
+        "request_id":"reject-proposal",
+        "expected_version":1,
+        "proposal":"pilot",
+        "rationale":"The owner wants to keep this view focused.",
+        "decision":"declined-pilot"
+    });
+    let queued = dot.call(7, "live_reject_idea", rejection.clone());
+    assert_eq!(queued["status"], "queued");
+    assert_eq!(dot.call(8, "live_reject_idea", rejection.clone()), queued);
+    assert_eq!(dot.call(9, "live_needs_attention", json!({})), false);
+    let mut stale = rejection.clone();
+    stale["request_id"] = json!("stale-rejection");
+    stale["expected_version"] = json!(0);
+    let response = dot.request_raw(
+        10,
+        "tools/call",
+        json!({"name":"live_reject_idea","arguments":stale}),
+    );
+    assert!(tool_call_failed(&response));
+    let mut conflict = rejection.clone();
+    conflict["rationale"] = json!("A changed rationale");
+    let response = dot.request_raw(
+        11,
+        "tools/call",
+        json!({"name":"live_reject_idea","arguments":conflict}),
+    );
+    assert!(tool_call_failed(&response));
+    assert_eq!(store.event_head().unwrap(), event_head);
+    assert!(store.consume().unwrap());
+    assert!(!store.consume().unwrap());
+    let rejected = store.snapshot().unwrap();
+    assert_eq!(rejected.version, before.version + 1);
+    assert_eq!(rejected.issues, before.issues);
+    assert_eq!(rejected.runs, before.runs);
+    assert_eq!(rejected.claims(), before.claims());
+    assert_eq!(rejected.pending, before.pending);
+    assert_eq!(rejected.ledger, before.ledger);
+    assert_eq!(rejected.links, before.links);
+    assert_eq!(store.sent().unwrap(), sent);
+    assert_eq!(store.service_outstanding().unwrap(), outstanding);
+    assert!(store.service_claim().unwrap().is_none());
+    assert_eq!(store.event_head().unwrap(), event_head);
+    assert_eq!(dot.call(12, "live_needs_attention", json!({})), false);
+    let active = dot.call(13, "live_list_issues", json!({}));
+    assert!(active["proposals"].get("pilot").is_none());
+    assert!(active["reviewable"].get("pilot").is_none());
+    assert!(active["registered_decisions"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    dot.assert_no_frame();
+
+    let history_before_restart = dot.call(14, "live_list_rejections", json!({}));
+    let stored = &history_before_restart["decisions"][0];
+    assert_eq!(stored["decision"], "declined-pilot");
+    assert_eq!(stored["idea"], original_idea);
+    assert_eq!(
+        stored["rationale"],
+        "The owner wants to keep this view focused."
+    );
+    assert_eq!(stored["proposal"], "pilot");
+    assert!(stored["decision_date"].as_str().unwrap().len() == 10);
+    drop(dot);
+
+    let mut dot = start_dot();
+    let replayed = dot.call(3, "live_reject_idea", rejection.clone());
+    assert_eq!(replayed["status"], "applied");
+    assert_eq!(
+        dot.call(4, "live_list_rejections", json!({})),
+        history_before_restart
+    );
+    assert_eq!(store.snapshot().unwrap().version, before.version + 1);
+    let reused_reference = json!({
+        "request_id":"reuse-reference",
+        "expected_version":2,
+        "idea":"A different proposal using the same reference",
+        "rationale":"Another reason",
+        "decision":"declined-pilot"
+    });
+    let response = dot.request_raw(
+        5,
+        "tools/call",
+        json!({"name":"live_reject_idea","arguments":reused_reference}),
+    );
+    assert!(tool_call_failed(&response));
+    let direct = json!({
+        "request_id":"direct-after-rejection",
+        "expected_version":2,
+        "proposal":"pilot",
+        "digest":digest,
+        "decision":"fresh-direct-approval"
+    });
+    let response = dot.request_raw(
+        6,
+        "tools/call",
+        json!({"name":"live_accept_proposal","arguments":direct}),
+    );
+    assert!(tool_call_failed(&response));
+    let legacy = json!({
+        "request_id":"legacy-after-rejection",
+        "expected_version":2,
+        "decision":"legacy-pilot"
+    });
+    let response = dot.request_raw(
+        7,
+        "tools/call",
+        json!({"name":"live_approve_issue","arguments":legacy}),
+    );
+    assert!(tool_call_failed(&response));
+    assert_eq!(dot.call(8, "live_needs_attention", json!({})), false);
+
+    let revision = json!({
+        "outcome":"Add date presets with a clear weekly range",
+        "constraints":"Keep the history view local",
+        "criteria":["Preset ranges preserve the inclusive date boundary"]
+    })
+    .to_string();
+    dot.call(
+        9,
+        "live_propose_issue",
+        json!({"key":"pilot-revised","text":revision,"request_id":"revised-proposal","expected_version":2}),
+    );
+    assert!(store.consume().unwrap());
+    assert!(store.snapshot().unwrap().issues.is_empty());
+    assert!(store.snapshot().unwrap().runs.is_empty());
+    assert_eq!(dot.call(10, "live_needs_attention", json!({})), false);
+    assert!(dot.call(11, "live_list_issues", json!({}))["reviewable"]
+        .get("pilot-revised")
+        .is_some());
+
+    let before_chat = store.snapshot().unwrap();
+    let chat_event_head = store.event_head().unwrap();
+    let chat_sent = store.sent().unwrap();
+    let chat_outstanding = store.service_outstanding().unwrap();
+    let chat = json!({
+        "request_id":"reject-chat",
+        "expected_version":3,
+        "idea":"Add an ambient sound player to the history screen",
+        "rationale":"The owner wants this surface to remain about records.",
+        "decision":"declined-chat"
+    });
+    let queued = dot.call(12, "live_reject_idea", chat.clone());
+    assert_eq!(queued["status"], "queued");
+    assert_eq!(dot.call(13, "live_reject_idea", chat.clone()), queued);
+    assert!(store.consume().unwrap());
+    let after_chat = store.snapshot().unwrap();
+    assert_eq!(after_chat.version, before_chat.version + 1);
+    assert_eq!(after_chat.issues, before_chat.issues);
+    assert_eq!(after_chat.runs, before_chat.runs);
+    assert_eq!(after_chat.claims(), before_chat.claims());
+    assert_eq!(after_chat.pending, before_chat.pending);
+    assert_eq!(after_chat.ledger, before_chat.ledger);
+    assert_eq!(store.sent().unwrap(), chat_sent);
+    assert_eq!(store.service_outstanding().unwrap(), chat_outstanding);
+    assert!(store.service_claim().unwrap().is_none());
+    assert_eq!(store.event_head().unwrap(), chat_event_head);
+    assert_eq!(dot.call(14, "live_needs_attention", json!({})), false);
+    let history = dot.call(15, "live_list_rejections", json!({}));
+    assert_eq!(history["decisions"].as_array().unwrap().len(), 2);
+    let chat_record = history["decisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["decision"] == "declined-chat")
+        .unwrap();
+    assert_eq!(
+        chat_record["idea"],
+        "Add an ambient sound player to the history screen"
+    );
+    assert_eq!(
+        chat_record["rationale"],
+        "The owner wants this surface to remain about records."
+    );
+    assert!(chat_record.get("proposal").is_none());
+    drop(dot);
+
+    let mut dot = start_dot();
+    assert_eq!(dot.call(3, "live_list_rejections", json!({})), history);
+    assert_eq!(
+        dot.call(4, "live_reject_idea", chat),
+        json!({"request_id":"reject-chat","status":"applied"})
+    );
+    assert!(store.snapshot().unwrap().issues.is_empty());
+    assert!(store.snapshot().unwrap().runs.is_empty());
+    assert!(store.snapshot().unwrap().claims().is_empty());
+    assert!(store.snapshot().unwrap().pending.is_empty());
+    store.verify_replay().unwrap();
+}
+
+#[test]
+fn approval_and_rejection_races_follow_mailbox_order_in_stdio() {
+    for reject_first in [true, false] {
+        let (dir, mut store, _) = fixture();
+        let root = dir.path();
+        let db = root.join("state.db");
+        let policy = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tools/dev-cli/factory-policy.example.json");
+        let approvals = root.join("approvals.json");
+        let port = root.join("port.json");
+        let repo = root.join("remote");
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .current_dir(root)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{:?}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        git(&["init", "-b", "main", repo.to_str().unwrap()]);
+        git(&[
+            "-C",
+            repo.to_str().unwrap(),
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "fixture",
+        ]);
+        fs::write(
+            &port,
+            json!({"project":"demo","repository":repo.to_string_lossy(),"retired":[]}).to_string(),
+        )
+        .unwrap();
+        let mut dot = Client::configured(&db, &policy, &approvals, "--dot", Some(&port));
+        let intent = json!({
+            "outcome":"Add a date range filter",
+            "constraints":"Keep the history view local",
+            "criteria":["Users can choose an inclusive start and end date"]
+        });
+        let idea = intent.to_string();
+        dot.call(
+            3,
+            "live_propose_issue",
+            json!({"key":"pilot","text":idea,"request_id":"proposal","expected_version":0}),
+        );
+        assert!(store.consume().unwrap());
+        let view = dot.call(4, "live_list_issues", json!({}));
+        let approval = json!({
+            "request_id":"approval-race",
+            "expected_version":1,
+            "proposal":"pilot",
+            "digest":view["reviewable"]["pilot"]["digest"],
+            "decision":"approved-race"
+        });
+        let rejection = json!({
+            "request_id":"rejection-race",
+            "expected_version":1,
+            "proposal":"pilot",
+            "rationale":"The owner wants a different direction.",
+            "decision":"declined-race"
+        });
+        if reject_first {
+            assert_eq!(
+                dot.call(5, "live_reject_idea", rejection)["status"],
+                "queued"
+            );
+            assert_eq!(
+                dot.call(6, "live_accept_proposal", approval)["status"],
+                "queued"
+            );
+        } else {
+            assert_eq!(
+                dot.call(5, "live_accept_proposal", approval)["status"],
+                "queued"
+            );
+            assert_eq!(
+                dot.call(6, "live_reject_idea", rejection)["status"],
+                "queued"
+            );
+        }
+        assert!(store.consume().unwrap());
+        assert!(store.consume().unwrap_err().contains("stale version"));
+        let state = store.snapshot().unwrap();
+        if reject_first {
+            assert!(state.issues.is_empty());
+            assert!(state.runs.is_empty());
+            assert_eq!(state.rejections.len(), 1);
+            assert!(state.links.is_empty());
+        } else {
+            assert_eq!(state.issues.len(), 1);
+            assert!(state.rejections.is_empty());
+            assert_eq!(state.links.get("pilot"), Some(&1));
+        }
+        store.verify_replay().unwrap();
+    }
 }

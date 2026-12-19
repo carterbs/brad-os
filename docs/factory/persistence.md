@@ -11,7 +11,7 @@ Use project-scoped foreign keys and immutable IDs. Store UTC times, event sequen
 | Relation | Required information and constraints |
 | --- | --- |
 | projects, policies | Repository identity, trusted base, schema and resolved policy versions, model allowlist, limits, routing, release settings |
-| proposals, agreements | Proposal source and disposition, immutable intent digest, acceptance criteria, constraints, actor, decision evidence, unique agreement ID |
+| proposals, agreements, rejections | Proposal source and disposition, immutable intent digest, acceptance criteria, constraints, actor, decision evidence, unique agreement ID; rejection history stores exact idea text, concise rationale, UTC decision date, stable unique reference and optional proposal key |
 | issues, plans | One issue per initial agreement, current approved revision, priority, state, issue branch, unique PR identity, merge SHA. Immutable graph per issue and revision. |
 | tasks, edges | Unique plan and task key, stable task identity across revisions, kind, rank, readiness sequence, evidence requirements, resource claims. Edge endpoints in same plan. |
 | runs, claims | Attempt number, parent, assignment revision, worker, generation, phase, environment, session and provider ID, deadlines, outcome. At most one unreleased claim per task and per capacity slot. |
@@ -40,6 +40,8 @@ CREATE UNIQUE INDEX input_once ON inbox(source_id, request_id);
 2. Run the pure transition. Persist changes, immutable decision events, capacity claims, outbox records and response in the same transaction. A stale version requires a fresh decision. A constraint violation rolls back all changes.
 3. Commit before external work. A bounded executor claims an outbox row atomically. Check current task generation, intent and cancellation before sending. Record the attempt, then call the provider without holding a transaction.
 4. Feed the receipt back as an authenticated input. Accept a result only for the exact attempt and generation. Late results remain audit evidence. They cannot release a newer claim or satisfy a new revision.
+
+An owner rejection is a versioned Dot mailbox command persisted in the journal-backed snapshot. The scheduler binds a proposal rejection to its exact stored text and current version, or records the exact text of an idea rejected before submission. The stable decision reference is unique across accepted and rejected decisions. A stale version, changed proposal, linked proposal or reused reference is refused without changing history. An identical request replays its stored receipt, including after restart. Rejection advances the snapshot version but emits no public event and performs no refill, outbox, issue, task, run, claim or release transition. Keep chat transcripts out of the record. A material revision uses a new proposal and a fresh agreement.
 
 A local transaction cannot guarantee exactly-once external execution. Persist an operation key before sending. Use provider idempotency where available. If a launch may have succeeded but no receipt survived, search by that key or reconcile the known session. Without reliable lookup, hold the claim for Dot. Never assume absence from a partial list proves termination.
 

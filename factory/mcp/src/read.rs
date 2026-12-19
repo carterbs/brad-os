@@ -213,8 +213,14 @@ pub fn scoped(db: &Store, name: &str, args: Value, foreman: bool) -> Result<Valu
         }
         "list_issues" => {
             let _: Empty = parse(args)?;
+            let proposals = state
+                .proposals
+                .iter()
+                .filter(|(key, text)| !state.rejects_proposal(key, text))
+                .map(|(key, text)| (key.clone(), text.clone()))
+                .collect::<std::collections::BTreeMap<_, _>>();
             json!({"issues":state.issues.keys().map(|id|summary(&state,*id)).collect::<Vec<_>>(),
-                "proposals":state.proposals,"links":state.links})
+                "proposals":proposals,"links":state.links})
         }
         "get_blockers" => {
             let _: Empty = parse(args)?;
@@ -255,6 +261,30 @@ pub fn scoped(db: &Store, name: &str, args: Value, foreman: bool) -> Result<Valu
     };
     result["version"] = json!(state.version);
     Ok(result)
+}
+
+pub fn rejection_history(db: &Store, args: Value) -> Result<Value, String> {
+    let _: Empty = parse(args)?;
+    let state = db
+        .snapshot()
+        .map_err(|_| "cannot read factory rejection history")?;
+    let decisions = state
+        .rejections
+        .iter()
+        .map(|(decision, rejection)| {
+            let mut row = json!({
+                "decision":decision,
+                "idea":rejection.idea,
+                "rationale":rejection.rationale,
+                "decision_date":rejection.decided_on
+            });
+            if let Some(proposal) = &rejection.proposal {
+                row["proposal"] = json!(proposal);
+            }
+            row
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({"decisions":decisions,"version":state.version}))
 }
 
 #[cfg(test)]

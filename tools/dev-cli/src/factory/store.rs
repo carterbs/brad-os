@@ -207,11 +207,11 @@ impl Store {
         self.foreman_needs_attention(std::iter::empty())
     }
 
-    /// Only the trusted launcher supplies (issue, decision, optional proposal).
-    /// A durable handoff is already owned by the scheduler, even before adoption.
+    /// Only the trusted launcher supplies registered agreements. Durable
+    /// handoffs and rejections suppress duplicate foreman wake-ups.
     pub fn foreman_needs_attention<'a>(
         &self,
-        approvals: impl Iterator<Item = (u64, &'a str, Option<&'a str>)>,
+        approvals: impl Iterator<Item = (u64, &'a str, Option<&'a str>, &'a Intent)>,
     ) -> Result<bool, String> {
         let tx = self.conn.unchecked_transaction().map_err(error)?;
         let quarantined = guard::quarantined(&tx)?;
@@ -221,10 +221,47 @@ impl Store {
         } else {
             read(&tx)?
         };
-        let approvals = approvals.map(|(id, decision, key)| {
+        let mut pending_rejections = Vec::new();
+        let has_ingress: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='service_ingress')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(error)?;
+        if has_ingress {
+            let mut statement = tx
+                .prepare("SELECT request FROM service_ingress WHERE consumed=0")
+                .map_err(error)?;
+            let rows = statement
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(error)?;
+            for row in rows {
+                let request: Envelope =
+                    serde_json::from_str(&row.map_err(error)?).map_err(error)?;
+                if let Command::Reject {
+                    decision,
+                    proposal,
+                    idea,
+                    ..
+                } = request.command
+                {
+                    pending_rejections.push((decision, proposal, idea));
+                }
+            }
+        }
+        let approvals = approvals.map(|(id, decision, key, intent)| {
+            let pending_match = pending_rejections
+                .iter()
+                .any(|(reference, proposal, idea)| {
+                    reference == decision
+                        || key.is_some_and(|key| proposal.as_deref() == Some(key))
+                        || Intent::from_proposal(idea).is_ok_and(|rejected| rejected == *intent)
+                });
             let facts = wake::Approval {
                 adopted: state.issues.contains_key(&id),
                 consumed: state.consumed(decision),
+                rejected: state.rejects_decision(decision, key, intent) || pending_match,
                 proposal: key
                     .map(|k| (state.proposals.contains_key(k), state.links.contains_key(k))),
             };

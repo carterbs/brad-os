@@ -9,13 +9,27 @@ pub(super) fn verify(path: &Path) -> Result<(), Box<dyn Error>> {
         let (_, fields) = line.split_once("<<").ok_or("missing wake vector")?;
         let (tuple, _) = fields.split_once(">>").ok_or("invalid wake vector")?;
         let tuple = tuple.replace("TRUE", "true").replace("FALSE", "false");
-        let (p, s, held, waiting, quarantined, key, adopted, consumed, queued, other, expected): (
+        let (
+            p,
+            s,
+            held,
+            waiting,
+            quarantined,
+            key,
+            adopted,
+            consumed,
+            queued,
+            rejected,
+            other,
+            expected,
+        ): (
             String,
             String,
             bool,
             bool,
             bool,
             String,
+            bool,
             bool,
             bool,
             bool,
@@ -56,6 +70,7 @@ pub(super) fn verify(path: &Path) -> Result<(), Box<dyn Error>> {
             wake::Approval {
                 adopted,
                 consumed,
+                rejected,
                 proposal,
             },
             || Ok(queued),
@@ -75,13 +90,14 @@ pub(super) fn verify(path: &Path) -> Result<(), Box<dyn Error>> {
                 adopted,
                 consumed,
                 queued,
+                rejected,
                 other,
             ))
         {
             return Err(format!("mismatched or duplicate wake decision {line}").into());
         }
     }
-    if seen.len() != 46080 {
+    if seen.len() != 92160 {
         return Err(format!("only {} wake vectors", seen.len()).into());
     }
     println!("All {} wake decisions match the scheduler", seen.len());
