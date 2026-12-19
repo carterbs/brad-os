@@ -95,6 +95,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     *cursor.lock().unwrap() = None;
                     Ok(json!({}))
                 }
+                "needs_attention" if registry.is_some() => {
+                    if args != json!({}) {
+                        return Err("invalid arguments".into());
+                    }
+                    if dot {
+                        write::Registry::load(
+                            File::open(&extra[1]).map_err(|_| "registry unavailable")?,
+                            &project,
+                        )?
+                        .needs_attention(&db)
+                    } else {
+                        registry
+                            .as_ref()
+                            .ok_or("registry unavailable")?
+                            .needs_attention(&db)
+                    }
+                }
                 "get_blockers" if registry.is_some() => {
                     let mut result = read::read(&db, name, args)?;
                     for row in result["blockers"]

@@ -97,6 +97,16 @@ impl Registry {
         }
         Ok(registry)
     }
+    pub fn needs_attention(&self, db: &Store) -> Result<Value, String> {
+        db.foreman_needs_attention(
+            self.decisions
+                .iter()
+                .map(|d| (d.issue, d.decision.as_str(), d.proposal.as_deref())),
+        )
+        .map(Value::Bool)
+        .map_err(|_| UNAVAILABLE.into())
+    }
+
     // Only expose references for current, unadopted proposals to this authenticated foreman.
     pub fn available(&self, view: &Value) -> Vec<Value> {
         self.decisions.iter().filter_map(|d|{

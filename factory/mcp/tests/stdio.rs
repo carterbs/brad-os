@@ -448,3 +448,41 @@ fn dot_sees_an_empty_artifact_list_while_planning_and_viewer_sees_no_metadata() 
     assert!(issue.get("artifacts").is_none());
     assert!(issue["intent"].get("artifact").is_none());
 }
+
+#[test]
+fn dot_detects_fresh_owner_agreement_until_durable_handoff() {
+    let (dir, mut store, _) = fixture();
+    let policy = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tools/dev-cli/factory-policy.example.json");
+    let registry = dir.path().join("approvals.json");
+    let mut dot = Client::launch(&dir.path().join("state.db"), &policy, &registry, "--dot");
+    let check = "live_needs_attention";
+    assert_eq!(dot.call(2, check, json!({})), false);
+    dot.call(
+        3,
+        "live_propose_issue",
+        json!({"key":"pilot","text":"Test","request_id":"p","expected_version":0}),
+    );
+    assert!(store.consume().unwrap());
+    assert_eq!(dot.call(4, check, json!({})), false);
+    let agreement = json!({"project":"demo","decisions":[{"decision":"approved","issue":7,"proposal":"pilot","priority":1,"head":"a".repeat(40),"intent":{"outcome":"Test","criteria":["test"],"constraints":"local"}}]});
+    fs::write(&registry, agreement.to_string()).unwrap();
+    assert_eq!(dot.call(5, check, json!({})), true);
+    assert!(store.snapshot().unwrap().issues.is_empty());
+    let mut viewer = Client::start(&dir.path().join("state.db"), &policy, Path::new(""));
+    assert_eq!(viewer.call(2, "needs_attention", json!({})), false);
+    dot.call(
+        6,
+        "live_approve_issue",
+        json!({"request_id":"a","expected_version":1,"decision":"approved"}),
+    );
+    assert_eq!(dot.call(7, check, json!({})), false);
+    assert!(store.consume().unwrap());
+    assert_eq!(dot.call(8, check, json!({})), false);
+    assert_eq!(store.snapshot().unwrap().issues.len(), 1);
+    fs::write(&registry, "invalid").unwrap();
+    assert_eq!(
+        dot.request(9, "tools/call", json!({"name":check,"arguments":{}}))["isError"],
+        true
+    );
+}

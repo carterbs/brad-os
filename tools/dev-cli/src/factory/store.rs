@@ -204,11 +204,42 @@ impl Store {
     /// One consistent read. Never fetch worker questions, incident diagnostics,
     /// event history or artifact contents for a routine foreman wake.
     pub fn needs_attention(&self) -> Result<bool, String> {
+        self.foreman_needs_attention(std::iter::empty())
+    }
+
+    /// Only the trusted launcher supplies (issue, decision, optional proposal).
+    /// A durable handoff is already owned by the scheduler, even before adoption.
+    pub fn foreman_needs_attention<'a>(
+        &self,
+        approvals: impl Iterator<Item = (u64, &'a str, Option<&'a str>)>,
+    ) -> Result<bool, String> {
         let tx = self.conn.unchecked_transaction().map_err(error)?;
         if guard::quarantined(&tx)? {
             return Ok(true);
         }
         let state = read(&tx)?;
+        for (id, decision, key) in approvals {
+            if state.issues.contains_key(&id)
+                || state.consumed(decision)
+                || key.is_some_and(|k| {
+                    !state.proposals.contains_key(k) || state.links.contains_key(k)
+                })
+            {
+                continue;
+            }
+            let queued: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM service_ingress WHERE consumed=0
+                 AND json_extract(request,'$.command.Agree.decision')=?
+                 AND json_extract(request,'$.command.Agree.issue')=?)",
+                    params![decision, id],
+                    |r| r.get(0),
+                )
+                .map_err(error)?;
+            if !queued {
+                return Ok(true);
+            }
+        }
         Ok(state.issues.iter().any(|(id, issue)| {
             !matches!(
                 issue.phase,

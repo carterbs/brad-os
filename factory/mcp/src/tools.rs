@@ -52,7 +52,7 @@ pub fn tools(write: bool) -> Value {
         tool("list_issues", "List factory issues.", json!({}), &[]),
         tool(
             "needs_attention",
-            "Routine wake check. Returns only true for blocked or held work, pending worker input or quarantine. If false, stop. If true, call get_blockers.",
+            "Routine wake check. True for blockers, holds, input requests, quarantine or an approved handoff still awaiting the foreman. If false, stop. If true, inspect blockers and registered decisions. Never dispatch from this signal alone.",
             json!({}),
             &[],
         ),
