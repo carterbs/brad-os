@@ -43,33 +43,20 @@ fn baseline(p: &Value) -> bool {
                 })
         })
 }
-// Require explicit fields. Indexing a missing JSON key would silently yield null.
-pub(super) fn protected(integration: &Value, main: &Value) -> bool {
-    if !baseline(main) || !baseline(integration) {
-        return false;
-    }
-    let Some(reviews) = main.get("required_pull_request_reviews") else {
-        return false;
-    };
-    if integration.get("required_pull_request_reviews") != Some(reviews) {
-        return false;
-    }
-    // Only the reviewed null/null configuration is supported. Never infer a
-    // reviewer policy from partial data or authorize a reviewer bypass.
-    reviews.is_null()
+pub(super) mod protection;
+#[cfg(test)]
+mod protection_fixture;
+#[cfg(test)]
+pub(super) fn fixture_protection(path: &str) -> Option<Value> {
+    protection_fixture::response(
+        path,
+        &CHECKS.map(|name| serde_json::json!({"context":name,"app_id":15368})),
+    )
 }
 
 pub(super) fn integration_ready(policy: &Policy) -> bool {
     let deadline = Instant::now() + Duration::from_secs(15);
-    supported_checks(&policy.checks) && protection_pair(|path| get(path, deadline))
-}
-
-pub(super) fn protection_pair(mut fetch: impl FnMut(&str) -> Option<Value>) -> bool {
-    let Some(integration) = fetch("repos/carterbs/brad-os/branches/integration/protection") else {
-        return false;
-    };
-    fetch("repos/carterbs/brad-os/branches/main/protection")
-        .is_some_and(|main| protected(&integration, &main))
+    supported_checks(&policy.checks) && protection::pair(|path| get(path, deadline)).is_some()
 }
 
 /// A poll has one wall-clock budget across all requests. API failures, missing
@@ -304,13 +291,14 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
     // stand in for the protected context. Ambiguous pagination fails closed.
     fn checks(&mut self, head: &str, policy: &Policy) -> Option<Result<BTreeSet<String>, String>> {
         let branch = self.base.replace('/', "%2F");
-        let protection = self.read(&format!("branches/{branch}/protection"))?;
-        if self.repo == BRADOS
-            && (self.base != INTEGRATION
-                || !protected(&protection, &self.read("branches/main/protection")?))
-        {
-            return None;
-        }
+        let protection = if self.repo == BRADOS {
+            if self.base != INTEGRATION {
+                return None;
+            }
+            protection::pair(&mut self.fetch)?.0
+        } else {
+            self.read(&format!("branches/{branch}/protection"))?
+        };
         let required = &protection["required_status_checks"];
         if required["strict"] != true || protection["enforce_admins"]["enabled"] != true {
             return None;
@@ -542,15 +530,14 @@ pub(super) fn reconciliation_refs(
         base: INTEGRATION,
         fetch,
     };
-    let protection = api.read("branches/integration/protection")?;
+    let protection = protection::pair(&mut api.fetch)?.0;
     let required = &protection["required_status_checks"];
     let contexts = required["checks"]
         .as_array()?
         .iter()
         .map(|v| (v["app_id"].as_u64()? > 0).then_some(v["context"].as_str()?.to_owned()))
         .collect::<Option<BTreeSet<_>>>()?;
-    if !protected(&protection, &api.read("branches/main/protection")?)
-        || r.delivery_ref != super::reconcile::DELIVERY_REF
+    if r.delivery_ref != super::reconcile::DELIVERY_REF
         || checks.is_empty()
         || !checks.is_subset(&contexts)
     {
@@ -944,9 +931,7 @@ mod integration_delivery {
                 "head":{"ref":"factory/issue-1","sha":sha('b'),"repo":{"full_name":BRADOS}},
                 "base":{"ref":base_name,"sha":sha('a'),"repo":{"full_name":BRADOS}}})
             }
-            "branches/integration/protection" | "branches/main/protection" => {
-                json!({"required_pull_request_reviews":null,"allow_deletions":{"enabled":false},"allow_force_pushes":{"enabled":false},"enforce_admins":{"enabled":true},"required_status_checks":{"strict":true,"checks":CHECKS.map(|name|json!({"context":name,"app_id":15368}))}})
-            }
+            p if p.starts_with("branches/") => fixture_protection(path)?,
             p if p.ends_with("check-runs?filter=latest&per_page=100") => {
                 json!({"total_count":5,"check_runs":CHECKS.map(|name|json!({"name":name,"head_sha":sha('b'),"status":"completed","conclusion":"success","app":{"id":15368}}))})
             }

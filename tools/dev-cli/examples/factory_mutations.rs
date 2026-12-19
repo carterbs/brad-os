@@ -78,12 +78,12 @@ const MUTATIONS: &[Mutation] = &[
     },
     Mutation {
         name: "ignore a stricter main review policy",
-        file: "github.rs",
-        original: "let Some(reviews) = main.get(",
-        replacement: "let Some(reviews) = integration.get(",
+        file: "github/protection.rs",
+        original: "main_reviews != reviews",
+        replacement: "false",
         test: "factory::store::cutover::tests::paired_review_policy_and_capabilities",
         test_file: "store/cutover/tests.rs",
-        assertion: "assert!(!github::protected(&good, &stricter));",
+        assertion: r#"assert!(!accepts("main", true, stricter));"#,
     },
     Mutation {
         name: "skip the CI baseline",

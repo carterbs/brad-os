@@ -271,12 +271,15 @@ fn protected_observation() {
             &r,
             &github::CHECKS.map(str::to_string).into_iter().collect(),
             |path| {
+                if let Some(mut response) = github::fixture_protection(path) {
+                    if let Some(checks) = response.get_mut("required_status_checks") {
+                        checks["strict"] = json!(strict);
+                    }
+                    return Some(response);
+                }
                 let path = path.strip_prefix("repos/carterbs/brad-os/")?;
                 let repo = "carterbs/brad-os";
                 Some(match path {
-                    "branches/integration/protection" | "branches/main/protection" => {
-                        json!({"required_pull_request_reviews":null,"allow_force_pushes":{"enabled":false},"allow_deletions":{"enabled":false},"enforce_admins":{"enabled":true},"required_status_checks":{"strict":strict,"checks":github::CHECKS.map(|name|json!({"context":name,"app_id":15368}))}})
-                    }
                     "git/ref/heads/main" => panic!("queried main"),
                     "git/ref/heads/integration" => {
                         json!({"ref":"refs/heads/integration","object":{"type":"commit","sha":r.base}})

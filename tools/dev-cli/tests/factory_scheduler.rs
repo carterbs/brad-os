@@ -1,3 +1,5 @@
+#[path = "../src/factory/github/protection_fixture.rs"]
+mod protection_fixture;
 use serde_json::{json, Value};
 use std::{
     io::Write,
@@ -122,7 +124,7 @@ fn offline_integration_cutover_uses_original_pin_and_only_fixture_refs() {
     };
     store.service_init(&pin("main")).unwrap();
     let gh = root.join("gh");
-    fs::write(&gh, "#!/bin/sh\nexec /bin/cat \"$FIXTURE/$6\"\n").unwrap();
+    fs::write(&gh, "#!/bin/sh\nexec /bin/cat \"$FIXTURE/$6.json\"\n").unwrap();
     fs::set_permissions(&gh, fs::Permissions::from_mode(0o700)).unwrap();
     let repo = root.join("repos/carterbs/brad-os");
     fs::create_dir_all(repo.join("branches/integration")).unwrap();
@@ -141,18 +143,18 @@ fn offline_integration_cutover_uses_original_pin_and_only_fixture_refs() {
         ),
     ] {
         fs::write(
-            repo.join(format!("git/ref/heads/{name}")),
+            repo.join(format!("git/ref/heads/{name}.json")),
             json!({"ref":format!("refs/heads/{name}"),"object":{"type":"commit","sha":sha}})
                 .to_string(),
         )
         .unwrap();
         fs::write(
-            repo.join(format!("git/commits/{sha}")),
+            repo.join(format!("git/commits/{sha}.json")),
             json!({"sha":sha,"tree":{"sha":tree}}).to_string(),
         )
         .unwrap();
     }
-    let compare = repo.join(format!("compare/{main}...{integration}"));
+    let compare = repo.join(format!("compare/{main}...{integration}.json"));
     fs::write(
         &compare,
         json!({"status":"ahead","merge_base_commit":{"sha":main}}).to_string(),
@@ -167,7 +169,6 @@ fn offline_integration_cutover_uses_original_pin_and_only_fixture_refs() {
         .map(|context| json!({"context":context,"app_id":15368}))
         .collect::<Vec<_>>();
     assert_eq!(checks.len(), 5);
-    let protection = repo.join("branches/integration/protection");
     let invoke_cutover = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_factory-integration-cutover"))
             .env_clear()
@@ -189,9 +190,21 @@ fn offline_integration_cutover_uses_original_pin_and_only_fixture_refs() {
         .status
         .success());
     assert!(!invoke_cutover(&["manual", "-", "a", "b"]).status.success());
-    fs::write(&protection,json!({"required_status_checks":{"strict":true,"checks":checks},"required_pull_request_reviews":null,"enforce_admins":{"enabled":true},"allow_force_pushes":{"enabled":false},"allow_deletions":{"enabled":false}}).to_string()).unwrap();
-    assert!(!call(None).status.success());
-    fs::copy(&protection, repo.join("branches/main/protection")).unwrap();
+    for branch in ["integration", "main"] {
+        for suffix in ["", "/required_pull_request_reviews"] {
+            let path = format!("repos/carterbs/brad-os/branches/{branch}/protection{suffix}");
+            let file = root.join(format!("{path}.json"));
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            assert!(!call(None).status.success());
+            fs::write(
+                file,
+                protection_fixture::response(&path, &checks)
+                    .unwrap()
+                    .to_string(),
+            )
+            .unwrap();
+        }
+    }
     let plan = ok(call(None));
     assert_eq!(plan["proof"]["main"], main);
     assert_eq!(plan["proof"]["integration"], integration);

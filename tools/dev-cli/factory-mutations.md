@@ -18,7 +18,7 @@ First all designated tests must pass on the staged source. The runner then edits
 | Drop the launch effect after reservation | Promoting a proposal produces a pending planning launch. |
 | Accept a missing task generation during merge | The evidence gate rejects an empty set of verified attempts. |
 | Advance distribution on processing | The boundary stays at the previous release until tester access. |
-| Ignore a stricter main reviewer policy | Integration with null reviews is rejected. |
+| Ignore a stricter main reviewer policy | One integration approval cannot match two required main approvals. |
 | Skip CI bootstrap ancestry | An unproven main tip is rejected. |
 | Allow divergent integration | A nonancestor comparison fails. |
 | Ignore the second observation | A race after the staged pin update causes rollback. |

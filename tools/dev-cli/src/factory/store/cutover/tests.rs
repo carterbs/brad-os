@@ -20,25 +20,37 @@ fn proof() -> github::cutover::Proof {
 fn manifest() -> Agents {
     Agents::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../factory/agents.toml")).unwrap()
 }
-fn protection() -> serde_json::Value {
-    json!({"required_pull_request_reviews":null,"enforce_admins":{"enabled":true},"allow_deletions":{"enabled":false},"allow_force_pushes":{"enabled":false},"required_status_checks":{"strict":true,"checks":github::CHECKS.iter().map(|name|json!({"context":name,"app_id":15368})).collect::<Vec<_>>()}})
+fn accepts(branch: &str, direct: bool, change: impl Fn(&mut serde_json::Value)) -> bool {
+    github::protection::pair(|path| {
+        let mut response = github::fixture_protection(path)?;
+        if path.contains(branch) && path.ends_with("/required_pull_request_reviews") == direct {
+            change(&mut response);
+        }
+        Some(response)
+    })
+    .is_some()
 }
 #[test]
 fn exact_classic_protection() {
-    assert!(github::protected(&protection(), &protection()));
+    assert!(github::protection::pair(github::fixture_protection).is_some());
     for (pointer, bad) in [
-        ("/required_pull_request_reviews", json!({})),
+        ("/url", json!("wrong")),
         ("/required_status_checks/strict", json!(false)),
         ("/required_status_checks/checks/0/app_id", json!(42)),
         ("/required_status_checks/checks/1/context", json!("unknown")),
+        ("/required_status_checks/contexts/0", json!("extra")),
         ("/allow_force_pushes/enabled", json!(true)),
         ("/allow_deletions/enabled", json!(null)),
         ("/enforce_admins/enabled", json!(false)),
+        ("/lock_branch/enabled", json!(true)),
     ] {
-        let mut p = protection();
-        *p.pointer_mut(pointer).unwrap() = bad;
-        assert!(!github::protected(&p, &protection()), "{pointer}");
-        assert!(!github::protected(&protection(), &p), "{pointer}");
+        for branch in ["main", "integration"] {
+            assert!(
+                !accepts(branch, false, |p| *p.pointer_mut(pointer).unwrap() =
+                    bad.clone()),
+                "{pointer}"
+            );
+        }
     }
 }
 #[test]
@@ -290,22 +302,47 @@ fn awaiting_input_and_submitted_check_stay_intact() {
 
 #[test]
 fn paired_review_policy_and_capabilities() {
-    let good = protection();
-    let mut absent = good.clone();
-    absent
-        .as_object_mut()
-        .unwrap()
-        .remove("required_pull_request_reviews");
-    let mut stricter = good.clone();
-    stricter["required_pull_request_reviews"] = json!({"required_approving_review_count":1});
-    assert!(!github::protected(&good, &stricter));
-    assert!(!github::protected(&absent, &absent));
-    assert!(!github::protected(&stricter, &stricter));
-    assert!(github::protection_pair(|_| Some(good.clone())));
-    for branch in ["main", "integration"] {
-        assert!(!github::protection_pair(
-            |path| (!path.contains(branch)).then(|| good.clone())
-        ));
+    let stricter = |p: &mut serde_json::Value| p["required_approving_review_count"] = json!(2);
+    assert!(!accepts("main", true, stricter));
+    for branch in ["main", "integration", "branches/"] {
+        for (key, value) in [
+            ("required_approving_review_count", json!(0)),
+            ("required_approving_review_count", json!("1")),
+            ("require_last_push_approval", json!(true)),
+            ("dismiss_stale_reviews", json!(true)),
+            ("require_code_owner_reviews", json!(true)),
+            ("bypass_pull_request_allowances", json!({})),
+            ("url", json!("wrong")),
+        ] {
+            assert!(!accepts(branch, true, |v| v[key] = value.clone()));
+        }
+        assert!(!accepts(branch, true, |v| *v = json!(null)));
+        assert!(!accepts(branch, true, |v| {
+            v.as_object_mut()
+                .unwrap()
+                .remove("require_code_owner_reviews");
+        }));
+        assert!(!accepts(branch, false, |v| {
+            v.as_object_mut().unwrap().remove("required_signatures");
+        }));
+        assert!(!accepts(branch, false, |v| v
+            ["required_pull_request_reviews"] =
+            json!(null)));
+        assert!(!accepts(branch, false, |v| v
+            ["required_pull_request_reviews"] =
+            json!({"required_approving_review_count":2})));
+        for direct in [false, true] {
+            assert!(github::protection::pair(|path| {
+                if path.contains(branch)
+                    && path.ends_with("/required_pull_request_reviews") == direct
+                {
+                    None
+                } else {
+                    github::fixture_protection(path)
+                }
+            })
+            .is_none());
+        }
     }
     assert!(!github::supported_checks(
         &crate::factory::fixtures::policy().checks
@@ -320,11 +357,11 @@ fn only_proven_descendants() {
     let newer = "b".repeat(40);
     let verify = |main: &str, integration: &str, status: &str, base_ok: bool, tree_ok: bool| {
         checked_base(|path| {
+            if let Some(response) = github::fixture_protection(path) {
+                return Some(response);
+            }
             let path = path.strip_prefix("repos/carterbs/brad-os/")?;
             for (branch, sha) in [("main", main), ("integration", integration)] {
-                if path == format!("branches/{branch}/protection") {
-                    return Some(protection());
-                }
                 if path == format!("git/ref/heads/{branch}") {
                     return Some(
                         json!({"ref":format!("refs/heads/{branch}"),"object":{"sha":sha,"type":"commit"}}),

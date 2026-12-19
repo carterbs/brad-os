@@ -25,11 +25,7 @@ pub(in crate::factory) fn checked_base(fetch: impl FnMut(&str) -> Option<Value>)
         base: INTEGRATION,
         fetch,
     };
-    let integration_policy = api.read("branches/integration/protection")?;
-    let main_policy = api.read("branches/main/protection")?;
-    if !protected(&integration_policy, &main_policy) {
-        return None;
-    }
+    let (_, protection_digest) = protection::pair(&mut api.fetch)?;
     let main = api.tip("main")?;
     let integration = api.tip(INTEGRATION)?;
     if !api.contains(&main, BASELINE) || !api.contains(&integration, &main) {
@@ -53,6 +49,6 @@ pub(in crate::factory) fn checked_base(fetch: impl FnMut(&str) -> Option<Value>)
         main_tree,
         integration,
         integration_tree,
-        protection_digest: super::super::hash(&(main_policy, integration_policy)),
+        protection_digest,
     })
 }
