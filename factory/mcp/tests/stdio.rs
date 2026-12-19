@@ -33,10 +33,14 @@ impl Drop for Client {
 
 impl Client {
     fn start(db: &Path, policy: &Path, approvals: &Path) -> Self {
+        Self::launch(db, policy, approvals, "--foreman")
+    }
+
+    fn launch(db: &Path, policy: &Path, approvals: &Path, mode: &str) -> Self {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_factory-mcp"));
         cmd.args([db, policy]);
         if !approvals.as_os_str().is_empty() {
-            cmd.arg("--foreman").arg(approvals);
+            cmd.arg(mode).arg(approvals);
         }
         let mut server = cmd
             .stdin(Stdio::piped())
@@ -172,6 +176,7 @@ fn attention_keeps_ownership_and_reconnect_replays_the_missed_stop() {
             .unwrap();
     };
     let intent = Intent {
+        artifact: None,
         outcome: "Filter dates".into(),
         constraints: "Local only".into(),
         criteria: ["inclusive".into()].into(),
@@ -209,6 +214,10 @@ fn attention_keeps_ownership_and_reconnect_replays_the_missed_stop() {
     assert_eq!(claims.len(), 1);
     let before = store.event_head().unwrap();
     let mut client = connect();
+    assert_eq!(
+        client.call(10, "get_issue", json!({"issue":1}))["artifacts"],
+        json!([])
+    );
     let resource = json!({"uri":"factory://events/latest"});
     client.request(2, "resources/subscribe", resource.clone());
     send(
@@ -265,6 +274,10 @@ fn attention_keeps_ownership_and_reconnect_replays_the_missed_stop() {
     let policy = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tools/dev-cli/factory-policy.example.json");
     let mut viewer = Client::start(&dir.path().join("state.db"), &policy, Path::new(""));
+    assert!(viewer
+        .call(11, "get_issue", json!({"issue":1}))
+        .get("artifacts")
+        .is_none());
     assert!(!viewer
         .call(2, "get_blockers", json!({}))
         .to_string()
@@ -279,4 +292,154 @@ fn attention_keeps_ownership_and_reconnect_replays_the_missed_stop() {
     assert_eq!(resumed.runs[&2].parent, Some(1));
     assert_eq!(resumed.claims().len(), 1);
     store.verify_replay().unwrap();
+}
+
+#[test]
+fn scoped_artifact_reads_use_the_authenticated_tool_namespace() {
+    let (dir, store, _) = fixture();
+    let policy = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tools/dev-cli/factory-policy.example.json");
+    let registry = dir.path().join("approvals.json");
+    for (mode, prefix, approvals) in [
+        ("", "", Path::new("")),
+        ("--foreman", "", registry.as_path()),
+        ("--dot", "live_", registry.as_path()),
+    ] {
+        let mut client = Client::launch(&dir.path().join("state.db"), &policy, approvals, mode);
+        let list = client.request(2, "tools/list", json!({}));
+        let name = format!("{prefix}get_artifact");
+        let entries = list["tools"].as_array().unwrap();
+        if mode == "--dot" {
+            assert_eq!(entries.len(), 10);
+            assert!(entries
+                .iter()
+                .all(|tool| tool["name"].as_str().unwrap().starts_with("live_")));
+        }
+        if mode.is_empty() {
+            assert!(!entries.iter().any(|t| matches!(
+                t["name"].as_str(),
+                Some("get_artifact" | "continue_artifact")
+            )));
+            continue;
+        }
+        let write = format!("{prefix}continue_artifact");
+        assert_eq!(
+            entries.iter().find(|t| t["name"] == write).unwrap()["annotations"]["readOnlyHint"],
+            false
+        );
+        let tool = list["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap();
+        assert_eq!(tool["annotations"]["readOnlyHint"], true);
+        for (i, args) in [
+            json!({"issue":1,"run":5}),
+            json!({"issue":1,"run":5,"offset":32}),
+            json!({"issue":1,"run":5,"path":"../../state.db"}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let result = client.request(
+                3 + i as u64,
+                "tools/call",
+                json!({"name":name,"arguments":args}),
+            );
+            assert_eq!(result["isError"], true);
+            assert_eq!(
+                result["content"][0]["text"],
+                if i == 2 {
+                    "invalid arguments"
+                } else {
+                    "artifact unavailable"
+                }
+            );
+        }
+    }
+    assert_eq!(store.event_head().unwrap(), 0);
+}
+
+#[test]
+fn dot_continuation_replays_one_scoped_request_without_authorizing_a_missing_run() {
+    use dev_cli::factory::{Actor, Command};
+    let (dir, mut store, _) = fixture();
+    let policy = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tools/dev-cli/factory-policy.example.json");
+    let mut client = Client::launch(
+        &dir.path().join("state.db"),
+        &policy,
+        &dir.path().join("approvals.json"),
+        "--dot",
+    );
+    let args = json!({"request_id":"revise","expected_version":0,"issue":1,"run":5,"reason":"Increase contrast"});
+    for id in 2..4 {
+        assert_eq!(
+            client.call(id, "live_continue_artifact", args.clone())["status"],
+            "queued"
+        );
+    }
+    let (request, _) = store
+        .mailbox_status("foreman-mcp", "revise")
+        .unwrap()
+        .unwrap();
+    assert_eq!(request.actor, Actor::Dot);
+    assert_eq!(
+        request.command,
+        Command::ContinueArtifact {
+            issue: 1,
+            run: 5,
+            reason: "Increase contrast".into()
+        }
+    );
+    assert!(store.consume().is_err());
+    assert!(!store.consume().unwrap());
+    assert_eq!(
+        client.call(4, "live_continue_artifact", args)["status"],
+        "rejected"
+    );
+    assert_eq!(store.snapshot().unwrap().version, 0);
+}
+
+#[test]
+fn dot_sees_an_empty_artifact_list_while_planning_and_viewer_sees_no_metadata() {
+    use dev_cli::factory::{hash, Actor, Command, Envelope, Intent};
+    let (dir, mut store, _) = fixture();
+    let intent:Intent=serde_json::from_value(json!({"outcome":"Compare colors","constraints":"No code","criteria":["Contrast"],"artifact":"html"})).unwrap();
+    store
+        .apply(&Envelope {
+            schema: 1,
+            source: "fixture".into(),
+            id: "agree".into(),
+            actor: Actor::Dot,
+            at: 1,
+            expected: Some(0),
+            command: Command::Agree {
+                issue: 1,
+                digest: hash(&intent),
+                intent,
+                decision: "review".into(),
+                priority: 1,
+                head: "main".into(),
+                proposal: None,
+            },
+        })
+        .unwrap();
+    let policy = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tools/dev-cli/factory-policy.example.json");
+    let mut client = Client::launch(
+        &dir.path().join("state.db"),
+        &policy,
+        &dir.path().join("approvals.json"),
+        "--dot",
+    );
+    let issue = client.call(2, "live_get_issue", json!({"issue":1}));
+    assert_eq!(issue["phase"], "Planning");
+    assert_eq!(issue["intent"]["artifact"], "html");
+    assert_eq!(issue["artifacts"], json!([]));
+    let mut viewer = Client::start(&dir.path().join("state.db"), &policy, Path::new(""));
+    let issue = viewer.call(2, "get_issue", json!({"issue":1}));
+    assert!(issue.get("artifacts").is_none());
+    assert!(issue["intent"].get("artifact").is_none());
 }

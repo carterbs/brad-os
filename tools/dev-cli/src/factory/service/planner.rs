@@ -52,6 +52,13 @@ pub(super) fn resolve(text: &str, agents: &Agents, issue: &Issue, policy: &Polic
         _ => return Report::Unknown,
     }
     let jobs = proposal.tasks;
+    if issue.intent.artifact.is_some()
+        && !matches!(jobs.as_slice(),[j] if j.kind==Kind::Check && j.paths.is_empty() && j.criteria==issue.intent.criteria)
+    {
+        return Report::Blocked(
+            "artifact plan requires one read-only Check covering all criteria".into(),
+        );
+    }
     let code = jobs.iter().any(|j| j.kind == Kind::Code);
     let mut integration = jobs.iter().filter(|j| j.kind == Kind::Integration);
     let keys = jobs
@@ -149,6 +156,9 @@ mod tests {
     }
 
     fn read(text: &str) -> Report {
+        read_as(text, None)
+    }
+    fn read_as(text: &str, format: Option<ArtifactFormat>) -> Report {
         let roles = [
             (Role::Worker, Model::Luna),
             (Role::Inspector, Model::Sol),
@@ -178,9 +188,22 @@ mod tests {
         let state = decide(&Snapshot::default(), &fixtures::agree(1), &policy)
             .unwrap()
             .state;
-        resolve(text, &agents, &state.issues[&1], &policy)
+        let mut issue = state.issues[&1].clone();
+        issue.intent.artifact = format;
+        issue.digest = hash(&issue.intent);
+        resolve(text, &agents, &issue, &policy)
     }
 
+    #[test]
+    fn artifact_planner_rejects_repository_work() {
+        let mut check = job("mockup", "Check", &[]);
+        let parse = |j| read_as(&proposal(vec![j]).to_string(), Some(ArtifactFormat::Html));
+        assert!(matches!(parse(check.clone()), Report::Blocked(_)));
+        check["paths"] = json!([]);
+        assert!(matches!(parse(check.clone()), Report::Plan(_)));
+        check["kind"] = json!("Code");
+        assert!(matches!(parse(check), Report::Blocked(_)));
+    }
     #[test]
     fn trusted_roles_and_agreement_bind_the_resolved_plan() {
         let mut review = job("inspect", "Review", &["implement"]);

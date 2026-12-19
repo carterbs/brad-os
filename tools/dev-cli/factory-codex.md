@@ -23,6 +23,8 @@ Both reads must confirm quiescence. This relies on exclusive App Server
 ownership. These observations cannot prove that detached OS processes
 have stopped. Enforce isolation and process containment on the host.
 
+[Artifact assignments](../../docs/factory/artifacts.md) use the factory-artifact profile and a compiled [delivery instruction](../../factory/prompts/artifact.md). The worker returns a sha256 field in addition to normal evidence. Empty sha256 is required when blocked.
+
 Planner output includes a task list. Check and Review require the assigned
 `head` and an `evidence` string with a concrete result of at most 4,096 UTF-8
 bytes on submission, empty when blocked. A head mismatch keeps the outcome
@@ -37,7 +39,7 @@ answer below.
 | Active turn waiting for approval or input | Attention required, keep slot |
 | Failed, interrupted, missing, malformed, stale, or conflicting read | Uncertain, keep slot |
 
-A blocker needs a nonblank single-line reason of at most 512 UTF-8 bytes.
+A blocker needs a nonblank single-line reason of at most 131072 UTF-8 bytes, excluding the optional `DOT: ` prefix.
 The caller can inspect this untrusted text in memory. SQLite receives only a
 fixed description to avoid persisting sensitive text. No transcript or model
 claim can satisfy verification checks.

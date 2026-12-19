@@ -97,6 +97,14 @@ impl Registry {
         }
         Ok(registry)
     }
+    // Only expose references for current, unadopted proposals to this authenticated foreman.
+    pub fn available(&self, view: &Value) -> Vec<Value> {
+        self.decisions.iter().filter_map(|d|{
+            let key=d.proposal.as_ref()?;
+            if view["proposals"].get(key).is_none() || view["links"].get(key).is_some(){return None}
+            Some(json!({"proposal":key,"decision":d.decision,"issue":d.issue,"intent":d.intent,"head":d.head}))
+        }).collect()
+    }
     pub fn submit(&self, db: &mut Store, name: &str, mut args: Value) -> Result<Value, String> {
         let key = string(&mut args, "request_id", true)?;
         let version = number(&mut args, "expected_version")?;
@@ -122,6 +130,11 @@ impl Registry {
                     proposal: d.proposal.clone(),
                 }
             }
+            "continue_artifact" => Command::ContinueArtifact {
+                issue: number(&mut args, "issue")?,
+                run: number(&mut args, "run")?,
+                reason: string(&mut args, "reason", false)?,
+            },
             "hold_issue" => Command::Hold {
                 issue: number(&mut args, "issue")?,
                 reason: string(&mut args, "reason", false)?,
@@ -198,6 +211,18 @@ mod tests {
         Store::open(path, p).unwrap()
     }
     #[test]
+    fn artifact_format_is_part_of_the_trusted_intent() {
+        let mut v = decisions();
+        let original = hash(&load(v.clone()).unwrap().decisions[0].intent);
+        for format in ["html", "pdf"] {
+            v["decisions"][0]["intent"]["artifact"] = json!(format);
+            let registry = load(v.clone()).unwrap();
+            assert_ne!(hash(&registry.decisions[0].intent), original);
+        }
+        v["decisions"][0]["intent"]["artifact"] = json!("../../secret");
+        assert!(load(v).is_err());
+    }
+    #[test]
     fn registry_rejects_invalid_authority() {
         for (pointer, value) in [
             ("/project", json!("other")),
@@ -240,6 +265,12 @@ mod tests {
         }
         for (name, extra) in [
             ("observe", json!({})),
+            ("continue_artifact", json!({"issue":1,"reason":"fix"})),
+            ("continue_artifact", json!({"issue":1,"run":1,"reason":" "})),
+            (
+                "continue_artifact",
+                json!({"issue":1,"run":1,"reason":"fix","head":"injected"}),
+            ),
             ("cancel_issue", json!({"issue":-1})),
             ("hold_issue", json!({"issue":1,"reason":" "})),
             ("propose_issue", json!({"text":"é".repeat(2049),"key":"a"})),
@@ -322,4 +353,18 @@ mod tests {
         assert!(!store.consume().unwrap());
         store.verify_replay().unwrap();
     }
+}
+
+#[cfg(test)]
+#[test]
+fn registered_proposals_only() {
+    let registry=Registry::load(json!({"project":"demo","decisions":[{"decision":"only","proposal":"key","issue":1,"priority":1,"head":"a".repeat(40),"intent":{"outcome":"test","criteria":["ok"],"constraints":"local"}}]}).to_string().as_bytes(),"demo").unwrap();
+    assert!(registry.available(&json!({"proposals":{}})).is_empty());
+    assert!(registry
+        .available(&json!({"proposals":{"key":"ok"},"links":{"key":1}}))
+        .is_empty());
+    assert_eq!(
+        registry.available(&json!({"proposals":{"key":"ok"},"links":{}}))[0]["decision"],
+        "only"
+    );
 }

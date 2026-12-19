@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 
-const HELP: &str = "factory-mcp DB POLICY.json [--foreman APPROVALS.json]";
+const HELP: &str = "factory-mcp DB POLICY.json [--foreman APPROVALS.json | --dot APPROVALS.json]";
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     if args == ["--help"] {
@@ -27,9 +27,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err(HELP.into());
     };
     let policy: Policy = serde_json::from_reader(File::open(policy)?)?;
+    let dot = matches!(extra, [flag,_] if flag=="--dot");
+    let project = policy.project.clone();
     let registry = match extra {
         [] => None,
-        [flag, path] if flag == "--foreman" => {
+        [flag, path] if flag == "--foreman" || dot => {
             Some(write::Registry::load(File::open(path)?, &policy.project)?)
         }
         _ => return Err(HELP.into()),
@@ -56,43 +58,90 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             *seen = Some(head);
         }
     });
+    let mut listed = tools::tools(registry.is_some());
+    if dot {
+        listed.as_array_mut().unwrap().retain(|v| {
+            !matches!(
+                v["name"].as_str(),
+                Some("cancel_issue" | "hold_issue" | "resolve_blocker")
+            )
+        });
+        for tool in listed.as_array_mut().unwrap() {
+            tool["name"] = json!(format!("live_{}", tool["name"].as_str().unwrap()));
+            tool["description"] = json!(format!(
+                "LIVE BradOS factory. {}",
+                tool["description"].as_str().unwrap()
+            ));
+        }
+    }
     protocol::serve(
         io::stdin().lock(),
+        dot,
         io::stdout(),
-        tools::tools(registry.is_some()),
-        |name, args| match name {
-            "@latest" => Ok(json!({"sequence":db.event_head()?})),
-            "@subscribe" => {
-                *cursor.lock().unwrap() = Some(db.event_head()?);
-                Ok(json!({}))
-            }
-            "@unsubscribe" => {
-                *cursor.lock().unwrap() = None;
-                Ok(json!({}))
-            }
-            "get_blockers" if registry.is_some() => {
-                let mut result = read::read(&db, name, args)?;
-                for row in result["blockers"]
-                    .as_array_mut()
-                    .ok_or("invalid blocker list")?
-                {
-                    if row["kind"] == "Blocked" {
-                        if let Some(run) = row["run"].as_u64() {
-                            if let Some(question) = db.question(run)? {
-                                row["question"] = json!(question);
+        listed,
+        |name, args| {
+            let name = if dot {
+                name.strip_prefix("live_").unwrap_or(name)
+            } else {
+                name
+            };
+            match name {
+                "@latest" => Ok(json!({"sequence":db.event_head()?})),
+                "@subscribe" => {
+                    *cursor.lock().unwrap() = Some(db.event_head()?);
+                    Ok(json!({}))
+                }
+                "@unsubscribe" => {
+                    *cursor.lock().unwrap() = None;
+                    Ok(json!({}))
+                }
+                "get_blockers" if registry.is_some() => {
+                    let mut result = read::read(&db, name, args)?;
+                    for row in result["blockers"]
+                        .as_array_mut()
+                        .ok_or("invalid blocker list")?
+                    {
+                        if row["kind"] == "Blocked" {
+                            if let Some(run) = row["run"].as_u64() {
+                                if let Some(question) = db.question(run)? {
+                                    row["question"] = json!(question);
+                                }
                             }
                         }
                     }
+                    Ok(result)
                 }
-                Ok(result)
-            }
-            "get_request" => write::status(&db, args),
-            "propose_issue" | "approve_issue" | "cancel_issue" | "resolve_blocker"
-            | "hold_issue" => registry
-                .as_ref()
-                .ok_or("read only")?
+                "cancel_issue" | "hold_issue" | "resolve_blocker" if dot => {
+                    Err("local operator only".into())
+                }
+                "approve_issue" if dot => write::Registry::load(
+                    File::open(&extra[1]).map_err(|_| "registry unavailable")?,
+                    &project,
+                )?
                 .submit(&mut db, name, args),
-            _ => read::read(&db, name, args),
+                "list_issues" if dot => {
+                    let mut view = read::read(&db, name, args)?;
+                    let current = write::Registry::load(
+                        File::open(&extra[1]).map_err(|_| "registry unavailable")?,
+                        &project,
+                    )?;
+                    view["registered_decisions"] = json!(current.available(&view));
+                    view["project"] = json!(project);
+                    Ok(view)
+                }
+                "get_request" => write::status(&db, args),
+                "propose_issue" | "approve_issue" | "continue_artifact" | "cancel_issue"
+                | "resolve_blocker" | "hold_issue" => registry
+                    .as_ref()
+                    .ok_or("read only")?
+                    .submit(&mut db, name, args),
+                _ => read::scoped(&db, name, args, registry.is_some()).map(|mut v| {
+                    if dot {
+                        v["project"] = json!(project);
+                    }
+                    v
+                }),
+            }
         },
     )?;
     Ok(())

@@ -128,6 +128,7 @@ fn route(
 
 pub fn serve(
     mut input: impl BufRead,
+    serial: bool,
     mut output: impl Write,
     tools: Value,
     mut call: impl FnMut(&str, Value) -> Result<Value, String>,
@@ -155,7 +156,20 @@ pub fn serve(
                 "oversized or incomplete MCP frame",
             ));
         }
-        let reply = match serde_json::from_slice(&line) {
+        let reply = match serde_json::from_slice::<Value>(&line) {
+            Ok(request) if serial && stage != Stage::New && request["method"] == "initialize" => {
+                let mut next = Stage::New;
+                let reply = route(request, &mut next, &tools, &mut call);
+                if next == Stage::Initializing {
+                    call("@unsubscribe", json!({})).map_err(io::Error::other)?;
+                    // One trusted tunnel, one client identity. A second discovery
+                    // must not tear down an already initialized caller.
+                    if stage != Stage::Ready {
+                        stage = next;
+                    }
+                }
+                reply
+            }
             Ok(request) => route(request, &mut stage, &tools, &mut call),
             Err(_) => Some(error(&Value::Null, -32700, "Parse error")),
         };
@@ -188,6 +202,42 @@ mod tests {
     fn ready() -> Value {
         json!({"jsonrpc":"2.0","method":"notifications/initialized"})
     }
+    #[test]
+    fn overlap_requires_first_initialized_and_valid_reentry() {
+        let read = rpc(3, "tools/list", json!({}));
+        let data = [
+            init("2025-11-25"),
+            init("2025-11-25"),
+            read.clone(),
+            ready(),
+            read.clone(),
+            rpc(4, "initialize", json!({})),
+            read.clone(),
+            init("2025-11-25"),
+            read.clone(),
+            ready(),
+            read,
+        ]
+        .iter()
+        .map(|x| format!("{x}\n"))
+        .collect::<String>();
+        let mut out = vec![];
+        serve(data.as_bytes(), true, &mut out, json!([]), |op, _| {
+            assert_eq!(op, "@unsubscribe");
+            Ok(json!({}))
+        })
+        .unwrap();
+        let rows: Vec<Value> = std::str::from_utf8(&out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        for i in [3, 5, 7, 8] {
+            assert!(rows[i]["result"]["tools"].is_array());
+        }
+        assert_eq!(rows[4]["error"]["code"], -32602);
+        assert_eq!(rows[2]["error"]["code"], -32002);
+    }
     fn run(requests: Vec<Value>) -> Vec<Value> {
         let mut bytes = Vec::new();
         let input = requests
@@ -196,6 +246,7 @@ mod tests {
             .collect::<String>();
         serve(
             input.as_bytes(),
+            false,
             &mut bytes,
             json!([{"name":"read"}]),
             |name, args| {
@@ -263,10 +314,24 @@ mod tests {
     #[test]
     fn never_executes_partial_or_oversized_requests() {
         for bytes in [b"{}".to_vec(), vec![b'x'; LIMIT + 1]] {
-            assert!(serve(bytes.as_slice(), io::sink(), json!([]), |_, _| panic!()).is_err());
+            assert!(serve(
+                bytes.as_slice(),
+                false,
+                io::sink(),
+                json!([]),
+                |_, _| panic!()
+            )
+            .is_err());
         }
         let mut output = Vec::new();
-        serve(&b"bad\n"[..], &mut output, json!([]), |_, _| panic!()).unwrap();
+        serve(
+            &b"bad\n"[..],
+            false,
+            &mut output,
+            json!([]),
+            |_, _| panic!(),
+        )
+        .unwrap();
         assert_eq!(
             serde_json::from_slice::<Value>(&output).unwrap()["error"]["code"],
             -32700
@@ -375,6 +440,7 @@ mod tests {
         let mut bytes = Vec::new();
         serve(
             input.as_bytes(),
+            false,
             &mut bytes,
             json!([{"name":"read"}]),
             |_, _| Ok(json!("x".repeat(LIMIT))),
@@ -388,6 +454,6 @@ mod tests {
         assert_eq!(replies[1]["error"]["code"], -32603);
         assert_eq!(replies[1]["id"], 2);
         assert_eq!(replies[2]["result"], json!({}));
-        assert!(serve(io::empty(), io::sink(), Value::Null, |_, _| panic!()).is_err());
+        assert!(serve(io::empty(), false, io::sink(), Value::Null, |_, _| panic!()).is_err());
     }
 }

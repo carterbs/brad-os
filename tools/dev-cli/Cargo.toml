@@ -40,6 +40,8 @@ name = "brad-container-tests"
 path = "src/bin/container-tests.rs"
 
 [dependencies]
+base64 = "0.22"
+rustix = {version="1", features=["fs"]}
 toml_edit = "0.25"
 tungstenite = "0.28"
 owo-colors = { version = "4", features = ["supports-colors"] }

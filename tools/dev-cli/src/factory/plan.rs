@@ -3,6 +3,13 @@ use super::*;
 use sha2::{Digest, Sha256};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ArtifactFormat {
+    Html,
+    Pdf,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub enum Model {
     Luna,
     Sol,
@@ -21,6 +28,9 @@ pub enum Kind {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Intent {
+    /// Part of the trusted agreement. Omitted on legacy intents to preserve replay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact: Option<ArtifactFormat>,
     pub outcome: String,
     pub constraints: String,
     pub criteria: BTreeSet<String>,
@@ -215,6 +225,11 @@ impl Plan {
         intent.validate()?;
         if self.project != p.project || self.digest != hash(intent) {
             return Err("project or intent digest mismatch".into());
+        }
+        if intent.artifact.is_some()
+            && !matches!(self.tasks.as_slice(),[task] if task.kind==Kind::Check && task.paths.is_empty())
+        {
+            return Err("artifact delivery requires one Check without repository writes".into());
         }
         if self.tasks.is_empty() {
             return Err("empty plan".into());

@@ -6,7 +6,7 @@ As of 18 December 2026. These numbers follow the design conversation. Keep super
 | --- | --- | --- |
 | 01 | Accepted | Dot is the foreman. Use the existing conversation and task surfaces. Local Luna can bridge Mac-only tools. Prefer direct MCP access if verified. |
 | 02 | Accepted | A deterministic Rust service owns the queue, dependencies, dispatch, capacity, retries and recovery. No inference on the scheduling path. SQLite stores the local backlog. |
-| 03 | Revised and accepted | An issue describes one outcome. Code requires one PR. Evidence-only work can finish as `Verified` without a release input. Tasks are individual assignments. Each task can have multiple runs, at most one active at once. A session may be resumed. |
+| 03 | Revised and accepted | An issue describes one outcome. Code requires one PR. Evidence-only work can finish as `Verified` without a release input. Tasks are individual assignments. Each task can have multiple runs, at most one active at once. A session may be resumed. [Private artifacts](artifacts.md) finish as Verified and Dot can request a revision without human review. |
 | 04 | Revised and accepted | Isolate task branches from an issue branch. Prepare changes in parallel. Serialize only the conditional issue ref update. Workers resolve conflicts. The Integrator verifies the combined head and opens or reuses the PR. Workers retain responsibility for their own commits. |
 | 05 | Accepted | Dot captures agreed intent, acceptance criteria and constraints. Sol plans with repository context. No issue exists before owner agreement. |
 | 06 | Accepted | Start after deterministic validation. No inference to approve a valid plan. Escalate material ambiguity or a scope change. |

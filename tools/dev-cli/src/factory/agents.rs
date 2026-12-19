@@ -115,7 +115,7 @@ impl Agent {
         if !token(&model)
             || !matches!(
                 effort.as_str(),
-                "minimal" | "low" | "medium" | "high" | "xhigh"
+                "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
             )
         {
             return Err("invalid model ID or reasoning effort".into());

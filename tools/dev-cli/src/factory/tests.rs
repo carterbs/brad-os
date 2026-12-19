@@ -264,6 +264,7 @@ proptest! {
 fn new_agreement_fences_old_results_and_cannot_be_reused() {
     let mut s = setup(plan());
     let intent = Intent {
+        artifact: None,
         outcome: "Different scope".into(),
         ..intent()
     };

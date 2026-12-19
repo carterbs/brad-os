@@ -6,7 +6,7 @@ Companion to the [Rust scheduler](scheduler.md). The [local service](../../tools
 
 The table describes logical records. The [SQLite store](../../tools/dev-cli/src/factory/store.rs) keeps one project per database, a serialized snapshot, ordered inbox and responses, events, live claims and a transactional outbox. It checks invariants before exposing effects and quarantines unsafe state. Service initialization pins the canonical workspace, resolved role and prompt digest, Codex version, optional rates and protected merge setting.
 
-Use project-scoped foreign keys and immutable IDs. Store UTC times, event sequences, revision hashes and integer durations separately. Keep artifacts outside the database by digest with a recorded location, sensitivity and retention class.
+Use project-scoped foreign keys and immutable IDs. Store UTC times, event sequences, revision hashes and integer durations separately. For [private file tasks](artifacts.md), retain the ignored checkout files alongside the database for the project lifetime. The service stores the output root and file identity in `artifact_stage` and the receipt in `artifact_records`. Keep artifacts outside the database by digest with a recorded location, sensitivity and retention class.
 
 | Relation | Required information and constraints |
 | --- | --- |

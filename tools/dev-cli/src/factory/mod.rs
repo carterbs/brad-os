@@ -262,6 +262,11 @@ pub enum Command {
         key: String,
         reason: String,
     },
+    ContinueArtifact {
+        issue: u64,
+        run: u64,
+        reason: String,
+    },
     Feedback {
         issue: u64,
         key: String,
@@ -410,7 +415,7 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
     )?;
     let privileged = match &input.command {
         Propose { .. } => false,
-        Amend { .. } => true,
+        Amend { .. } | ContinueArtifact { .. } => true,
         Agree { .. }
         | Revise { .. }
         | Hold { .. }
@@ -573,6 +578,26 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
             let i = s.get(issue)?;
             require(i.phase == Phase::Merging, "not merging")?;
             i.phase = Phase::Candidate;
+            s.repair(p, issue, key, reason)?;
+        }
+        ContinueArtifact { issue, run, reason } => {
+            let attempt = s.runs.get(&run).ok_or("missing artifact run")?;
+            let current = s.issues.get(&issue).ok_or("missing issue")?;
+            require(
+                current.intent.artifact.is_some()
+                    && current.phase == Phase::Verified
+                    && current.pr.is_none()
+                    && !s.paused.contains(&issue)
+                    && attempt.issue == issue
+                    && attempt.revision == current.revision
+                    && current
+                        .tasks
+                        .get(&attempt.key)
+                        .is_some_and(|t| t.status == Status::Satisfied(run) && t.last == Some(run))
+                    && reason.len() <= 4096,
+                "not a current artifact",
+            )?;
+            let key = attempt.key.clone();
             s.repair(p, issue, key, reason)?;
         }
         Feedback { issue, key, reason } => s.repair(p, issue, key, reason)?,

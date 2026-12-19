@@ -53,6 +53,7 @@ pub fn policy() -> Policy {
 
 pub fn intent() -> Intent {
     Intent {
+        artifact: None,
         outcome: "Filter history by date".into(),
         constraints: "Local only".into(),
         criteria: spec().criteria,

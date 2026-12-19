@@ -4,6 +4,8 @@
 use super::*;
 
 const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS artifact_stage(run INTEGER PRIMARY KEY, path TEXT NOT NULL, dev INTEGER NOT NULL, inode INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS artifact_records(run INTEGER PRIMARY KEY, record TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS service_questions(
     run INTEGER PRIMARY KEY, question TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS service_config(
@@ -38,7 +40,10 @@ impl Store {
         const UNAVAILABLE: &str = "question storage unavailable";
         require(!question.chars().any(char::is_control), INVALID)?;
         let question = question.trim();
-        require((1..=480).contains(&question.len()), INVALID)?;
+        require(
+            (1..=codex::BLOCKER_BYTES).contains(&question.len()),
+            INVALID,
+        )?;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -396,12 +401,12 @@ mod tests {
             "\nprivate",
             "private\u{85}",
             "a\0b",
-            &"é".repeat(241),
+            &"é".repeat(65537),
         ] {
             assert!(db.record_question(1, invalid).is_err());
         }
         assert_eq!(db.question(1).unwrap(), None);
-        let text = "é".repeat(240);
+        let text = "é".repeat(65536);
         db.record_question(1, &format!("  {text}  ")).unwrap();
         db.record_question(1, &text).unwrap();
         assert!(db.record_question(1, "Replacement?").is_err());
