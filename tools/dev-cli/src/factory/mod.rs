@@ -6,6 +6,7 @@ pub mod codex;
 pub mod github;
 pub mod meter;
 pub mod runtime;
+pub mod wake;
 pub mod service;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

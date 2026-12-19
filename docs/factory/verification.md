@@ -29,6 +29,7 @@ TLC 2.19 (5a47802), OpenJDK 21.0.13, breadth-first exploration with one worker, 
 | Admission | 2,304 | 1,152 | 1 | Exact launch order matched |
 | RoleDispatch | 375 | 45 | 9 | All 15 task and attempt combinations matched |
 | Attention | 80 | 40 | 1 | Wait, clear, recovery and claim ownership matched |
+| Wake | 92,160 | 46,080 | 1 | Every modeled wake decision matched the scheduler |
 | FactoryService | 168 | 84 | 12 | SQLite trace replay and restart matched |
 | IssueGate | 86 | 43 | 1 | All evidence combinations and issue outcomes matched |
 | CodexRead | 5,760 | 2,880 | 1 | Production classifier matched |
@@ -45,6 +46,8 @@ TLC 2.19 (5a47802), OpenJDK 21.0.13, breadth-first exploration with one worker, 
 [Delivery](../../formal/factory/Delivery.tla) permits two patch revisions on each of two issue branches and a batch threshold of two. A branch position represents a commit. The model retains parent witnesses, stale head and base evidence, first-parent order, frozen and tested revisions, uploads and tester access. Demand and quiet expiry share one early trigger. This model retains more history than the Rust abstraction, so their state counts differ.
 
 ## Foreman escalation
+
+[Wake](../../formal/factory/Wake.tla) checks when Dot may stop polling. The [verifier](../../tools/dev-cli/examples/verify_factory/wake.rs) compares every vector with the [scheduler decision](../../tools/dev-cli/src/factory/wake.rs) called by MCP. It crosses nine issue phases, eight task states, five approval cases and seven flags, including another actionable issue. The invariant independently lists quiet states. A durable matching submission ends the need for Dot to submit, even before a worker starts. Only current assignments can raise a worker wait. SQLite fact extraction, registry freshness and MCP transport are outside this bounded model. A failed read must surface as an error.
 
 [Attention](../../formal/factory/Attention.tla) checks two generations with and without an existing wait against ten provider or control inputs. The [production comparison](../../tools/dev-cli/examples/verify_factory/attention.rs) checks slot identity, notification edges, phase and rejection of stale or unauthorized observations. Only a confirmed stop releases the claim. A recovered or uncertain session needs a fresh observation. A live wait and a stopped blocker have distinct resolution paths.
 

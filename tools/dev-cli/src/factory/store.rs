@@ -214,44 +214,41 @@ impl Store {
         approvals: impl Iterator<Item = (u64, &'a str, Option<&'a str>)>,
     ) -> Result<bool, String> {
         let tx = self.conn.unchecked_transaction().map_err(error)?;
-        if guard::quarantined(&tx)? {
-            return Ok(true);
-        }
-        let state = read(&tx)?;
-        for (id, decision, key) in approvals {
-            if state.issues.contains_key(&id)
-                || state.consumed(decision)
-                || key.is_some_and(|k| {
-                    !state.proposals.contains_key(k) || state.links.contains_key(k)
-                })
-            {
-                continue;
-            }
-            let queued: bool = tx
-                .query_row(
+        let quarantined = guard::quarantined(&tx)?;
+        // A quarantined snapshot may itself be unreadable.
+        let state = if quarantined {
+            Snapshot::default()
+        } else {
+            read(&tx)?
+        };
+        let approvals = approvals.map(|(id, decision, key)| {
+            let facts = wake::Approval {
+                adopted: state.issues.contains_key(&id),
+                consumed: state.consumed(decision),
+                proposal: key
+                    .map(|k| (state.proposals.contains_key(k), state.links.contains_key(k))),
+            };
+            let db = &tx;
+            (facts, move || {
+                db.query_row(
                     "SELECT EXISTS(SELECT 1 FROM service_ingress WHERE consumed=0
                  AND json_extract(request,'$.command.Agree.decision')=?
                  AND json_extract(request,'$.command.Agree.issue')=?)",
                     params![decision, id],
                     |r| r.get(0),
                 )
-                .map_err(error)?;
-            if !queued {
-                return Ok(true);
-            }
-        }
-        Ok(state.issues.iter().any(|(id, issue)| {
-            !matches!(
-                issue.phase,
-                Phase::Merged(_) | Phase::Cancelled | Phase::Verified
-            ) && (state.paused.contains(id)
-                || matches!(issue.phase, Phase::Blocked(_))
-                || issue.tasks.values().any(|task| match task.status {
-                    Status::Blocked(_) => true,
-                    Status::Assigned(run) => state.attention.contains(&run),
-                    _ => false,
-                }))
-        }))
+                .map_err(error)
+            })
+        });
+        let issues = state.issues.iter().map(|(id, issue)| {
+            let tasks = issue.tasks.values().map(|task| {
+                let waiting =
+                    matches!(task.status, Status::Assigned(run) if state.attention.contains(&run));
+                (&task.status, waiting)
+            });
+            (&issue.phase, state.paused.contains(id), tasks)
+        });
+        wake::needs_attention(quarantined, approvals, issues)
     }
 
     /// Enrich a recovery observation with durable send evidence atomically.
