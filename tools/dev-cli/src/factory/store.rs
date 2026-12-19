@@ -7,6 +7,7 @@ use std::{path::Path, time::Duration};
 
 mod artifacts;
 pub use artifacts::artifact_visible;
+pub mod cutover;
 mod guard;
 pub mod service;
 mod subscriptions;

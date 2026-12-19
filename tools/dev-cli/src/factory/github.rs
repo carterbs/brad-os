@@ -12,6 +12,56 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(super) const BRADOS: &str = "carterbs/brad-os";
+pub(super) const INTEGRATION: &str = "integration";
+pub(super) const CHECKS: [&str; 5] = [
+    "Factory safety (TLC and Rust)",
+    "Validate (typecheck + lint + test + architecture)",
+    "Cloud Run tooling contracts",
+    "Production Cloud Run container",
+    "Credential-free Firestore integration",
+];
+
+pub(super) fn protected(p: &Value) -> bool {
+    let required = &p["required_status_checks"];
+    required["strict"] == true
+        && p["enforce_admins"]["enabled"] == true
+        && p["required_pull_request_reviews"].is_object()
+        && p["allow_force_pushes"]["enabled"] == false
+        && p["allow_deletions"]["enabled"] == false
+        && required["checks"].as_array().is_some_and(|rows| {
+            CHECKS.iter().all(|name| {
+                let mut matching = rows.iter().filter(|row| row["context"] == *name);
+                matching.next().is_some_and(|row| row["app_id"] == 15368)
+                    && matching.next().is_none()
+            })
+        })
+}
+pub(super) fn integration_ready() -> bool {
+    get(
+        "repos/carterbs/brad-os/branches/integration/protection",
+        Instant::now() + Duration::from_secs(8),
+    )
+    .is_some_and(|v| protected(&v))
+}
+pub(super) fn common_tip() -> Result<String, String> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    checked_base(|path| get(path, deadline))
+        .ok_or("unverified integration protection or unequal cutover tips".into())
+}
+pub(super) fn checked_base(fetch: impl FnMut(&str) -> Option<Value>) -> Option<String> {
+    let mut api = Api {
+        repo: BRADOS,
+        base: INTEGRATION,
+        fetch,
+    };
+    if !protected(&api.read("branches/integration/protection")?) {
+        return None;
+    }
+    let tip = api.tip(INTEGRATION)?;
+    (api.tip("main")? == tip).then_some(tip)
+}
+
 /// A poll has one wall-clock budget across all requests. API failures, missing
 /// refs, partial pages and timeouts leave the operation pending. Never persist
 /// raw responses or stderr (which can contain private repository data).
@@ -86,6 +136,9 @@ fn oid(v: &Value) -> Option<&str> {
 }
 
 fn target(repo: &str, base: &str) -> Result<(), String> {
+    if repo.eq_ignore_ascii_case(BRADOS) && (repo != BRADOS || base != INTEGRATION) {
+        return Err("BradOS issue base must be integration".into());
+    }
     if repo.split('/').count() != 2
         || !repo.split('/').all(valid_component)
         || !base.split('/').all(valid_component)
@@ -242,6 +295,9 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
     fn checks(&mut self, head: &str, policy: &Policy) -> Option<Result<BTreeSet<String>, String>> {
         let branch = self.base.replace('/', "%2F");
         let protection = self.read(&format!("branches/{branch}/protection"))?;
+        if self.repo == BRADOS && (self.base != INTEGRATION || !protected(&protection)) {
+            return None;
+        }
         let required = &protection["required_status_checks"];
         if required["strict"] != true || protection["enforce_admins"]["enabled"] != true {
             return None;
@@ -793,4 +849,12 @@ pub(super) mod tests {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn brados_delivery_requires_integration_even_for_matching_tips() {
+    assert!(target(BRADOS, "main").is_err());
+    assert!(target("CarterBS/brad-os", "main").is_err());
+    assert!(target(BRADOS, "integration").is_ok());
 }

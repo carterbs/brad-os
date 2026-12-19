@@ -25,7 +25,7 @@ impl Port {
     }
 
     fn head(&self) -> Result<String, String> {
-        let bad = "cannot resolve trusted main";
+        let bad = "cannot resolve trusted integration";
         let out = Git::new("git")
             .args([
                 "ls-remote",
@@ -33,7 +33,7 @@ impl Port {
                 "--refs",
                 "--",
                 &self.repository,
-                "refs/heads/main",
+                "refs/heads/integration",
             ])
             .env("GIT_TERMINAL_PROMPT", "0")
             .stdin(std::process::Stdio::null())
@@ -41,7 +41,7 @@ impl Port {
             .map_err(|_| bad)?;
         let head = std::str::from_utf8(&out.stdout)
             .ok()
-            .and_then(|s| s.strip_suffix("\trefs/heads/main\n"))
+            .and_then(|s| s.strip_suffix("\trefs/heads/integration\n"))
             .ok_or(bad)?;
         if !out.status.success()
             || head.len() != 40
@@ -107,7 +107,7 @@ impl Registry {
         let digest = string(&mut args, "digest", true)?;
         let decision = string(&mut args, "decision", true)?;
         end(args)?;
-        // On replay the main SHA and allocator may have advanced. Match only
+        // On replay the integration SHA and allocator may have advanced. Match only
         // the immutable client inputs before consulting current state or Git.
         if let Some((old, status)) = db.mailbox_status(SOURCE, &request_id)? {
             if let Command::Agree {

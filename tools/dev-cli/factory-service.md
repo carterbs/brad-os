@@ -32,7 +32,7 @@ cargo test --locked -p dev-cli --lib resolved_blocker_resumes_thread
 
 ## Start
 
-Run from the repository root. The commands assume reviewed files under the private directory and an existing host-managed checkout. The baseline example uses `jq`. Set `VERIFIED_BASE_SHA` to the independently confirmed full commit ID of the configured base. Do this once for a new project.
+Run from the repository root. The commands assume reviewed files under the private directory and an existing host-managed checkout. The baseline example uses `jq`. Set `VERIFIED_BASE_SHA` to the independently confirmed full commit ID of the main release baseline. Do this once for a new project.
 
 ```sh
 cargo build --locked -p dev-cli --bin factory-scheduler --bin factory-service
@@ -117,3 +117,26 @@ Stop the foreground process before maintenance. Domain rejections are recorded a
 Stopping the service does not stop Codex turns. Reopen the existing database. Recovery reconciles previously claimed launches. A missing binding, interrupted connection or unanswered approval may require intervention. Never infer termination from silence or submit a replacement to clear a claim. Verify ownership and inspect remote evidence first.
 
 Use [backup and replay](factory-cli.md) before upgrades. On quarantine, inspect `factory-scheduler incident` locally and follow the [incident procedure](factory-invariants.md). Reconcile all external effects since a restored backup before authorizing fresh dispatch.
+
+## BradOS integration cutover
+
+Deploy the CI trigger first. Verify the workflow is present for integration PRs and that a protected PR reports all five names below from GitHub Actions app 15368. Keep push CI on main. Require classic PR protection, strict up-to-date checks, administrator enforcement, disabled force pushes and disabled deletion on integration. Verify main remains protected and the ordinary factory identity cannot promote to main. A ruleset alone cannot supply the classic API observation this service requires.
+
+- Factory safety (TLC and Rust)
+- Validate (typecheck + lint + test + architecture)
+- Cloud Run tooling contracts
+- Production Cloud Run container
+- Credential-free Firestore integration
+
+New BradOS launches require a fresh protection read before claiming the outbox effect. Failed reads leave launches unsent and delay the next probe by 30 seconds. Existing observations and cancellation can continue. An issue gate additionally checks the exact PR, base, head and check results. Keep the policy's required check names covered. There is no cross-system transaction between GitHub and SQLite.
+
+### Offline procedure
+
+1. Keep the existing executor running while resolving active input on its bound session. Wait for confirmed termination and reconcile pending provider writes. Never synthesize stop or GitHub receipts. A hold interrupts active work. For an otherwise idle issue with only a stopped submission, a reviewed hold can retract its read-only check. The task remains Checking and lifting the hold schedules a fresh observation. Resolve uncertain writes before holding. Do not discard the submission, reopen approved intent, or create replacement issues.
+2. Hold all open issues when safe. Verify no live ownership, pending effects, unanswered questions, recovery, quarantine or unconsumed ingress. Freeze ingress and, under separate maintenance authority, stop the executor. Retain a verified SQLite backup, binaries, deployment files, approval registry, private artifacts and an inventory of issue heads and PR numbers. If any condition fails, leave the pin unchanged.
+3. Start from matching verified main and integration tips. Stage a private copy of the deployed manifest with only `base = "integration"` changed. Retain the original paths and resolved prompt bytes, endpoint, model configuration, rates, policy, merge mode and Codex version. The runtime pins the canonical workspace, agent digest, rates, merge mode and exact version file. The agent digest includes repo, base, endpoint and resolved roles. A manifest-only restart fails with `service configuration digest mismatch`.
+4. Run the separate `factory-integration-cutover DB POLICY NEW_AGENTS WORKSPACE MERGE_MODE RATES_OR_DASH` binary with the original mode (`manual` or `protected`) and original rates file or `-`. Review the output against the inventory. The default opens SQLite read-only and takes the executor lock. Only an authorized repeat with the reviewed digest appended can conditionally update the single service pin. The digest binds the database path, old and new pins, policy, common tip and snapshot. The tool never runs the service. A repeated identical approval on unchanged state is idempotent.
+5. Verify replay, compare the entire snapshot, check the new digest, then install the matched runtime, connector and manifest together. Keep all old writer versions offline. Reconcile each open PR by number, source and head. Retarget the same PR to integration only with separate authority. Refresh base-sensitive checks, reviews and merge authorization before lifting holds. Preserve recorded agreements and worker histories. A prior agreement remains tied to its recorded head. New proposal acceptance resolves only integration.
+6. Before restart or any other write, rollback can restore the verified offline backup and matching prior files together under maintenance lock. Keep dispatch suspended. After new writes, preserve the current database and reconcile all effects before any recovery. Never delete a pin, lock, outbox row or binding. Never downgrade a live writer.
+
+The migration makes no GitHub writes and does not execute an integration-to-main release.

@@ -139,6 +139,7 @@ fn implementation_and_proof_are_bound_to_contract() {
         "tools/dev-cli/src/factory",
         "tools/dev-cli/src/bin/factory-scheduler.rs",
         "tools/dev-cli/src/bin/factory-service.rs",
+        "tools/dev-cli/src/bin/factory-integration-cutover.rs",
         "tools/dev-cli/src/bin/factory-worktree-check.rs",
         "hooks/pre-commit",
         "tools/dev-cli/examples/verify_factory",

@@ -545,7 +545,23 @@ fn dot_accepts_exact_proposal_once_with_no_operator_registration() {
         "-m",
         "fixture",
     ]);
+    git(&["-C", "remote", "switch", "-c", "integration"]);
+    git(&[
+        "-C",
+        "remote",
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "integration only",
+    ]);
     let head = git(&["-C", "remote", "rev-parse", "HEAD"]);
+    assert_ne!(head, git(&["-C", "remote", "rev-parse", "main"]));
     let policy = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tools/dev-cli/factory-policy.example.json");
     let db = root.join("state.db");

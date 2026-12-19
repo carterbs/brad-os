@@ -81,3 +81,89 @@ fn reload_recover_and_verify_an_isolated_copy() {
         json!({"verified":true})
     );
 }
+
+#[test]
+fn offline_integration_cutover_uses_original_pin_and_only_fixture_refs() {
+    use dev_cli::factory::{agents::Agents, hash, store::Store, Policy};
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let executable = env!("CARGO_BIN_EXE_factory-integration-cutover");
+    assert!(Command::new(executable)
+        .arg("--help")
+        .status()
+        .unwrap()
+        .success());
+    assert!(!Command::new(executable)
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .success());
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let db = root.join("project.db");
+    let cli = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifest = cli.join("../../factory/agents.toml");
+    let policy = cli.join("factory-policy.example.json");
+    let p: Policy = serde_json::from_slice(&fs::read(&policy).unwrap()).unwrap();
+    let mut store = Store::open(&db, p).unwrap();
+    let a = Agents::load(&manifest).unwrap();
+    let pin = |base: &str| {
+        hash(&(
+            &root,
+            hash(&(&a.repo, base, &a.endpoint, &a.roles)),
+            Value::Null,
+            false,
+            include_str!("../src/factory/codex/CODEX_VERSION"),
+        ))
+    };
+    store.service_init(&pin("main")).unwrap();
+    let gh = root.join("gh");
+    fs::write(&gh, "#!/bin/sh\nexec /bin/cat \"$FIXTURE/$6\"\n").unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o700)).unwrap();
+    let repo = root.join("repos/carterbs/brad-os");
+    fs::create_dir_all(repo.join("branches/integration")).unwrap();
+    fs::create_dir_all(repo.join("git/ref/heads")).unwrap();
+    for name in ["main", "integration"] {
+        fs::write(repo.join(format!("git/ref/heads/{name}")),json!({"ref":format!("refs/heads/{name}"),"object":{"type":"commit","sha":"a".repeat(40)}}).to_string()).unwrap();
+    }
+    let ci = include_str!("../../../.github/workflows/ci.yml");
+    assert!(ci.contains("  pull_request:\n    branches: [main, integration]"));
+    assert!(ci.contains("  push:\n    branches: [main]\n"));
+    let checks = ci
+        .lines()
+        .filter_map(|l| l.strip_prefix("    name: "))
+        .map(|context| json!({"context":context,"app_id":15368}))
+        .collect::<Vec<_>>();
+    assert_eq!(checks.len(), 5);
+    let protection = repo.join("branches/integration/protection");
+    let invoke_cutover = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_factory-integration-cutover"))
+            .env_clear()
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
+            .env("PATH", &root)
+            .env("FIXTURE", &root)
+            .args([&db, &policy, &manifest, &root])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let call = |digest: Option<&str>| match digest {
+        Some(id) => invoke_cutover(&["manual", "-", id]),
+        None => invoke_cutover(&["manual", "-"]),
+    };
+    assert!(!call(None).status.success());
+    assert!(!invoke_cutover(&["bogus", "-"]).status.success());
+    assert!(!invoke_cutover(&["protected", "missing-rates"])
+        .status
+        .success());
+    assert!(!invoke_cutover(&["manual", "-", "a", "b"]).status.success());
+    fs::write(protection,json!({"required_status_checks":{"strict":true,"checks":checks},"required_pull_request_reviews":{},"enforce_admins":{"enabled":true},"allow_force_pushes":{"enabled":false},"allow_deletions":{"enabled":false}}).to_string()).unwrap();
+    let plan = ok(call(None));
+    assert_eq!(plan["old"], pin("main"));
+    assert_eq!(plan["new"], pin("integration"));
+    assert_eq!(plan["applied"], false);
+    store.service_init(&pin("main")).unwrap();
+    let receipt = ok(call(Some(plan["approval"].as_str().unwrap())));
+    assert_eq!(receipt["applied"], true);
+    store.service_init(&pin("integration")).unwrap();
+    store.verify_replay().unwrap();
+}
