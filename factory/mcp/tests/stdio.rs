@@ -37,10 +37,22 @@ impl Client {
     }
 
     fn launch(db: &Path, policy: &Path, approvals: &Path, mode: &str) -> Self {
+        Self::configured(db, policy, approvals, mode, None)
+    }
+    fn configured(
+        db: &Path,
+        policy: &Path,
+        approvals: &Path,
+        mode: &str,
+        port: Option<&Path>,
+    ) -> Self {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_factory-mcp"));
         cmd.args([db, policy]);
         if !approvals.as_os_str().is_empty() {
             cmd.arg(mode).arg(approvals);
+        }
+        if let Some(path) = port {
+            cmd.arg("--accept").arg(path);
         }
         let mut server = cmd
             .stdin(Stdio::piped())
@@ -150,6 +162,7 @@ fn repeated_proposal_commits_once_and_wakes_idle_subscriber() {
     assert_eq!(page["events"].as_array().unwrap().len(), 1);
     assert_eq!(page["events"][0]["summary"], "proposal date submitted");
     assert_eq!(page["next_after"], 1);
+    assert_eq!(client.call(20, "needs_attention", json!({})), false);
     let status = client.call(7, "get_request", json!({"request_id":"req1"}));
     assert_eq!(status["status"], "applied");
 }
@@ -231,6 +244,7 @@ fn attention_keeps_ownership_and_reconnect_replays_the_missed_stop() {
     let wake = client.receive();
     assert_eq!(wake["method"], "notifications/resources/updated");
     assert_eq!(wake["params"]["uri"], resource["uri"]);
+    assert_eq!(client.call(21, "needs_attention", json!({})), true);
     let waiting = client.call(3, "get_blockers", json!({}));
     assert_eq!(
         waiting["blockers"],
@@ -265,6 +279,7 @@ fn attention_keeps_ownership_and_reconnect_replays_the_missed_stop() {
     );
     assert!(!missed.to_string().contains("private diagnostic"));
     assert_eq!(missed["next_after"], store.event_head().unwrap());
+    assert_eq!(restarted.call(22, "needs_attention", json!({})), true);
     let blocked = restarted.call(3, "get_blockers", json!({}));
     assert_eq!(
         blocked["blockers"],
@@ -291,6 +306,7 @@ fn attention_keeps_ownership_and_reconnect_replays_the_missed_stop() {
     assert_eq!(resumed.feedback[&1], "Use synthetic data");
     assert_eq!(resumed.runs[&2].parent, Some(1));
     assert_eq!(resumed.claims().len(), 1);
+    assert_eq!(restarted.call(23, "needs_attention", json!({})), false);
     store.verify_replay().unwrap();
 }
 
@@ -310,7 +326,8 @@ fn scoped_artifact_reads_use_the_authenticated_tool_namespace() {
         let name = format!("{prefix}get_artifact");
         let entries = list["tools"].as_array().unwrap();
         if mode == "--dot" {
-            assert_eq!(entries.len(), 10);
+            assert_eq!(entries.len(), 11);
+            assert_eq!(client.call(50, "live_needs_attention", json!({})), false);
             assert!(entries
                 .iter()
                 .all(|tool| tool["name"].as_str().unwrap().starts_with("live_")));
@@ -442,4 +459,190 @@ fn dot_sees_an_empty_artifact_list_while_planning_and_viewer_sees_no_metadata() 
     let issue = viewer.call(2, "get_issue", json!({"issue":1}));
     assert!(issue.get("artifacts").is_none());
     assert!(issue["intent"].get("artifact").is_none());
+}
+
+#[test]
+fn dot_detects_fresh_owner_agreement_until_durable_handoff() {
+    let (dir, mut store, _) = fixture();
+    let policy = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tools/dev-cli/factory-policy.example.json");
+    let registry = dir.path().join("approvals.json");
+    let mut dot = Client::launch(&dir.path().join("state.db"), &policy, &registry, "--dot");
+    let check = "live_needs_attention";
+    assert_eq!(dot.call(2, check, json!({})), false);
+    dot.call(
+        3,
+        "live_propose_issue",
+        json!({"key":"pilot","text":"Test","request_id":"p","expected_version":0}),
+    );
+    assert!(store.consume().unwrap());
+    assert_eq!(dot.call(4, check, json!({})), false);
+    let agreement = json!({"project":"demo","decisions":[{"decision":"approved","issue":7,"proposal":"pilot","priority":1,"head":"a".repeat(40),"intent":{"outcome":"Test","criteria":["test"],"constraints":"local"}}]});
+    fs::write(&registry, agreement.to_string()).unwrap();
+    assert_eq!(dot.call(5, check, json!({})), true);
+    assert!(store.snapshot().unwrap().issues.is_empty());
+    let mut viewer = Client::start(&dir.path().join("state.db"), &policy, Path::new(""));
+    assert_eq!(viewer.call(2, "needs_attention", json!({})), false);
+    dot.call(
+        6,
+        "live_approve_issue",
+        json!({"request_id":"a","expected_version":1,"decision":"approved"}),
+    );
+    assert_eq!(dot.call(7, check, json!({})), false);
+    assert!(store.consume().unwrap());
+    assert_eq!(dot.call(8, check, json!({})), false);
+    assert_eq!(store.snapshot().unwrap().issues.len(), 1);
+    fs::write(&registry, "invalid").unwrap();
+    assert_eq!(
+        dot.request(9, "tools/call", json!({"name":check,"arguments":{}}))["isError"],
+        true
+    );
+}
+
+#[test]
+fn dot_accepts_exact_proposal_once_with_no_operator_registration() {
+    let (dir, mut store, _) = fixture();
+    let root = dir.path();
+    let repo = root.join("remote");
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{:?}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-b", "main", "remote"]);
+    git(&[
+        "-C",
+        "remote",
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "fixture",
+    ]);
+    let head = git(&["-C", "remote", "rev-parse", "HEAD"]);
+    let policy = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tools/dev-cli/factory-policy.example.json");
+    let db = root.join("state.db");
+    let registry = root.join("approvals.json");
+    let config = root.join("port.json");
+    fs::write(
+        &config,
+        json!({"project":"demo","repository":repo,"retired":["obsolete"]}).to_string(),
+    )
+    .unwrap();
+    let start = || Client::configured(&db, &policy, &registry, "--dot", Some(&config));
+    let name = "live_accept_proposal";
+    let discover = |client: &mut Client| {
+        client.request(2, "tools/list", json!({}))["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .cloned()
+    };
+    assert!(discover(&mut Client::launch(&db, &policy, &registry, "--dot")).is_none());
+    let mut dot = start();
+    assert_eq!(
+        discover(&mut dot).unwrap()["annotations"]["readOnlyHint"],
+        false
+    );
+    let structured = json!({"outcome":"Show two views","constraints":"Offline","criteria":["One page"],"artifact":"html"});
+    for (v, (k, text)) in [
+        ("obsolete", "Already delivered".into()),
+        ("pilot", "Make it readable".into()),
+        ("art", structured.to_string()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        dot.call(
+            3,
+            "live_propose_issue",
+            json!({"key":k,"text":text,"expected_version":v,"request_id":k}),
+        );
+        assert!(store.consume().unwrap());
+    }
+    let view = dot.call(4, "live_list_issues", json!({}));
+    assert_eq!(view["reviewable"]["art"]["intent"], structured);
+    assert_eq!(
+        view["reviewable"]["pilot"]["intent"]["outcome"],
+        "Make it readable"
+    );
+    assert!(view["reviewable"].get("obsolete").is_none());
+    assert_eq!(dot.call(5, "live_needs_attention", json!({})), false);
+    let args = json!({"request_id":"accept","decision":"dot-123","proposal":"pilot","digest":view["reviewable"]["pilot"]["digest"],"expected_version":3});
+    let reject = |dot: &mut Client, args: Value| {
+        assert_eq!(
+            dot.request(6, "tools/call", json!({"name":name,"arguments":args}))["isError"],
+            true
+        );
+    };
+    for (field, value) in [
+        ("proposal", json!("obsolete")),
+        ("proposal", json!("missing")),
+        ("proposal", json!("art")),
+        ("head", json!("bad")),
+        ("expected_version", json!(0)),
+        ("actor", json!("Dot")),
+        ("issue", json!(77)),
+        ("intent", json!({})),
+    ] {
+        let mut bad = args.clone();
+        bad[field] = value;
+        reject(&mut dot, bad);
+    }
+    assert!(store.snapshot().unwrap().issues.is_empty());
+    let queued = dot.call(7, name, args.clone());
+    assert_eq!(
+        queued,
+        json!({"request_id":"accept","status":"queued","issue":1})
+    );
+    assert_eq!(dot.call(8, name, args.clone()), queued);
+    let mut other = args.clone();
+    other["request_id"] = json!("race");
+    other["decision"] = json!("other");
+    dot.call(9, name, other.clone());
+    assert!(store.consume().unwrap());
+    assert!(store.consume().unwrap_err().contains("stale version"));
+    drop(dot);
+    fs::rename(&repo, root.join("offline")).unwrap();
+    let mut dot = start();
+    assert_eq!(dot.call(10, name, args.clone())["status"], "applied");
+    other["expected_version"] = json!(4);
+    other["request_id"] = json!("new");
+    reject(&mut dot, other);
+    let mut bad = args.clone();
+    bad["decision"] = json!("changed");
+    reject(&mut dot, bad);
+    let mut art = args;
+    art["proposal"] = json!("art");
+    art["digest"] = view["reviewable"]["art"]["digest"].clone();
+    art["request_id"] = json!("second");
+    art["expected_version"] = json!(4);
+    reject(&mut dot, art.clone());
+    art["decision"] = json!("fresh");
+    reject(&mut dot, art);
+    let s = store.snapshot().unwrap();
+    assert_eq!(s.issues.len(), 1);
+    assert_eq!(s.issues[&1].head, head);
+    assert_eq!(s.issues[&1].tasks.len(), 1);
+    assert_eq!(s.links["pilot"], 1);
+    assert_eq!(dot.call(11, "live_needs_attention", json!({})), false);
+    assert_eq!(
+        fs::read_to_string(registry).unwrap(),
+        r#"{"project":"demo","decisions":[]}"#
+    );
 }

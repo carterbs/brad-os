@@ -9,6 +9,8 @@ mod attention;
 mod codex;
 #[path = "verify_factory/delivery.rs"]
 mod delivery;
+#[path = "verify_factory/foreman.rs"]
+mod foreman;
 #[path = "verify_factory/issue_gate.rs"]
 mod issue_gate;
 #[path = "verify_factory/queue.rs"]
@@ -17,6 +19,8 @@ mod queue;
 mod roles;
 #[path = "verify_factory/service.rs"]
 mod service;
+#[path = "verify_factory/wake.rs"]
+mod wake;
 
 use sha2::{Digest, Sha256};
 use std::{env, error::Error, fs, path::Path, process::Command};
@@ -42,6 +46,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("Artifacts", 4104),
         ("RoleDispatch", 45),
         ("Attention", 40),
+        ("Wake", 46080),
+        ("Foreman", 96),
         ("FactoryService", 84),
         ("UnsafeService", 0),
         ("IssueGate", 43),
@@ -58,6 +64,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             "Artifacts" => "Artifacts.tla",
             "RoleDispatch" => "RoleDispatch.tla",
             "Attention" => "Attention.tla",
+            "Wake" => "Wake.tla",
+            "Foreman" => "Foreman.tla",
             "FactoryService" | "UnsafeService" => "FactoryService.tla",
             "IssueGate" => "IssueGate.tla",
             "CodexRead" => "CodexRead.tla",
@@ -116,6 +124,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         if passed && case == "Attention" {
             attention::verify(&dir.join("vectors.dump"))?;
+        }
+        if passed && case == "Wake" {
+            wake::verify(&dir.join("vectors.dump"))?;
+        }
+        if passed && case == "Foreman" {
+            foreman::verify(&dir.join("vectors.dump"))?;
         }
         if passed && case == "FactoryService" {
             service::verify(&dir.join("vectors.dump"))?;

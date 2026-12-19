@@ -1,6 +1,6 @@
 # Factory decision register
 
-As of 18 December 2026. These numbers follow the design conversation. Keep superseded entries traceable when a decision changes. [Architecture](README.md) explains scope.
+As of 19 December 2026. These numbers follow the design conversation. Keep superseded entries traceable when a decision changes. [Architecture](README.md) explains scope.
 
 | ID | Status | Decision and consequence |
 | --- | --- | --- |
@@ -19,12 +19,12 @@ As of 18 December 2026. These numbers follow the design conversation. Keep super
 | 13 | Accepted | Release after configurable N merged issues, on idle with pending changes, or on demand. Ten is an initial example. Freeze the revision and continue development. |
 | 14 | Principle accepted, transport proposed | A durable event log records facts. Dot decides what deserves attention. Prefer MCP Events with Secure MCP Tunnel if supported together. |
 | 15 | Accepted | Anyone working for the factory may submit a proposal. Dot curates and deduplicates. Only the owner's explicit agreement promotes it into an issue. |
+| 16 | Accepted | Dot interprets the owner's answer in their conversation. One authenticated foreman action records agreement and submits the exact proposal for planning. No operator registration, copied chat or second owner confirmation. See [foreman agreement](scheduler.md#foreman-agreement). |
 
 ## Open decisions
 
 | Decide before | Question | Suggested starting point |
 | --- | --- | --- |
-| First issue | What evidence binds agreement to the exact intent? How do cancellation and changed intent work? | Authenticated Dot command with a decision reference and content digest. Pause changed work and require fresh agreement. |
 | First dispatch | Which work can leave the Mac, and which models, efforts and runtime capabilities are available per environment? | Explicit project allowlist. Keep personal data local. Block unsupported assignments. |
 | Parallel dispatch | What capacity, fairness, overlap and resource budgets apply? | Start small with one shared run limit, per-runner limits, age-based priority and exclusive resource claims. Measure queue time and waste. |
 | Unattended operation | How many retries, how long before checking a silent session, and when should a repair loop stop? | Two transient retries, reconcile silent workers, escalate persistent lack of progress to Dot. Choose time and cost limits from telemetry. |

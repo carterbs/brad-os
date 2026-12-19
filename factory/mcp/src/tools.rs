@@ -41,6 +41,13 @@ fn command(name: &str, description: &str, mut properties: Value, required: &[&st
     entry
 }
 
+pub fn accept_proposal() -> Value {
+    command("accept_proposal",
+        "Dot approves this exact reviewed proposal for factory planning. Use proposal and digest from list_issues.reviewable, and a stable unique decision reference. This starts work. Reconcile by request_id.",
+        json!({"proposal":identifier(),"digest":{"type":"string","pattern":"^[0-9a-f]{64}$"},"decision":identifier()}),
+        &["proposal","digest","decision"])
+}
+
 pub fn tools(write: bool) -> Value {
     let mut entries = vec![
         tool(
@@ -50,6 +57,12 @@ pub fn tools(write: bool) -> Value {
             &["issue"],
         ),
         tool("list_issues", "List factory issues.", json!({}), &[]),
+        tool(
+            "needs_attention",
+            "Routine wake check. True for blockers, holds, input requests, quarantine or an approved handoff still awaiting the foreman. If false, stop. If true, inspect blockers and registered decisions. Never dispatch from this signal alone.",
+            json!({}),
+            &[],
+        ),
         tool("get_blockers", "List outstanding blockers.", json!({}), &[]),
         tool(
             "get_usage",
@@ -128,11 +141,12 @@ mod tests {
         let read = tools(false);
         let all = tools(true);
         let published = all.as_array().unwrap();
-        assert_eq!(read.as_array().unwrap(), &published[..6]);
-        assert_eq!(published.len(), 13);
+        assert_eq!(read.as_array().unwrap(), &published[..7]);
+        assert_eq!(published.len(), 14);
         for (entry, (name, required, optional)) in published.iter().zip([
             ("get_issue", vec!["issue"], None),
             ("list_issues", vec![], None),
+            ("needs_attention", vec![], None),
             ("get_blockers", vec![], None),
             ("get_usage", vec![], Some("issue")),
             ("list_events", vec!["after", "limit"], None),

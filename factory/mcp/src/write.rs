@@ -1,5 +1,6 @@
-//! The launcher supplies approved decisions out of band. Dot can only
-//! reference one, never manufacture an intent or provide a provider receipt.
+//! Legacy approvals and a separately enabled, trusted foreman port.
+mod accept;
+pub use accept::Port;
 use dev_cli::factory::{hash, store::Store, Actor, Command, Envelope, Intent};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -97,6 +98,16 @@ impl Registry {
         }
         Ok(registry)
     }
+    pub fn needs_attention(&self, db: &Store) -> Result<Value, String> {
+        db.foreman_needs_attention(
+            self.decisions
+                .iter()
+                .map(|d| (d.issue, d.decision.as_str(), d.proposal.as_deref())),
+        )
+        .map(Value::Bool)
+        .map_err(|_| UNAVAILABLE.into())
+    }
+
     // Only expose references for current, unadopted proposals to this authenticated foreman.
     pub fn available(&self, view: &Value) -> Vec<Value> {
         self.decisions.iter().filter_map(|d|{
@@ -152,42 +163,45 @@ impl Registry {
             _ => return Err(INVALID.into()),
         };
         end(args)?;
-        let request = Envelope {
-            source: SOURCE.into(),
-            id: key.clone(),
-            actor: Actor::Dot,
-            expected: Some(version),
-            schema: 1,
-            at: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(|_| "clock unavailable")?
-                .as_secs(),
-            command,
-        };
-        // Reconcile before checking the current version, including after a
-        // lost response. Only the host-generated clock may differ on retry.
-        let previous = |db: &Store| -> Result<Option<Value>, String> {
-            let Some((mut saved, status)) = db.mailbox_status(SOURCE, &key)? else {
-                return Ok(None);
-            };
-            saved.at = request.at;
-            if saved != request {
-                return Err(CONFLICT.into());
-            }
-            Ok(Some(receipt(&key, &status)))
-        };
-        if let Some(old) = previous(db)? {
-            return Ok(old);
-        }
-        // The reducer repeats this check transactionally when consuming.
-        if db.snapshot().map_err(|_| UNAVAILABLE)?.version != version {
-            return previous(db)?.ok_or_else(|| "stale version, refresh and reconcile".into());
-        }
-        if db.enqueue(&request).is_err() {
-            return previous(db)?.ok_or_else(|| UNAVAILABLE.into());
-        }
-        Ok(receipt(&key, "queued"))
+        enqueue(db, key, version, command)
     }
+}
+fn enqueue(db: &mut Store, key: String, version: u64, command: Command) -> Result<Value, String> {
+    let request = Envelope {
+        source: SOURCE.into(),
+        id: key.clone(),
+        actor: Actor::Dot,
+        expected: Some(version),
+        schema: 1,
+        at: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| "clock unavailable")?
+            .as_secs(),
+        command,
+    };
+    // Reconcile before checking the current version, including after a
+    // lost response. Only the host-generated clock may differ on retry.
+    let previous = |db: &Store| -> Result<Option<Value>, String> {
+        let Some((mut saved, status)) = db.mailbox_status(SOURCE, &key)? else {
+            return Ok(None);
+        };
+        saved.at = request.at;
+        if saved != request {
+            return Err(CONFLICT.into());
+        }
+        Ok(Some(receipt(&key, &status)))
+    };
+    if let Some(old) = previous(db)? {
+        return Ok(old);
+    }
+    // The reducer repeats this check transactionally when consuming.
+    if db.snapshot().map_err(|_| UNAVAILABLE)?.version != version {
+        return previous(db)?.ok_or_else(|| "stale version, refresh and reconcile".into());
+    }
+    if db.enqueue(&request).is_err() {
+        return previous(db)?.ok_or_else(|| UNAVAILABLE.into());
+    }
+    Ok(receipt(&key, "queued"))
 }
 
 #[cfg(test)]

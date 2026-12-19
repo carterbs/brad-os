@@ -21,6 +21,22 @@ command = "/opt/factory/bin/factory-mcp"
 args = ["/private/factory/project.db", "/private/factory/policy.json", "--foreman", "/private/factory/approvals.json"]
 ```
 
+## Direct foreman approval
+
+For [single-step approval](../../docs/factory/scheduler.md#foreman-agreement), start a dedicated private client with `factory-mcp DB POLICY.json --dot APPROVALS.json --accept PORT.json`. Omit `--accept` to disable it. The launcher authenticates the client outside MCP. Every caller of this port is trusted as Dot. Never attach it to worker sessions or a shared public endpoint. Use a private launcher environment with read access to the configured Git remote.
+
+```json
+{"project":"demo","repository":"https://github.com/owner/project.git","retired":[]}
+```
+
+The project must match the pinned policy. An absolute local Git path also works for fixtures. The retired list names superseded proposal keys. They cannot be submitted by this port, including through legacy decisions, and do not wake Dot. Their issue numbers remain reserved. Restart the connector after changing the port configuration.
+
+1. Create an inert proposal using `live_propose_issue`. Prefer text containing a JSON object with `outcome`, `constraints`, a nonempty `criteria` array and optionally `artifact` of `html` or `pdf`. Plain text is preserved as one outcome. Text beginning with a brace must be a valid intent.
+2. After adoption read `live_list_issues.reviewable`. Show the owner the intent. On agreement call `live_accept_proposal` with `proposal`, its `digest`, a unique stable `decision` reference, `request_id` and `expected_version`. No registry write is needed. The host resolves refs/heads/main with Git, uses priority 1 and selects the next issue number above the registry and scheduler high-water marks.
+3. Reconcile through `live_get_request` and `live_list_issues.links`. The returned issue number is provisional until applied. Replaying identical inputs resolves the prior receipt even if Git is offline. Concurrent commands can race on a version. After rejection refresh state, check the link and digest, then resubmit only if still needed with a fresh request ID.
+
+## Legacy registration
+
 The approval registry belongs to the trusted operator. Load it at startup and restart MCP after changing it. Start with an empty decisions array. Add an entry only for an independently confirmed owner decision, with the actual project, issue ID, verified full base SHA, priority from 0 through 3 and exact approved intent. An optional proposal key must already exist at consumption time. The following is synthetic.
 
 ```json
@@ -31,7 +47,7 @@ The approval registry belongs to the trusted operator. Load it at startup and re
 }]}
 ```
 
-An approval is a capability to submit that exact decision. Revoking it requires stopping the existing MCP process. Already queued commands remain durable. A future authenticated owner-decision source can supply this registry. The foreman cannot write approval records over MCP.
+An approval is a capability to submit that exact decision. Revoking it requires stopping the existing MCP process. Already queued commands remain durable. A future authenticated owner-decision source can supply this registry. The foreman cannot edit this file over MCP. Direct approvals are recorded in the scheduler journal.
 
 ## Tools
 
@@ -40,6 +56,7 @@ An approval is a capability to submit that exact decision. Revoking it requires 
 | list_issues | Empty object. Includes inert proposals and the current version |
 | get_issue | issue. Only foremen receive an artifacts array of review metadata without file contents |
 | get_artifact | Foreman only. issue, run, optional byte offset (default 0). Returns one private chunk |
+| needs_attention | Empty object. Returns a bare JSON boolean. No version, project, reasons or identifiers |
 | get_blockers | Empty object. Only a foreman sees worker questions |
 | get_usage | Optional issue |
 | get_request | request_id. Returns not_found, queued, applied or rejected |
@@ -62,7 +79,7 @@ A queued response confirms durable intake. Poll get_request after submission. If
 
 For artifact-only work, include `"artifact": "html"` or `"artifact": "pdf"` inside the trusted approval’s `intent`. Description text alone does not authorize file delivery.
 
-Use a trusted private client. The operator's `--dot APPROVALS.json` launch mode prefixes tools with `live_` and limits writes to proposing and approving issues and continuing an artifact. After replacing the binary, restart the existing MCP process and refresh the connector’s tool catalog. Confirm `tools/list` exposes `live_get_artifact` with `readOnlyHint: true` before relying on remote review. A running tunnel alone does not prove that a client has refreshed its catalog.
+Use a trusted private client. The operator's `--dot APPROVALS.json` launch mode prefixes tools with `live_` and limits writes to proposing and approving issues and continuing an artifact. The additional direct approval call requires the dedicated launcher option above. After replacing the binary, restart the existing MCP process and refresh the connector’s tool catalog. Confirm `tools/list` exposes `live_get_artifact` with `readOnlyHint: true` before relying on remote review. A running tunnel alone does not prove that a client has refreshed its catalog.
 
 1. Read `live_get_issue` and select a run from `artifacts`. Check the issue, revision, head, media type, evidence and SHA-256 against the intended delivery.
 2. Call `live_get_artifact` with that issue and run. Decode each `data_base64` chunk independently (up to 24 KiB of binary data per call). Pass `next_offset` as `offset` until it is null. Reject inconsistent identity or digest, non-advancing offsets, missing chunks or any failed read.
@@ -75,9 +92,10 @@ Local foremen use the same calls without the `live_` prefix. The default viewer 
 ## Escalation and recovery
 
 1. Subscribe to the MCP resource `factory://events/latest`. Read it for the latest journal sequence. `notifications/resources/updated` is a wake-up hint for connected clients. Multiple events can share a hint.
-2. On startup, reconnect, every wake and periodically, call list_events with the last handled sequence (initially zero). Page with next_after until caught up. Save your cursor per project only after processing. Recheck get_blockers even when there are no new events. Clients without resource subscriptions can poll. These operations do not consume a shared event cursor.
-3. An AwaitingInput run holds its slot. Answer live approvals only through an authorized runtime client. Never resolve a running turn as if it stopped. Unknown ownership, draining and quarantine require reconciliation.
-4. A stopped Blocked task can include an explicitly addressed, untrusted worker question. The question stays in a separate local SQLite table and is only returned to the foreman for the blocked run. Use the issue and key with resolve_blocker. Its reason becomes feedback for the next attempt. A separate hold remains in force until explicitly lifted with a keyless resolution. Store no credentials, personal information or sensitive diagnostics in questions or responses.
+2. On a routine timer wake call `live_needs_attention({})` first (`needs_attention` locally). On false stop silently. On true check `live_get_blockers` and `live_list_issues` for registered decisions. Reconcile before acting. The result grants no authority. Errors mean unknown. Active input requests, blocked tasks or issues, holds and quarantine count. Foremen also see true for approved work awaiting submission. Unapproved proposals, already queued approvals, ordinary scheduling, transient recovery and finished work do not. Remove superseded decisions from the trusted registry to retire them. This read never acknowledges events.
+3. On startup, reconnect or an explicit event notification, call list_events with the last handled sequence (initially zero). Page with next_after until caught up. Save your cursor per project only after processing. Recheck get_blockers even when there are no new events. Clients without resource subscriptions can poll. These operations do not consume a shared event cursor.
+4. An AwaitingInput run holds its slot. Answer live approvals only through an authorized runtime client. Never resolve a running turn as if it stopped. Unknown ownership, draining and quarantine require reconciliation.
+5. A stopped Blocked task can include an explicitly addressed, untrusted worker question. The question stays in a separate local SQLite table and is only returned to the foreman for the blocked run. Use the issue and key with resolve_blocker. Its reason becomes feedback for the next attempt. A separate hold remains in force until explicitly lifted with a keyless resolution. Store no credentials, personal information or sensitive diagnostics in questions or responses.
 
 Resource notifications are session-local. Cloud delivery requires the planned authenticated transport and an active client or supported event subscription. If Dot is offline the journal persists, but this server cannot wake an offline cloud agent. Run the service and MCP on the same machine. Never share the SQLite file across hosts.
 

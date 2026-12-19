@@ -201,6 +201,56 @@ impl Store {
         read(&self.conn)
     }
 
+    /// One consistent read. Never fetch worker questions, incident diagnostics,
+    /// event history or artifact contents for a routine foreman wake.
+    pub fn needs_attention(&self) -> Result<bool, String> {
+        self.foreman_needs_attention(std::iter::empty())
+    }
+
+    /// Only the trusted launcher supplies (issue, decision, optional proposal).
+    /// A durable handoff is already owned by the scheduler, even before adoption.
+    pub fn foreman_needs_attention<'a>(
+        &self,
+        approvals: impl Iterator<Item = (u64, &'a str, Option<&'a str>)>,
+    ) -> Result<bool, String> {
+        let tx = self.conn.unchecked_transaction().map_err(error)?;
+        let quarantined = guard::quarantined(&tx)?;
+        // A quarantined snapshot may itself be unreadable.
+        let state = if quarantined {
+            Snapshot::default()
+        } else {
+            read(&tx)?
+        };
+        let approvals = approvals.map(|(id, decision, key)| {
+            let facts = wake::Approval {
+                adopted: state.issues.contains_key(&id),
+                consumed: state.consumed(decision),
+                proposal: key
+                    .map(|k| (state.proposals.contains_key(k), state.links.contains_key(k))),
+            };
+            let db = &tx;
+            (facts, move || {
+                db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM service_ingress WHERE consumed=0
+                 AND json_extract(request,'$.command.Agree.decision')=?
+                 AND json_extract(request,'$.command.Agree.issue')=?)",
+                    params![decision, id],
+                    |r| r.get(0),
+                )
+                .map_err(error)
+            })
+        });
+        let issues = state.issues.iter().map(|(id, issue)| {
+            let tasks = issue.tasks.values().map(|task| {
+                let waiting =
+                    matches!(task.status, Status::Assigned(run) if state.attention.contains(&run));
+                (&task.status, waiting)
+            });
+            (&issue.phase, state.paused.contains(id), tasks)
+        });
+        wake::needs_attention(quarantined, approvals, issues)
+    }
+
     /// Enrich a recovery observation with durable send evidence atomically.
     pub fn restart(&mut self, input: &Envelope) -> Result<Transition, String> {
         require(
@@ -567,6 +617,48 @@ mod tests {
     }
     use std::sync::{Arc, Barrier};
     use tempfile::tempdir;
+
+    #[test]
+    fn attention_ignores_inactive_work_and_propagates_storage_errors() {
+        let mut db = Store::open(Path::new(":memory:"), policy()).unwrap();
+        assert!(!db.needs_attention().unwrap());
+        db.apply(&agree(1)).unwrap();
+        let mut s = db.snapshot().unwrap();
+        let save = |s: &Snapshot| {
+            db.conn
+                .execute(
+                    "UPDATE project SET snapshot=?",
+                    [serde_json::to_string(s).unwrap()],
+                )
+                .unwrap();
+            db.needs_attention().unwrap()
+        };
+        assert!(!save(&s));
+        s.paused.insert(1);
+        assert!(save(&s));
+        s.paused.clear();
+        s.issues.get_mut(&1).unwrap().phase = Phase::Blocked("plan".into());
+        assert!(save(&s));
+        s.issues
+            .get_mut(&1)
+            .unwrap()
+            .tasks
+            .get_mut("plan")
+            .unwrap()
+            .status = Status::Blocked("stale".into());
+        for phase in [
+            Phase::Verified,
+            Phase::Merged("sha".into()),
+            Phase::Cancelled,
+        ] {
+            s.issues.get_mut(&1).unwrap().phase = phase;
+            assert!(!save(&s));
+        }
+        db.conn
+            .execute("UPDATE project SET snapshot='invalid'", [])
+            .unwrap();
+        assert!(db.needs_attention().is_err());
+    }
 
     #[test]
     fn independent_connections_race_for_last_slot_and_send() {
