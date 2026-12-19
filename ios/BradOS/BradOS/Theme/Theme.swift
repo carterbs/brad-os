@@ -13,10 +13,11 @@ struct Theme {
         static let highlight = ThemeColors.highlight
     }
 
-    // MARK: - Text Colors (white at fixed opacities)
+    // MARK: - Text Colors (semantic roles for the light Daymark palette)
     static let textPrimary = ThemeColors.textPrimary
     static let textSecondary = ThemeColors.textSecondary
     static let textTertiary = ThemeColors.textTertiary
+    // Disabled controls are intentionally quieter and must not be used for supporting copy.
     static let textDisabled = Color(hex: "AAA69F")
     static let textOnAccent = Color.white
 
@@ -131,7 +132,7 @@ enum GlassLevel {
         }
     }
 
-    /// White tint opacity applied on top of material blur
+    /// Daymark surface fill opacity; retained for the legacy levels without material blur.
     var fillOpacity: Double {
         switch self {
         case .card, .elevated, .overlay: return 1
@@ -156,7 +157,7 @@ enum GlassLevel {
     }
 }
 
-// MARK: - Daymark surface modifier
+// MARK: - Daymark surface modifier (legacy Glass naming)
 struct GlassCardModifier: ViewModifier {
     let level: GlassLevel
     let radius: CGFloat?
@@ -217,17 +218,18 @@ struct DaymarkListGroupModifier: ViewModifier {
     }
 }
 
-// MARK: - Compatibility modifier
+// MARK: - Compatibility modifiers
 struct AuroraGlowModifier: ViewModifier {
     let color: Color
     let intensity: AuroraIntensity
     let offset: CGPoint
 
     enum AuroraIntensity {
-        case primary   // 0.18 opacity, 48pt blur
-        case secondary // 0.12 opacity, 32pt blur
-        case ambient   // 0.07 opacity, 90pt blur (background blobs)
+        case primary
+        case secondary
+        case ambient
 
+        /// Historical values retained for source compatibility; the modifier does not render them.
         var opacity: Double {
             switch self {
             case .primary: return 0.18
@@ -236,6 +238,7 @@ struct AuroraGlowModifier: ViewModifier {
             }
         }
 
+        /// Historical value retained for source compatibility; the modifier does not blur content.
         var blurRadius: CGFloat {
             switch self {
             case .primary: return 48
@@ -244,6 +247,7 @@ struct AuroraGlowModifier: ViewModifier {
             }
         }
 
+        /// Historical value retained for source compatibility; the modifier draws no shape.
         var diameter: CGFloat {
             switch self {
             case .primary: return 100
@@ -253,10 +257,11 @@ struct AuroraGlowModifier: ViewModifier {
         }
     }
 
+    /// The old Aurora effect is intentionally absent from the current Daymark design.
     func body(content: Content) -> some View { content }
 }
 
-// MARK: - Daymark background view
+// MARK: - Daymark background view (legacy Aurora naming)
 struct AuroraBackground: View {
     var body: some View {
         Theme.Background.base.ignoresSafeArea()
@@ -267,7 +272,7 @@ struct AuroraBackground: View {
 
 // MARK: - Button Styles
 
-/// Daymark primary button with a softened highlight fill.
+/// Daymark primary button with a solid highlight fill; the Glass name is kept for compatibility.
 struct GlassPrimaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let shape = RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous)
@@ -283,7 +288,7 @@ struct GlassPrimaryButtonStyle: ButtonStyle {
     }
 }
 
-/// Daymark secondary button with a quiet rule.
+/// Daymark secondary button with a solid inset fill and quiet rule; the Glass name is compatible.
 struct GlassSecondaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -321,14 +326,14 @@ struct DestructiveButtonStyle: ButtonStyle {
     }
 }
 
-/// Primary button (legacy name, now wraps Glass Primary)
+/// Legacy primary name; delegates to the solid Daymark primary button style.
 struct PrimaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         GlassPrimaryButtonStyle().makeBody(configuration: configuration)
     }
 }
 
-/// Secondary button (legacy name, now wraps Glass Secondary)
+/// Legacy secondary name; delegates to the solid Daymark secondary button style.
 struct SecondaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         GlassSecondaryButtonStyle().makeBody(configuration: configuration)
@@ -384,7 +389,7 @@ struct GlassPrimaryCircleButtonStyle: ButtonStyle {
 
 // MARK: - View Extensions
 extension View {
-    /// Apply glass card at a specific level
+    /// Apply a solid Daymark inset surface. The glass name is retained for source compatibility.
     func glassCard(_ level: GlassLevel = .card, radius: CGFloat? = nil, padding: CGFloat? = nil) -> some View {
         modifier(GlassCardModifier(level: level, radius: radius, padding: padding))
     }
@@ -398,7 +403,7 @@ extension View {
         modifier(DaymarkListGroupModifier())
     }
 
-    /// Add aurora glow behind the view
+    /// Legacy no-op kept for source compatibility; Daymark does not use Aurora glow.
     func auroraGlow(
         _ color: Color,
         intensity: AuroraGlowModifier.AuroraIntensity = .primary,

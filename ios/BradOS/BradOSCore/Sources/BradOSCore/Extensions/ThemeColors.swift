@@ -39,7 +39,6 @@ public enum ThemeColors {
     public static let bgBase = Color(hex: "F7F3EC")
     public static let bgSurface = Color(hex: "FFFCF6")
     public static let ink = Color(hex: "26302D")
-    public static let mutedInk = Color(hex: "6F746D")
     public static let highlight = Color(hex: "3E5462")
     public static let divider = Color(hex: "DED6CA")
 
@@ -50,8 +49,11 @@ public enum ThemeColors {
     public static let mealPlan = Color(hex: "C66B4E")
     public static let cycling = Color(hex: "C69140")
 
-    // Text
+    // Supporting copy remains readable on Daymark's canvas, inset and tinted surfaces.
     public static let textPrimary = ink
-    public static let textSecondary = mutedInk
-    public static let textTertiary = Color(hex: "8A989A")
+    public static let textSecondary = Color(hex: "4F554F")
+    public static let textTertiary = Color(hex: "555B55")
+
+    // Legacy palette names remain available for existing consumers.
+    public static let mutedInk = textSecondary
 }
