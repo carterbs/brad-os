@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import '../__tests__/supertest-loopback.setup.js';
+import { describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import type { CyclingActivity } from '../shared.js';
 
@@ -76,9 +77,6 @@ function activity(): CyclingActivity {
 }
 
 describe('Cycling data handler', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
 
   it('returns stored Strava activities', async () => {
     mockCyclingService.getCyclingActivities.mockResolvedValue([activity()]);

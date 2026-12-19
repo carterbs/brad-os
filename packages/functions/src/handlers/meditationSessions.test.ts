@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import '../__tests__/supertest-loopback.setup.js';
+import { describe, it, expect, vi } from 'vitest';
 import request from 'supertest';
 import type { Response } from 'supertest';
 import { type ApiResponse, createMeditationSession, createMockMeditationSessionRepository } from '../__tests__/utils/index.js';
@@ -35,9 +36,6 @@ function createValidRequestBody(): Record<string, unknown> {
 }
 
 describe('MeditationSessions Handler', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
 
   describe('POST /meditation-sessions', () => {
     it('should create meditation session with valid data', async () => {

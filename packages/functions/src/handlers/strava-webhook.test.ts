@@ -1,3 +1,4 @@
+import '../__tests__/supertest-loopback.setup.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import request from 'supertest';
 
@@ -74,7 +75,6 @@ describe('Strava Webhook Handler', () => {
   const originalEnv = process.env;
 
   beforeEach(() => {
-    vi.clearAllMocks();
     process.env = {
       ...originalEnv,
       STRAVA_WEBHOOK_VERIFY_TOKEN: 'test-verify-token',

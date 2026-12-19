@@ -133,7 +133,6 @@ describe('MesocycleService', () => {
   };
 
   beforeEach(() => {
-    vi.clearAllMocks();
 
     mockBatch = {
       set: vi.fn(),

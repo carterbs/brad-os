@@ -1,3 +1,4 @@
+import '../__tests__/supertest-loopback.setup.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import { getRequestEnvironment } from '../runtime/environment-context.js';
@@ -47,7 +48,6 @@ describe('internal task handler', () => {
   };
 
   beforeEach(() => {
-    vi.clearAllMocks();
     mockTaskService.verifyStravaTaskAuthorization.mockResolvedValue({
       email: 'brad-os-strava-tasks@brad-os.iam.gserviceaccount.com',
     });

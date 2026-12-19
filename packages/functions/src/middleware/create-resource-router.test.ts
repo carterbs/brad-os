@@ -1,3 +1,4 @@
+import '../__tests__/supertest-loopback.setup.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { Firestore } from 'firebase-admin/firestore';
 import request from 'supertest';
@@ -66,7 +67,6 @@ class TestResourceRepository implements IBaseRepository<TestItem, CreateItemDTO,
 
 describe('createResourceRouter', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
     getFirestoreDbMock.mockReturnValue({});
   });
 
