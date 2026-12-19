@@ -33,11 +33,41 @@ pub struct Service {
     socket: Option<Socket>,
     wake: bool,
     next_read: Instant,
+    retry_protection: Instant,
     polls: BTreeMap<String, Instant>,
     merge_enabled: bool,
     _lock: File,
 }
 
+pub(super) fn executor_lock(path: &Path) -> Result<File, String> {
+    // Separate from SQLite's POSIX locks. Release automatically on process death.
+    let mut name = path.as_os_str().to_owned();
+    name.push(".executor.lock");
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(name)
+        .map_err(|e| e.to_string())?;
+    lock.try_lock()
+        .map_err(|e| format!("cannot acquire factory executor lock: {e}"))?;
+    Ok(lock)
+}
+pub(super) fn service_pin(
+    cwd: &str,
+    agents: &str,
+    rates: &Option<RateCard>,
+    merge: bool,
+) -> String {
+    hash(&(
+        cwd,
+        agents,
+        rates,
+        merge,
+        include_str!("../codex/CODEX_VERSION"),
+    ))
+}
 impl Service {
     pub fn open(
         path: &Path,
@@ -54,18 +84,12 @@ impl Service {
             .into_string()
             .map_err(|_| "invalid repository path")?;
         let path = path.canonicalize().map_err(|e| e.to_string())?;
-        // Separate from SQLite's POSIX locks. Release automatically on process death.
-        let mut name = path.as_os_str().to_owned();
-        name.push(".executor.lock");
-        let lock = File::options()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(name)
-            .map_err(|e| e.to_string())?;
-        lock.try_lock()
-            .map_err(|e| format!("cannot acquire factory executor lock: {e}"))?;
+        let lock = executor_lock(&path)?;
+        require(
+            !agents.repo.eq_ignore_ascii_case(github::BRADOS)
+                || (agents.repo == github::BRADOS && agents.base == github::INTEGRATION),
+            "BradOS issue delivery requires integration",
+        )?;
         let planner = &agents.roles[&Role::Planner];
         require(
             policy.planner.model == planner.tier
@@ -74,13 +98,7 @@ impl Service {
             "planner policy does not match local deployment",
         )?;
         let mut db = Store::open_existing(&path, policy.clone())?;
-        db.service_init(&hash(&(
-            &cwd,
-            &agents.digest,
-            &rates,
-            merge_enabled,
-            include_str!("../codex/CODEX_VERSION"),
-        )))?;
+        db.service_init(&service_pin(&cwd, &agents.digest, &rates, merge_enabled))?;
         let mut host = Self {
             db,
             policy,
@@ -90,6 +108,7 @@ impl Service {
             socket: None,
             wake: true,
             next_read: Instant::now(),
+            retry_protection: Instant::now(),
             polls: BTreeMap::new(),
             merge_enabled,
             _lock: lock,
@@ -251,7 +270,22 @@ impl Service {
             if self.socket.is_none() {
                 break;
             }
-            let Some((key, effect)) = self.db.service_claim()? else {
+            let claim = if self.agents.repo == github::BRADOS {
+                self.db.guarded_claim(|| {
+                    if Instant::now() < self.retry_protection {
+                        return false;
+                    }
+                    if github::integration_ready(&self.policy) {
+                        return true;
+                    }
+                    eprintln!("launch held: integration protection unverified");
+                    self.retry_protection = Instant::now() + Duration::from_secs(30);
+                    false
+                })?
+            } else {
+                self.db.service_claim()?
+            };
+            let Some((key, effect)) = claim else {
                 break;
             };
             match effect {
@@ -415,6 +449,13 @@ impl Service {
 }
 
 #[cfg(test)]
+fn fixture_agents(manifest: &Path) -> Agents {
+    let mut a = Agents::load(manifest).unwrap();
+    a.repo = "fixture/offline".into();
+    a.digest = hash(&(&a.repo, &a.base, &a.endpoint, &a.roles));
+    a
+}
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::factory::fixtures::{agree, policy};
@@ -539,7 +580,7 @@ mod tests {
         let mut host = Service::open(
             &path,
             policy(),
-            Agents::load(&manifest).unwrap(),
+            fixture_agents(&manifest),
             tmp.path(),
             None,
             false,

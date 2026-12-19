@@ -1,0 +1,245 @@
+//! Host-only, held-issue publication. Claims and receipts are journaled with the snapshot.
+use super::*;
+use store::Store;
+#[cfg(test)]
+mod tests;
+mod transport;
+pub use transport::{host, pre_push};
+pub(super) const DELIVERY_REF: &str = "refs/heads/integration";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    pub delivery_ref: String,
+    pub service_pin: String,
+    pub id: String,
+    pub project: String,
+    pub issue: u64,
+    pub version: u64,
+    pub intent: String,
+    pub pr: Option<String>,
+    pub head: String,
+    pub base: String,
+    pub candidate: String,
+    pub tree: String,
+    pub evidence: String,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Claim {
+    pub request: Request,
+    pub observed_base: Option<String>,
+}
+
+fn valid_hex(x: &str, n: usize) -> bool {
+    x.len() == n
+        && x.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        && !x.bytes().all(|b| b == b'0')
+}
+impl Request {
+    fn envelope(&self, observed_base: Option<String>, s: &Snapshot) -> Envelope {
+        let confirmed = observed_base.is_some();
+        Envelope {
+            actor: Actor::Reconciler,
+            source: "host/reconcile".into(),
+            id: format!("{}:{confirmed}:{}", self.id, s.version),
+            at: s.now,
+            schema: 1,
+            expected: Some(s.version),
+            command: Command::ReconcileIssueHead {
+                request: self.clone(),
+                observed_base,
+            },
+        }
+    }
+    fn validate(&self, s: &Snapshot) -> Result<(), String> {
+        let i = s.issues.get(&self.issue).ok_or("unknown issue")?;
+
+        require(
+            self.delivery_ref == DELIVERY_REF
+                && valid_hex(&self.service_pin, 64)
+                && nonempty(&self.id)
+                && self.project == s.project
+                && i.digest == self.intent
+                && i.pr == self.pr
+                && i.head == self.head
+                && self.head != self.base
+                && self.candidate != self.head
+                && self.candidate != self.base
+                && [&self.head, &self.base, &self.candidate, &self.tree]
+                    .iter()
+                    .all(|x| valid_hex(x, 40))
+                && valid_hex(&self.evidence, 64),
+            "incorrect reconciliation binding",
+        )?;
+        require(
+            s.paused.contains(&self.issue)
+                && matches!(i.phase, Phase::Active | Phase::Candidate)
+                && i.intent.artifact.is_none()
+                && i.tasks
+                    .values()
+                    .any(|t| t.spec.kind == Kind::Code && t.last.is_some())
+                && !i.tasks.values().any(|t| {
+                    matches!(
+                        t.status,
+                        Status::Assigned(_) | Status::Checking(_) | Status::Integrating(_)
+                    )
+                })
+                && !s.runs.values().any(|r| {
+                    r.issue == self.issue && (r.stopped.is_none() || r.quarantine.is_some())
+                })
+                && !s.pending.values().any(|e| match e {
+                    Effect::Publish { run, .. }
+                    | Effect::Check { run, .. }
+                    | Effect::Launch { run, .. }
+                    | Effect::Observe { run, .. }
+                    | Effect::Cancel { run, .. } => s.runs[run].issue == self.issue,
+                    Effect::Merge { issue, .. }
+                    | Effect::Gate { issue, .. }
+                    | Effect::Pr { issue, .. } => *issue == self.issue,
+                    Effect::Release(_) => false,
+                }),
+            "hold and drain issue first",
+        )
+    }
+}
+pub(super) fn transition(
+    s: &mut Snapshot,
+    input: &Envelope,
+    r: &Request,
+    observed_base: Option<String>,
+) -> Result<(), String> {
+    r.validate(s)?;
+    require(
+        *input
+            == r.envelope(
+                observed_base.clone(),
+                &Snapshot {
+                    version: s.version - 1,
+                    now: s.now,
+                    ..Default::default()
+                },
+            ),
+        "invalid host envelope",
+    )?;
+    let confirmed = observed_base.is_some();
+    if !confirmed {
+        require(
+            r.version == s.version - 1
+                && !s.reconciliations.contains_key(&r.id)
+                && !s
+                    .reconciliations
+                    .values()
+                    .any(|c| c.observed_base.is_none() && c.request.issue == r.issue),
+            "stale or duplicate claim",
+        )?;
+        s.reconciliations.insert(
+            r.id.clone(),
+            Claim {
+                request: r.clone(),
+                observed_base: None,
+            },
+        );
+    } else {
+        let c = s.reconciliations.get_mut(&r.id).ok_or("missing claim")?;
+        require(
+            c.observed_base.is_none() && c.request == *r,
+            "wrong receipt",
+        )?;
+        require(
+            observed_base.as_deref().is_some_and(|v| valid_hex(v, 40)),
+            "missing base observation",
+        )?;
+        c.observed_base = observed_base;
+        let i = s.get(r.issue)?;
+        i.head = r.candidate.clone();
+        i.phase = Phase::Active;
+        let mut stale: BTreeSet<_> = i
+            .tasks
+            .iter()
+            .filter(|(_, t)| t.spec.kind != Kind::Code)
+            .map(|(k, _)| k.clone())
+            .collect();
+        loop {
+            let n = stale.len();
+            for (k, t) in &i.tasks {
+                if !stale.is_disjoint(&t.spec.deps) {
+                    stale.insert(k.clone());
+                }
+            }
+            if n == stale.len() {
+                break;
+            }
+        }
+        for k in stale {
+            let t = i.tasks.get_mut(&k).unwrap();
+            if matches!(t.status, Status::Satisfied(_)) {
+                t.status = Status::Waiting;
+            }
+        }
+    }
+    s.events.push(format!(
+        "issue {} reconciliation {} confirmed={confirmed}",
+        r.issue, r.id
+    ));
+    Ok(())
+}
+pub(super) fn fence(old: &Snapshot, new: &Snapshot) -> Result<(), String> {
+    for c in old
+        .reconciliations
+        .values()
+        .filter(|c| c.observed_base.is_none())
+    {
+        let id = c.request.issue;
+
+        require(
+            old.issues.get(&id) == new.issues.get(&id) && new.paused.contains(&id),
+            "issue reconciliation pending",
+        )?;
+    }
+    Ok(())
+}
+trait Remote {
+    fn verify(&self, _: &Request) -> Result<(), String> {
+        Ok(())
+    }
+    fn observe(&self, r: &Request) -> Result<(String, String), String>;
+    fn publish(&mut self, r: &Request) -> Result<(), String>;
+}
+fn execute(db: &mut Store, r: &Request, remote: &mut impl Remote) -> Result<Claim, String> {
+    let mut s = db.snapshot()?;
+    let claimed = if let Some(c) = s.reconciliations.get(&r.id) {
+        require(c.request == *r, "conflicting request")?;
+        if c.observed_base.is_some() {
+            return Ok(c.clone());
+        }
+        true
+    } else {
+        require(r.version == s.version, "stale version")?;
+        false
+    };
+    r.validate(&s)?;
+    let (tip, base) = remote.observe(r)?;
+    if tip == r.head {
+        require(base == r.base, "stale integration")?;
+        remote.verify(r)?;
+        if !claimed {
+            db.ingest(&r.envelope(None, &s))?;
+        }
+        require(
+            remote.observe(r)? == (r.head.clone(), r.base.clone()),
+            "remote changed",
+        )?;
+        remote.publish(r)?;
+    } else {
+        require(claimed && tip == r.candidate, "unexpected issue ref")?;
+    }
+    let (tip, current_base) = remote.observe(r)?;
+    require(tip == r.candidate, "publication unconfirmed")?;
+    s = db.snapshot()?;
+    if s.reconciliations[&r.id].observed_base.is_some() {
+        return Ok(s.reconciliations[&r.id].clone());
+    }
+    let result = db.ingest(&r.envelope(Some(current_base), &s))?;
+    Ok(result.state.reconciliations[&r.id].clone())
+}

@@ -35,7 +35,7 @@ fn setup(root: &Path, format: ArtifactFormat) -> Service {
     Service::open(
         &path,
         policy(),
-        Agents::load(&manifest).unwrap(),
+        fixture_agents(&manifest),
         root,
         None,
         false,

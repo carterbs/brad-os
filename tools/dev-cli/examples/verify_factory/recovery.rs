@@ -54,6 +54,7 @@ pub(super) fn verify(path: &Path) -> Result<(), Box<dyn Error>> {
         let actor = match a.as_str() {
             "Dot" => Actor::Dot,
             "Worker" => Actor::Worker,
+            "Reconciler" => Actor::Reconciler,
             "Provider" => Actor::Provider,
             _ => return Err(a.into()),
         };
@@ -139,7 +140,7 @@ pub(super) fn verify(path: &Path) -> Result<(), Box<dyn Error>> {
             return Err(format!("recovery mismatch {row}").into());
         }
     }
-    if seen.len() != 1920 {
+    if seen.len() != 2560 {
         return Err("incomplete recovery exploration".into());
     }
     println!(
