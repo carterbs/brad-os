@@ -463,6 +463,58 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
     }
 }
 
+pub(super) fn reconciliation_refs(
+    r: &super::reconcile::Request,
+    checks: &BTreeSet<String>,
+    fetch: impl FnMut(&str) -> Option<Value>,
+) -> Option<(String, String)> {
+    let mut api = Api {
+        repo: "carterbs/brad-os",
+        base: "main",
+        fetch,
+    };
+    let protection = api.read("branches/main/protection")?;
+    let required = &protection["required_status_checks"];
+    let contexts = required["checks"]
+        .as_array()?
+        .iter()
+        .map(|v| (v["app_id"].as_u64()? > 0).then_some(v["context"].as_str()?.to_owned()))
+        .collect::<Option<BTreeSet<_>>>()?;
+    if required["strict"] != true
+        || protection["enforce_admins"]["enabled"] != true
+        || contexts.is_empty()
+        || !checks.is_subset(&contexts)
+    {
+        return None;
+    }
+    let head = api.tip(&format!("factory/issue-{}", r.issue))?;
+    let main = api.tip("main")?;
+    let list = api.read(&format!(
+        "pulls?state=all&head=carterbs%3Afactory%2Fissue-{}&per_page=2",
+        r.issue
+    ))?;
+    match (list.as_array()?.as_slice(), r.pr.as_deref()) {
+        ([], None) => {}
+        ([row], Some(id)) if row["number"].as_u64()?.to_string() == id => {
+            let pr = api.pr(r.issue, &head, Some(id))?;
+            if pr["state"] != "open" || pr["merged"] != false || pr["base"]["sha"] != main {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    if head == r.candidate {
+        let commit = api.read(&format!("git/commits/{head}"))?;
+        if commit["sha"] != head
+            || commit["tree"]["sha"] != r.tree
+            || api.parents(&head)? != [&r.head, &r.base].map(String::as_str)
+        {
+            return None;
+        }
+    }
+    Some((head, main))
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;

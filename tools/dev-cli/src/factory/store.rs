@@ -262,6 +262,14 @@ impl Store {
 
     /// The caller authenticates and binds the actor and source before ingress.
     pub fn apply(&mut self, input: &Envelope) -> Result<Transition, String> {
+        require(
+            !matches!(input.command, Command::ReconcileIssueHead { .. })
+                && input.actor != Actor::Reconciler,
+            "reserved host operation",
+        )?;
+        self.ingest(input)
+    }
+    pub(super) fn ingest(&mut self, input: &Envelope) -> Result<Transition, String> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)

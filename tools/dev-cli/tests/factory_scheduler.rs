@@ -81,3 +81,34 @@ fn reload_recover_and_verify_an_isolated_copy() {
         json!({"verified":true})
     );
 }
+
+#[test]
+fn reconciliation_hook_rejects_absent_or_additional_updates() {
+    let temp = tempfile::tempdir().unwrap();
+    let exe = env!("CARGO_BIN_EXE_factory-reconcile");
+    assert!(Command::new(exe).arg("--help").status().unwrap().success());
+    let hook = temp.path().join("pre-push");
+    std::os::unix::fs::symlink(exe, &hook).unwrap();
+    let expected = "a a refs/heads/factory/issue-1 b\n";
+    for input in [
+        expected,
+        "",
+        "a a refs/heads/factory/issue-1 0\n",
+        "a a refs/heads/main b\n",
+        &expected.repeat(2),
+    ] {
+        let mut child = Command::new(&hook)
+            .env("BRAD_EXPECT", expected)
+            .stdin(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        assert_eq!(child.wait().unwrap().success(), input == expected);
+    }
+}
