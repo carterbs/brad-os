@@ -372,10 +372,55 @@ fn delivery(old: &Snapshot, new: &Snapshot, p: &Policy, input: &Envelope) -> Res
             )?,
             Some(previous) => {
                 if previous.digest != i.digest || previous.decision != i.decision {
+                    let authorized = match &input.command {
+                        Command::Amend {
+                            issue,
+                            decision,
+                            digest,
+                            ..
+                        } => issue == id && decision == &i.decision && digest == &i.digest,
+                        Command::RecoverTask {
+                            issue,
+                            key,
+                            run,
+                            action:
+                                Recovery::Revise {
+                                    proposal,
+                                    current_digest,
+                                    digest,
+                                    owner_decision,
+                                },
+                        } => issue == id
+                            && input.expected == Some(old.version)
+                            && current_digest == &previous.digest
+                            && digest == &i.digest
+                            && owner_decision == &i.decision
+                            && !old.consumed(owner_decision)
+                            && !old.links.contains_key(proposal)
+                            && new.links.get(proposal) == Some(id)
+                            && old
+                                .proposals
+                                .get(proposal)
+                                .and_then(|t| serde_json::from_str::<Intent>(t).ok())
+                                .as_ref()
+                                == Some(&i.intent)
+                            && previous.tasks.get(key).is_some_and(|t| {
+                                t.last == Some(*run) && matches!(t.status, Status::Blocked(_))
+                            }) && old.runs.get(run).is_some_and(|r| {
+                            r.issue == *id
+                                && &r.key == key
+                                && r.revision == previous.revision
+                                && r.stopped.is_some()
+                                && matches!(&r.phase,RunPhase::Stopped(reason) if reason=="blocked")
+                        })
+                            && previous.revision.checked_add(1) == Some(i.revision)
+                            && i.previous_decisions.contains(&previous.decision)
+                            && i.graph.is_none()
+                            && i.phase == Phase::Planning,
+                        _ => false,
+                    };
                     require(
-                        input.actor == Actor::Dot
-                            && matches!(&input.command,
-                        Command::Amend{issue,decision,digest,..} if issue==id && decision==&i.decision && digest==&i.digest),
+                        input.actor == Actor::Dot && authorized,
                         "intent without agreement",
                     )?;
                 }

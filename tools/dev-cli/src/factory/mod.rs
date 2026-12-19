@@ -6,8 +6,8 @@ pub mod codex;
 pub mod github;
 pub mod meter;
 pub mod runtime;
-pub mod wake;
 pub mod service;
+pub mod wake;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 mod plan;
@@ -169,6 +169,8 @@ pub enum Effect {
 mod usage;
 pub use usage::*;
 mod integration;
+mod recovery;
+pub use recovery::Recovery;
 #[cfg(test)]
 mod model;
 #[cfg(test)]
@@ -228,6 +230,12 @@ pub enum Command {
     Hold {
         issue: u64,
         reason: String,
+    },
+    RecoverTask {
+        issue: u64,
+        key: String,
+        run: u64,
+        action: Recovery,
     },
     Resolve {
         issue: u64,
@@ -420,6 +428,7 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
         Agree { .. }
         | Revise { .. }
         | Hold { .. }
+        | RecoverTask { .. }
         | Resolve { .. }
         | Cancel(_)
         | CancelObserved { .. }
@@ -580,6 +589,18 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
             require(i.phase == Phase::Merging, "not merging")?;
             i.phase = Phase::Candidate;
             s.repair(p, issue, key, reason)?;
+        }
+        RecoverTask {
+            issue,
+            key,
+            run,
+            action,
+        } => {
+            let control = s.recovery_command(issue, &key, run, &action)?;
+            s.control(p, control)?;
+            if let Recovery::Revise { proposal, .. } = action {
+                s.links.insert(proposal, issue);
+            }
         }
         ContinueArtifact { issue, run, reason } => {
             let attempt = s.runs.get(&run).ok_or("missing artifact run")?;

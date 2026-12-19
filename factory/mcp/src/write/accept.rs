@@ -7,7 +7,7 @@ use std::{path::Path, process::Command as Git};
 pub struct Port {
     project: String,
     repository: String,
-    retired: BTreeSet<String>,
+    pub(super) retired: BTreeSet<String>,
 }
 
 impl Port {

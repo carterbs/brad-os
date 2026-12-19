@@ -35,6 +35,17 @@ The project must match the pinned policy. An absolute local Git path also works 
 2. After adoption read `live_list_issues.reviewable`. Show the owner the intent. On agreement call `live_accept_proposal` with `proposal`, its `digest`, a unique stable `decision` reference, `request_id` and `expected_version`. No registry write is needed. The host resolves refs/heads/main with Git, uses priority 1 and selects the next issue number above the registry and scheduler high-water marks.
 3. Reconcile through `live_get_request` and `live_list_issues.links`. The returned issue number is provisional until applied. Replaying identical inputs resolves the prior receipt even if Git is offline. Concurrent commands can race on a version. After rejection refresh state, check the link and digest, then resubmit only if still needed with a fresh request ID.
 
+## Stopped-task recovery
+
+Add `--recovery` after `--dot APPROVALS.json --accept PORT.json` only on the trusted foreman launcher. Use matching scheduler, service and MCP builds before enabling it. All callers of that launcher have these powers. A decision reference records the foreman's attestation of a separate owner agreement. The server does not read chat or verify a human signature. Keep this port inaccessible to workers. No control changes project policy, Git credentials, capacity or merge checks.
+
+Read `live_get_blockers` first and match a Blocked task to the current issue. Both calls require `issue`, `task`, `run`, `expected_version` and a stable unique `request_id`. A stopped, bound provider blocker is required. AwaitingInput, unknown ownership, a hold, a paused or quarantined project, and pending cancellation require their existing operator paths. Never guess the latest attempt.
+
+- `live_resolve_stopped_task` takes a nonempty `rationale` and optionally `options` containing two different suggestions. Keep the combined feedback under 4096 UTF-8 bytes. The worker retains discretion. The next attempt names the blocked parent and resumes its thread when the pinned runner supports it.
+- `live_revise_blocked_issue` requires a new owner agreement. Record the revised structured intent as an inert proposal. Use its key as `proposal`, its reviewed `digest`, the current issue's `current_digest` from `live_get_issue.digest`, and a new `owner_decision` reference. Do not call `live_accept_proposal` on the replacement. The scheduler requires no active sibling or existing PR. It consumes this proposal on the same issue, preserves decision history, invalidates the old graph and starts a fresh planner. Changed scope cannot override the project path allowlist.
+
+Use `live_get_request` and a fresh issue read to confirm adoption. A queued receipt only confirms durable submission. Retry an uncertain request with identical inputs. After a stale rejection reconcile before using a new request ID. Do not resubmit if the attempt changed.
+
 ## Legacy registration
 
 The approval registry belongs to the trusted operator. Load it at startup and restart MCP after changing it. Start with an empty decisions array. Add an entry only for an independently confirmed owner decision, with the actual project, issue ID, verified full base SHA, priority from 0 through 3 and exact approved intent. An optional proposal key must already exist at consumption time. The following is synthetic.
