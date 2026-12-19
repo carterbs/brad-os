@@ -1,13 +1,13 @@
 --------------------------- MODULE Contract ---------------------------
-Revision == "70a8be4e78977d5e914e1b9310f21ed526ea354e13e6fb82633344668a077c6c"
-Actor == {"Dot", "Provider", "Worker"}
+Revision == "59272a0834bef3377e696d77f352dc2a3d5885ce00e6773544bbe6e3e3417d00"
+Actor == {"Reconciler", "Dot", "Provider", "Worker"}
 Kind == {"Planning", "Code", "Check", "Review", "Integration"}
 Role == {"Foreman", "Planner", "Worker", "Inspector", "Integrator"}
 Model == {"Luna", "Sol", "Astra"}
 Phase == {"Planning", "Active", "Verified", "Candidate", "Merging", "Merged", "Blocked", "Cancelling", "Cancelled"}
 Status == {"Waiting", "Ready", "Assigned", "Checking", "Integrating", "Satisfied", "Backoff", "Blocked"}
 RunPhase == {"Launching", "Running", "Unknown", "Draining", "Stopped"}
-Command == {"Tick", "Recover", "Restart", "Propose", "Agree", "Amend", "Revise", "Hold", "RecoverTask", "Resolve", "Cancel", "CancelObserved", "Capacity", "Observe", "Attention", "Usage", "Receipt", "WithdrawMerge", "Feedback", "ContinueArtifact", "Release"}
+Command == {"ReconcileIssueHead", "Tick", "Recover", "Restart", "Propose", "Agree", "Amend", "Revise", "Hold", "RecoverTask", "Resolve", "Cancel", "CancelObserved", "Capacity", "Observe", "Attention", "Usage", "Receipt", "WithdrawMerge", "Feedback", "ContinueArtifact", "Release"}
 Report == {"Started", "Unknown", "Submitted", "Transient", "Blocked", "Cancelled", "Plan"}
 Effect == {"Launch", "Observe", "Cancel", "Check", "Publish", "Pr", "Gate", "Merge", "Release"}
 Receipt == {"PrClosed", "Failed", "Verified", "Published", "LostRace", "PullRequest", "Evidence", "BaseChanged", "Merged", "Unknown", "Absent"}

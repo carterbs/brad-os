@@ -26,7 +26,7 @@ pub struct PlanReceipt {
 }
 
 impl Cutover<'_> {
-    fn pins(&self) -> Result<(String, String), String> {
+    pub(in crate::factory) fn pins(&self) -> Result<(String, String), String> {
         let a = self.agents;
         require(
             a.repo == github::BRADOS && a.base == github::INTEGRATION,

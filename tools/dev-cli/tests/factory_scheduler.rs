@@ -167,3 +167,48 @@ fn offline_integration_cutover_uses_original_pin_and_only_fixture_refs() {
     store.service_init(&pin("integration")).unwrap();
     store.verify_replay().unwrap();
 }
+
+#[test]
+fn reconciliation_hook_rejects_absent_or_additional_updates() {
+    let temp = tempfile::tempdir().unwrap();
+    let exe = env!("CARGO_BIN_EXE_factory-reconcile");
+    assert!(Command::new(exe).arg("--help").status().unwrap().success());
+    assert!(!Command::new(exe).status().unwrap().success());
+    for (mode, rates) in [("invalid", "-"), ("protected", "missing-rates")] {
+        let cli = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let result = Command::new(exe)
+            .current_dir(temp.path())
+            .arg("absent.db")
+            .arg(cli.join("factory-policy.example.json"))
+            .arg(cli.join("../../factory/agents.toml"))
+            .args([".", mode, rates, "request", "bundle", "evidence"])
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(!temp.path().join("absent.db").exists());
+    }
+    let hook = temp.path().join("pre-push");
+    std::os::unix::fs::symlink(exe, &hook).unwrap();
+    let expected = "a a refs/heads/factory/issue-1 b\n";
+    for input in [
+        expected,
+        "",
+        "a a refs/heads/factory/issue-1 0\n",
+        "a a refs/heads/main b\n",
+        &expected.repeat(2),
+    ] {
+        let mut child = Command::new(&hook)
+            .env("BRAD_EXPECT", expected)
+            .stdin(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        assert_eq!(child.wait().unwrap().success(), input == expected);
+    }
+}

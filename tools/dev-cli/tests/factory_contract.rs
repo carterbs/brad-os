@@ -22,7 +22,7 @@ macro_rules! inventory {
 #[test]
 fn protocol_alphabet_matches_specification() {
     let declarations = [
-        inventory!(Actor, Dot, Provider, Worker),
+        inventory!(Actor, Reconciler, Dot, Provider, Worker),
         inventory!(Kind, Planning, Code, Check, Review, Integration),
         inventory!(Role, Foreman, Planner, Worker, Inspector, Integrator),
         inventory!(Model, Luna, Sol, Astra),
@@ -44,6 +44,7 @@ fn protocol_alphabet_matches_specification() {
         inventory!(RunPhase, Launching, Running, Unknown, Draining, Stopped),
         inventory!(
             Command,
+            ReconcileIssueHead,
             Tick,
             Recover,
             Restart,
@@ -137,6 +138,7 @@ fn implementation_and_proof_are_bound_to_contract() {
         "factory",
         "formal/factory",
         "tools/dev-cli/src/factory",
+        "tools/dev-cli/src/bin/factory-reconcile.rs",
         "tools/dev-cli/src/bin/factory-scheduler.rs",
         "tools/dev-cli/src/bin/factory-service.rs",
         "tools/dev-cli/src/bin/factory-integration-cutover.rs",

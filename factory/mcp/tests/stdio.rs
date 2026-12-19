@@ -561,7 +561,25 @@ fn dot_accepts_exact_proposal_once_with_no_operator_registration() {
         "integration only",
     ]);
     let head = git(&["-C", "remote", "rev-parse", "HEAD"]);
-    assert_ne!(head, git(&["-C", "remote", "rev-parse", "main"]));
+    git(&["-C", "remote", "switch", "main"]);
+    git(&[
+        "-C",
+        "remote",
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "main only",
+    ]);
+    let main = git(&["-C", "remote", "rev-parse", "main"]);
+    let common = git(&["-C", "remote", "merge-base", "main", "integration"]);
+    assert_ne!(common, head);
+    assert_ne!(common, main);
     let policy = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tools/dev-cli/factory-policy.example.json");
     let db = root.join("state.db");
@@ -647,6 +665,25 @@ fn dot_accepts_exact_proposal_once_with_no_operator_registration() {
     assert!(store.consume().unwrap());
     assert!(store.consume().unwrap_err().contains("stale version"));
     drop(dot);
+    let snapshot = store.snapshot().unwrap();
+    let Some(dev_cli::factory::Effect::Launch { head: assigned, .. }) =
+        snapshot.pending.values().next()
+    else {
+        panic!("missing assignment")
+    };
+    assert_eq!(assigned, &head);
+    git(&[
+        "-C",
+        "remote",
+        "worktree",
+        "add",
+        "--detach",
+        "../assigned",
+        assigned,
+    ]);
+    assert_eq!(git(&["-C", "assigned", "rev-parse", "HEAD"]), head);
+    assert_eq!(git(&["-C", "remote", "rev-parse", "main"]), main);
+    git(&["-C", "remote", "worktree", "remove", "../assigned"]);
     fs::rename(&repo, root.join("offline")).unwrap();
     let mut dot = start();
     assert_eq!(dot.call(10, name, args.clone())["status"], "applied");

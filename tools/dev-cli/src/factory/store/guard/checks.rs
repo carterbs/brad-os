@@ -427,7 +427,41 @@ fn delivery(old: &Snapshot, new: &Snapshot, p: &Policy, input: &Envelope) -> Res
                 if matches!(previous.phase, Phase::Merged(_)) {
                     require(previous == i, "altered merged issue")?;
                 }
-                if previous.head != i.head {
+                if previous.head != i.head
+                    && matches!(input.command, Command::ReconcileIssueHead { .. })
+                {
+                    let Command::ReconcileIssueHead {
+                        request: r,
+                        observed_base: Some(base),
+                    } = &input.command
+                    else {
+                        return Err("missing reconciliation confirmation".into());
+                    };
+                    require(
+                        input.actor == Actor::Reconciler
+                            && r.delivery_ref == reconcile::DELIVERY_REF
+                            && !r.service_pin.is_empty()
+                            && r.issue == *id
+                            && previous.head == r.head
+                            && i.head == r.candidate
+                            && previous.pr == i.pr
+                            && previous.digest == i.digest
+                            && old
+                                .reconciliations
+                                .get(&r.id)
+                                .is_some_and(|c| c.observed_base.is_none() && c.request == *r)
+                            && new.reconciliations.get(&r.id).is_some_and(|c| {
+                                c.observed_base.as_ref() == Some(base) && c.request == *r
+                            })
+                            && new.paused.contains(id)
+                            && i.phase == Phase::Active
+                            && i.tasks.values().all(|t| {
+                                t.spec.kind == Kind::Code
+                                    || !matches!(t.status, Status::Satisfied(_))
+                            }),
+                        "unverified reconciliation",
+                    )?;
+                } else if previous.head != i.head {
                     let Command::Receipt {
                         key,
                         result: Receipt::Published(sha),
@@ -501,6 +535,64 @@ pub(super) fn transition(
         old.issues.keys().all(|id| new.issues.contains_key(id)),
         "deleted issue",
     )?;
+    // A claim cannot be installed, released or rewritten by another command.
+    if let Command::ReconcileIssueHead {
+        request: r,
+        observed_base,
+    } = &input.command
+    {
+        let before = old.issues.get(&r.issue).ok_or("missing held issue")?;
+        let after = &new.issues[&r.issue];
+        let mut expected = old.reconciliations.clone();
+        let prior = expected.insert(
+            r.id.clone(),
+            reconcile::Claim {
+                request: r.clone(),
+                observed_base: observed_base.clone(),
+            },
+        );
+        require(
+            input.actor == Actor::Reconciler
+                && r.delivery_ref == reconcile::DELIVERY_REF
+                && !r.service_pin.is_empty()
+                && input.expected == Some(old.version)
+                && old.paused.contains(&r.issue)
+                && old.paused == new.paused
+                && old.runs == new.runs
+                && old.pending == new.pending
+                && old.ledger == new.ledger
+                && before.digest == r.intent
+                && before.head == r.head
+                && before.pr == r.pr
+                && old.project == r.project
+                && new.reconciliations == expected
+                && match observed_base {
+                    None => prior.is_none() && old.version == r.version && before == after,
+                    Some(_) => {
+                        prior.is_some_and(|c| c.observed_base.is_none() && c.request == *r)
+                            && after.head == r.candidate
+                            && after.head != before.head
+                    }
+                },
+            "invalid reconciliation claim or receipt",
+        )?;
+    } else {
+        require(
+            old.reconciliations == new.reconciliations,
+            "changed reconciliation ledger",
+        )?;
+        for c in old
+            .reconciliations
+            .values()
+            .filter(|c| c.observed_base.is_none())
+        {
+            let id = c.request.issue;
+            require(
+                new.paused.contains(&id) && old.issues.get(&id) == new.issues.get(&id),
+                "lost reconciliation fence",
+            )?;
+        }
+    }
     snapshot(new, p)?;
     admissions(old, new, p, input)?;
     delivery(old, new, p, input)
