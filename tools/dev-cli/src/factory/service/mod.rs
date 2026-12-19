@@ -13,6 +13,7 @@ use std::{
     path::Path,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+pub(in crate::factory) mod identity;
 mod merge;
 mod observe;
 mod planner;
@@ -84,6 +85,17 @@ impl Service {
             .into_string()
             .map_err(|_| "invalid repository path")?;
         let path = path.canonicalize().map_err(|e| e.to_string())?;
+        identity::verify(
+            &path,
+            &policy,
+            &agents,
+            &cwd,
+            merge_enabled,
+            rates.is_some(),
+        )?;
+        if agents.endpoint == identity::ENDPOINT {
+            identity::check_profiles(Path::new(identity::ROOT))?;
+        }
         let lock = executor_lock(&path)?;
         require(
             !agents.repo.eq_ignore_ascii_case(github::BRADOS)
@@ -98,7 +110,12 @@ impl Service {
             "planner policy does not match local deployment",
         )?;
         let mut db = Store::open_existing(&path, policy.clone())?;
-        db.service_init(&service_pin(&cwd, &agents.digest, &rates, merge_enabled))?;
+        let expected = service_pin(&cwd, &agents.digest, &rates, merge_enabled);
+        if agents.endpoint == identity::ENDPOINT {
+            // This host must already have the separately reviewed cutover receipt.
+            db.require_pin(&expected)?;
+        }
+        db.service_init(&expected)?;
         let mut host = Self {
             db,
             policy,
@@ -237,7 +254,19 @@ impl Service {
         } else {
             agent.prompt.clone()
         };
+        let profile = if artifact.is_none() && self.agents.endpoint == identity::ENDPOINT {
+            let role = identity::profile(spec.kind);
+            if let Err(error) = identity::check_profiles(Path::new(identity::ROOT))
+                .and_then(|_| identity::provision(role))
+            {
+                return self.report(run, Report::Blocked(error));
+            }
+            Some(role)
+        } else {
+            None
+        };
         let result = self.socket.as_mut().ok_or("disconnected")?.launch(
+            profile,
             access.as_ref(),
             &agent.model,
             &agent.effort,
@@ -411,7 +440,13 @@ impl Service {
             self.submit(Command::Tick)?;
         }
         if self.socket.is_none() {
-            match Socket::connect(&self.agents.endpoint) {
+            let connection = if self.agents.endpoint == identity::ENDPOINT {
+                identity::check_profiles(Path::new(identity::ROOT))?;
+                Socket::connect_host()
+            } else {
+                Socket::connect(&self.agents.endpoint)
+            };
+            match connection {
                 Ok(s) => {
                     self.socket = Some(s);
                     self.wake = true;

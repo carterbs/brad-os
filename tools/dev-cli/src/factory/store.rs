@@ -8,6 +8,7 @@ use std::{path::Path, time::Duration};
 mod artifacts;
 pub use artifacts::artifact_visible;
 pub mod cutover;
+mod epochs;
 mod guard;
 pub mod service;
 mod subscriptions;
@@ -570,6 +571,7 @@ impl Store {
         let tx = self.conn.unchecked_transaction().map_err(error)?;
         require(!guard::quarantined(&tx)?, "dispatch quarantined")?;
         let mut state = Snapshot::default();
+        let mut history = epochs::History::load(&tx, &self.policy)?;
         let mut stmt = tx
             .prepare("SELECT seq,observed,response FROM inbox ORDER BY seq")
             .map_err(error)?;
@@ -585,14 +587,16 @@ impl Store {
         for row in rows {
             let (seq, request, response) = row.map_err(error)?;
             let input = serde_json::from_str(&request).map_err(error)?;
-            let actual = decide(&state, &input, &self.policy);
+            let actual = decide(&state, &input, history.policy());
             if serde_json::to_string(&actual).map_err(error)? != response {
                 return Err(format!("replay mismatch at input {seq}"));
             }
             if let Ok(change) = actual {
                 state = change.state;
             }
+            history.after(seq, &mut state)?;
         }
+        history.finish()?;
         if state != verified(&tx)? {
             return Err("snapshot disagrees with replay".into());
         }

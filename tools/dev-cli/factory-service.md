@@ -140,3 +140,11 @@ New BradOS launches require fresh classic protection reads for both branches bef
 6. Before restart or any other write, rollback can restore the verified offline backup and matching prior files together under maintenance lock. Keep dispatch suspended. After new writes, preserve the current database and reconcile all effects before any recovery. Never delete a pin, lock, outbox row or binding. Never downgrade a live writer.
 
 The migration makes no GitHub writes and does not execute an integration-to-main release.
+
+### Mac host safeguards
+
+The private Mac deployment has additional [identity checks](src/factory/service/identity.rs). Keep its existing protected executor, authenticated loopback provider, restricted filesystem and network profiles, Node runtime and scoped Dot launcher. The exact project, canonical paths, five-slot policy, endpoint, resolved roles, no rate card and protected mode must reproduce the prior service pin with the historical base. The executor also requires the separately migrated integration pin before initialization. No configuration digest is supplied by a worker.
+
+The provider configuration and the private grant helper retained under the archived recovery source are digest checked. Preserve both files. A missing file, changed policy or stale pin requires review. Never fall back to an unauthenticated socket, an ambient worker credential or a different permission profile. The provider capability is confined to the exact private loopback endpoint. The ordinary socket client cannot dial its reserved port.
+
+Planning, checks and review use the read profile. Code gets repository contents write access. Integration gets pull request write access. Only the trusted host exchanges the grant for a single repository. Reject unexpected scopes before atomically replacing the selected role's private GitHub configuration. Require the expected workspace profile, no extra writable roots and human approval settings before starting a turn. Private artifacts retain isolated, network-disabled access without a role credential. The Dot connector keeps its restricted approval and stopped-task recovery modes. The deployment grants no new foreman operations or release permissions.
