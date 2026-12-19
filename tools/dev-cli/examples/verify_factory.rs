@@ -1,6 +1,8 @@
 //! Run TLC in isolated directories so concurrent checks never share state.
 #[path = "verify_factory/admission.rs"]
 mod admission;
+#[path = "verify_factory/artifacts.rs"]
+mod artifacts;
 #[path = "verify_factory/attention.rs"]
 mod attention;
 #[path = "verify_factory/codex.rs"]
@@ -37,6 +39,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     // The queue counts also match the independent Rust exploration.
     for (case, distinct) in [
         ("Admission", 1152),
+        ("Artifacts", 4104),
         ("RoleDispatch", 45),
         ("Attention", 40),
         ("FactoryService", 84),
@@ -52,6 +55,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     ] {
         let spec = match case {
             "Admission" => "Admission.tla",
+            "Artifacts" => "Artifacts.tla",
             "RoleDispatch" => "RoleDispatch.tla",
             "Attention" => "Attention.tla",
             "FactoryService" | "UnsafeService" => "FactoryService.tla",
@@ -103,6 +107,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             if let Some(output) = env::args_os().nth(2) {
                 fs::copy(&vectors, output)?;
             }
+        }
+        if passed && case == "Artifacts" {
+            artifacts::verify(&dir.join("vectors.dump"))?;
         }
         if passed && case == "RoleDispatch" {
             roles::verify(&dir.join("vectors.dump"))?;

@@ -4,6 +4,7 @@
 use super::{store::Store, Actor, Command, Envelope, Kind, Report, Transition};
 use serde_json::{json, Value};
 
+pub const BLOCKER_BYTES: usize = 128 * 1024;
 mod client;
 pub(super) mod snapshot;
 pub mod socket;
@@ -27,7 +28,7 @@ pub fn output_schema() -> Value {
         "properties":{
             "outcome":{"type":"string","enum":["submitted","blocked"],
                 "description":"Submit work for independent checking, or report that progress requires intervention."},
-            "reason":{"type":"string","description":"Empty for submitted. For blocked, give a concise reason (1-512 UTF-8 bytes) without secrets or personal data."}
+            "reason":{"type":"string","description":"Empty for submitted. For blocked, give a concise reason (1-131072 UTF-8 bytes, excluding an optional DOT: prefix) without secrets or personal data."}
         }
     })
 }

@@ -202,6 +202,7 @@ fn main() -> Result<()> {
     };
     let mut db = Store::open(&path, local.policy.clone())?;
     let intent = Intent {
+        artifact: None,
         outcome: "Verify a checked addition boundary".into(),
         constraints: "Local fixture only".into(),
         criteria: BTreeSet::from(["Overflow yields None".into()]),

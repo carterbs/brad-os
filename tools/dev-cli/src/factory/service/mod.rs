@@ -165,22 +165,65 @@ impl Service {
         {
             return Err("prior run binding mismatch".into());
         }
-        let prompt = json!({"role":role,"repo":self.agents.repo,"base":self.agents.base,"head":head,
+        let mut prompt = json!({"role":role,"repo":self.agents.repo,"base":self.agents.base,"head":head,
       "project":state.project,"issue":issue,"run":run,"operation":key,"intent":state.issues[&issue].intent,
       "allowed_paths":self.policy.paths,"task":spec,"prerequisites":attempt.deps,
       "feedback":attempt.parent.and_then(|r|state.feedback.get(&r))});
+        let artifact = state.issues[&issue].intent.artifact;
+        use codex::socket::ArtifactAccess;
+        let mut access = None;
+        if let Some(format) = artifact {
+            access = Some(ArtifactAccess::Source);
+            prompt["allowed_paths"] = json!([]);
+            prompt["delivery"] = json!({"format":format,"max_bytes":8388608});
+            if role != Role::Planner {
+                if spec.kind != Kind::Check || !spec.paths.is_empty() {
+                    return self.report(run, Report::Blocked("invalid artifact assignment".into()));
+                }
+                match self.db.stage_artifact(run, format, Path::new(&self.cwd)) {
+                    Ok(path) => {
+                        prompt["delivery"]["output_file"] = json!(path);
+                        access = Some(ArtifactAccess::Output(path));
+                    }
+                    Err(_) => {
+                        return self.report(
+                            run,
+                            Report::Blocked("private artifact staging unavailable".into()),
+                        )
+                    }
+                }
+            }
+        }
         let schema = if role == Role::Planner {
             planner::schema()
         } else if matches!(spec.kind, Kind::Check | Kind::Review) {
-            planner::evidence_schema()
+            let mut schema = planner::evidence_schema();
+            if artifact.is_some() {
+                schema["required"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!("sha256"));
+                schema["properties"]["sha256"] = json!({"type":"string"});
+            }
+            schema
         } else {
             codex::output_schema()
         };
+        let instructions = if artifact.is_some() {
+            format!(
+                "{}\n\n{}",
+                agent.prompt,
+                include_str!("../../../../../factory/prompts/artifact.md")
+            )
+        } else {
+            agent.prompt.clone()
+        };
         let result = self.socket.as_mut().ok_or("disconnected")?.launch(
+            access.as_ref(),
             &agent.model,
             &agent.effort,
             &self.cwd,
-            &agent.prompt,
+            &instructions,
             &prompt.to_string(),
             schema,
             prior.as_ref().map(Binding::thread),
@@ -475,3 +518,6 @@ mod tests {
         db.verify_replay().unwrap();
     }
 }
+
+#[cfg(test)]
+mod artifact_tests;

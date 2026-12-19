@@ -98,7 +98,8 @@ fn copy_sources(from: &Path, to: &Path) -> Result<()> {
 
 fn stage(workspace: &Path) -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    for file in ["Cargo.toml", "Cargo.lock"] {
+    fs::create_dir_all(workspace.join("factory/prompts"))?;
+    for file in ["Cargo.toml", "Cargo.lock", "factory/prompts/artifact.md"] {
         fs::copy(root.join(file), workspace.join(file))?;
     }
     // Keep workspace membership and the lockfile identical in the staged checkout.

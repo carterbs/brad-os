@@ -32,6 +32,8 @@ Mac      Factory service ---- SQLite state + transactional outbox
 3. The scheduler assigns capacity without calling a model. Workers iterate in isolation, integrate into the issue branch and respond to feedback. Each code issue produces one PR to the configured base. Evidence-only work can reach `Verified` without a PR.
 4. Protected merge requests are opt-in. By default the service observes merges. Dot independently resolves exceptions. A verified merge closes the issue. Release QA, distribution and notification run on a separate clock.
 
+For file deliverables, use a [private artifact task](artifacts.md). Dot retrieves the output and can request another iteration on the same issue.
+
 **Example.** The owner agrees to add a workout history filter. Sol plans a filter implementation, an independent UI task against an agreed interface and an integration check depending on both. Two agents run concurrently. A test finds a date boundary error. The original implementer fixes it, and the affected checks run again. A worker notices an unrelated chart problem and submits a proposal. Only the filter ships in this PR. If it is the tenth eligible merge, the release process freezes that commit while work continues on the next issue.
 
 ## Configuration and runtime boundaries

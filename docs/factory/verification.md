@@ -16,7 +16,11 @@ cargo test --locked -p dev-cli --lib factory
 cargo test --locked -p dev-cli --test factory_scheduler
 cargo test --locked -p dev-cli --bin factory-worktree-check
 cargo test --locked -p factory-mcp
+cargo build --locked -p factory-mcp
+FACTORY_MCP_BIN="$(pwd)/target/debug/factory-mcp" cargo test --locked -p dev-cli --lib artifact_stdio_roundtrip -- --ignored
 ```
+
+The [artifact model](../../formal/factory/Artifacts.tla) explores 4,104 distinct states over two runs. The runner checks all 256 visibility combinations against Rust. The stdio test uses a fixture worker, the real SQLite scheduler and a real MCP subprocess. It verifies chunk integrity, continuation and refusal of the superseded run.
 
 TLC 2.19 (5a47802), OpenJDK 21.0.13, breadth-first exploration with one worker, seed 42 and fingerprint polynomial 0 produced the following results. Each positive search exhausted its queue. A changed reachable count requires reviewing the state space and updating the runner.
 

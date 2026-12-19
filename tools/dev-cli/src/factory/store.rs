@@ -5,9 +5,11 @@ use super::*;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::{path::Path, time::Duration};
 
+mod artifacts;
+pub use artifacts::artifact_visible;
 mod guard;
-mod subscriptions;
 pub mod service;
+mod subscriptions;
 pub use guard::Incident;
 
 const SCHEMA: &str = "
@@ -235,6 +237,26 @@ impl Store {
             && !matches!(input.command, Command::Recover)
         {
             return Err("clock jump requires Recover".into());
+        }
+        if let Command::Observe {
+            run,
+            report: Report::Submitted,
+        } = input.command
+        {
+            if old
+                .runs
+                .get(&run)
+                .is_some_and(|r| old.issues[&r.issue].intent.artifact.is_some())
+            {
+                let recorded: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM artifact_records WHERE run=?)",
+                        [run],
+                        |row| row.get(0),
+                    )
+                    .map_err(error)?;
+                require(recorded, "artifact missing before submission")?;
+            }
         }
         let mut observed = input.clone();
         match input.command {

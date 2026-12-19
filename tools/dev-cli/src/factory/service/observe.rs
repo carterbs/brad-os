@@ -15,6 +15,40 @@ impl Service {
         Ok(Some(binding))
     }
 
+    fn artifact_report(&mut self, run: u64, text: &str, head: &str) -> Report {
+        let bad = || Report::Blocked("missing or invalid private artifact".into());
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Answer {
+            outcome: String,
+            reason: String,
+            head: String,
+            evidence: String,
+            sha256: String,
+        }
+        let Ok(a) = serde_json::from_str::<Answer>(text) else {
+            return bad();
+        };
+        let result = planner::evidence(
+            &json!({"outcome":a.outcome,"reason":a.reason,"head":a.head,"evidence":a.evidence})
+                .to_string(),
+            head,
+        )
+        .report(Ownership::Stopped);
+        match result {
+            Report::Submitted
+                if self
+                    .db
+                    .capture_artifact(run, &a.evidence, &a.sha256)
+                    .is_ok() =>
+            {
+                Report::Submitted
+            }
+            Report::Blocked(_) if a.sha256.is_empty() => result,
+            _ => bad(),
+        }
+    }
+
     pub(super) fn observe(&mut self) -> Result<(), String> {
         let state = self.db.snapshot()?;
         for (&run, attempt) in state.runs.iter().filter(|(_, r)| r.stopped.is_none()) {
@@ -118,7 +152,11 @@ impl Service {
                         planner::resolve(text, &self.agents, issue, &self.policy)
                     } else if matches!(kind, Kind::Check | Kind::Review) {
                         let assigned = self.db.assigned_head(run)?;
-                        let result = planner::evidence(text, &assigned).report(Ownership::Stopped);
+                        let result = if issue.intent.artifact.is_some() && assigned == issue.head {
+                            self.artifact_report(run, text, &assigned)
+                        } else {
+                            planner::evidence(text, &assigned).report(Ownership::Stopped)
+                        };
                         if result == Report::Submitted && assigned != issue.head {
                             Report::Transient
                         } else {
@@ -204,7 +242,7 @@ fn foreman_question(text: &str) -> Option<String> {
     }
     let question = result["reason"].as_str()?.strip_prefix("DOT: ")?;
     (!question.trim().is_empty()
-        && question.len() <= 480
+        && question.len() <= codex::BLOCKER_BYTES
         && !question.chars().any(char::is_control))
     .then(|| question.to_owned())
 }
@@ -424,17 +462,19 @@ mod tests {
     }
 
     #[test]
-    fn questions_require_opt_in_and_a_short_single_line() {
+    fn questions_require_opt_in_and_a_bounded_single_line() {
         let text = |reason: &str| json!({"outcome":"blocked","reason":reason}).to_string();
         assert_eq!(
             foreman_question(&text("DOT: Need guidance?")).as_deref(),
             Some("Need guidance?")
         );
+        let full = "é".repeat(65536);
+        assert_eq!(foreman_question(&text(&format!("DOT: {full}"))), Some(full));
         for reason in [
             "ordinary diagnostic",
             "DOT: ",
             "DOT: a\nb",
-            &format!("DOT: {}", "a".repeat(481)),
+            &format!("DOT: {}", "a".repeat(codex::BLOCKER_BYTES + 1)),
         ] {
             assert!(foreman_question(&text(reason)).is_none());
         }

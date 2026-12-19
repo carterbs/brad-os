@@ -62,6 +62,7 @@ fn protocol_alphabet_matches_specification() {
             Receipt,
             WithdrawMerge,
             Feedback,
+            ContinueArtifact,
             Release
         ),
         inventory!(Report, Started, Unknown, Submitted, Transient, Blocked, Cancelled, Plan),

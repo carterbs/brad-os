@@ -13,6 +13,14 @@ struct IssueArgs {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ArtifactArgs {
+    issue: u64,
+    run: u64,
+    #[serde(default)]
+    offset: u64,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Page {
     after: u64,
     limit: u32,
@@ -147,6 +155,10 @@ fn public_event(text: &str) -> &str {
 }
 
 pub fn read(db: &Store, name: &str, args: Value) -> Result<Value, String> {
+    scoped(db, name, args, false)
+}
+
+pub fn scoped(db: &Store, name: &str, args: Value, foreman: bool) -> Result<Value, String> {
     let state = db.snapshot().map_err(|_| "cannot read factory snapshot")?;
     let mut result = match name {
         "get_issue" => {
@@ -154,6 +166,9 @@ pub fn read(db: &Store, name: &str, args: Value) -> Result<Value, String> {
             let i = state.issues.get(&issue).ok_or("unknown issue")?;
             let mut detail = summary(&state, issue);
             detail["intent"] = json!(i.intent);
+            if !foreman {
+                detail["intent"].as_object_mut().unwrap().remove("artifact");
+            }
             detail["digest"] = json!(i.digest);
             let mut tasks = json!({});
             for (key, t) in &i.tasks {
@@ -165,7 +180,29 @@ pub fn read(db: &Store, name: &str, args: Value) -> Result<Value, String> {
                     "model":t.spec.model,"run":t.last,"status":status,"retries":t.retries,"repairs":t.repairs});
             }
             detail["tasks"] = tasks;
+            if foreman {
+                detail["artifacts"] = if i.intent.artifact.is_some() && i.phase == Phase::Verified {
+                    let artifacts = db
+                        .artifacts(issue)
+                        .map_err(|_| "cannot read artifact metadata")?;
+                    // The store reads artifact metadata in a second transaction.
+                    if artifacts
+                        .iter()
+                        .any(|m| m["revision"] != i.revision || m["head"] != i.head)
+                    {
+                        return Err("artifact changed, refresh issue".into());
+                    }
+                    json!(artifacts)
+                } else {
+                    json!([])
+                };
+            }
             detail
+        }
+        "get_artifact" if foreman => {
+            let ArtifactArgs { issue, run, offset } = parse(args)?;
+            db.artifact(issue, run, offset)
+                .map_err(|_| "artifact unavailable")?
         }
         "list_issues" => {
             let _: Empty = parse(args)?;
@@ -265,11 +302,18 @@ mod tests {
             ("list_issues", json!([])),
             ("get_usage", json!({"issue":null})),
             ("get_issue", json!({"issue":1})),
+            ("get_artifact", json!({"issue":1})),
+            ("get_artifact", json!({"issue":1,"run":1,"offset":null})),
+            ("get_artifact", json!({"issue":1,"run":1,"offset":-1})),
+            (
+                "get_artifact",
+                json!({"issue":1,"run":1,"path":"../../private"}),
+            ),
             ("list_events", json!({"after":0,"limit":0})),
             ("list_events", json!({"after":0,"limit":101})),
             ("other", json!({})),
         ] {
-            assert!(read(&db, name, args).is_err());
+            assert!(scoped(&db, name, args, true).is_err());
         }
     }
     #[test]
@@ -300,6 +344,7 @@ mod tests {
     fn issue_views_hide_session_and_blocker_diagnostics() {
         let mut db = db();
         let intent = Intent {
+            artifact: None,
             outcome: "scope".into(),
             constraints: "local".into(),
             criteria: ["test".into()].into(),

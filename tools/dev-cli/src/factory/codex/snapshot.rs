@@ -96,7 +96,8 @@ pub(in crate::factory) fn answer(text: &str) -> Signal {
         "submitted" if reason.is_empty() => Signal::Submitted,
         "blocked"
             if !reason.trim().is_empty()
-                && reason.len() <= 512
+                && reason.strip_prefix("DOT: ").unwrap_or(&reason).len()
+                    <= super::BLOCKER_BYTES
                 && !reason.chars().any(char::is_control) =>
         {
             Signal::Blocked(reason)
@@ -141,9 +142,16 @@ mod tests {
             matches!(set(blocked("needs access")), Signal::Blocked(why) if why=="needs access")
         );
         assert!(matches!(set(blocked(&"x".repeat(512))), Signal::Blocked(_)));
+        for count in [622, 131072] {
+            assert!(matches!(
+                set(blocked(&format!("DOT: {}", "x".repeat(count)))),
+                Signal::Blocked(_)
+            ));
+        }
         for bad in [
+            blocked(&format!("DOT: {}", "é".repeat(65537))),
             blocked(" "),
-            blocked(&"x".repeat(513)),
+            blocked(&"x".repeat(131073)),
             blocked("one\ntwo"),
             r#"{"outcome":"submitted","reason":"no"}"#.into(),
             r#"{"outcome":"submitted","reason":"","extra":true}"#.into(),

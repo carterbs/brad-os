@@ -5,6 +5,52 @@ use std::net::{Ipv4Addr, TcpStream};
 use std::time::{Duration, Instant};
 use tungstenite::{client::client_with_config, protocol::WebSocketConfig, Message, WebSocket};
 
+pub(crate) enum ArtifactAccess {
+    Source,
+    Output(std::path::PathBuf),
+}
+impl ArtifactAccess {
+    fn configure(&self, params: &mut Value, cwd: &str) -> Result<(), String> {
+        let home = std::env::var("HOME").map_err(|_| "missing home")?;
+        if !std::path::Path::new(&home).is_absolute() {
+            return Err("invalid home".into());
+        }
+        let mut fs = json!({home:"deny",cwd:"read"});
+        if let Self::Output(file) = self {
+            if file.parent()
+                != Some(
+                    std::path::Path::new(cwd)
+                        .join(".cache/factory-artifacts")
+                        .as_path(),
+                )
+            {
+                return Err("output outside repository artifact directory".into());
+            }
+            fs[file.to_str().ok_or("invalid output")?] = json!("write");
+        }
+        params.as_object_mut().unwrap().remove("sandbox");
+        let cfg = &mut params["config"];
+        cfg["permissions"] = json!({"factory-artifact":{"extends":":read-only","filesystem":fs}});
+        cfg["default_permissions"] = json!("factory-artifact");
+        cfg["shell_environment_policy"] = json!({"inherit":"none","set":{"PATH":"/usr/bin:/bin:/usr/sbin:/sbin","GIT_OPTIONAL_LOCKS":"0"}});
+        Ok(())
+    }
+    fn matches(&self, response: &Value) -> bool {
+        let sandbox = &response["sandbox"];
+        response["activePermissionProfile"]["id"] == "factory-artifact"
+            && response["activePermissionProfile"]["extends"] == ":read-only"
+            && sandbox["networkAccess"] == false
+            && match self {
+                Self::Source => sandbox["type"] == "readOnly",
+                Self::Output(path) => {
+                    sandbox["type"] == "workspaceWrite"
+                        && sandbox["writableRoots"] == json!([path])
+                        && sandbox["excludeSlashTmp"] == true
+                        && sandbox["excludeTmpdirEnvVar"] == true
+                }
+            }
+    }
+}
 const MAX_FRAME: usize = 8 * 1024 * 1024;
 const MAX_BUFFER: usize = 16 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(15);
@@ -68,7 +114,7 @@ impl Socket {
         };
         let init = client.call(
             "initialize",
-            json!({"clientInfo":{"name":"brados_factory","version":env!("CARGO_PKG_VERSION")}}),
+            json!({"capabilities":{"experimentalApi":true},"clientInfo":{"name":"brados_factory","version":env!("CARGO_PKG_VERSION")}}),
         )?;
         let pin = include_str!("CODEX_VERSION").trim();
         if init["userAgent"]
@@ -166,8 +212,9 @@ impl Socket {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn launch(
+    pub(crate) fn launch(
         &mut self,
+        artifact: Option<&ArtifactAccess>,
         model: &str,
         effort: &str,
         cwd: &str,
@@ -187,6 +234,9 @@ impl Socket {
             "config":{"model_reasoning_effort":effort},"sandbox":"workspace-write",
             "approvalPolicy":"on-request","approvalsReviewer":"user"
         });
+        if let Some(access) = artifact {
+            access.configure(&mut params, cwd)?;
+        }
         let method = if let Some(thread) = resume {
             params["threadId"] = json!(thread);
             "thread/resume"
@@ -201,8 +251,12 @@ impl Socket {
             || started["reasoningEffort"] != effort
             || started["cwd"] != cwd
             || resume.is_some_and(|s| s != thread || started["thread"]["status"]["type"] != "idle")
-            || started["sandbox"]["type"] != "workspaceWrite"
-            || started["sandbox"]["networkAccess"] != false
+            || if let Some(access) = artifact {
+                !access.matches(&started)
+            } else {
+                started["sandbox"]["type"] != "workspaceWrite"
+                    || started["sandbox"]["networkAccess"] != false
+            }
             || started["approvalPolicy"] != "on-request"
             || started["approvalsReviewer"] != "user"
         {
@@ -350,6 +404,13 @@ pub(in crate::factory) mod tests {
         answer: Value,
         resume: bool,
     ) -> (Socket, std::thread::JoinHandle<()>) {
+        assignment_fixture(answer, resume, None)
+    }
+    pub(in crate::factory) fn assignment_fixture(
+        answer: Value,
+        resume: bool,
+        bytes: Option<Vec<u8>>,
+    ) -> (Socket, std::thread::JoinHandle<()>) {
         let (socket, server) = serve(move |ws| {
             init(ws);
             let r = take(
@@ -366,8 +427,42 @@ pub(in crate::factory) mod tests {
             if resume {
                 assert_eq!(r["params"]["threadId"], "task");
             }
+            let output = if bytes.is_some() {
+                let cfg = &r["params"]["config"];
+                assert_eq!(cfg["default_permissions"], "factory-artifact");
+                let profile = &cfg["permissions"]["factory-artifact"];
+                assert_eq!(profile["extends"], ":read-only");
+                let path = profile["filesystem"]
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .find(|(_, v)| **v == "write")
+                    .unwrap()
+                    .0
+                    .clone();
+                config["activePermissionProfile"] =
+                    json!({"id":"factory-artifact","extends":":read-only"});
+                config["sandbox"] = json!({"type":"workspaceWrite","networkAccess":false,"writableRoots":[path],"excludeTmpdirEnvVar":true,"excludeSlashTmp":true});
+                Some(path)
+            } else {
+                None
+            };
             reply(ws, &r, config);
             let r = take(ws, "turn/start");
+            if let (Some(path), Some(data)) = (output, bytes) {
+                assert_eq!(
+                    r["params"]["outputSchema"]["properties"]["sha256"]["type"],
+                    "string"
+                );
+                let prompt: Value =
+                    serde_json::from_str(r["params"]["input"][0]["text"].as_str().unwrap())
+                        .unwrap();
+                assert_eq!(prompt["delivery"]["output_file"], path);
+                if resume {
+                    assert_eq!(prompt["feedback"], "Bigger headings");
+                }
+                std::fs::write(path, data).unwrap();
+            }
             let turn = if resume { "second" } else { "first" };
             reply(ws, &r, json!({"turn":{"id":turn}}));
             if resume {
@@ -401,6 +496,7 @@ pub(in crate::factory) mod tests {
     }
     fn launch(socket: &mut Socket, resume: Option<&str>) -> Result<(String, String), String> {
         socket.launch(
+            None,
             "worker",
             "medium",
             "/worker",
@@ -544,5 +640,37 @@ pub(in crate::factory) mod tests {
         assert!(s.read("task").is_err());
         assert!(s.events().is_empty());
         server.join().unwrap();
+    }
+}
+
+#[test]
+fn artifact_profiles_refuse_scope_drift() {
+    let source = ArtifactAccess::Source;
+    let mut params = json!({"config":{}});
+    source.configure(&mut params, "/repo").unwrap();
+    let mut reply = json!({"activePermissionProfile":{"id":"factory-artifact","extends":":read-only"},"sandbox":{"type":"readOnly","networkAccess":false}});
+    assert!(source.matches(&reply));
+    assert!(ArtifactAccess::Output("/tmp/bad".into())
+        .configure(&mut params, "/repo")
+        .is_err());
+    let path = "/repo/.cache/factory-artifacts/run-1.html";
+    let output = ArtifactAccess::Output(path.into());
+    output.configure(&mut params, "/repo").unwrap();
+    assert_eq!(
+        params["config"]["permissions"]["factory-artifact"]["filesystem"][path],
+        "write"
+    );
+    reply["sandbox"] = json!({"type":"workspaceWrite","networkAccess":false,"writableRoots":[path],"excludeSlashTmp":true,"excludeTmpdirEnvVar":true});
+    assert!(output.matches(&reply));
+    assert!(!source.matches(&reply));
+    for (key, bad) in [
+        ("networkAccess", json!(true)),
+        ("writableRoots", json!(["/repo"])),
+        ("excludeTmpdirEnvVar", json!(false)),
+        ("excludeSlashTmp", json!(false)),
+    ] {
+        let mut wrong = reply.clone();
+        wrong["sandbox"][key] = bad;
+        assert!(!output.matches(&wrong));
     }
 }
