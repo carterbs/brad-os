@@ -40,6 +40,7 @@ An approval is a capability to submit that exact decision. Revoking it requires 
 | list_issues | Empty object. Includes inert proposals and the current version |
 | get_issue | issue. Only foremen receive an artifacts array of review metadata without file contents |
 | get_artifact | Foreman only. issue, run, optional byte offset (default 0). Returns one private chunk |
+| needs_attention | Empty object. Returns a bare JSON boolean. No version, project, reasons or identifiers |
 | get_blockers | Empty object. Only a foreman sees worker questions |
 | get_usage | Optional issue |
 | get_request | request_id. Returns not_found, queued, applied or rejected |
@@ -75,9 +76,10 @@ Local foremen use the same calls without the `live_` prefix. The default viewer 
 ## Escalation and recovery
 
 1. Subscribe to the MCP resource `factory://events/latest`. Read it for the latest journal sequence. `notifications/resources/updated` is a wake-up hint for connected clients. Multiple events can share a hint.
-2. On startup, reconnect, every wake and periodically, call list_events with the last handled sequence (initially zero). Page with next_after until caught up. Save your cursor per project only after processing. Recheck get_blockers even when there are no new events. Clients without resource subscriptions can poll. These operations do not consume a shared event cursor.
-3. An AwaitingInput run holds its slot. Answer live approvals only through an authorized runtime client. Never resolve a running turn as if it stopped. Unknown ownership, draining and quarantine require reconciliation.
-4. A stopped Blocked task can include an explicitly addressed, untrusted worker question. The question stays in a separate local SQLite table and is only returned to the foreman for the blocked run. Use the issue and key with resolve_blocker. Its reason becomes feedback for the next attempt. A separate hold remains in force until explicitly lifted with a keyless resolution. Store no credentials, personal information or sensitive diagnostics in questions or responses.
+2. On a routine timer wake call `live_needs_attention({})` first (`needs_attention` locally). On false stop silently. On true call `live_get_blockers` and inspect only the affected work. Errors mean unknown. Active input requests, blocked tasks or issues, holds and quarantine count. Unstarted proposals, ordinary scheduling, transient recovery and finished work do not. This read never acknowledges events.
+3. On startup, reconnect or an explicit event notification, call list_events with the last handled sequence (initially zero). Page with next_after until caught up. Save your cursor per project only after processing. Recheck get_blockers even when there are no new events. Clients without resource subscriptions can poll. These operations do not consume a shared event cursor.
+4. An AwaitingInput run holds its slot. Answer live approvals only through an authorized runtime client. Never resolve a running turn as if it stopped. Unknown ownership, draining and quarantine require reconciliation.
+5. A stopped Blocked task can include an explicitly addressed, untrusted worker question. The question stays in a separate local SQLite table and is only returned to the foreman for the blocked run. Use the issue and key with resolve_blocker. Its reason becomes feedback for the next attempt. A separate hold remains in force until explicitly lifted with a keyless resolution. Store no credentials, personal information or sensitive diagnostics in questions or responses.
 
 Resource notifications are session-local. Cloud delivery requires the planned authenticated transport and an active client or supported event subscription. If Dot is offline the journal persists, but this server cannot wake an offline cloud agent. Run the service and MCP on the same machine. Never share the SQLite file across hosts.
 

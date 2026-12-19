@@ -150,6 +150,7 @@ fn repeated_proposal_commits_once_and_wakes_idle_subscriber() {
     assert_eq!(page["events"].as_array().unwrap().len(), 1);
     assert_eq!(page["events"][0]["summary"], "proposal date submitted");
     assert_eq!(page["next_after"], 1);
+    assert_eq!(client.call(20, "needs_attention", json!({})), false);
     let status = client.call(7, "get_request", json!({"request_id":"req1"}));
     assert_eq!(status["status"], "applied");
 }
@@ -231,6 +232,7 @@ fn attention_keeps_ownership_and_reconnect_replays_the_missed_stop() {
     let wake = client.receive();
     assert_eq!(wake["method"], "notifications/resources/updated");
     assert_eq!(wake["params"]["uri"], resource["uri"]);
+    assert_eq!(client.call(21, "needs_attention", json!({})), true);
     let waiting = client.call(3, "get_blockers", json!({}));
     assert_eq!(
         waiting["blockers"],
@@ -265,6 +267,7 @@ fn attention_keeps_ownership_and_reconnect_replays_the_missed_stop() {
     );
     assert!(!missed.to_string().contains("private diagnostic"));
     assert_eq!(missed["next_after"], store.event_head().unwrap());
+    assert_eq!(restarted.call(22, "needs_attention", json!({})), true);
     let blocked = restarted.call(3, "get_blockers", json!({}));
     assert_eq!(
         blocked["blockers"],
@@ -291,6 +294,7 @@ fn attention_keeps_ownership_and_reconnect_replays_the_missed_stop() {
     assert_eq!(resumed.feedback[&1], "Use synthetic data");
     assert_eq!(resumed.runs[&2].parent, Some(1));
     assert_eq!(resumed.claims().len(), 1);
+    assert_eq!(restarted.call(23, "needs_attention", json!({})), false);
     store.verify_replay().unwrap();
 }
 
@@ -310,7 +314,8 @@ fn scoped_artifact_reads_use_the_authenticated_tool_namespace() {
         let name = format!("{prefix}get_artifact");
         let entries = list["tools"].as_array().unwrap();
         if mode == "--dot" {
-            assert_eq!(entries.len(), 10);
+            assert_eq!(entries.len(), 11);
+            assert_eq!(client.call(50, "live_needs_attention", json!({})), false);
             assert!(entries
                 .iter()
                 .all(|tool| tool["name"].as_str().unwrap().starts_with("live_")));

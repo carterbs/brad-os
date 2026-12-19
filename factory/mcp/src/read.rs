@@ -159,6 +159,13 @@ pub fn read(db: &Store, name: &str, args: Value) -> Result<Value, String> {
 }
 
 pub fn scoped(db: &Store, name: &str, args: Value, foreman: bool) -> Result<Value, String> {
+    if name == "needs_attention" {
+        let _: Empty = parse(args)?;
+        return db
+            .needs_attention()
+            .map(Value::Bool)
+            .map_err(|_| "cannot check factory attention".into());
+    }
     let state = db.snapshot().map_err(|_| "cannot read factory snapshot")?;
     let mut result = match name {
         "get_issue" => {
@@ -298,6 +305,7 @@ mod tests {
     fn requires_exact_object_arguments() {
         let db = db();
         for (name, args) in [
+            ("needs_attention", json!({"extra":true})),
             ("get_blockers", json!({"extra":true})),
             ("list_issues", json!([])),
             ("get_usage", json!({"issue":null})),
@@ -393,6 +401,7 @@ mod tests {
                 waiting: false,
             },
         );
+        assert_eq!(read(&db, "needs_attention", json!({})).unwrap(), false);
         let sample =
             meter::Meter::default().sample(1, "private-session", "private-turn", "model", Some(20));
         send(&mut db, Actor::Provider, Command::Usage(sample));

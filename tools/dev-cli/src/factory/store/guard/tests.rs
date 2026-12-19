@@ -31,6 +31,7 @@ fn fail_closed_before_dispatch_across_connections_and_restart() {
     assert!(b.apply(&agree(2)).is_err());
     drop((a, b));
     let mut db = Store::open_existing(&path, policy()).unwrap();
+    assert!(db.needs_attention().unwrap());
     let incident = db.incident().unwrap().unwrap();
     assert_eq!(incident.reason, "stale generation");
     assert_eq!(incident.replay().unwrap_err(), incident.reason);

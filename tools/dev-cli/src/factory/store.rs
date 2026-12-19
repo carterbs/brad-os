@@ -201,6 +201,28 @@ impl Store {
         read(&self.conn)
     }
 
+    /// One consistent read. Never fetch worker questions, incident diagnostics,
+    /// event history or artifact contents for a routine foreman wake.
+    pub fn needs_attention(&self) -> Result<bool, String> {
+        let tx = self.conn.unchecked_transaction().map_err(error)?;
+        if guard::quarantined(&tx)? {
+            return Ok(true);
+        }
+        let state = read(&tx)?;
+        Ok(state.issues.iter().any(|(id, issue)| {
+            !matches!(
+                issue.phase,
+                Phase::Merged(_) | Phase::Cancelled | Phase::Verified
+            ) && (state.paused.contains(id)
+                || matches!(issue.phase, Phase::Blocked(_))
+                || issue.tasks.values().any(|task| match task.status {
+                    Status::Blocked(_) => true,
+                    Status::Assigned(run) => state.attention.contains(&run),
+                    _ => false,
+                }))
+        }))
+    }
+
     /// Enrich a recovery observation with durable send evidence atomically.
     pub fn restart(&mut self, input: &Envelope) -> Result<Transition, String> {
         require(
@@ -567,6 +589,48 @@ mod tests {
     }
     use std::sync::{Arc, Barrier};
     use tempfile::tempdir;
+
+    #[test]
+    fn attention_ignores_inactive_work_and_propagates_storage_errors() {
+        let mut db = Store::open(Path::new(":memory:"), policy()).unwrap();
+        assert!(!db.needs_attention().unwrap());
+        db.apply(&agree(1)).unwrap();
+        let mut s = db.snapshot().unwrap();
+        let save = |s: &Snapshot| {
+            db.conn
+                .execute(
+                    "UPDATE project SET snapshot=?",
+                    [serde_json::to_string(s).unwrap()],
+                )
+                .unwrap();
+            db.needs_attention().unwrap()
+        };
+        assert!(!save(&s));
+        s.paused.insert(1);
+        assert!(save(&s));
+        s.paused.clear();
+        s.issues.get_mut(&1).unwrap().phase = Phase::Blocked("plan".into());
+        assert!(save(&s));
+        s.issues
+            .get_mut(&1)
+            .unwrap()
+            .tasks
+            .get_mut("plan")
+            .unwrap()
+            .status = Status::Blocked("stale".into());
+        for phase in [
+            Phase::Verified,
+            Phase::Merged("sha".into()),
+            Phase::Cancelled,
+        ] {
+            s.issues.get_mut(&1).unwrap().phase = phase;
+            assert!(!save(&s));
+        }
+        db.conn
+            .execute("UPDATE project SET snapshot='invalid'", [])
+            .unwrap();
+        assert!(db.needs_attention().is_err());
+    }
 
     #[test]
     fn independent_connections_race_for_last_slot_and_send() {

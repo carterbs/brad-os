@@ -136,7 +136,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .ok_or("read only")?
                     .submit(&mut db, name, args),
                 _ => read::scoped(&db, name, args, registry.is_some()).map(|mut v| {
-                    if dot {
+                    if dot && v.is_object() {
                         v["project"] = json!(project);
                     }
                     v

@@ -50,6 +50,12 @@ pub fn tools(write: bool) -> Value {
             &["issue"],
         ),
         tool("list_issues", "List factory issues.", json!({}), &[]),
+        tool(
+            "needs_attention",
+            "Routine wake check. Returns only true for blocked or held work, pending worker input or quarantine. If false, stop. If true, call get_blockers.",
+            json!({}),
+            &[],
+        ),
         tool("get_blockers", "List outstanding blockers.", json!({}), &[]),
         tool(
             "get_usage",
@@ -128,11 +134,12 @@ mod tests {
         let read = tools(false);
         let all = tools(true);
         let published = all.as_array().unwrap();
-        assert_eq!(read.as_array().unwrap(), &published[..6]);
-        assert_eq!(published.len(), 13);
+        assert_eq!(read.as_array().unwrap(), &published[..7]);
+        assert_eq!(published.len(), 14);
         for (entry, (name, required, optional)) in published.iter().zip([
             ("get_issue", vec!["issue"], None),
             ("list_issues", vec![], None),
+            ("needs_attention", vec![], None),
             ("get_blockers", vec![], None),
             ("get_usage", vec![], Some("issue")),
             ("list_events", vec!["after", "limit"], None),
