@@ -22,44 +22,54 @@ pub(super) const CHECKS: [&str; 5] = [
     "Credential-free Firestore integration",
 ];
 
-pub(super) fn protected(p: &Value) -> bool {
+pub(super) mod cutover;
+
+pub(super) fn supported_checks(checks: &BTreeSet<String>) -> bool {
+    !checks.is_empty() && checks.iter().all(|name| CHECKS.contains(&name.as_str()))
+}
+
+fn baseline(p: &Value) -> bool {
     let required = &p["required_status_checks"];
     required["strict"] == true
         && p["enforce_admins"]["enabled"] == true
-        && p["required_pull_request_reviews"].is_object()
         && p["allow_force_pushes"]["enabled"] == false
         && p["allow_deletions"]["enabled"] == false
         && required["checks"].as_array().is_some_and(|rows| {
-            CHECKS.iter().all(|name| {
-                let mut matching = rows.iter().filter(|row| row["context"] == *name);
-                matching.next().is_some_and(|row| row["app_id"] == 15368)
-                    && matching.next().is_none()
-            })
+            rows.len() == CHECKS.len()
+                && CHECKS.iter().all(|name| {
+                    let mut matching = rows.iter().filter(|row| row["context"] == *name);
+                    matching.next().is_some_and(|row| row["app_id"] == 15368)
+                        && matching.next().is_none()
+                })
         })
 }
-pub(super) fn integration_ready() -> bool {
-    get(
-        "repos/carterbs/brad-os/branches/integration/protection",
-        Instant::now() + Duration::from_secs(8),
-    )
-    .is_some_and(|v| protected(&v))
-}
-pub(super) fn common_tip() -> Result<String, String> {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    checked_base(|path| get(path, deadline))
-        .ok_or("unverified integration protection or unequal cutover tips".into())
-}
-pub(super) fn checked_base(fetch: impl FnMut(&str) -> Option<Value>) -> Option<String> {
-    let mut api = Api {
-        repo: BRADOS,
-        base: INTEGRATION,
-        fetch,
-    };
-    if !protected(&api.read("branches/integration/protection")?) {
-        return None;
+// Require explicit fields. Indexing a missing JSON key would silently yield null.
+pub(super) fn protected(integration: &Value, main: &Value) -> bool {
+    if !baseline(main) || !baseline(integration) {
+        return false;
     }
-    let tip = api.tip(INTEGRATION)?;
-    (api.tip("main")? == tip).then_some(tip)
+    let Some(reviews) = main.get("required_pull_request_reviews") else {
+        return false;
+    };
+    if integration.get("required_pull_request_reviews") != Some(reviews) {
+        return false;
+    }
+    // Only the reviewed null/null configuration is supported. Never infer a
+    // reviewer policy from partial data or authorize a reviewer bypass.
+    reviews.is_null()
+}
+
+pub(super) fn integration_ready(policy: &Policy) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    supported_checks(&policy.checks) && protection_pair(|path| get(path, deadline))
+}
+
+pub(super) fn protection_pair(mut fetch: impl FnMut(&str) -> Option<Value>) -> bool {
+    let Some(integration) = fetch("repos/carterbs/brad-os/branches/integration/protection") else {
+        return false;
+    };
+    fetch("repos/carterbs/brad-os/branches/main/protection")
+        .is_some_and(|main| protected(&integration, &main))
 }
 
 /// A poll has one wall-clock budget across all requests. API failures, missing
@@ -295,7 +305,10 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
     fn checks(&mut self, head: &str, policy: &Policy) -> Option<Result<BTreeSet<String>, String>> {
         let branch = self.base.replace('/', "%2F");
         let protection = self.read(&format!("branches/{branch}/protection"))?;
-        if self.repo == BRADOS && (self.base != INTEGRATION || !protected(&protection)) {
+        if self.repo == BRADOS
+            && (self.base != INTEGRATION
+                || !protected(&protection, &self.read("branches/main/protection")?))
+        {
             return None;
         }
         let required = &protection["required_status_checks"];
@@ -536,7 +549,7 @@ pub(super) fn reconciliation_refs(
         .iter()
         .map(|v| (v["app_id"].as_u64()? > 0).then_some(v["context"].as_str()?.to_owned()))
         .collect::<Option<BTreeSet<_>>>()?;
-    if !protected(&protection)
+    if !protected(&protection, &api.read("branches/main/protection")?)
         || r.delivery_ref != super::reconcile::DELIVERY_REF
         || checks.is_empty()
         || !checks.is_subset(&contexts)
@@ -931,8 +944,8 @@ mod integration_delivery {
                 "head":{"ref":"factory/issue-1","sha":sha('b'),"repo":{"full_name":BRADOS}},
                 "base":{"ref":base_name,"sha":sha('a'),"repo":{"full_name":BRADOS}}})
             }
-            "branches/integration/protection" => {
-                json!({"required_pull_request_reviews":{},"allow_deletions":{"enabled":false},"allow_force_pushes":{"enabled":false},"enforce_admins":{"enabled":true},"required_status_checks":{"strict":true,"checks":CHECKS.map(|name|json!({"context":name,"app_id":15368}))}})
+            "branches/integration/protection" | "branches/main/protection" => {
+                json!({"required_pull_request_reviews":null,"allow_deletions":{"enabled":false},"allow_force_pushes":{"enabled":false},"enforce_admins":{"enabled":true},"required_status_checks":{"strict":true,"checks":CHECKS.map(|name|json!({"context":name,"app_id":15368}))}})
             }
             p if p.ends_with("check-runs?filter=latest&per_page=100") => {
                 json!({"total_count":5,"check_runs":CHECKS.map(|name|json!({"name":name,"head_sha":sha('b'),"status":"completed","conclusion":"success","app":{"id":15368}}))})

@@ -76,6 +76,42 @@ const MUTATIONS: &[Mutation] = &[
         test_file: "delivery/tests.rs",
         assertion: r#"assert_eq!(l.boundary.as_deref(), Some("m0"));"#,
     },
+    Mutation {
+        name: "ignore a stricter main review policy",
+        file: "github.rs",
+        original: "let Some(reviews) = main.get(",
+        replacement: "let Some(reviews) = integration.get(",
+        test: "factory::store::cutover::tests::paired_review_policy_and_capabilities",
+        test_file: "store/cutover/tests.rs",
+        assertion: "assert!(!github::protected(&good, &stricter));",
+    },
+    Mutation {
+        name: "skip the CI baseline",
+        file: "github/cutover.rs",
+        original: "!api.contains(&main, BASELINE)",
+        replacement: "false",
+        test: "factory::store::cutover::tests::only_proven_descendants",
+        test_file: "store/cutover/tests.rs",
+        assertion: "assert!(verify(&newer, &ahead, \"ahead\", false, true).is_none());",
+    },
+    Mutation {
+        name: "accept diverged integration",
+        file: "github/cutover.rs",
+        original: "!api.contains(&integration, &main)",
+        replacement: "false",
+        test: "factory::store::cutover::tests::only_proven_descendants",
+        test_file: "store/cutover/tests.rs",
+        assertion: "assert!(verify(BASELINE, &ahead, \"diverged\", true, true).is_none());",
+    },
+    Mutation {
+        name: "commit despite changed evidence",
+        file: "store/cutover.rs",
+        original: "refs()? == proof",
+        replacement: "true",
+        test: "factory::store::cutover::tests::pin_only_migration_preserves_approved_work",
+        test_file: "store/cutover/tests.rs",
+        assertion: "assert!(raced.is_err());",
+    },
 ];
 
 fn copy_sources(from: &Path, to: &Path) -> Result<()> {
@@ -99,7 +135,11 @@ fn copy_sources(from: &Path, to: &Path) -> Result<()> {
 fn stage(workspace: &Path) -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     fs::create_dir_all(workspace.join("factory/prompts"))?;
-    for file in ["Cargo.toml", "Cargo.lock", "factory/prompts/artifact.md"] {
+    for file in [
+        "Cargo.toml", "Cargo.lock", "factory/agents.toml", "factory/prompts/artifact.md",
+        "factory/prompts/unattended.md", "factory/prompts/foreman.md", "factory/prompts/planner.md",
+        "factory/prompts/worker.md", "factory/prompts/inspector.md", "factory/prompts/integrator.md",
+    ] {
         fs::copy(root.join(file), workspace.join(file))?;
     }
     // Keep workspace membership and the lockfile identical in the staged checkout.

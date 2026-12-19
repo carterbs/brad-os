@@ -274,8 +274,8 @@ fn protected_observation() {
                 let path = path.strip_prefix("repos/carterbs/brad-os/")?;
                 let repo = "carterbs/brad-os";
                 Some(match path {
-                    "branches/integration/protection" => {
-                        json!({"required_pull_request_reviews":{},"allow_force_pushes":{"enabled":false},"allow_deletions":{"enabled":false},"enforce_admins":{"enabled":true},"required_status_checks":{"strict":strict,"checks":github::CHECKS.map(|name|json!({"context":name,"app_id":15368}))}})
+                    "branches/integration/protection" | "branches/main/protection" => {
+                        json!({"required_pull_request_reviews":null,"allow_force_pushes":{"enabled":false},"allow_deletions":{"enabled":false},"enforce_admins":{"enabled":true},"required_status_checks":{"strict":strict,"checks":github::CHECKS.map(|name|json!({"context":name,"app_id":15368}))}})
                     }
                     "git/ref/heads/main" => panic!("queried main"),
                     "git/ref/heads/integration" => {

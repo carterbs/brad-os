@@ -275,7 +275,7 @@ impl Service {
                     if Instant::now() < self.retry_protection {
                         return false;
                     }
-                    if github::integration_ready() {
+                    if github::integration_ready(&self.policy) {
                         return true;
                     }
                     eprintln!("launch held: integration protection unverified");

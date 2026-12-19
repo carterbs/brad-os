@@ -6,6 +6,7 @@ use crate::factory::{
     service::{executor_lock, service_pin},
 };
 use rusqlite::OpenFlags;
+use sha2::{Digest, Sha256};
 #[cfg(test)]
 mod tests;
 
@@ -19,7 +20,8 @@ pub struct Cutover<'a> {
 pub struct PlanReceipt {
     pub old: String,
     pub new: String,
-    pub common_tip: String,
+    proof: github::cutover::Proof,
+    pub executable_sha256: String,
     pub version: u64,
     pub approval: String,
     pub applied: bool,
@@ -55,14 +57,14 @@ impl Cutover<'_> {
         policy: Policy,
         approval: Option<&str>,
     ) -> Result<PlanReceipt, String> {
-        self.run(path, policy, approval, github::common_tip)
+        self.run(path, policy, approval, github::cutover::observe)
     }
     fn run(
         &self,
         path: &Path,
         policy: Policy,
         approval: Option<&str>,
-        refs: impl FnOnce() -> Result<String, String>,
+        mut refs: impl FnMut() -> Result<github::cutover::Proof, String>,
     ) -> Result<PlanReceipt, String> {
         let (old, new) = self.pins()?;
         let path = path.canonicalize().map_err(error)?;
@@ -103,14 +105,24 @@ impl Cutover<'_> {
             }),
             "hold all open work first",
         )?;
-        let common_tip = refs()?;
+        require(
+            github::supported_checks(&db.policy.checks),
+            "unsupported service checks",
+        )?;
+        let proof = refs()?;
+        let mut exe =
+            std::fs::File::open(std::env::current_exe().map_err(error)?).map_err(error)?;
+        let mut hasher = Sha256::new();
+        std::io::copy(&mut exe, &mut hasher).map_err(error)?;
+        let executable_sha256 = format!("{:x}", hasher.finalize());
         let version = state.version;
         let digest = hash(&(
-            "integration-v1",
+            "integration-v2",
             &path,
             &old,
             &new,
-            &common_tip,
+            &proof,
+            &executable_sha256,
             &db.policy,
             &state,
         ));
@@ -156,12 +168,15 @@ impl Cutover<'_> {
                 )?;
             }
         }
+        // A mismatch rolls the SQLite transaction back, including a staged CAS.
+        require(refs()? == proof, "cutover evidence changed")?;
         let applied = approval.is_some() || pinned == new;
         tx.commit().map_err(error)?;
         Ok(PlanReceipt {
             old,
             new,
-            common_tip,
+            proof,
+            executable_sha256,
             version,
             approval: digest,
             applied,

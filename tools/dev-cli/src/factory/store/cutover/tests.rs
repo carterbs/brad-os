@@ -2,17 +2,32 @@ use super::*;
 use crate::factory::fixtures::*;
 use serde_json::json;
 
+fn policy() -> Policy {
+    let mut p = crate::factory::fixtures::policy();
+    p.checks = github::CHECKS.map(str::to_owned).into_iter().collect();
+    p
+}
+fn proof() -> github::cutover::Proof {
+    github::cutover::Proof {
+        baseline: github::cutover::BASELINE.into(),
+        main: github::cutover::BASELINE.into(),
+        main_tree: "c".repeat(40),
+        integration: "a".repeat(40),
+        integration_tree: "d".repeat(40),
+        protection_digest: "e".repeat(64),
+    }
+}
 fn manifest() -> Agents {
     Agents::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../factory/agents.toml")).unwrap()
 }
 fn protection() -> serde_json::Value {
-    json!({"required_pull_request_reviews":{},"enforce_admins":{"enabled":true},"allow_deletions":{"enabled":false},"allow_force_pushes":{"enabled":false},"required_status_checks":{"strict":true,"checks":github::CHECKS.iter().map(|name|json!({"context":name,"app_id":15368})).collect::<Vec<_>>()}})
+    json!({"required_pull_request_reviews":null,"enforce_admins":{"enabled":true},"allow_deletions":{"enabled":false},"allow_force_pushes":{"enabled":false},"required_status_checks":{"strict":true,"checks":github::CHECKS.iter().map(|name|json!({"context":name,"app_id":15368})).collect::<Vec<_>>()}})
 }
 #[test]
 fn exact_classic_protection() {
-    assert!(github::protected(&protection()));
+    assert!(github::protected(&protection(), &protection()));
     for (pointer, bad) in [
-        ("/required_pull_request_reviews", json!(null)),
+        ("/required_pull_request_reviews", json!({})),
         ("/required_status_checks/strict", json!(false)),
         ("/required_status_checks/checks/0/app_id", json!(42)),
         ("/required_status_checks/checks/1/context", json!("unknown")),
@@ -22,7 +37,8 @@ fn exact_classic_protection() {
     ] {
         let mut p = protection();
         *p.pointer_mut(pointer).unwrap() = bad;
-        assert!(!github::protected(&p), "{pointer}");
+        assert!(!github::protected(&p, &protection()), "{pointer}");
+        assert!(!github::protected(&protection(), &p), "{pointer}");
     }
 }
 #[test]
@@ -59,7 +75,7 @@ fn pin_only_migration_preserves_approved_work() {
     let mut agreement = agree(1);
     agreement.at = 1;
     db.enqueue(&agreement).unwrap();
-    let refs = || Ok("a".repeat(40));
+    let refs = || Ok(proof());
     let check = |apply: Option<&str>| config.run(&path, policy(), apply, refs);
     assert!(check(None).is_err());
     db.consume().unwrap();
@@ -101,7 +117,12 @@ fn pin_only_migration_preserves_approved_work() {
     db.service_init(&old).unwrap();
     assert!(check(Some("stale")).is_err());
     assert!(config
-        .run(&path, policy(), Some(&plan.approval), || Ok("b".repeat(40)))
+        .run(&path, policy(), Some(&plan.approval), || Ok(
+            github::cutover::Proof {
+                main_tree: "b".repeat(40),
+                ..proof()
+            }
+        ))
         .is_err());
     let wrong = Cutover {
         merge: true,
@@ -109,6 +130,40 @@ fn pin_only_migration_preserves_approved_work() {
         ..config
     };
     assert!(wrong.run(&path, policy(), None, refs).is_err());
+    for changed in [
+        github::cutover::Proof {
+            main: "1".repeat(40),
+            ..proof()
+        },
+        github::cutover::Proof {
+            integration: "2".repeat(40),
+            ..proof()
+        },
+        github::cutover::Proof {
+            integration_tree: "3".repeat(40),
+            ..proof()
+        },
+        github::cutover::Proof {
+            protection_digest: "4".repeat(64),
+            ..proof()
+        },
+    ] {
+        assert!(config
+            .run(
+                &path,
+                policy(),
+                Some(&plan.approval),
+                || Ok(changed.clone())
+            )
+            .is_err());
+        let mut readings = [proof(), changed].into_iter();
+        let raced = config.run(&path, policy(), Some(&plan.approval), || {
+            Ok(readings.next().unwrap())
+        });
+        assert!(raced.is_err());
+        db.service_init(&old).unwrap();
+        assert_eq!(db.snapshot().unwrap(), before);
+    }
     let receipt = check(Some(&plan.approval)).unwrap();
     assert!(receipt.applied);
     assert_eq!(receipt.new, new);
@@ -131,19 +186,6 @@ fn missing_protection_never_claims_a_launch_or_accepts_drift() {
         db.guarded_claim(|| true).unwrap(),
         Some((_, Effect::Launch { .. }))
     ));
-    for (main, allowed) in [('a', true), ('b', false)] {
-        let tip = github::checked_base(|path| match path {
-            "repos/carterbs/brad-os/branches/integration/protection" => Some(protection()),
-            "repos/carterbs/brad-os/git/ref/heads/integration" => Some(
-                json!({"ref":"refs/heads/integration","object":{"type":"commit","sha":"a".repeat(40)}}),
-            ),
-            "repos/carterbs/brad-os/git/ref/heads/main" => Some(
-                json!({"ref":"refs/heads/main","object":{"type":"commit","sha":main.to_string().repeat(40)}}),
-            ),
-            _ => None,
-        });
-        assert_eq!(tip.is_some(), allowed);
-    }
 }
 
 #[test]
@@ -244,4 +286,69 @@ fn awaiting_input_and_submitted_check_stay_intact() {
     assert!(resumed.pending.iter().any(|(key, e)| key != old_key
         && matches!(e,Effect::Check{run:3,parent} if parent==&before.issues[&2].head)));
     db.verify_replay().unwrap();
+}
+
+#[test]
+fn paired_review_policy_and_capabilities() {
+    let good = protection();
+    let mut absent = good.clone();
+    absent
+        .as_object_mut()
+        .unwrap()
+        .remove("required_pull_request_reviews");
+    let mut stricter = good.clone();
+    stricter["required_pull_request_reviews"] = json!({"required_approving_review_count":1});
+    assert!(!github::protected(&good, &stricter));
+    assert!(!github::protected(&absent, &absent));
+    assert!(!github::protected(&stricter, &stricter));
+    assert!(github::protection_pair(|_| Some(good.clone())));
+    for branch in ["main", "integration"] {
+        assert!(!github::protection_pair(
+            |path| (!path.contains(branch)).then(|| good.clone())
+        ));
+    }
+    assert!(!github::supported_checks(
+        &crate::factory::fixtures::policy().checks
+    ));
+    assert!(!github::supported_checks(&Default::default()));
+}
+
+#[test]
+fn only_proven_descendants() {
+    use github::cutover::{checked_base, BASELINE};
+    let ahead = "a".repeat(40);
+    let newer = "b".repeat(40);
+    let verify = |main: &str, integration: &str, status: &str, base_ok: bool, tree_ok: bool| {
+        checked_base(|path| {
+            let path = path.strip_prefix("repos/carterbs/brad-os/")?;
+            for (branch, sha) in [("main", main), ("integration", integration)] {
+                if path == format!("branches/{branch}/protection") {
+                    return Some(protection());
+                }
+                if path == format!("git/ref/heads/{branch}") {
+                    return Some(
+                        json!({"ref":format!("refs/heads/{branch}"),"object":{"sha":sha,"type":"commit"}}),
+                    );
+                }
+                if path == format!("git/commits/{sha}") {
+                    return Some(
+                        json!({"sha":if tree_ok {sha}else{"bad"},"tree":{"sha":"c".repeat(40)}}),
+                    );
+                }
+            }
+            if path == format!("compare/{BASELINE}...{main}") && base_ok {
+                return Some(json!({"status":"ahead","merge_base_commit":{"sha":BASELINE}}));
+            }
+            if path == format!("compare/{main}...{integration}") {
+                return Some(json!({"status":status,"merge_base_commit":{"sha":main}}));
+            }
+            None
+        })
+    };
+    assert!(verify(BASELINE, BASELINE, "", true, true).is_some());
+    assert!(verify(&newer, &ahead, "ahead", true, true).is_some());
+    assert!(verify(&newer, &ahead, "ahead", false, true).is_none());
+    assert!(verify(BASELINE, &ahead, "diverged", true, true).is_none());
+    assert!(verify(BASELINE, &ahead, "behind", true, true).is_none());
+    assert!(verify(BASELINE, &ahead, "ahead", true, false).is_none());
 }

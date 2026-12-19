@@ -8,7 +8,7 @@ cargo run --locked -p dev-cli --example factory_mutations
 
 The example stages the current working tree's Rust sources, workspace manifests and lockfile in a temporary directory. It includes uncommitted Rust changes. The baseline and mutants use the same temporary build directory for incremental compilation. Child Cargo commands use `--locked --offline` after the outer Cargo invocation has resolved the dependencies.
 
-First all six exact tests must pass on the staged source. The runner then edits one production expression at a time, runs its designated test and restores the original file. The following observations must detect the corresponding faults.
+First all designated tests must pass on the staged source. The runner then edits one production expression at a time, runs its designated test and restores the original file. The following observations must detect the corresponding faults.
 
 | Injected fault | Expected observation in the correct implementation |
 | --- | --- |
@@ -18,9 +18,13 @@ First all six exact tests must pass on the staged source. The runner then edits 
 | Drop the launch effect after reservation | Promoting a proposal produces a pending planning launch. |
 | Accept a missing task generation during merge | The evidence gate rejects an empty set of verified attempts. |
 | Advance distribution on processing | The boundary stays at the previous release until tester access. |
+| Ignore a stricter main reviewer policy | Integration with null reviews is rejected. |
+| Skip CI bootstrap ancestry | An unproven main tip is rejected. |
+| Allow divergent integration | A nonancestor comparison fails. |
+| Ignore the second observation | A race after the staged pin update causes rollback. |
 
 A mutant counts as killed only when its exact test fails at the designated assertion. A surviving mutant, missing test, changed or ambiguous source anchor, compiler error, unexpected panic or infrastructure failure fails the check. When refactoring the targeted code or tests, update the corresponding source and assertion snippets in `examples/factory_mutations.rs` and verify the baseline and each kill again.
 
-These checks establish sensitivity to six specific defects. They do not quantify mutation coverage across the entire scheduler.
+These checks establish sensitivity to ten specific defects. They do not quantify mutation coverage across the entire scheduler.
 
 CI also supplies the admission decision dump emitted by the [refinement runner](examples/verify_factory.rs). The unmodified scheduler must match all 1,152 decisions. In the isolated over-admission build the very same comparison must fail with a TLC counterexample. For example, with two equally ranked tasks, one global slot and zero runner slots, TLC schedules neither. The faulty implementation launches issue 2.

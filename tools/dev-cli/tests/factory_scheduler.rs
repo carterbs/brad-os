@@ -103,7 +103,12 @@ fn offline_integration_cutover_uses_original_pin_and_only_fixture_refs() {
     let cli = Path::new(env!("CARGO_MANIFEST_DIR"));
     let manifest = cli.join("../../factory/agents.toml");
     let policy = cli.join("factory-policy.example.json");
-    let p: Policy = serde_json::from_slice(&fs::read(&policy).unwrap()).unwrap();
+    let mut p: Policy = serde_json::from_slice(&fs::read(&policy).unwrap()).unwrap();
+    p.checks = ["Factory safety (TLC and Rust)".into()]
+        .into_iter()
+        .collect();
+    let policy = root.join("policy.json");
+    fs::write(&policy, serde_json::to_vec(&p).unwrap()).unwrap();
     let mut store = Store::open(&db, p).unwrap();
     let a = Agents::load(&manifest).unwrap();
     let pin = |base: &str| {
@@ -122,9 +127,37 @@ fn offline_integration_cutover_uses_original_pin_and_only_fixture_refs() {
     let repo = root.join("repos/carterbs/brad-os");
     fs::create_dir_all(repo.join("branches/integration")).unwrap();
     fs::create_dir_all(repo.join("git/ref/heads")).unwrap();
-    for name in ["main", "integration"] {
-        fs::write(repo.join(format!("git/ref/heads/{name}")),json!({"ref":format!("refs/heads/{name}"),"object":{"type":"commit","sha":"a".repeat(40)}}).to_string()).unwrap();
+    let main = "15946e883bf4bb83bbe40aef92602b2c798ec706";
+    let integration = "cf05fb4681f08f5cc8049f4e7e9508e216e55847";
+    fs::create_dir_all(repo.join("branches/main")).unwrap();
+    fs::create_dir_all(repo.join("git/commits")).unwrap();
+    fs::create_dir_all(repo.join("compare")).unwrap();
+    for (name, sha, tree) in [
+        ("main", main, "ef2eda5a7361239b07bbb351d4398799285cf7d3"),
+        (
+            "integration",
+            integration,
+            "f7ba464fc0970b59ac628c69ec7d8330893fe895",
+        ),
+    ] {
+        fs::write(
+            repo.join(format!("git/ref/heads/{name}")),
+            json!({"ref":format!("refs/heads/{name}"),"object":{"type":"commit","sha":sha}})
+                .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            repo.join(format!("git/commits/{sha}")),
+            json!({"sha":sha,"tree":{"sha":tree}}).to_string(),
+        )
+        .unwrap();
     }
+    let compare = repo.join(format!("compare/{main}...{integration}"));
+    fs::write(
+        &compare,
+        json!({"status":"ahead","merge_base_commit":{"sha":main}}).to_string(),
+    )
+    .unwrap();
     let ci = include_str!("../../../.github/workflows/ci.yml");
     assert!(ci.contains("  pull_request:\n    branches: [main, integration]"));
     assert!(ci.contains("  push:\n    branches: [main]\n"));
@@ -156,8 +189,23 @@ fn offline_integration_cutover_uses_original_pin_and_only_fixture_refs() {
         .status
         .success());
     assert!(!invoke_cutover(&["manual", "-", "a", "b"]).status.success());
-    fs::write(protection,json!({"required_status_checks":{"strict":true,"checks":checks},"required_pull_request_reviews":{},"enforce_admins":{"enabled":true},"allow_force_pushes":{"enabled":false},"allow_deletions":{"enabled":false}}).to_string()).unwrap();
+    fs::write(&protection,json!({"required_status_checks":{"strict":true,"checks":checks},"required_pull_request_reviews":null,"enforce_admins":{"enabled":true},"allow_force_pushes":{"enabled":false},"allow_deletions":{"enabled":false}}).to_string()).unwrap();
+    assert!(!call(None).status.success());
+    fs::copy(&protection, repo.join("branches/main/protection")).unwrap();
     let plan = ok(call(None));
+    assert_eq!(plan["proof"]["main"], main);
+    assert_eq!(plan["proof"]["integration"], integration);
+    assert_eq!(plan["executable_sha256"].as_str().unwrap().len(), 64);
+    let valid = fs::read(&compare).unwrap();
+    fs::write(
+        &compare,
+        json!({"status":"diverged","merge_base_commit":{"sha":main}}).to_string(),
+    )
+    .unwrap();
+    assert!(!call(Some(plan["approval"].as_str().unwrap()))
+        .status
+        .success());
+    fs::write(&compare, valid).unwrap();
     assert_eq!(plan["old"], pin("main"));
     assert_eq!(plan["new"], pin("integration"));
     assert_eq!(plan["applied"], false);
