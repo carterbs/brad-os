@@ -449,6 +449,18 @@ pub(in crate::factory) mod tests {
             };
             reply(ws, &r, config);
             let r = take(ws, "turn/start");
+            if resume && bytes.is_none() {
+                let prompt: Value =
+                    serde_json::from_str(r["params"]["input"][0]["text"].as_str().unwrap())
+                        .unwrap();
+                let feedback = prompt["feedback"].as_str().unwrap();
+                assert!(
+                    feedback == "fixed"
+                        || (feedback.starts_with("fixed\n")
+                            && feedback.contains("1. Use local data")
+                            && feedback.contains("2. Try an empty fixture"))
+                );
+            }
             if let (Some(path), Some(data)) = (output, bytes) {
                 assert_eq!(
                     r["params"]["outputSchema"]["properties"]["sha256"]["type"],

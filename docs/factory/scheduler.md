@@ -43,6 +43,12 @@ The required MCP operation is `live_accept_proposal`. One call submits the agree
 
 The [admission model](../../formal/factory/Foreman.tla) starts after authentication and intent binding. It checks the reducer. The [MCP adapter](../../factory/mcp/README.md#direct-foreman-approval) exposes this operation only on a dedicated trusted Dot launch. Authentication is a deployment assumption. Every caller of that port has foreman authority.
 
+### Scoped recovery
+
+The [trusted recovery port](../../factory/mcp/README.md#stopped-task-recovery) records the exact issue, task, provider run, scheduler version and action in the mailbox. Only Dot may submit. The reducer repeats the checks at consumption. Require a current blocked assignment with a matching stopped provider binding, no outstanding ownership question and no hold. Scope-preserving guidance uses the normal Resolve transition. It carries optional suggestions to the successor through parent feedback.
+
+Changing scope requires an unused owner decision, a reviewed and unlinked structured proposal, both digests, and a settled issue without a PR. The Amend transition and new proposal link commit together. The previous decision, history and stopped runs remain available. The replacement graph must pass every existing policy check. Prior results cannot satisfy the new revision.
+
 ### Intent and issue
 
 Proposals are inert. An authorized approval command records the exact outcome, constraints, acceptance criteria, project, digest and decision reference. Atomically consume the approval once, link any proposal and create one issue plus a Sol planning task. Direct agreement needs no prior proposal. No PR, comment, model output or label can manufacture approval.

@@ -450,6 +450,74 @@ mod tests {
 
     #[test]
     fn resolved_blocker_resumes_thread_and_verifies_evidence_on_fresh_turn() {
+        recovery_roundtrip(false);
+    }
+
+    #[test]
+    #[ignore = "requires FACTORY_MCP_BIN, fake provider only"]
+    fn recovery_through_real_stdio() {
+        recovery_roundtrip(true);
+    }
+
+    fn resolve_over_mcp(root: &Path, version: u64) {
+        use std::{
+            io::Write,
+            process::{Command as Process, Stdio},
+        };
+        std::fs::write(root.join("policy"), serde_json::to_vec(&policy()).unwrap()).unwrap();
+        std::fs::write(
+            root.join("registry"),
+            json!({"project":policy().project,"decisions":[]}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("port"),
+            json!({"project":policy().project,"repository":root,"retired":[]}).to_string(),
+        )
+        .unwrap();
+        let mut child = Process::new(std::env::var("FACTORY_MCP_BIN").unwrap())
+            .current_dir(root)
+            .args([
+                "factory.db",
+                "policy",
+                "--dot",
+                "registry",
+                "--accept",
+                "port",
+                "--recovery",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        for message in [
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}}),
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"live_resolve_stopped_task","arguments":{
+                "request_id":"fixture-recovery","expected_version":version,"issue":1,"task":"a","run":2,
+                "rationale":"fixed","options":["Use local data","Try an empty fixture"]}}}),
+        ] {
+            writeln!(stdin, "{message}").unwrap();
+        }
+        drop(stdin);
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        let frame: Value = serde_json::from_str(
+            std::str::from_utf8(&out.stdout)
+                .unwrap()
+                .lines()
+                .last()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(frame["result"]["isError"], false, "{frame}");
+        let receipt: Value =
+            serde_json::from_str(frame["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(receipt["status"], "queued");
+    }
+
+    fn recovery_roundtrip(mcp: bool) {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("factory.db");
         let mut db = Store::open(&path, policy()).unwrap();
@@ -481,18 +549,22 @@ mod tests {
             let answer = if resume {
                 let s = db.snapshot().unwrap();
                 assert!(matches!(s.issues[&1].tasks["a"].status, Status::Blocked(_)));
-                db.enqueue(&Envelope {
-                    id: "resolve".into(),
-                    expected: Some(s.version),
-                    at: now().unwrap(),
-                    command: Command::Resolve {
-                        issue: 1,
-                        key: Some("a".into()),
-                        reason: "fixed".into(),
-                    },
-                    ..agree(1)
-                })
-                .unwrap();
+                if mcp {
+                    resolve_over_mcp(tmp.path(), s.version);
+                } else {
+                    db.enqueue(&Envelope {
+                        id: "resolve".into(),
+                        expected: Some(s.version),
+                        at: now().unwrap(),
+                        command: Command::Resolve {
+                            issue: 1,
+                            key: Some("a".into()),
+                            reason: "fixed".into(),
+                        },
+                        ..agree(1)
+                    })
+                    .unwrap();
+                }
                 json!({"outcome":"submitted","reason":"","head":"main","evidence":"check passed"})
             } else {
                 json!({"outcome":"blocked","reason":"missing file","head":"main","evidence":""})
@@ -515,6 +587,16 @@ mod tests {
         assert_eq!(s.issues[&1].phase, Phase::Verified);
         assert!(s.pending.is_empty());
         assert_eq!(s.runs[&3].parent, Some(2));
+        if mcp {
+            assert!(s.feedback[&2].contains("2. Try an empty fixture"));
+            assert_eq!(
+                db.mailbox_status("foreman-mcp", "fixture-recovery")
+                    .unwrap()
+                    .unwrap()
+                    .1,
+                "applied"
+            );
+        }
         db.verify_replay().unwrap();
     }
 }

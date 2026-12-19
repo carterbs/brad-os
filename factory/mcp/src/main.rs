@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 
-const HELP: &str = "factory-mcp DB POLICY.json [--foreman APPROVALS.json | --dot APPROVALS.json [--accept PORT.json]]";
+const HELP: &str = "factory-mcp DB POLICY.json [--foreman APPROVALS.json | --dot APPROVALS.json [--accept PORT.json [--recovery]]]";
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     if args == ["--help"] {
@@ -27,6 +27,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err(HELP.into());
     };
     let policy: Policy = serde_json::from_reader(File::open(policy)?)?;
+    let recovery = matches!(extra,[flag,_,accept,_,last] if flag=="--dot" && accept=="--accept" && last=="--recovery");
+    let extra = if recovery { &extra[..4] } else { extra };
     let (extra, port) = match extra {
         [flag, _, accept, path] if flag == "--dot" && accept == "--accept" => (
             &extra[..2],
@@ -71,6 +73,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .as_array_mut()
             .unwrap()
             .push(tools::accept_proposal());
+    }
+    if recovery {
+        listed.as_array_mut().unwrap().extend(tools::recovery());
     }
     let current_registry = || {
         write::Registry::load(
@@ -147,6 +152,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 "cancel_issue" | "hold_issue" | "resolve_blocker" if dot => {
                     Err("local operator only".into())
+                }
+                "resolve_stopped_task" | "revise_blocked_issue" if recovery && dot => {
+                    current_registry()?.recover_task(
+                        &mut db,
+                        port.as_ref().ok_or("recovery disabled")?,
+                        name,
+                        args,
+                    )
                 }
                 "accept_proposal" if dot => current_registry()?.accept(
                     &mut db,

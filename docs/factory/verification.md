@@ -18,6 +18,7 @@ cargo test --locked -p dev-cli --bin factory-worktree-check
 cargo test --locked -p factory-mcp
 cargo build --locked -p factory-mcp
 FACTORY_MCP_BIN="$(pwd)/target/debug/factory-mcp" cargo test --locked -p dev-cli --lib artifact_stdio_roundtrip -- --ignored
+FACTORY_MCP_BIN="$(pwd)/target/debug/factory-mcp" cargo test --locked -p dev-cli --lib recovery_through_real_stdio -- --ignored
 ```
 
 The [artifact model](../../formal/factory/Artifacts.tla) explores 4,104 distinct states over two runs. The runner checks all 256 visibility combinations against Rust. The stdio test uses a fixture worker, the real SQLite scheduler and a real MCP subprocess. It verifies chunk integrity, continuation and refusal of the superseded run.
@@ -29,6 +30,7 @@ TLC 2.19 (5a47802), OpenJDK 21.0.13, breadth-first exploration with one worker, 
 | Admission | 2,304 | 1,152 | 1 | Exact launch order matched |
 | RoleDispatch | 375 | 45 | 9 | All 15 task and attempt combinations matched |
 | Attention | 80 | 40 | 1 | Wait, clear, recovery and claim ownership matched |
+| TaskRecovery | 3,840 | 1,920 | 1 | Rejection, same-task recovery and fresh planning matched |
 | Foreman | 192 | 96 | 1 | Dot admission matched the Rust reducer |
 | Wake | 92,160 | 46,080 | 1 | Every modeled wake decision matched the scheduler |
 | FactoryService | 168 | 84 | 12 | SQLite trace replay and restart matched |
@@ -47,6 +49,8 @@ TLC 2.19 (5a47802), OpenJDK 21.0.13, breadth-first exploration with one worker, 
 [Delivery](../../formal/factory/Delivery.tla) permits two patch revisions on each of two issue branches and a batch threshold of two. A branch position represents a commit. The model retains parent witnesses, stale head and base evidence, first-parent order, frozen and tested revisions, uploads and tester access. Demand and quiet expiry share one early trigger. This model retains more history than the Rust abstraction, so their state counts differ.
 
 ## Foreman escalation
+
+[TaskRecovery](../../formal/factory/TaskRecovery.tla) crosses actors, provider phases, version, target, blocker, binding, outstanding input, action and decision freshness. The [comparison](../../tools/dev-cli/examples/verify_factory/recovery.rs) checks the reducer and successor identity. The standalone fixture `recovery_through_real_stdio` drives the MCP binary through a disposable database and verifies the resumed thread, new turn and feedback with a fake provider. It never calls a model or live factory.
 
 [Foreman](../../formal/factory/Foreman.tla) checks three actors across fresh or stale versions, present or missing proposals, intact or incorrect intent digests, spent decisions and existing links. The [comparison](../../tools/dev-cli/examples/verify_factory/foreman.rs) uses inert reducer inputs and verifies one planning task on acceptance. This does not authenticate the client, compare conversation text to an intent, or prove the new MCP operation exists.
 

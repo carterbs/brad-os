@@ -52,6 +52,7 @@ fn protocol_alphabet_matches_specification() {
             Amend,
             Revise,
             Hold,
+            RecoverTask,
             Resolve,
             Cancel,
             CancelObserved,
