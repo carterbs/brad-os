@@ -9,6 +9,8 @@ struct WorkoutView: View {
     @Environment(\.apiClient) var apiClient
     @Environment(\.dismiss) var dismiss
     @EnvironmentObject var watchWorkoutController: WatchWorkoutService
+    @EnvironmentObject var stateManager: WorkoutStateManager
+    @EnvironmentObject var restTimer: RestTimerService
 
     // Workout state
     @State var workout: Workout?
@@ -36,9 +38,6 @@ struct WorkoutView: View {
     @State var walletBarcodes: [Barcode] = []
 
     // Managers for persistence and timer
-    @StateObject var stateManager = WorkoutStateManager()
-    @StateObject var restTimer = ServiceFactory.makeRestTimerManager()
-
     var body: some View {
         ZStack {
             ScrollView {
@@ -62,7 +61,7 @@ struct WorkoutView: View {
             }
 
             // Rest Timer Bar (compact, above floating buttons)
-            if restTimer.isActive && !showingTimerOverlay {
+            if restTimer.isActive(forWorkoutId: workoutId) && !showingTimerOverlay {
                 VStack {
                     Spacer()
                     RestTimerBar(
@@ -77,7 +76,7 @@ struct WorkoutView: View {
             }
 
             // Rest Timer Overlay (full screen)
-            if showingTimerOverlay && restTimer.isActive {
+            if showingTimerOverlay && restTimer.isActive(forWorkoutId: workoutId) {
                 RestTimerOverlay(
                     elapsedSeconds: restTimer.elapsedSeconds,
                     targetSeconds: restTimer.targetSeconds,
@@ -127,6 +126,7 @@ struct WorkoutView: View {
             }
         }
         .task {
+            restTimer.reconcile(forWorkoutId: workoutId)
             await loadWorkout()
         }
         .refreshable {
@@ -253,7 +253,7 @@ struct WorkoutView: View {
         }
 
         // Add space for rest timer bar
-        if restTimer.isActive {
+        if restTimer.isActive(forWorkoutId: workoutId) {
             padding += 80
         }
 
