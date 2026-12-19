@@ -76,6 +76,8 @@ brad-os/
 
 See **[Local Dev Quickstart](docs/guides/local-dev-quickstart.md)** for the full 5-minute bootstrap flow.
 
+For credential-free Linux development, see the **[Codex Cloud setup guide](docs/guides/codex-cloud-setup.md)**.
+
 ```bash
 npm install              # Install dependencies (also sets up git hooks)
 npm run validate         # Full check: typecheck + lint + test + architecture
