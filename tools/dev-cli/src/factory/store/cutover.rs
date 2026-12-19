@@ -49,7 +49,9 @@ impl Cutover<'_> {
             new == service_pin(cwd, &a.digest, &self.rates, self.merge),
             "invalid agent digest",
         )?;
-        Ok((pin("main"), new))
+        let old = pin("main");
+        crate::factory::service::identity::check_pin(&a.endpoint, cwd, &old)?;
+        Ok((old, new))
     }
     pub fn review_or_apply(
         &self,
