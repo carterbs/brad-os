@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 
-const HELP: &str = "factory-mcp DB POLICY.json [--foreman APPROVALS.json | --dot APPROVALS.json]";
+const HELP: &str = "factory-mcp DB POLICY.json [--foreman APPROVALS.json | --dot APPROVALS.json [--accept PORT.json]]";
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     if args == ["--help"] {
@@ -27,6 +27,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err(HELP.into());
     };
     let policy: Policy = serde_json::from_reader(File::open(policy)?)?;
+    let (extra, port) = match extra {
+        [flag, _, accept, path] if flag == "--dot" && accept == "--accept" => (
+            &extra[..2],
+            Some(write::Port::load(File::open(path)?, &policy.project)?),
+        ),
+        _ => (extra, None),
+    };
     let dot = matches!(extra, [flag,_] if flag=="--dot");
     let project = policy.project.clone();
     let registry = match extra {
@@ -59,6 +66,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     let mut listed = tools::tools(registry.is_some());
+    if port.is_some() {
+        listed
+            .as_array_mut()
+            .unwrap()
+            .push(tools::accept_proposal());
+    }
+    let current_registry = || {
+        write::Registry::load(
+            File::open(&extra[1]).map_err(|_| "registry unavailable")?,
+            &project,
+        )
+    };
     if dot {
         listed.as_array_mut().unwrap().retain(|v| {
             !matches!(
@@ -100,11 +119,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         return Err("invalid arguments".into());
                     }
                     if dot {
-                        write::Registry::load(
-                            File::open(&extra[1]).map_err(|_| "registry unavailable")?,
-                            &project,
-                        )?
-                        .needs_attention(&db)
+                        current_registry()?
+                            .active(port.as_ref())
+                            .needs_attention(&db)
                     } else {
                         registry
                             .as_ref()
@@ -131,17 +148,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "cancel_issue" | "hold_issue" | "resolve_blocker" if dot => {
                     Err("local operator only".into())
                 }
-                "approve_issue" if dot => write::Registry::load(
-                    File::open(&extra[1]).map_err(|_| "registry unavailable")?,
-                    &project,
-                )?
-                .submit(&mut db, name, args),
+                "accept_proposal" if dot => current_registry()?.accept(
+                    &mut db,
+                    port.as_ref().ok_or("approval port disabled")?,
+                    args,
+                ),
+                "approve_issue" if dot => current_registry()?
+                    .active(port.as_ref())
+                    .submit(&mut db, name, args),
                 "list_issues" if dot => {
                     let mut view = read::read(&db, name, args)?;
-                    let current = write::Registry::load(
-                        File::open(&extra[1]).map_err(|_| "registry unavailable")?,
-                        &project,
-                    )?;
+                    let current = current_registry()?.active(port.as_ref());
+                    if let Some(p) = &port {
+                        view["reviewable"] = current.review(p, &view)?;
+                    }
                     view["registered_decisions"] = json!(current.available(&view));
                     view["project"] = json!(project);
                     Ok(view)

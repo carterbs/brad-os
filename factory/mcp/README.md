@@ -21,7 +21,21 @@ command = "/opt/factory/bin/factory-mcp"
 args = ["/private/factory/project.db", "/private/factory/policy.json", "--foreman", "/private/factory/approvals.json"]
 ```
 
-The [foreman agreement specification](../../docs/factory/scheduler.md#foreman-agreement) requires a single authenticated Dot action. This version implements the legacy registration path below. It does not expose `live_accept_proposal`.
+## Direct foreman approval
+
+For [single-step approval](../../docs/factory/scheduler.md#foreman-agreement), start a dedicated private client with `factory-mcp DB POLICY.json --dot APPROVALS.json --accept PORT.json`. Omit `--accept` to disable it. The launcher authenticates the client outside MCP. Every caller of this port is trusted as Dot. Never attach it to worker sessions or a shared public endpoint. Use a private launcher environment with read access to the configured Git remote.
+
+```json
+{"project":"demo","repository":"https://github.com/owner/project.git","retired":[]}
+```
+
+The project must match the pinned policy. An absolute local Git path also works for fixtures. The retired list names superseded proposal keys. They cannot be submitted by this port, including through legacy decisions, and do not wake Dot. Their issue numbers remain reserved. Restart the connector after changing the port configuration.
+
+1. Create an inert proposal using `live_propose_issue`. Prefer text containing a JSON object with `outcome`, `constraints`, a nonempty `criteria` array and optionally `artifact` of `html` or `pdf`. Plain text is preserved as one outcome. Text beginning with a brace must be a valid intent.
+2. After adoption read `live_list_issues.reviewable`. Show the owner the intent. On agreement call `live_accept_proposal` with `proposal`, its `digest`, a unique stable `decision` reference, `request_id` and `expected_version`. No registry write is needed. The host resolves refs/heads/main with Git, uses priority 1 and selects the next issue number above the registry and scheduler high-water marks.
+3. Reconcile through `live_get_request` and `live_list_issues.links`. The returned issue number is provisional until applied. Replaying identical inputs resolves the prior receipt even if Git is offline. Concurrent commands can race on a version. After rejection refresh state, check the link and digest, then resubmit only if still needed with a fresh request ID.
+
+## Legacy registration
 
 The approval registry belongs to the trusted operator. Load it at startup and restart MCP after changing it. Start with an empty decisions array. Add an entry only for an independently confirmed owner decision, with the actual project, issue ID, verified full base SHA, priority from 0 through 3 and exact approved intent. An optional proposal key must already exist at consumption time. The following is synthetic.
 
@@ -33,7 +47,7 @@ The approval registry belongs to the trusted operator. Load it at startup and re
 }]}
 ```
 
-An approval is a capability to submit that exact decision. Revoking it requires stopping the existing MCP process. Already queued commands remain durable. A future authenticated owner-decision source can supply this registry. The foreman cannot write approval records over MCP.
+An approval is a capability to submit that exact decision. Revoking it requires stopping the existing MCP process. Already queued commands remain durable. A future authenticated owner-decision source can supply this registry. The foreman cannot edit this file over MCP. Direct approvals are recorded in the scheduler journal.
 
 ## Tools
 
@@ -65,7 +79,7 @@ A queued response confirms durable intake. Poll get_request after submission. If
 
 For artifact-only work, include `"artifact": "html"` or `"artifact": "pdf"` inside the trusted approval’s `intent`. Description text alone does not authorize file delivery.
 
-Use a trusted private client. The operator's `--dot APPROVALS.json` launch mode prefixes tools with `live_` and limits writes to proposing and approving issues and continuing an artifact. After replacing the binary, restart the existing MCP process and refresh the connector’s tool catalog. Confirm `tools/list` exposes `live_get_artifact` with `readOnlyHint: true` before relying on remote review. A running tunnel alone does not prove that a client has refreshed its catalog.
+Use a trusted private client. The operator's `--dot APPROVALS.json` launch mode prefixes tools with `live_` and limits writes to proposing and approving issues and continuing an artifact. The additional direct approval call requires the dedicated launcher option above. After replacing the binary, restart the existing MCP process and refresh the connector’s tool catalog. Confirm `tools/list` exposes `live_get_artifact` with `readOnlyHint: true` before relying on remote review. A running tunnel alone does not prove that a client has refreshed its catalog.
 
 1. Read `live_get_issue` and select a run from `artifacts`. Check the issue, revision, head, media type, evidence and SHA-256 against the intended delivery.
 2. Call `live_get_artifact` with that issue and run. Decode each `data_base64` chunk independently (up to 24 KiB of binary data per call). Pass `next_offset` as `offset` until it is null. Reject inconsistent identity or digest, non-advancing offsets, missing chunks or any failed read.

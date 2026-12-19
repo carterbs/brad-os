@@ -41,6 +41,13 @@ fn command(name: &str, description: &str, mut properties: Value, required: &[&st
     entry
 }
 
+pub fn accept_proposal() -> Value {
+    command("accept_proposal",
+        "Dot approves this exact reviewed proposal for factory planning. Use proposal and digest from list_issues.reviewable, and a stable unique decision reference. This starts work. Reconcile by request_id.",
+        json!({"proposal":identifier(),"digest":{"type":"string","pattern":"^[0-9a-f]{64}$"},"decision":identifier()}),
+        &["proposal","digest","decision"])
+}
+
 pub fn tools(write: bool) -> Value {
     let mut entries = vec![
         tool(
