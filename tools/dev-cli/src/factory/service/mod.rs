@@ -191,7 +191,14 @@ impl Service {
         let attempt = &state.runs[&run];
         let role = Role::for_kind(spec.kind);
         let agent = &self.agents.roles[&role];
-        if runner != "local" || agent.tier != spec.model || agent.effort != spec.effort {
+        let mut authorized = (*spec).clone();
+        authorized.model = agent.tier;
+        authorized.effort.clone_from(&agent.effort);
+        state.issues[&issue].routing.apply(&mut authorized);
+        let Some(model) = self.agents.model_id(role, spec.model) else {
+            return self.report(run, Report::Blocked("no configured model for tier".into()));
+        };
+        if runner != "local" || authorized.model != spec.model || authorized.effort != spec.effort {
             return self.report(run, Report::Blocked("role policy mismatch".into()));
         }
         let prior = resume.as_deref().map(Binding::restore).transpose()?;
@@ -205,6 +212,13 @@ impl Service {
       "project":state.project,"issue":issue,"run":run,"operation":key,"intent":state.issues[&issue].intent,
       "allowed_paths":self.policy.paths,"task":spec,"prerequisites":attempt.deps,
       "feedback":attempt.parent.and_then(|r|state.feedback.get(&r))});
+        if spec.kind == Kind::Planning && !state.issues[&issue].routing.by_task.is_empty() {
+            prompt["required_task_keys"] = json!(state.issues[&issue]
+                .routing
+                .by_task
+                .keys()
+                .collect::<Vec<_>>());
+        }
         let artifact = state.issues[&issue].intent.artifact;
         if artifact.is_none() && state.project == "brados-live" {
             prompt["mac_qa"] = json!(include_str!("../../../../../factory/prompts/mac-qa.md"));
@@ -280,8 +294,8 @@ impl Service {
         let result = self.socket.as_mut().ok_or("disconnected")?.launch(
             profile,
             access.as_ref(),
-            &agent.model,
-            &agent.effort,
+            model,
+            &spec.effort,
             &self.cwd,
             &instructions,
             &prompt.to_string(),
@@ -301,7 +315,7 @@ impl Service {
             }
         };
         let binding = Binding::new(run, thread, turn)?;
-        let report = binding.started(agent.tier);
+        let report = binding.started(spec.model);
         if let Report::Started { session, .. } = &report {
             self.db.bind(key, session)?;
         }

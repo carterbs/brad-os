@@ -70,6 +70,7 @@ pub fn agree(id: u32) -> Envelope {
         at: 0,
         schema: 1,
         command: Command::Agree {
+            routing: Default::default(),
             issue: id.into(),
             digest: hash(&intent),
             intent,

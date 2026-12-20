@@ -185,3 +185,18 @@ Before any new work or ingress is admitted, rollback restores the verified
 previous database and matching previous executables and manifest together.
 After new writes, never restore the old snapshot as routine rollback: stop
 and reconcile those new writes before deciding on recovery.
+
+## Enabling foreman routing
+
+Use matching service, scheduler and MCP builds. The service keeps prompts and capabilities bound to task kind. It resolves a tier using the current role first, then worker, planner, inspector and integrator. If no executing role names Astra, the provider ID is `gpt-6.3-astra`. The provider must confirm the exact ID and effort. See [foreman commands](../../factory/mcp/README.md#foreman-model-selection).
+
+For a service initialized with local Luna/Sol and medium/max, the offline export adds Astra and low/high/xhigh. Stop ingress, drain claims and outstanding effects, stop the service and preserve a verified backup. Use new private output paths. The example uses shell noclobber to protect existing files.
+
+```sh
+set -eC
+umask 077
+factory-scheduler export-task-routing "$DB" "$POLICY" "$NEW_DB" > "$NEW_POLICY"
+factory-scheduler verify-replay "$NEW_DB" "$NEW_POLICY"
+```
+
+The export requires an initialized mailbox and a nonempty journal. It checks the copy for unconsumed commands and verifies replay before and after recording the policy boundary. Discard failed outputs. Before restarting, install the verified pair at the configured paths while all writers are stopped. Restart one service and reconnect the MCP client. Retain the unchanged original pair for rollback before any new writes. The export does not replace live files, launch models or adjust capacity.

@@ -128,7 +128,9 @@ impl Service {
                     .tasks
                     .get(&attempt.key)
                     .map(|t| Role::for_kind(t.spec.kind));
-                let model = role.map_or("unavailable", |r| self.agents.roles[&r].model.as_str());
+                let model = role
+                    .and_then(|r| self.agents.model_id(r, attempt.model))
+                    .unwrap_or("unavailable");
                 let sample = self.meter.sample(
                     run,
                     binding.thread(),
