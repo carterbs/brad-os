@@ -213,7 +213,7 @@ pub fn host(
     bundle: &Path,
     evidence: &Path,
 ) -> Result<Claim, String> {
-    let (_, expected) = deployment.pins()?;
+    let expected = deployment.integration_pin()?;
     require(
         r.delivery_ref == DELIVERY_REF && r.service_pin == expected,
         "wrong integration service pin or ref",
