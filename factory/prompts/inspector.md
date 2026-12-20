@@ -7,3 +7,7 @@ Inspect the actual diff, dependency interactions and applicable acceptance crite
 Return only the required structured result. Use `submitted` with an empty reason after successful verification. For findings or unmet prerequisites use `blocked` with the target task key, precise defect and a concise safe reproduction so the responsible worker can repair it.
 
 Copy the assigned commit into `head`. Supply the concrete verification result in `evidence` (at most 4096 bytes, empty if blocked).
+
+## Local factory update
+
+Independent review is exceptional. Require a named concrete risk and a matching assigned tree, never substitute it for standard Code self-review or UI checks. Route findings to the original worker.

@@ -159,7 +159,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                     if recovery && dot {
-                        result["executor"] = failures::status(Path::new(path), None, 3);
+                        let mut recent = failures::list(Path::new(path), &db, json!({"limit": 5}))?;
+                        result["executor"] = recent["executor"].take();
+                        result["scheduler"] = recent["scheduler"].take();
                         let qa = write::qa::queue(&db, json!({}))?;
                         if qa["version"] == result["version"] {
                             result["mac_qa"] = json!({"runs":qa["requests"].as_array().unwrap().iter().map(|r|&r["run"]).collect::<Vec<_>>(),"handoff":"Stopped native work. Preserve candidates and holds. Workers own QA. Reconcile access before resuming or return existing exact-tree evidence via live_report_qa."});
