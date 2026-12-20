@@ -1,5 +1,6 @@
 //! Legacy approvals and a separately enabled, trusted foreman port.
 mod accept;
+mod recover;
 pub use accept::Port;
 use dev_cli::factory::{hash, store::Store, Actor, Command, Envelope, Intent};
 use serde::Deserialize;

@@ -12,6 +12,53 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(super) const BRADOS: &str = "carterbs/brad-os";
+pub(super) const INTEGRATION: &str = "integration";
+pub(super) const CHECKS: [&str; 5] = [
+    "Factory safety (TLC and Rust)",
+    "Validate (typecheck + lint + test + architecture)",
+    "Cloud Run tooling contracts",
+    "Production Cloud Run container",
+    "Credential-free Firestore integration",
+];
+
+pub(super) mod cutover;
+
+pub(super) fn supported_checks(checks: &BTreeSet<String>) -> bool {
+    !checks.is_empty() && checks.iter().all(|name| CHECKS.contains(&name.as_str()))
+}
+
+fn baseline(p: &Value) -> bool {
+    let required = &p["required_status_checks"];
+    required["strict"] == true
+        && p["enforce_admins"]["enabled"] == true
+        && p["allow_force_pushes"]["enabled"] == false
+        && p["allow_deletions"]["enabled"] == false
+        && required["checks"].as_array().is_some_and(|rows| {
+            rows.len() == CHECKS.len()
+                && CHECKS.iter().all(|name| {
+                    let mut matching = rows.iter().filter(|row| row["context"] == *name);
+                    matching.next().is_some_and(|row| row["app_id"] == 15368)
+                        && matching.next().is_none()
+                })
+        })
+}
+pub(super) mod protection;
+#[cfg(test)]
+mod protection_fixture;
+#[cfg(test)]
+pub(super) fn fixture_protection(path: &str) -> Option<Value> {
+    protection_fixture::response(
+        path,
+        &CHECKS.map(|name| serde_json::json!({"context":name,"app_id":15368})),
+    )
+}
+
+pub(super) fn integration_ready(policy: &Policy) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    supported_checks(&policy.checks) && protection::pair(|path| get(path, deadline)).is_some()
+}
+
 /// A poll has one wall-clock budget across all requests. API failures, missing
 /// refs, partial pages and timeouts leave the operation pending. Never persist
 /// raw responses or stderr (which can contain private repository data).
@@ -86,6 +133,9 @@ fn oid(v: &Value) -> Option<&str> {
 }
 
 fn target(repo: &str, base: &str) -> Result<(), String> {
+    if repo.eq_ignore_ascii_case(BRADOS) && (repo != BRADOS || base != INTEGRATION) {
+        return Err("BradOS issue base must be integration".into());
+    }
     if repo.split('/').count() != 2
         || !repo.split('/').all(valid_component)
         || !base.split('/').all(valid_component)
@@ -241,7 +291,14 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
     // stand in for the protected context. Ambiguous pagination fails closed.
     fn checks(&mut self, head: &str, policy: &Policy) -> Option<Result<BTreeSet<String>, String>> {
         let branch = self.base.replace('/', "%2F");
-        let protection = self.read(&format!("branches/{branch}/protection"))?;
+        let protection = if self.repo == BRADOS {
+            if self.base != INTEGRATION {
+                return None;
+            }
+            protection::pair(&mut self.fetch)?.0
+        } else {
+            self.read(&format!("branches/{branch}/protection"))?
+        };
         let required = &protection["required_status_checks"];
         if required["strict"] != true || protection["enforce_admins"]["enabled"] != true {
             return None;
@@ -461,6 +518,71 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
             _ => None,
         }
     }
+}
+
+pub(super) fn reconciliation_refs(
+    r: &super::reconcile::Request,
+    checks: &BTreeSet<String>,
+    fetch: impl FnMut(&str) -> Option<Value>,
+) -> Option<(String, String)> {
+    let mut api = Api {
+        repo: BRADOS,
+        base: INTEGRATION,
+        fetch,
+    };
+    let protection = protection::pair(&mut api.fetch)?.0;
+    let required = &protection["required_status_checks"];
+    let contexts = required["checks"]
+        .as_array()?
+        .iter()
+        .map(|v| (v["app_id"].as_u64()? > 0).then_some(v["context"].as_str()?.to_owned()))
+        .collect::<Option<BTreeSet<_>>>()?;
+    if r.delivery_ref != super::reconcile::DELIVERY_REF
+        || checks.is_empty()
+        || !checks.is_subset(&contexts)
+    {
+        return None;
+    }
+    let head = api.tip(&format!("factory/issue-{}", r.issue))?;
+    let base = api.tip(INTEGRATION)?;
+    let list = api.read(&format!(
+        "pulls?state=all&head=carterbs%3Afactory%2Fissue-{}&per_page=2",
+        r.issue
+    ))?;
+    match (list.as_array()?.as_slice(), r.pr.as_deref()) {
+        ([], None) => {}
+        ([row], Some(id)) if row["number"].as_u64()?.to_string() == id => {
+            let pr = api.pr(r.issue, &head, Some(id))?;
+            if pr["state"] != "open" || pr["merged"] != false || pr["base"]["sha"] != base {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    if let Some(a) = &r.adoption {
+        if r.pr.is_some()
+            || head != r.candidate
+            || base != r.base
+            || api.tip(&format!("factory/task-{}-{}", r.issue, a.run))? != head
+        {
+            return None;
+        }
+    }
+    if head == r.candidate {
+        let commit = api.read(&format!("git/commits/{head}"))?;
+        if commit["sha"] != head
+            || commit["tree"]["sha"] != r.tree
+            || api.parents(&head)?
+                != if r.adoption.is_some() {
+                    vec![r.head.as_str()]
+                } else {
+                    vec![r.head.as_str(), r.base.as_str()]
+                }
+        {
+            return None;
+        }
+    }
+    Some((head, base))
 }
 
 #[cfg(test)]
@@ -792,5 +914,156 @@ pub(super) mod tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn brados_delivery_requires_integration_even_for_matching_tips() {
+    assert!(target(BRADOS, "main").is_err());
+    assert!(target("CarterBS/brad-os", "main").is_err());
+    assert!(target(BRADOS, "integration").is_ok());
+}
+
+#[cfg(test)]
+mod integration_delivery {
+    use super::tests::{api, sha};
+    use super::*;
+    use crate::factory::{fixtures::*, *};
+    use serde_json::json;
+
+    fn fixture(path: &str, base_name: &str, delivered: bool) -> Option<Value> {
+        let p = path.strip_prefix("repos/carterbs/brad-os/")?;
+        let tip = if delivered { sha('c') } else { sha('a') };
+        Some(match p {
+            "git/ref/heads/main" => panic!("ordinary delivery queried main"),
+            "git/ref/heads/integration" => {
+                json!({"ref":"refs/heads/integration","object":{"type":"commit","sha":tip}})
+            }
+            "pulls/7" => {
+                json!({"number":7,"state":if delivered{"closed"}else{"open"},"draft":false,"merged":delivered,"merge_commit_sha":sha('c'),"mergeable_state":"clean",
+                "head":{"ref":"factory/issue-1","sha":sha('b'),"repo":{"full_name":BRADOS}},
+                "base":{"ref":base_name,"sha":sha('a'),"repo":{"full_name":BRADOS}}})
+            }
+            p if p.starts_with("branches/") => fixture_protection(path)?,
+            p if p.ends_with("check-runs?filter=latest&per_page=100") => {
+                json!({"total_count":5,"check_runs":CHECKS.map(|name|json!({"name":name,"head_sha":sha('b'),"status":"completed","conclusion":"success","app":{"id":15368}}))})
+            }
+            p if p == format!("git/commits/{}", sha('c')) => {
+                json!({"sha":sha('c'),"parents":[{"sha":sha('a')},{"sha":sha('b')}]})
+            }
+            _ => api(&format!("repos/org/name/{p}"))?,
+        })
+    }
+
+    #[test]
+    fn divergent_integration_pr_and_merge_leave_main_and_testflight_untouched() {
+        let p = Policy {
+            checks: CHECKS.map(str::to_owned).into_iter().collect(),
+            release_count: 1,
+            ..policy()
+        };
+        let mut agreement = agree(1);
+        if let crate::factory::Command::Agree { head, .. } = &mut agreement.command {
+            *head = sha('a')
+        }
+        let mut s = decide(&Snapshot::default(), &agreement, &p).unwrap().state;
+        let provider = |s: &Snapshot, command| {
+            decide(
+                s,
+                &Envelope {
+                    actor: Actor::Provider,
+                    command,
+                    ..agree(1)
+                },
+                &p,
+            )
+            .unwrap()
+        };
+        use crate::factory::Command::{Observe, Receipt as Apply, Release, Tick};
+        s = provider(&s, Release(ReleaseInput::Baseline(sha('f')))).state;
+        s = provider(
+            &s,
+            Observe {
+                run: 1,
+                report: Report::Plan(plan()),
+            },
+        )
+        .state;
+        assert!(s
+            .pending
+            .values()
+            .any(|e| matches!(e,Effect::Launch{head,..} if *head==sha('a'))));
+        s = provider(
+            &s,
+            Observe {
+                run: 2,
+                report: Report::Submitted,
+            },
+        )
+        .state;
+        for n in 0..5 {
+            assert_eq!(s.pending.len(), 1);
+            let (key, effect) = s.pending.first_key_value().unwrap();
+            if n >= 2 {
+                assert_eq!(
+                    inspect(BRADOS, INTEGRATION, &p, &s, effect, |path| fixture(
+                        path,
+                        "main",
+                        n == 4
+                    ))
+                    .unwrap(),
+                    None
+                );
+            }
+            if n == 4 {
+                revalidate(BRADOS, INTEGRATION, &p, &s, effect, |path| {
+                    fixture(path, INTEGRATION, false)
+                })
+                .unwrap();
+                assert!(
+                    revalidate(BRADOS, INTEGRATION, &p, &s, effect, |path| fixture(
+                        path, "main", false
+                    ))
+                    .is_err()
+                );
+            }
+            let result = inspect(BRADOS, INTEGRATION, &p, &s, effect, |path| {
+                fixture(path, INTEGRATION, n == 4)
+            })
+            .unwrap()
+            .unwrap();
+            let t = provider(
+                &s,
+                Apply {
+                    key: key.clone(),
+                    result,
+                },
+            );
+            if n == 4 {
+                assert_eq!(t.events, ["issue 1 merged"]);
+            }
+            s = t.state;
+        }
+        assert_eq!(s.issues[&1].phase, Phase::Merged(sha('c')));
+        assert_eq!(s.issues[&1].pr.as_deref(), Some("7"));
+        let after = decide(
+            &s,
+            &Envelope {
+                at: p.idle + 1,
+                actor: Actor::Provider,
+                command: Tick,
+                ..agree(1)
+            },
+            &p,
+        )
+        .unwrap();
+        assert!(after.events.is_empty() && after.state.pending.is_empty());
+        let ledger = json!(after.state.ledger);
+        assert_eq!(ledger["tip"], sha('f'));
+        assert_eq!(ledger["boundary"], sha('f'));
+        assert_eq!(ledger["outstanding"], json!([]));
+        assert_eq!(ledger["active"], Value::Null);
+        assert_eq!(ledger["merged"]["1"], sha('c'));
     }
 }

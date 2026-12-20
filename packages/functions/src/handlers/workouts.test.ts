@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import '../__tests__/supertest-loopback.setup.js';
+import { describe, it, expect, vi } from 'vitest';
 import request from 'supertest';
 import type { Response } from 'supertest';
 import type { WorkoutWithExercises } from '../services/index.js';
@@ -72,9 +73,6 @@ function createTestWorkoutWithExercises(overrides: Partial<WorkoutWithExercises>
 }
 
 describe('Workouts Handler', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
 
   describe('GET /workouts/today', () => {
     it('should return today\'s workout when one exists', async () => {

@@ -2,6 +2,12 @@
 
 The local scheduler uses one SQLite database per project. Schema version 2 adds a singleton incident record. Opening a version 1 database installs this table under the immediate writer transaction. Back up the database before upgrading.
 
+## Historical policy replay
+
+The historical BradOS scheduler recorded a local effort expansion after inbox sequence 20 and a capacity increase after sequence 27. The [replay reader](src/factory/store/epochs.rs) recognizes only those recorded boundaries. A database without either epoch uses the existing single policy throughout. The second epoch requires the first.
+
+For each epoch, the reader validates the singleton row, canonical prior policy and target digest. It compares every reducer response byte for byte before crossing the boundary. The fixed SHA-256 pins cover the sequence, entire replayed snapshot and both typed policies, in that order, using the factory JSON serializer. They were computed by instrumenting the previous verifier at its two independently accepted transitions. After a match only the replayed issues’ policy digests change in memory. The final snapshot, claims and outbox must still agree. This adds no migration command or writer. Never regenerate a pin from a failing journal to get past verification.
+
 ## Where checks run
 
 `Store` checks the committed snapshot against its claims and outbox on open, before applying a fresh input and before selecting an effect. It also checks every successful proposed transition before writing any part of that decision. The verifier uses the pinned policy and graph validator. It reads the claims directly from run records and does not invoke the scheduler's selection algorithm.

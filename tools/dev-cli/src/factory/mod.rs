@@ -6,8 +6,8 @@ pub mod codex;
 pub mod github;
 pub mod meter;
 pub mod runtime;
-pub mod wake;
 pub mod service;
+pub mod wake;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 mod plan;
@@ -20,6 +20,8 @@ mod fixtures;
 pub mod store;
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reconciliations: BTreeMap<String, reconcile::Claim>,
     pub capacity: Option<(u32, BTreeMap<String, u32>)>,
     pub usage: Usage,
     pub feedback: BTreeMap<u64, String>,
@@ -169,6 +171,9 @@ pub enum Effect {
 mod usage;
 pub use usage::*;
 mod integration;
+pub mod reconcile;
+mod recovery;
+pub use recovery::Recovery;
 #[cfg(test)]
 mod model;
 #[cfg(test)]
@@ -176,6 +181,7 @@ mod tests;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Actor {
+    Reconciler,
     Dot,
     Provider,
     Worker,
@@ -197,6 +203,10 @@ pub struct Transition {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {
+    ReconcileIssueHead {
+        request: reconcile::Request,
+        observed_base: Option<String>,
+    },
     Tick,
     Recover,
     Restart {
@@ -228,6 +238,12 @@ pub enum Command {
     Hold {
         issue: u64,
         reason: String,
+    },
+    RecoverTask {
+        issue: u64,
+        key: String,
+        run: u64,
+        action: Recovery,
     },
     Resolve {
         issue: u64,
@@ -420,6 +436,7 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
         Agree { .. }
         | Revise { .. }
         | Hold { .. }
+        | RecoverTask { .. }
         | Resolve { .. }
         | Cancel(_)
         | CancelObserved { .. }
@@ -427,10 +444,16 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
         Release(r) => r.privileged(),
         _ => false,
     };
+    require(
+        input.actor != Actor::Reconciler || matches!(input.command, ReconcileIssueHead { .. }),
+        "reconciler is scoped",
+    )?;
     if !matches!(input.command, Propose { .. }) {
         require(
             input.actor
-                == if privileged {
+                == if matches!(input.command, ReconcileIssueHead { .. }) {
+                    Actor::Reconciler
+                } else if privileged {
                     Actor::Dot
                 } else {
                     Actor::Provider
@@ -448,6 +471,16 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
     s.version = s.version.checked_add(1).ok_or("version overflow")?;
     s.ordinal = 0;
     s.now = s.now.max(input.at);
+    if let ReconcileIssueHead {
+        request,
+        observed_base,
+    } = &input.command
+    {
+        require(input.at == state.now, "host cannot advance clock")?;
+        reconcile::transition(&mut s, input, request, observed_base.clone())?;
+        let events = std::mem::take(&mut s.events);
+        return Ok(Transition { state: s, events });
+    }
     if !matches!(input.command, Restart { .. }) && state.version > 0 && s.now - state.now > 3600
         || matches!(input.command, Recover)
     {
@@ -581,6 +614,18 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
             i.phase = Phase::Candidate;
             s.repair(p, issue, key, reason)?;
         }
+        RecoverTask {
+            issue,
+            key,
+            run,
+            action,
+        } => {
+            let control = s.recovery_command(issue, &key, run, &action)?;
+            s.control(p, control)?;
+            if let Recovery::Revise { proposal, .. } = action {
+                s.links.insert(proposal, issue);
+            }
+        }
         ContinueArtifact { issue, run, reason } => {
             let attempt = s.runs.get(&run).ok_or("missing artifact run")?;
             let current = s.issues.get(&issue).ok_or("missing issue")?;
@@ -609,6 +654,7 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
     if s.recovering.is_empty() {
         s.refill(p)?;
     }
+    reconcile::fence(state, &s)?;
     let idle = s.claims().is_empty()
         && s.issues.values().all(|i| {
             matches!(

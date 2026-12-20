@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import '../__tests__/supertest-loopback.setup.js';
+import { describe, it, expect, vi } from 'vitest';
 import request from 'supertest';
 import type { Response } from 'supertest';
 import type { StretchSessionRecord, BodyRegion, CompletedStretch } from '../shared.js';
@@ -44,9 +45,6 @@ function createValidRequestBody(): Record<string, unknown> {
 }
 
 describe('StretchSessions Handler', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
 
   describe('POST /stretch-sessions', () => {
     it('should create stretch session with valid data', async () => {

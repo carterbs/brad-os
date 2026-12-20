@@ -295,6 +295,25 @@ impl Store {
         self.claim_matching(managed)
     }
 
+    // Probe before the send linearization point, without holding a transaction
+    // over GitHub I/O. Continue cancellations and observations during an outage.
+    pub(in crate::factory) fn guarded_claim(
+        &mut self,
+        protected: impl FnOnce() -> bool,
+    ) -> Result<Option<(String, Effect)>, String> {
+        let waiting: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM outbox
+             WHERE sent=0 AND retired=0 AND launch IS NOT NULL)",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(error)?;
+        let allow = waiting && protected();
+        self.claim_matching(|e| managed(e) && (allow || !matches!(e, Effect::Launch { .. })))
+    }
+
     /// Read the immutable assignment even after the launch has retired.
     pub(in crate::factory) fn assigned_head(&self, run: u64) -> Result<String, String> {
         let raw: String = self
