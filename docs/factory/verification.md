@@ -305,3 +305,7 @@ without a heartbeat the dashboard and MCP report a stall. At 300 seconds
 without a completed pass the live executor exits so launchd can reopen and
 reconcile the existing journal. Thirty minutes of pending work without a
 worker stopping raises a throughput warning. It never kills a worker.
+
+## Worker QA
+
+[WorkerQA](../../formal/factory/WorkerQA.tla) explores two simultaneous leases, testing, integration progression, freeze, evidence and promotion. The positive configuration reaches 111 distinct states from 423 generated states. StaleQA removes the freshness guard and must violate Safety with tip 2 promoted using evidence frozen at 1. The model specifies the promotion obligation. Local verification alone cannot enforce a remote merge. See the [deployment limits](worker-qa.md).

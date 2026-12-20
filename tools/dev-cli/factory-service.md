@@ -1,5 +1,7 @@
 # Local factory service
 
+For the private BradOS deployment follow [worker-owned QA and frozen release verification](../../docs/factory/worker-qa.md). The Integration role remains in the persisted graph for compatibility. Current-base PR preparation runs in Rust and the exceptional clean refresh uses the read profile. The generic service instructions below also cover other deployments.
+
 Use `factory-service` to run the scheduler against a **dedicated local Codex App Server** and read GitHub evidence. The [operator CLI](factory-cli.md) creates and inspects the SQLite database. The [offline smoke test](factory-smoke.md) exercises scheduling and recovery without a model.
 
 Starting the service can dispatch existing work immediately and incur provider costs. By default the service only reads GitHub via authenticated `gh api` polling. Workers can publish branches and the integrator can open a PR if the host grants them access. An operator performs the protected merge unless explicitly delegated to the service.

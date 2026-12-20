@@ -53,8 +53,45 @@ fn guarded(
     ])
 }
 
+pub(super) fn prepare(issue: u64, head: &str, known: Option<&str>) -> Result<(), String> {
+    use super::identity;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    if !github::pr_needed(issue, head, known, |p| github::get(p, deadline))
+        .ok_or("reconcile issue ref and PR history")?
+    {
+        return Ok(());
+    }
+    let root = std::path::Path::new(identity::ROOT);
+    identity::check_profiles(root)?;
+    identity::provision("integration")?;
+    let mut cmd = Command::new("gh");
+    cmd.env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
+        .env("GH_CONFIG_DIR", root.join("integration"));
+    execute(
+        cmd,
+        &[
+            "api",
+            "--method",
+            "POST",
+            "repos/carterbs/brad-os/pulls",
+            "-f",
+            "base=integration",
+            "-f",
+            &format!("head=factory/issue-{issue}"),
+            "-f",
+            &format!("title=BradOS issue {issue}"),
+            "-f",
+            &format!("body=Worker-tested candidate {head}. Protected checks and review required."),
+        ],
+    )
+    .map_err(|_| "PR outcome uncertain. Reconcile by issue ref before retry.".to_owned())
+}
 fn send(args: &[&str]) -> Result<(), String> {
-    let mut child = Command::new("gh")
+    execute(Command::new("gh"), args)
+}
+fn execute(mut cmd: Command, args: &[&str]) -> Result<(), String> {
+    let mut child = cmd
         .args(args)
         .env("GH_HOST", "github.com")
         .env("GH_PROMPT_DISABLED", "1")

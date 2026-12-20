@@ -227,6 +227,71 @@ fn inspect(
     Ok(Api { repo, base, fetch }.observe(policy, state, effect))
 }
 
+pub(super) const WORKER_QA: &str = "Worker QA v1";
+
+fn qa_record(commit: &Value) -> Option<()> {
+    let tree = oid(&commit["tree"]["sha"])?;
+    let message = commit["message"].as_str()?;
+    for key in ["QA-Tree: ", "QA-Tests: ", "QA-Review: ", "QA-UI: "] {
+        let mut values = message.lines().filter_map(|line| line.strip_prefix(key));
+        let value = values.next()?.trim();
+        if values.next().is_some()
+            || value.is_empty()
+            || (key == "QA-Tree: " && value != tree)
+            || value == "N/A"
+        {
+            return None;
+        }
+    }
+    Some(())
+}
+
+pub(super) fn current_base(head: &str, fetch: impl FnMut(&str) -> Option<Value>) -> Option<bool> {
+    let mut api = Api {
+        repo: BRADOS,
+        base: INTEGRATION,
+        fetch,
+    };
+    let tip = api.tip(INTEGRATION)?;
+    match api.relation(&tip, head)? {
+        "ahead" => Some(true),
+        "diverged" => Some(false),
+        _ => None,
+    }
+}
+
+/// Some(true) permits a single create. Any ambiguous history fences the claim.
+pub(super) fn pr_needed(
+    issue: u64,
+    head: &str,
+    known: Option<&str>,
+    fetch: impl FnMut(&str) -> Option<Value>,
+) -> Option<bool> {
+    let mut api = Api {
+        repo: BRADOS,
+        base: INTEGRATION,
+        fetch,
+    };
+    if api.tip(&format!("factory/issue-{issue}"))? != head {
+        return None;
+    }
+    let list = api.read(&format!(
+        "pulls?state=all&head=carterbs%3Afactory%2Fissue-{issue}&per_page=2"
+    ))?;
+    match list.as_array()?.as_slice() {
+        [] if known.is_none() => Some(true),
+        [row] => {
+            let id = row["number"].as_u64()?.to_string();
+            if known.is_some_and(|k| k != id) {
+                return None;
+            }
+            let pr = api.pr(issue, head, Some(&id))?;
+            (pr["state"] == "open" && pr["merged"] == false).then_some(false)
+        }
+        _ => None,
+    }
+}
+
 struct Api<'a, F> {
     repo: &'a str,
     base: &'a str,
@@ -461,6 +526,17 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
                             (self.tip(&format!("factory/issue-{}", r.issue))? == original)
                                 .then_some(original)
                         })?;
+                        if task.spec.rationale == WORKER_QA && state.project == "brados-live" {
+                            let commit = self.read(&format!("git/commits/{sha}"))?;
+                            if commit["sha"] != sha {
+                                return None;
+                            }
+                            if qa_record(&commit).is_none() {
+                                return Some(Receipt::Failed(
+                                    "missing worker QA evidence for published tree".into(),
+                                ));
+                            }
+                        }
                         let parents = self.parents(&sha)?;
                         let [actual] = parents.as_slice() else {
                             return None;
@@ -1000,6 +1076,65 @@ mod integration_delivery {
     use crate::factory::{fixtures::*, *};
     use serde_json::json;
 
+    #[test]
+    fn evidence_and_refresh_are_bound_to_git_objects() {
+        let mut commit = json!({"tree":{"sha":sha('b')},"message":format!("QA-Tree: {}\nQA-Tests: 4 passed\nQA-Review: fixed race\nQA-UI: observed save",sha('b'))});
+        assert!(qa_record(&commit).is_some());
+        commit["tree"]["sha"] = json!(sha('a'));
+        assert!(qa_record(&commit).is_none());
+        commit["message"] = json!(format!(
+            "QA-Tree: {}\nQA-Tests: passed\nQA-Tests: failed",
+            sha('a')
+        ));
+        assert!(qa_record(&commit).is_none());
+        for (relation, expected) in [
+            ("ahead", Some(true)),
+            ("diverged", Some(false)),
+            ("behind", None),
+        ] {
+            assert_eq!(
+                current_base(&sha('b'), |p| if p.contains("compare/") {
+                    Some(json!({"status":relation,"merge_base_commit":{"sha":sha('a')}}))
+                } else {
+                    fixture(p, INTEGRATION, false)
+                }),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn pr_creation_requires_unique_history_and_current_branch() {
+        let read = |p: &str| fixture(p, INTEGRATION, false);
+        let empty = |p: &str| {
+            if p.contains("pulls?") {
+                Some(json!([]))
+            } else {
+                read(p)
+            }
+        };
+        assert_eq!(pr_needed(1, &sha('b'), None, empty), Some(true));
+        assert_eq!(pr_needed(1, &sha('b'), Some("7"), empty), None);
+        assert_eq!(pr_needed(1, &sha('b'), Some("7"), read), Some(false));
+        assert_eq!(pr_needed(1, &sha('b'), Some("8"), read), None);
+        assert_eq!(pr_needed(1, &sha('a'), None, read), None);
+        assert_eq!(
+            pr_needed(1, &sha('b'), None, |p| fixture(p, "main", false)),
+            None
+        );
+        assert_eq!(
+            pr_needed(1, &sha('b'), None, |p| fixture(p, INTEGRATION, true)),
+            None
+        );
+        assert_eq!(
+            pr_needed(1, &sha('b'), None, |p| if p.contains("pulls?") {
+                Some(json!([{}, {}]))
+            } else {
+                read(p)
+            }),
+            None
+        );
+    }
     fn fixture(path: &str, base_name: &str, delivered: bool) -> Option<Value> {
         let p = path.strip_prefix("repos/carterbs/brad-os/")?;
         let tip = if delivered { sha('c') } else { sha('a') };
