@@ -105,9 +105,12 @@ export interface MeditationSessionRecord {
 }
 
 /**
- * API request body for creating a meditation session record.
+ * API request body for creating a meditation session record. New clients may
+ * supply a stable request ID so a retry returns the original record.
  */
-export type CreateMeditationSessionRequest = Omit<MeditationSessionRecord, 'id'>;
+export type CreateMeditationSessionRequest = Omit<MeditationSessionRecord, 'id'> & {
+  requestId?: string;
+};
 
 // --- Storage Constants ---
 
