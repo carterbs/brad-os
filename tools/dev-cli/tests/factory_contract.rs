@@ -153,6 +153,7 @@ fn implementation_and_proof_are_bound_to_contract() {
         "scripts/qa-build.sh",
         "scripts/qa-launch.sh",
         "tools/dev-cli/src/bin/factory-service.rs",
+        "tools/dev-cli/src/bin/factory-vm.rs",
         "tools/dev-cli/src/bin/factory-integration-cutover.rs",
         "tools/dev-cli/src/bin/factory-worktree-check.rs",
         "hooks/pre-commit",
