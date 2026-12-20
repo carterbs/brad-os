@@ -1,0 +1,60 @@
+name: Factory simulator
+on:
+  push:
+    branches: ['factory/qa-*']
+permissions:
+  contents: read
+jobs:
+  journey:
+    name: Isolated iOS journey
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      SESSION: factory-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install isolated dependencies
+        run: |
+          brew install xcodegen
+          npm ci --ignore-scripts
+          mkdir -p ~/.cache/firebase/emulators ~/Library/org.swift.swiftpm/security
+          cd ~/.cache/firebase/emulators
+          curl --fail --location --retry 3 -O https://storage.googleapis.com/firebase-preview-drop/emulator/cloud-firestore-emulator-v1.20.2.jar
+          echo '4a117fc297b1441eac1b7756e80442e86ef88865b9e3caf6f59eabf83da574f8  cloud-firestore-emulator-v1.20.2.jar' | shasum -a 256 -c -
+      - name: Prepare the exact simulator journey
+        run: |
+          git log -1 --format=%B | sed -n 's/^QA-Step: //p' > ios/BradOS/FactoryUITests/Journey.txt
+          test -s ios/BradOS/FactoryUITests/Journey.txt
+          git rev-parse HEAD HEAD^{tree}
+          echo '[{"fingerprint":"ef7d692fc6706e8f5628e26bcafaefa445c58a97","packageIdentity":"swiftlintplugins","targetName":"SwiftLintBuildToolPlugin"}]' > ~/Library/org.swift.swiftpm/security/plugins.json
+          cargo build --locked -p dev-cli --bin brad-qa-start --bin brad-qa-stop
+          target/debug/brad-qa-start --id "$SESSION" --device iPhone --timeout 240
+          xcodegen generate --spec ios/BradOS/factory.yml
+      - name: Build and exercise the app
+        run: |
+          state="/tmp/brad-os-qa/sessions/$SESSION"
+          device=$(sed -n 's/^SIMULATOR_UDID="\([A-F0-9-]*\)"$/\1/p' "$state/state.env")
+          test -n "$device"
+          xcodebuild test -project ios/BradOS/BradOS.xcodeproj -scheme FactoryUI -destination "id=$device" -parallel-testing-enabled NO -derivedDataPath "$state/DerivedData" -resultBundlePath "$RUNNER_TEMP/UI.xcresult" -quiet
+      - name: Export synthetic evidence
+        if: always()
+        run: xcrun xcresulttool export attachments --path "$RUNNER_TEMP/UI.xcresult" --output-path "$RUNNER_TEMP/screens"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: synthetic-ui-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/screens/*.png
+          if-no-files-found: error
+          retention-days: 1
+      - name: Stop the leased simulator and services
+        if: always() && hashFiles('target/debug/brad-qa-stop') != ''
+        run: target/debug/brad-qa-stop --id "$SESSION" --shutdown-simulator

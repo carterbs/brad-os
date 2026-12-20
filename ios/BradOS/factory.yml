@@ -1,0 +1,23 @@
+include:
+  - project.yml
+targets:
+  FactoryUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [FactoryUITests]
+    dependencies:
+      - target: BradOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.bradcarter.factory-ui
+        TEST_TARGET_NAME: BradOS
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_FILE: ""
+schemes:
+  FactoryUI:
+    build:
+      targets:
+        BradOS: all
+        FactoryUITests: [test]
+    test:
+      targets: [FactoryUITests]
