@@ -11,7 +11,7 @@
     }
   },
   "paths": ["src"],
-  "resources": ["simulator"],
+  "resources": [],
   "planner": {
     "key": "plan",
     "kind": "Planning",
