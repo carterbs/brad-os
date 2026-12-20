@@ -9,6 +9,23 @@ import server
 
 
 class Dashboard(unittest.TestCase):
+    def test_executor_health_requires_a_recent_heartbeat(self):
+        with tempfile.TemporaryDirectory() as root:
+            db = Path(root) / "test.sqlite"
+            check = lambda at: server.observer_health(db, at, [None])[0]
+            self.assertEqual(check(1), "Unknown")
+            c = sqlite3.connect(db)
+            self.addCleanup(c.close)
+            c.executescript("CREATE TABLE health(id,data); CREATE TABLE history(seq,at,scope,fault);")
+            c.execute("INSERT INTO health VALUES(1,?)", (json.dumps(dict(heartbeat=10, issues={})),))
+            c.commit()
+            self.assertEqual(check(129), "Running")
+            self.assertEqual(check(130), "Stalled")
+            fault = dict(fault="HistoryLimit", isolated=True, pause=False)
+            c.execute("UPDATE health SET data=?", (json.dumps(dict(heartbeat=130, issues={"run/91": fault})),))
+            c.commit()
+            self.assertEqual(check(131), "Degraded")
+
     def test_route(self):
         def route(status, q="", paused=False, active=None):
             return server.route(
@@ -17,8 +34,10 @@ class Dashboard(unittest.TestCase):
 
         self.assertEqual(route({"Ready": {}}), ("Ready", "Resume"))
         self.assertEqual(route({"Backoff": 12})[0], "Automatic")
-        self.assertEqual(route({"Blocked": "x"}, "MAC_QA"), ("Foreman", "Mac QA"))
+        self.assertEqual(route({"Blocked": "x"}, "MAC_QA"), ("QA", "Mac QA"))
         self.assertEqual(route({"Blocked": "x"}, "Provider safety flag")[0], "Owner")
+        self.assertEqual(route({"Blocked": "x"}, "CoreSimulator", paused=True)[0], "Held")
+        self.assertEqual(route({"Blocked": "x"}, "Need scope clarification")[0], "Foreman")
         self.assertEqual(route("Waiting", paused=True)[0], "Held")
         self.assertEqual(route("Waiting"), (None, None))
         self.assertEqual(
@@ -68,7 +87,12 @@ class Dashboard(unittest.TestCase):
                 }
             },
             200,
+            {1: "MAC_QA"},
         )
+        self.assertEqual(m["responses"], 0)
+        self.assertIsNone(m["median"])
+        self.assertEqual(m["again"], 0)
+        m = m["qa"]
         self.assertEqual(m["responses"], 1)
         self.assertEqual(m["median"], 40)
         self.assertEqual(m["again"], 1)

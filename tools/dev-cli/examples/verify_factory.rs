@@ -11,6 +11,8 @@ mod codex;
 mod delivery;
 #[path = "verify_factory/foreman.rs"]
 mod foreman;
+#[path = "verify_factory/health.rs"]
+mod health;
 #[path = "verify_factory/issue_gate.rs"]
 mod issue_gate;
 #[path = "verify_factory/queue.rs"]
@@ -65,6 +67,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("MissedDeadline", 0),
         ("StopRecovery", 48),
         ("LegacyStop", 0),
+        ("FailureJournal", 300),
+        ("LostFailure", 0),
+        ("ErasedFailure", 0),
+        ("FloorProgress", 632),
+        ("NoWatchdog", 0),
+        ("FalseGreen", 0),
+        ("FaultRecovery", 74),
+        ("SilentFault", 0),
+        ("UnsafeAdmission", 0),
+        ("FrozenProbe", 0),
+        ("ObserverProgress", 289),
+        ("RestartFirst", 0),
         ("Queue0", 32),
         ("Queue1", 3744),
         ("Queue2", 13728),
@@ -88,6 +102,12 @@ fn main() -> Result<(), Box<dyn Error>> {
             "CodexSignals" => "CodexSignals.tla",
             "OwnershipDeadline" | "MissedDeadline" => "OwnershipDeadline.tla",
             "StopRecovery" | "LegacyStop" => "StopRecovery.tla",
+            "ObserverProgress" | "RestartFirst" => "ObserverProgress.tla",
+            "FaultRecovery" | "SilentFault" | "UnsafeAdmission" | "FrozenProbe" => {
+                "FaultRecovery.tla"
+            }
+            "FloorProgress" | "NoWatchdog" | "FalseGreen" => "FloorProgress.tla",
+            "FailureJournal" | "LostFailure" | "ErasedFailure" => "FailureJournal.tla",
             "Delivery" => "Delivery.tla",
             _ => "Queue.tla",
         };
@@ -112,10 +132,27 @@ fn main() -> Result<(), Box<dyn Error>> {
         let log = String::from_utf8(output.stdout)?;
         println!("--- {case} ---\n{log}");
         eprint!("{}", String::from_utf8_lossy(&output.stderr));
-        let passed = if case == "MissedDeadline" {
+        let passed = if matches!(case, "LostFailure" | "ErasedFailure") {
+            output.status.code() == Some(12) && log.contains("Invariant Inspectable is violated.")
+        } else if case == "NoWatchdog" {
+            output.status.code() == Some(12) && log.contains("Invariant NoDeadlock is violated")
+        } else if case == "FalseGreen" {
+            output.status.code() == Some(12) && log.contains("Invariant Visible is violated")
+        } else if case == "SilentFault" {
+            output.status.code() == Some(12) && log.contains("Invariant Classified is violated.")
+        } else if case == "UnsafeAdmission" {
+            output.status.code() == Some(12) && log.contains("Invariant Bounded is violated.")
+        } else if case == "FrozenProbe" {
+            output.status.code() == Some(11) && log.contains("Deadlock reached.")
+        } else if case == "MissedDeadline" {
             output.status.code() == Some(12)
                 && log.contains("Invariant Deadline is violated.")
                 && log.contains("age = 120")
+        } else if case == "RestartFirst" {
+            output.status.code() == Some(13)
+                && log.contains("Temporal properties were violated.")
+                && log.contains("broken = {1}")
+                && log.contains("unread = 1..5")
         } else if case == "LegacyStop" {
             !output.status.success()
                 && log.contains("Temporal properties were violated")
@@ -152,6 +189,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                     ", {distinct} distinct states found, 0 states left on queue."
                 ))
         };
+        if passed && case == "FaultRecovery" {
+            health::verify(&dir.join("vectors.dump"))?;
+        }
         if passed && case == "Admission" {
             let vectors = dir.join("vectors.dump");
             admission::verify(&vectors)?;

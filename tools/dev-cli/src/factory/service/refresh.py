@@ -184,6 +184,12 @@ for n, q in conn.execute(
         refresh(i, k, n, *m.groups())
     except Exception as e:
         print("base refresh", n, type(e).__name__, flush=True)
+        # Keep command output private. Expose only the bound run and fault class.
+        with sqlite3.connect(f"file:{db.with_suffix('.health.sqlite')}?mode=rw", uri=True) as journal:
+            journal.execute(
+                "INSERT INTO history(at,scope,fault,strikes) VALUES(?,?,?,1)",
+                (int(time.time()), f"run/{n}", "RefreshTimeout" if isinstance(e, subprocess.TimeoutExpired) else "RefreshFailed"),
+            )
         if job.exists():
             attempts = job / "failures"
             with attempts.open("a") as f:
