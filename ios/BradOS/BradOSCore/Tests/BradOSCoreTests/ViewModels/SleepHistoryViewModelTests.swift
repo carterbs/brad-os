@@ -39,6 +39,7 @@ struct SleepHistoryViewModelTests {
         #expect(vm.allHistory.isEmpty)
         #expect(vm.isLoading == false)
         #expect(vm.error == nil)
+        #expect(vm.loadStatus == .idle)
         #expect(vm.currentEntry == nil)
         #expect(vm.averageSleepHours == nil)
     }
@@ -56,7 +57,39 @@ struct SleepHistoryViewModelTests {
 
         #expect(vm.allHistory.count == 10)
         #expect(vm.error == nil)
+        #expect(vm.loadStatus == .loaded)
         #expect(vm.isLoading == false)
+    }
+
+    @Test("successful empty response is distinct from a failed history load")
+    @MainActor
+    func emptyResponseIsNotFailure() async {
+        let mock = MockAPIClient.empty
+        mock.mockSleepHistory = []
+        let vm = SleepHistoryViewModel(apiClient: mock)
+
+        await vm.loadData()
+
+        #expect(vm.loadStatus == .empty)
+        #expect(vm.error == nil)
+        #expect(vm.allHistory.isEmpty)
+    }
+
+    @Test("a failed refresh keeps previously available sleep values visible")
+    @MainActor
+    func failedRefreshRetainsHistory() async {
+        let mock = MockAPIClient.empty
+        mock.mockSleepHistory = [makeSleepEntry(id: "saved-sleep", daysAgo: 0)]
+        let vm = SleepHistoryViewModel(apiClient: mock)
+        await vm.loadData()
+        let priorHistory = vm.allHistory
+
+        mock.shouldFail = true
+        await vm.loadData()
+
+        #expect(vm.loadStatus == .failed)
+        #expect(vm.error != nil)
+        #expect(vm.allHistory.count == priorHistory.count)
     }
 
     @Test("loadData sets error on failure")
@@ -68,6 +101,7 @@ struct SleepHistoryViewModelTests {
         await vm.loadData()
 
         #expect(vm.error != nil)
+        #expect(vm.loadStatus == .failed)
         #expect(vm.allHistory.isEmpty)
         #expect(vm.isLoading == false)
     }
