@@ -38,6 +38,8 @@ pub struct Service {
     next_read: Instant,
     health: Monitor,
     retry_protection: Instant,
+    next_screens: Instant,
+    screens: Option<std::thread::JoinHandle<()>>,
     polls: BTreeMap<String, Instant>,
     merge_enabled: bool,
     _lock: File,
@@ -130,6 +132,8 @@ impl Service {
             next_read: Instant::now(),
             health: Monitor::open(&path)?,
             retry_protection: Instant::now(),
+            next_screens: Instant::now(),
+            screens: None,
             polls: BTreeMap::new(),
             merge_enabled,
             _lock: lock,
@@ -543,6 +547,24 @@ impl Service {
         self.drain()?;
         let state = self.db.snapshot()?;
         let at = now()?;
+        if self.agents.endpoint == identity::ENDPOINT
+            && state.project == "brados-live"
+            && Instant::now() >= self.next_screens
+            && self.screens.as_ref().is_none_or(|t| t.is_finished())
+        {
+            self.next_screens = Instant::now() + Duration::from_secs(45);
+            let claims = github::screens::active(&state);
+            if !claims.is_empty() {
+                self.screens = std::thread::Builder::new()
+                    .spawn(move || {
+                        github::screens::sync(
+                            claims,
+                            &Path::new(identity::ROOT).join("qa-evidence"),
+                        )
+                    })
+                    .ok();
+            }
+        }
         for (&id, run) in &state.runs {
             if run.phase == RunPhase::Unknown
                 && self

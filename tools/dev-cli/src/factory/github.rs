@@ -24,6 +24,7 @@ pub(super) const CHECKS: [&str; 5] = [
 
 pub(super) mod cutover;
 pub(super) mod journey;
+pub(super) mod screens;
 
 pub(super) fn supported_checks(checks: &BTreeSet<String>) -> bool {
     !checks.is_empty() && checks.iter().all(|name| CHECKS.contains(&name.as_str()))
@@ -96,7 +97,13 @@ fn checked_get(path: &str, deadline: Instant) -> Result<Value, &'static str> {
     if Instant::now() >= deadline {
         return Err(GH_TIMEOUT);
     }
-    const MAX: u64 = 4 * 1024 * 1024;
+    serde_json::from_slice(&bytes(path, deadline, 4 * 1024 * 1024)?)
+        .map_err(|_| "invalid GitHub response")
+}
+fn bytes(path: &str, deadline: Instant, max: u64) -> Result<Vec<u8>, &'static str> {
+    if Instant::now() >= deadline {
+        return Err(GH_TIMEOUT);
+    }
     let mut child = Command::new("gh")
         .args(["api", "--hostname", "github.com", "--method", "GET", path])
         .env("GH_PROMPT_DISABLED", "1")
@@ -109,8 +116,8 @@ fn checked_get(path: &str, deadline: Instant) -> Result<Value, &'static str> {
     let (tx, rx) = mpsc::sync_channel(1);
     thread::spawn(move || {
         let mut bytes = Vec::new();
-        let read = stdout.take(MAX + 1).read_to_end(&mut bytes);
-        let _ = tx.send(if bytes.len() as u64 > MAX {
+        let read = stdout.take(max + 1).read_to_end(&mut bytes);
+        let _ = tx.send(if bytes.len() as u64 > max {
             Err(GH_LIMIT)
         } else {
             read.map(|_| bytes).map_err(|_| "GitHub pipe read failed")
@@ -133,7 +140,7 @@ fn checked_get(path: &str, deadline: Instant) -> Result<Value, &'static str> {
     if !result {
         return Err("GitHub request failed");
     }
-    serde_json::from_slice(&bytes).map_err(|_| "invalid GitHub response")
+    Ok(bytes)
 }
 
 fn valid_component(s: &str) -> bool {
@@ -734,7 +741,7 @@ pub(super) mod tests {
         .unwrap()
         .state
     }
-    fn check() -> Snapshot {
+    pub(super) fn check() -> Snapshot {
         let mut input = agree(1);
         if let crate::factory::Command::Agree { head, .. } = &mut input.command {
             *head = sha('a')
