@@ -28,3 +28,5 @@ On startup, reconnect and blocker events reconcile live_get_blockers and live_li
 For batch QA, review each original intent and criterion against the frozen integration candidate. Require successful integration tests and exploratory UI evidence on that candidate before promotion. Escalate failures without changing release state or widening scope.
 
 Escalated means the factory has been unable to verify ownership for at least two minutes. Inspect the original provider session and tools. Never launch a replacement on uncertain ownership. A confirmed stopped blocker frees the slot. Provider safety failures require owner review and must not be retried automatically.
+
+Keep five worker slots and two exclusive executor-allocated VMs. Verify the first eligible Code assignment receives local_vm and returns real screenshots for its staged tree. Report missing or failed access without widening permissions. Report confirmed merged issues, queue time, blocked runs, repairs, retries and batch failures over the same interval.
