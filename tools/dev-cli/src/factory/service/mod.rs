@@ -40,6 +40,7 @@ pub struct Service {
     retry_protection: Instant,
     polls: BTreeMap<String, Instant>,
     merge_enabled: bool,
+    vm_leases: BTreeMap<u64, vm::Lease>,
     _lock: File,
 }
 
@@ -132,6 +133,7 @@ impl Service {
             retry_protection: Instant::now(),
             polls: BTreeMap::new(),
             merge_enabled,
+            vm_leases: BTreeMap::new(),
             _lock: lock,
         };
         host.drain()?;
@@ -323,8 +325,32 @@ impl Service {
         } else {
             None
         };
+        // Only a privileged operator can enable the local kit. No assignment
+        // fields or repository files select the host, VM or capability.
+        let vm_root = Path::new(identity::ROOT).join("private/vm");
+        let reserved = if profile == Some("code")
+            && spec.kind == Kind::Code
+            && vm_root.join("enabled").is_file()
+        {
+            match vm::Lease::reserve() {
+                Ok(pair) => {
+                    prompt["local_vm"] =
+                        json!(include_str!("../../../../../factory/prompts/local-vm.md"));
+                    Some(pair)
+                }
+                Err(_) => {
+                    return self.report(
+                        run,
+                        Report::Blocked("cannot reserve local QA channel".into()),
+                    )
+                }
+            }
+        } else {
+            None
+        };
         let result = self.socket.as_mut().ok_or("disconnected")?.launch(
             profile,
+            reserved.as_ref().map(|(lease, _)| lease.credential()),
             access.as_ref(),
             model,
             &spec.effort,
@@ -357,7 +383,20 @@ impl Service {
             self.db.bind(key, session)?;
         }
         self.wake = true;
-        self.report(run, report)
+        self.report(run, report)?;
+        if let Some((mut lease, socket)) = reserved {
+            let state = self.db.snapshot()?;
+            let attempt = &state.runs[&run];
+            if attempt.phase == RunPhase::Running && attempt.quarantine.is_none() {
+                if let Some(session) = &attempt.session {
+                    if Binding::restore(session)? == binding {
+                        lease.bind(socket, session.clone(), vm_root);
+                        self.vm_leases.insert(run, lease);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn dispatch(&mut self) -> Result<(), String> {
@@ -542,6 +581,13 @@ impl Service {
     fn cycle(&mut self) -> Result<(), String> {
         self.drain()?;
         let state = self.db.snapshot()?;
+        self.vm_leases.retain(|id, lease| {
+            state.runs.get(id).is_some_and(|run| {
+                lease.current(run)
+                    && !state.paused.contains(&run.issue)
+                    && !state.recovering.contains(id)
+            })
+        });
         let at = now()?;
         for (&id, run) in &state.runs {
             if run.phase == RunPhase::Unknown

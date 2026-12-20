@@ -708,3 +708,4 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
 
 #[cfg(test)]
 mod control_tests;
+pub mod vm;
