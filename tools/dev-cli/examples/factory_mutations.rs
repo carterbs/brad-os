@@ -134,6 +134,7 @@ fn copy_sources(from: &Path, to: &Path) -> Result<()> {
         } else if kind.is_file()
             && (entry.file_name() == "CODEX_VERSION"
                 || entry.file_name() == "refresh.py"
+                || entry.file_name() == "synthetic.plist"
                 || entry.path().extension().is_some_and(|ext| ext == "rs"))
         {
             fs::copy(entry.path(), dest)?;

@@ -789,6 +789,47 @@ pub(super) mod tests {
         inspect("org/name", "main", &policy(), s, only(s), f).unwrap()
     }
     #[test]
+    fn live_code_checks_task_tree_before_accepting_candidate() {
+        let mut s = check();
+        s.project = "brados-live".into();
+        let key = s.runs[&2].key.clone();
+        s.issues
+            .get_mut(&1)
+            .unwrap()
+            .tasks
+            .get_mut(&key)
+            .unwrap()
+            .spec
+            .rationale = WORKER_QA.into();
+        for (actual, tree) in [('b', 'c'), ('a', 'c'), ('b', 'd')] {
+            let receipt = observe(&s, |path| {
+                let mut v = api(path)?;
+                if path.contains("git/commits/") {
+                    v["sha"] = json!(sha(actual));
+                    v["tree"] = json!({"sha":sha(tree)});
+                    v["message"] = json!(format!(
+                        "QA-Tree: {}\nQA-Tests: passed\nQA-Review: reviewed\nQA-UI: observed",
+                        sha('c')
+                    ));
+                }
+                Some(v)
+            });
+            if actual != 'b' {
+                assert_eq!(receipt, None);
+            } else if tree != 'c' {
+                assert!(matches!(receipt, Some(Receipt::Failed(_))));
+            } else {
+                assert_eq!(
+                    receipt,
+                    Some(Receipt::Verified {
+                        candidate: Some(sha('b'))
+                    })
+                );
+            }
+        }
+    }
+
+    #[test]
     fn resumed_submission_requires_matching_prior_and_issue_refs() {
         let mut s = check();
         let mut old = s.runs[&2].clone();

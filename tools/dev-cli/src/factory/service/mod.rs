@@ -216,35 +216,26 @@ impl Service {
             return self.report(run, Report::Blocked("role policy mismatch".into()));
         }
         // Keep the durable DAG node and launch claim, including legacy plans.
-        // A fresh live claim authorizes at most one PR write, never a model turn.
+        // A fresh claim allows one PR request or a read-only refresh check.
         let refresh = spec.kind == Kind::Integration && state.project == "brados-live";
         if refresh {
             let current = &state.issues[&issue];
-            if current.head != head
-                || !self.merge_enabled
-                || self.agents.endpoint != identity::ENDPOINT
-            {
-                return self.report(
-                    run,
-                    Report::Blocked("integration authority or head changed".into()),
-                );
-            }
-            let deadline = Instant::now() + Duration::from_secs(20);
-            match github::current_base(&head, |p| github::get(p, deadline)) {
-                Some(true) => {
-                    let report = match merge::prepare(issue, &head, current.pr.as_deref()) {
-                        Ok(()) => Report::Submitted,
-                        Err(reason) => Report::Blocked(reason),
-                    };
-                    return self.report(run, report);
-                }
-                None => {
-                    return self.report(
-                        run,
-                        Report::Blocked("cannot establish integration ancestry".into()),
-                    )
-                }
-                Some(false) => {} // exceptional validation under the read profile
+            let deadline = Instant::now() + Duration::from_secs(45);
+            if let Some(report) = merge::prepare(
+                issue,
+                &head,
+                current.pr.as_deref(),
+                current.head == head
+                    && self.merge_enabled
+                    && self.agents.endpoint == identity::ENDPOINT,
+                |p| github::get(p, deadline),
+                || {
+                    identity::check_profiles(Path::new(identity::ROOT))
+                        .and_then(|_| identity::provision("integration"))
+                },
+                merge::execute,
+            ) {
+                return self.report(run, report);
             }
         }
         let prior = resume.as_deref().map(Binding::restore).transpose()?;
