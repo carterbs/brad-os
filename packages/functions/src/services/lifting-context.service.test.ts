@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   createMockPlanDayRepository,
   createMockWorkoutRepository,
@@ -37,9 +37,6 @@ import {
 } from '../__tests__/utils/fixtures.js';
 
 describe('buildLiftingContext', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
 
   it('should return empty array when no completed workouts', async () => {
     mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([]);
@@ -256,9 +253,6 @@ describe('buildLiftingContext', () => {
 });
 
 describe('buildLiftingSchedule', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
 
   it('should return all-false schedule when no workouts exist', async () => {
     mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([]);
@@ -361,9 +355,6 @@ describe('buildLiftingSchedule', () => {
 });
 
 describe('buildMesocycleContext', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
 
   it('should return undefined when no active mesocycle', async () => {
     mockMesocycleService.getActive.mockResolvedValue(null);

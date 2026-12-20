@@ -99,7 +99,7 @@ fn blank(value: &str) -> bool {
     value.trim().is_empty()
 }
 
-fn identifier(value: &str) -> bool {
+pub(super) fn identifier(value: &str) -> bool {
     !value.is_empty()
         && !matches!(value, "." | "..")
         && value
@@ -147,6 +147,40 @@ impl Intent {
 }
 
 impl Policy {
+    /// One narrowly defined local runner upgrade. No role defaults change.
+    pub fn with_task_routing(&self) -> Result<Self, String> {
+        let mut next = self.clone();
+        let local = next
+            .runners
+            .get_mut("local")
+            .ok_or("missing local runner")?;
+        require(
+            local.models == BTreeSet::from([Model::Luna, Model::Sol])
+                && local.efforts == BTreeSet::from(["medium".into(), "max".into()]),
+            "unexpected prior routing policy",
+        )?;
+        local.models.insert(Model::Astra);
+        local
+            .efforts
+            .extend(["low".into(), "high".into(), "xhigh".into()]);
+        next.validate()?;
+        Ok(next)
+    }
+    pub(super) fn before_task_routing(&self) -> Result<Self, String> {
+        let mut prior = self.clone();
+        let local = prior
+            .runners
+            .get_mut("local")
+            .ok_or("missing local runner")?;
+        local.models.remove(&Model::Astra);
+        local.efforts = BTreeSet::from(["medium".into(), "max".into()]);
+        require(
+            prior.with_task_routing()? == *self,
+            "unexpected target routing policy",
+        )?;
+        Ok(prior)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         // Zero run capacity is a deliberate pause, not a zero aging interval.
         if !identifier(&self.project)
@@ -180,7 +214,7 @@ impl Policy {
 }
 
 impl Spec {
-    fn validate(&self, p: &Policy) -> Result<(), String> {
+    pub(super) fn validate(&self, p: &Policy) -> Result<(), String> {
         let key = &self.key;
         if key.len() > 128
             || !identifier(key)

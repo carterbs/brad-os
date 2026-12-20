@@ -142,3 +142,26 @@ public extension Barcode {
         ),
     ]
 }
+
+public extension BarcodeType {
+    /// Validates the exact payload without modifying it.
+    func validationMessage(for value: String) -> String? {
+        guard !value.isEmpty else { return "Enter a barcode value." }
+        guard value.utf16.count <= 200 else { return "Use at most 200 characters." }
+        switch self {
+        case .code39:
+            let allowed = Set("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ -.$/+%")
+            guard value.allSatisfy({ allowed.contains($0) }) else {
+                return "Code 39 accepts uppercase A–Z, 0–9, spaces and - . $ / + %."
+            }
+        case .code128, .qr:
+            if self == .qr && value.utf8.contains(0) {
+                return "QR values cannot contain a null character."
+            }
+            guard value.unicodeScalars.allSatisfy({ $0.value <= 127 }) else {
+                return "Use ASCII characters only."
+            }
+        }
+        return nil
+    }
+}

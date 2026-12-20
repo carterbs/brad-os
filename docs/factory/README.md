@@ -6,6 +6,8 @@ The factory turns agreed product intent into verified changes. BradOS is the fir
 
 Start with the [decision register](decisions.md) for settled choices and open questions. The [Rust scheduler](scheduler.md), [storage and recovery](persistence.md), [delivery and events](delivery.md) and [verification plan](verification.md) describe the implementation and the wider delivery design. When changing policy, update its decision, behavior and test together. Detailed algorithms are proposals unless recorded as accepted.
 
+Open the [local factory dashboard](../../factory/dashboard/README.md) to inspect slots, the ready queue, automatic retries and foreman response times.
+
 Start with the [operator CLI](../../tools/dev-cli/factory-cli.md) and [local service guide](../../tools/dev-cli/factory-service.md). The service reads a trusted policy and [role manifest](../../factory/agents.toml). It runs the scheduler without inference and sends assigned work to Codex over a loopback WebSocket. Starting it can incur model costs.
 
 Before changing Codex or the runtime boundary, follow the [App Server upgrade checklist](verification.md#codex-app-server-upgrades) and [worker signal contract](../../tools/dev-cli/factory-codex.md).

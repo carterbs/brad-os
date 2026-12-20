@@ -24,6 +24,7 @@ public final class MockAPIClient: APIClientProtocol, @unchecked Sendable {
     public var mockActiveMesocycle: Mesocycle?
     public var mockMeditationStats: MeditationStats?
     public var mockExerciseHistory: ExerciseHistory?
+    public var calendarDataHandler: (@Sendable () async throws -> CalendarData)?
     public var mockCalendarData: CalendarData?
     public var mockBarcodes: [Barcode] = []
     public var mockIngredients: [Ingredient] = []
@@ -670,6 +671,7 @@ public final class MockAPIClient: APIClientProtocol, @unchecked Sendable {
     public private(set) var capturedCalendarRequests: [(year: Int, month: Int, timezoneOffset: Int?)] = []
 
     public func getCalendarData(year: Int, month: Int, timezoneOffset: Int?) async throws -> CalendarData {
+        if let calendarDataHandler { return try await calendarDataHandler() }
         await simulateDelay()
         try checkForError()
 

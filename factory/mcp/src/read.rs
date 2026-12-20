@@ -49,6 +49,12 @@ fn blockers(state: &Snapshot, incident: bool) -> Value {
         rows.push(json!({"kind":"Quarantined"}));
     }
     for (&id, i) in &state.issues {
+        if matches!(
+            i.phase,
+            Phase::Cancelled | Phase::Merged(_) | Phase::Verified
+        ) {
+            continue;
+        }
         if state.paused.contains(&id) {
             rows.push(json!({"issue":id,"kind":"Paused"}));
         }
@@ -80,6 +86,9 @@ fn blockers(state: &Snapshot, incident: bool) -> Value {
         }
         if state.recovering.contains(run) {
             rows.push(json!({"issue":r.issue,"task":r.key,"run":run,"kind":"Recovering"}));
+        }
+        if r.phase == RunPhase::Escalated {
+            rows.push(json!({"issue":r.issue,"task":r.key,"run":run,"kind":"Escalated","question":"Ownership unconfirmed for two minutes. Slot reserved. Inspect the bound provider turn before any replacement."}));
         }
         if matches!(r.phase, RunPhase::Unknown | RunPhase::Draining) {
             rows.push(json!({"issue":r.issue,"task":r.key,"run":run,"kind":r.phase}));
@@ -136,6 +145,7 @@ fn public_event(text: &str) -> &str {
         | ["issue", n, "intent", "amended"]
         | ["issue", n, "cancellation", "requested"]
         | ["run", n, "blocked" | "integrated" | "quarantined"]
+        | ["Dot:", "run", n, "ownership", "escalated"]
         | ["run", n, "ownership", "unknown"]
         | ["Dot:", "run", n, "awaiting", "input"]
         | ["Dot:", "run", n, "attention", "cleared"]
@@ -184,9 +194,10 @@ pub fn scoped(db: &Store, name: &str, args: Value, foreman: bool) -> Result<Valu
                     other => json!(other),
                 };
                 tasks[key] = json!({"kind":t.spec.kind,"objective":t.spec.objective,"deps":t.spec.deps,
-                    "model":t.spec.model,"run":t.last,"status":status,"retries":t.retries,"repairs":t.repairs});
+                    "model":t.spec.model,"effort":t.spec.effort,"run":t.last,"status":status,"retries":t.retries,"repairs":t.repairs});
             }
             detail["tasks"] = tasks;
+            detail["routing"] = json!(i.routing);
             if foreman {
                 detail["artifacts"] = if i.intent.artifact.is_some() && i.phase == Phase::Verified {
                     let artifacts = db
@@ -391,6 +402,7 @@ mod tests {
             &mut db,
             Actor::Dot,
             Command::Agree {
+                routing: Default::default(),
                 issue: 1,
                 digest: hash(&intent),
                 intent,

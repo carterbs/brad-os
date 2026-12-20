@@ -34,6 +34,7 @@ pub(super) fn verify(path: &Path) -> Result<(), Box<dyn Error>> {
         let actor = match actor.as_str() {
             "Dot" => Actor::Dot,
             "Worker" => Actor::Worker,
+            "Reconciler" => Actor::Reconciler,
             "Provider" => Actor::Provider,
             _ => return Err(actor.into()),
         };
@@ -75,6 +76,7 @@ pub(super) fn verify(path: &Path) -> Result<(), Box<dyn Error>> {
                 &state,
                 &Envelope {
                     command: Command::Agree {
+                        routing: Default::default(),
                         issue: 1,
                         digest: hash(&prior_intent),
                         intent: prior_intent,
@@ -100,6 +102,7 @@ pub(super) fn verify(path: &Path) -> Result<(), Box<dyn Error>> {
             "Accept" => {
                 let approved = Intent::from_proposal(&idea)?;
                 Command::Agree {
+                    routing: Default::default(),
                     issue: 2,
                     digest: if intact {
                         hash(&approved)
@@ -178,7 +181,7 @@ pub(super) fn verify(path: &Path) -> Result<(), Box<dyn Error>> {
             }
         }
     }
-    if seen.len() != 768 {
+    if seen.len() != 1024 {
         return Err(format!("only {} foreman decisions", seen.len()).into());
     }
     println!(

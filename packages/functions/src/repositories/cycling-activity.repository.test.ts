@@ -21,7 +21,6 @@ describe('CyclingActivityRepository', () => {
   let mockQueryChain: UserScopedMocks['mockQueryChain'];
 
   beforeEach(() => {
-    vi.clearAllMocks();
     const mocks = createUserScopedFirestoreMocks();
     mockDb = mocks.mockDb;
     mockCollection = mocks.mockCollection;

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   fetchStravaActivity,
   fetchStravaActivities,
@@ -21,9 +21,6 @@ const mockFetch = vi.fn();
 global.fetch = mockFetch;
 
 describe('Strava Service', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
 
   afterEach(() => {
     vi.restoreAllMocks();

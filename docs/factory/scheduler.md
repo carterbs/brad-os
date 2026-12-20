@@ -38,12 +38,18 @@ Before curating each idea batch, Dot reads `live_list_rejections`. After an expl
 
 - Authenticate the foreman at the transport or exclusive launcher boundary. Bind the principal to a single project. Never accept the caller's role, project or an approval flag as authority. A shared connector available to other agents cannot grant this role merely by naming a tool.
 - Dot supplies an immutable proposal key, reviewed intent digest, decision reference, stable request ID and expected scheduler version. The reference is for audit and deduplication. Dot's authenticated action attests to agreement. The factory does not infer consent from the text of a message.
-- Store the structured intent before review. For existing plain text, preserve the complete proposal as the outcome and show the derived constraints and criterion before approval. Recompute its digest over the exact outcome, constraints, criteria and optional artifact type. Reject missing, changed, superseded or already linked proposals. The host resolves the protected main SHA, allocates a fresh issue ID and applies project priority policy. No caller-selected refs, replacement intent or executable instructions in the approval payload.
+- Store the structured intent before review. For existing plain text, preserve the complete proposal as the outcome and show the derived constraints and criterion before approval. Recompute its digest over the exact outcome, constraints, criteria and optional artifact type. Reject missing, changed, superseded or already linked proposals. The host resolves the protected integration SHA, allocates a fresh issue ID and applies project priority policy. No caller-selected refs, replacement intent or executable instructions in the approval payload.
 - Durably enqueue one existing Dot `Agree` command with those bindings. The scheduler transaction consumes the decision, links the proposal and creates one issue with one planning task. Admission can wait for capacity. Keep all worker limits, verification, CI and protected merge rules unchanged.
 - Return a durable receipt. After a timeout or restart, look up the same request before retrying. Identical retries return the original status. Reject reuse with different arguments. A concurrent loser must reconcile the existing link or refresh after a stale version. A queued receipt does not prove adoption. Surface a failed submission to Dot.
 - Rejection or silence creates no work. Dot records only an explicit rejection, never a transcript. Matching proposals and stale approval registrations are filtered from review and wake eligibility. A material change needs a fresh proposal and agreement. Legacy registered approvals cannot submit a rejected proposal or reuse its reference.
 
 The [Foreman model](../../formal/factory/Foreman.tla) checks both acceptance and rejection guards after authentication and intent binding. The [MCP adapter](../../factory/mcp/README.md#direct-foreman-approval) exposes these private operations only on a dedicated trusted Dot launch. Authentication is a deployment assumption. Every caller of that port has foreman authority.
+
+### Scoped recovery
+
+The [trusted recovery port](../../factory/mcp/README.md#stopped-task-recovery) records the exact issue, task, provider run, scheduler version and action in the mailbox. Only Dot may submit. The reducer repeats the checks at consumption. Require a current blocked assignment with a matching stopped provider binding, no outstanding ownership question and no hold. Scope-preserving guidance uses the normal Resolve transition. It carries optional suggestions to the successor through parent feedback.
+
+Changing scope requires an unused owner decision, a reviewed and unlinked structured proposal, both digests, and a settled issue without a PR. The Amend transition and new proposal link commit together. The previous decision, history and stopped runs remain available. The replacement graph must pass every existing policy check. Prior results cannot satisfy the new revision.
 
 ### Intent and issue
 
@@ -59,13 +65,13 @@ Proposals are inert. An authorized approval command records the exact outcome, c
 | Active | Code integrated and required tasks satisfied | Candidate, reconcile the single issue PR |
 | Candidate | Changed base, review feedback or failed acceptance | Active, invalidate affected evidence and schedule repairs |
 | Candidate | Current merge policy satisfied | Merging, enqueue guarded merge |
-| Merging | Confirmed matching merge on main | Merged, store SHA and append one release input |
+| Merging | Confirmed matching merge on integration | Merged, store SHA and await independent release evidence |
 | Merging | Ambiguous provider result | Stay merging and reconcile before further writes |
 | Any open state | Blocker or changed intent | Suspend affected dispatch, record reason and inform Dot |
 | Blocked | Recorded resolution and valid revision | Re-evaluate from the last safe state |
 | Open | Cancellation | Stop new claims, reconcile outstanding effects, then mark cancelled if unmerged |
 
-A confirmed merge wins a cancellation race. Keep an audit record. Never silently revert main. Dot can revise a plan within intent. Product scope changes require a new agreed revision. Fence old runs, preserve historical results and invalidate dependent work before activating a replacement graph. A merged issue stays merged through release failures.
+A confirmed merge wins a cancellation race. Keep an audit record. Never silently revert integration or main. Dot can revise a plan within intent. Product scope changes require a new agreed revision. Fence old runs, preserve historical results and invalidate dependent work before activating a replacement graph. A merged issue stays merged through release failures.
 
 ### Plan validation
 
@@ -115,3 +121,7 @@ Example with five slots. A and B run, C is launching, D has unknown status, E ha
 | Storage failure or invariant violation | Stop dispatch, preserve evidence and recover state before further effects. |
 
 Do not reset the failure counter on a new session ID. Reset after verified progress to a new stage or an explicit recorded resolution. A retry budget is distinct from a repair budget. No limit may cause unverified work to count as done.
+
+### Foreman routing
+
+A Dot agreement may supply kind and exact-key defaults. The reducer applies them before validating and hashing the graph. A versioned Dot SetTaskModel changes only future launches of an idle or blocked task. It revalidates the graph and preserves generation, historical runs, evidence, hold and retry state. The existing refill step still runs after a successful command. In the queue model this edit is a stuttering step before ordinary admission. No additional ownership transition is permitted. Service dispatch independently reconstructs the allowed assignment from role defaults and recorded overrides. See the [MCP examples](../../factory/mcp/README.md#foreman-model-selection).

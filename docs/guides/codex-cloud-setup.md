@@ -29,7 +29,13 @@ Use a Node 22 installation with a writable global npm prefix, or install the CLI
 
 ## Start skill and acceptance
 
-Use the following instructions in the environment start skill. Check the active checkout and stop on any missing prerequisite. No long-running service is required. Run both commands from the checkout root when verifying setup and before publishing. After publishing, start a fresh task and repeat the checks. Record the commit, test counts and emulator shutdown. Republish after changes to the lockfiles, runtime versions or Firebase CLI.
+Use the following instructions in the environment start skill. Check the active checkout and stop on any missing prerequisite. No long-running service is required. Run the preflight from the checkout root to inspect the toolchain and see which checks are supported. It exits nonzero when a required tool is unavailable or Node is not version 22. It does not run the checks or access credentials.
+
+```bash
+cargo run --quiet -p dev-cli --bin brad-cloud-preflight
+```
+
+Run both commands below from the checkout root when verifying setup and before publishing. After publishing, start a fresh task and repeat the checks. Record the commit, test counts and emulator shutdown. Republish after changes to the lockfiles, runtime versions or Firebase CLI.
 
 ```bash
 npm run validate

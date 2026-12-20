@@ -10,6 +10,8 @@ pub mod service;
 pub mod wake;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+mod routing;
+pub use routing::*;
 mod plan;
 pub use plan::*;
 mod delivery;
@@ -20,6 +22,8 @@ mod fixtures;
 pub mod store;
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reconciliations: BTreeMap<String, reconcile::Claim>,
     pub capacity: Option<(u32, BTreeMap<String, u32>)>,
     pub usage: Usage,
     pub feedback: BTreeMap<u64, String>,
@@ -54,6 +58,8 @@ pub struct Rejection {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Issue {
+    #[serde(default, skip_serializing_if = "Routing::is_empty")]
+    pub routing: Routing,
     /// Resolved policy used to interpret the accepted graph.
     pub policy_digest: String,
     pub previous_decisions: BTreeSet<String>,
@@ -123,6 +129,7 @@ pub enum RunPhase {
     Launching,
     Running,
     Unknown,
+    Escalated,
     Draining,
     Stopped(String),
 }
@@ -130,6 +137,7 @@ pub enum RunPhase {
 pub enum Report {
     Started { session: String, model: Model },
     Unknown,
+    Escalate,
     Submitted,
     Transient,
     Blocked(String),
@@ -180,6 +188,9 @@ pub enum Effect {
 mod usage;
 pub use usage::*;
 mod integration;
+pub mod reconcile;
+mod recovery;
+pub use recovery::Recovery;
 #[cfg(test)]
 mod model;
 #[cfg(test)]
@@ -187,6 +198,7 @@ mod tests;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Actor {
+    Reconciler,
     Dot,
     Provider,
     Worker,
@@ -208,6 +220,10 @@ pub struct Transition {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {
+    ReconcileIssueHead {
+        request: reconcile::Request,
+        observed_base: Option<String>,
+    },
     Tick,
     Recover,
     Restart {
@@ -223,7 +239,14 @@ pub enum Command {
         idea: String,
         rationale: String,
     },
+    SetTaskModel {
+        issue: u64,
+        key: String,
+        route: Route,
+    },
     Agree {
+        #[serde(default, skip_serializing_if = "Routing::is_empty")]
+        routing: Routing,
         issue: u64,
         intent: Intent,
         digest: String,
@@ -245,6 +268,12 @@ pub enum Command {
     Hold {
         issue: u64,
         reason: String,
+    },
+    RecoverTask {
+        issue: u64,
+        key: String,
+        run: u64,
+        action: Recovery,
     },
     Resolve {
         issue: u64,
@@ -441,9 +470,13 @@ impl Snapshot {
             .get_mut(&id)
             .ok_or_else(|| "unknown issue".into())
     }
-    fn accept(&mut self, id: u64, plan: Plan, p: &Policy) -> Result<(), String> {
+    fn accept(&mut self, id: u64, mut plan: Plan, p: &Policy) -> Result<(), String> {
         let i = self.get(id)?;
-        match plan.validate(p, &i.intent) {
+        let result = i
+            .routing
+            .route_plan(&mut plan)
+            .and_then(|()| plan.validate(p, &i.intent));
+        match result {
             Err(reason) => {
                 i.phase = Phase::Blocked(reason.clone());
                 self.events
@@ -504,8 +537,10 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
         Amend { .. } | ContinueArtifact { .. } => true,
         Agree { .. }
         | Reject { .. }
+        | SetTaskModel { .. }
         | Revise { .. }
         | Hold { .. }
+        | RecoverTask { .. }
         | Resolve { .. }
         | Cancel(_)
         | CancelObserved { .. }
@@ -513,10 +548,16 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
         Release(r) => r.privileged(),
         _ => false,
     };
+    require(
+        input.actor != Actor::Reconciler || matches!(input.command, ReconcileIssueHead { .. }),
+        "reconciler is scoped",
+    )?;
     if !matches!(input.command, Propose { .. }) {
         require(
             input.actor
-                == if privileged {
+                == if matches!(input.command, ReconcileIssueHead { .. }) {
+                    Actor::Reconciler
+                } else if privileged {
                     Actor::Dot
                 } else {
                     Actor::Provider
@@ -599,6 +640,16 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
     s.version = s.version.checked_add(1).ok_or("version overflow")?;
     s.ordinal = 0;
     s.now = s.now.max(input.at);
+    if let ReconcileIssueHead {
+        request,
+        observed_base,
+    } = &input.command
+    {
+        require(input.at == state.now, "host cannot advance clock")?;
+        reconcile::transition(&mut s, input, request, observed_base.clone())?;
+        let events = std::mem::take(&mut s.events);
+        return Ok(Transition { state: s, events });
+    }
     if !matches!(input.command, Restart { .. }) && state.version > 0 && s.now - state.now > 3600
         || matches!(input.command, Recover)
     {
@@ -635,7 +686,9 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
                 "proposal conflict",
             )?;
         }
+        SetTaskModel { issue, key, route } => s.set_task_model(p, issue, key, route)?,
         Agree {
+            routing,
             issue,
             intent,
             digest,
@@ -645,6 +698,7 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
             proposal,
         } => {
             intent.validate()?;
+            routing.validate(p)?;
             require(
                 nonempty(&decision) && nonempty(&head) && priority <= 3 && hash(&intent) == digest,
                 "invalid agreement",
@@ -662,7 +716,7 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
             }
             if let Some(i) = s.issues.get(&issue) {
                 require(
-                    i.decision == decision && i.digest == digest,
+                    i.decision == decision && i.digest == digest && i.routing == routing,
                     "issue already exists",
                 )?;
             } else {
@@ -680,8 +734,9 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
                         phase: Phase::Planning,
                         tasks: BTreeMap::from([(
                             p.planner.key.clone(),
-                            Task::new(p.planner.clone()),
+                            Task::new(routing.planner(p)),
                         )]),
+                        routing,
                         revision: 0,
                         graph: None,
                         pr: None,
@@ -737,6 +792,18 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
             i.phase = Phase::Candidate;
             s.repair(p, issue, key, reason)?;
         }
+        RecoverTask {
+            issue,
+            key,
+            run,
+            action,
+        } => {
+            let control = s.recovery_command(issue, &key, run, &action)?;
+            s.control(p, control)?;
+            if let Recovery::Revise { proposal, .. } = action {
+                s.links.insert(proposal, issue);
+            }
+        }
         ContinueArtifact { issue, run, reason } => {
             let attempt = s.runs.get(&run).ok_or("missing artifact run")?;
             let current = s.issues.get(&issue).ok_or("missing issue")?;
@@ -765,6 +832,7 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
     if s.recovering.is_empty() {
         s.refill(p)?;
     }
+    reconcile::fence(state, &s)?;
     let idle = s.claims().is_empty()
         && s.issues.values().all(|i| {
             matches!(

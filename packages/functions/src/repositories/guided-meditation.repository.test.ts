@@ -15,31 +15,33 @@ import type {
   GuidedMeditationInterjection,
 } from '../shared.js';
 
+const { randomUUIDModuleMock } = vi.hoisted(() => ({
+  randomUUIDModuleMock: vi.fn(),
+}));
+
+vi.mock('crypto', () => ({
+  randomUUID: randomUUIDModuleMock,
+}));
+
+const firebaseTestDoubles = createFirestoreMocks();
+setupFirebaseMock(firebaseTestDoubles);
+const { GuidedMeditationRepository } = await import('./guided-meditation.repository.js');
+
 describe('GuidedMeditationRepository', () => {
   let mockDb: Partial<Firestore>;
   let mockCollection: Partial<CollectionReference>;
   let mockDocRef: Partial<DocumentReference>;
-  let GuidedMeditationRepository: typeof import('./guided-meditation.repository.js').GuidedMeditationRepository;
   let randomUUIDMock: ReturnType<typeof vi.fn>;
 
-  beforeEach(async () => {
-    vi.resetModules();
-
+  beforeEach(() => {
     const mocks = createFirestoreMocks();
     mockDb = mocks.mockDb;
     mockCollection = mocks.mockCollection;
     mockDocRef = mocks.mockDocRef;
 
-    setupFirebaseMock(mocks);
-
     let generatedCount = 0;
-    randomUUIDMock = vi.fn(() => `segment-id-${++generatedCount}`);
-    vi.doMock('crypto', () => ({
-      randomUUID: randomUUIDMock,
-    }));
-
-    const module = await import('./guided-meditation.repository.js');
-    GuidedMeditationRepository = module.GuidedMeditationRepository;
+    randomUUIDMock = randomUUIDModuleMock;
+    randomUUIDMock.mockImplementation(() => `segment-id-${++generatedCount}`);
   });
 
   describe('create', () => {
