@@ -755,6 +755,13 @@ fn recovery_is_explicit_scoped_and_replay_safe() {
         legacy.send(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":name,"arguments":{}}}));
         assert_eq!(legacy.receive()["error"]["code"], -32602);
         let mut client = start(true);
+        let faults = client.call(
+            500,
+            "live_list_failures",
+            json!({"after":0,"scheduler_after":0}),
+        );
+        assert_eq!(faults["executor"]["kind"], "HealthJournalUnavailable");
+        assert!(faults["scheduler"]["records"].is_array());
         let send = |db: &mut Store, actor, command| {
             let v = db.snapshot().unwrap().version;
             db.apply(&Envelope {

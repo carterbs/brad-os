@@ -276,3 +276,11 @@ pub fn qa() -> [Value; 3] {
  command("report_qa","Return independently verified simulator evidence to a stopped worker. Supply tested commit or tree. Does not mark complete.",report,&["issue","task","run","assigned_head","tested","verdict","evidence"]),
  command("request_repair","Route stopped downstream findings to a satisfied upstream code task and rerun dependents.",repair,&["issue","task","run","assigned_head","target","evidence"])]
 }
+
+pub fn failures() -> Value {
+    tool("list_failures","Read active executor alarms, heartbeat and durable failure / recovery history. Omit cursors for latest pages, use zero for full history. Advance after and scheduler_after independently using next_after. Timestamps are Unix seconds.",json!({
+        "after":{"type":"integer","minimum":0,"maximum":i64::MAX},
+        "scheduler_after":{"type":"integer","minimum":0,"maximum":i64::MAX},
+        "limit":{"type":"integer","minimum":1,"maximum":100}
+    }), &[])
+}
