@@ -119,3 +119,7 @@ Example with five slots. A and B run, C is launching, D has unknown status, E ha
 | Storage failure or invariant violation | Stop dispatch, preserve evidence and recover state before further effects. |
 
 Do not reset the failure counter on a new session ID. Reset after verified progress to a new stage or an explicit recorded resolution. A retry budget is distinct from a repair budget. No limit may cause unverified work to count as done.
+
+### Foreman routing
+
+A Dot agreement may supply kind and exact-key defaults. The reducer applies them before validating and hashing the graph. A versioned Dot SetTaskModel changes only future launches of an idle or blocked task. It revalidates the graph and preserves generation, historical runs, evidence, hold and retry state. The existing refill step still runs after a successful command. In the queue model this edit is a stuttering step before ordinary admission. No additional ownership transition is permitted. Service dispatch independently reconstructs the allowed assignment from role defaults and recorded overrides. See the [MCP examples](../../factory/mcp/README.md#foreman-model-selection).

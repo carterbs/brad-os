@@ -5,8 +5,8 @@
   "runners": {
     "local": {
       "limit": 2,
-      "models": ["Luna", "Sol"],
-      "efforts": ["medium"],
+      "models": ["Luna", "Sol", "Astra"],
+      "efforts": ["low", "medium", "high", "xhigh", "max"],
       "resume": true
     }
   },

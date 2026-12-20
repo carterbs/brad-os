@@ -14,8 +14,10 @@ use std::{
     path::Path,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+pub mod health;
 mod activity;
 pub(in crate::factory) mod identity;
+use health::{Fault, Monitor};
 mod merge;
 mod observe;
 mod planner;
@@ -36,6 +38,7 @@ pub struct Service {
     socket: Option<Socket>,
     wake: bool,
     next_read: Instant,
+    health: Monitor,
     retry_protection: Instant,
     polls: BTreeMap<String, Instant>,
     activity_items: BTreeMap<u64, activity::ToolItems>,
@@ -129,6 +132,7 @@ impl Service {
             socket: None,
             wake: true,
             next_read: Instant::now(),
+            health: Monitor::open(&path)?,
             retry_protection: Instant::now(),
             polls: BTreeMap::new(),
             activity_items: BTreeMap::new(),
@@ -146,18 +150,28 @@ impl Service {
 
     fn drain(&mut self) -> Result<(), String> {
         let mut recovered = false;
-        loop {
+        // Drain through the current tail, including our own submitted input.
+        // New arrivals cannot extend this batch indefinitely.
+        let mut left = self.db.ingress_count()?;
+        while left > 0 {
             match self.db.consume() {
                 Ok(false) => return Ok(()),
-                Ok(true) => recovered = false,
+                Ok(true) => {
+                    recovered = false;
+                    left -= 1;
+                }
                 Err(e) if e == "clock jump requires Recover" && !recovered => {
                     runtime::recover(&mut self.db, now()?)?;
                     recovered = true;
                 }
-                Err(e) if e.starts_with("rejected input: ") => eprintln!("{e}"),
+                Err(e) if e.starts_with("rejected input: ") => {
+                    eprintln!("{e}");
+                    left -= 1;
+                }
                 Err(e) => return Err(e),
             }
         }
+        Ok(())
     }
     fn submit(&mut self, command: Command) -> Result<(), String> {
         let snapshot = self.db.snapshot()?;
@@ -196,7 +210,14 @@ impl Service {
         let attempt = &state.runs[&run];
         let role = Role::for_kind(spec.kind);
         let agent = &self.agents.roles[&role];
-        if runner != "local" || agent.tier != spec.model || agent.effort != spec.effort {
+        let mut authorized = (*spec).clone();
+        authorized.model = agent.tier;
+        authorized.effort.clone_from(&agent.effort);
+        state.issues[&issue].routing.apply(&mut authorized);
+        let Some(model) = self.agents.model_id(role, spec.model) else {
+            return self.report(run, Report::Blocked("no configured model for tier".into()));
+        };
+        if runner != "local" || authorized.model != spec.model || authorized.effort != spec.effort {
             return self.report(run, Report::Blocked("role policy mismatch".into()));
         }
         let prior = resume.as_deref().map(Binding::restore).transpose()?;
@@ -210,7 +231,18 @@ impl Service {
       "project":state.project,"issue":issue,"run":run,"operation":key,"intent":state.issues[&issue].intent,
       "allowed_paths":self.policy.paths,"task":spec,"prerequisites":attempt.deps,
       "feedback":attempt.parent.and_then(|r|state.feedback.get(&r))});
+        if spec.kind == Kind::Planning && !state.issues[&issue].routing.by_task.is_empty() {
+            prompt["required_task_keys"] = json!(state.issues[&issue]
+                .routing
+                .by_task
+                .keys()
+                .collect::<Vec<_>>());
+        }
         let artifact = state.issues[&issue].intent.artifact;
+        if artifact.is_none() && state.project == "brados-live" {
+            prompt["mac_qa"] = json!(include_str!("../../../../../factory/prompts/mac-qa.md"));
+            prompt["delivery_target"]=json!("Use the configured base for every PR. Prior turns naming a different base are obsolete.");
+        }
         use codex::socket::ArtifactAccess;
         let mut access = None;
         if let Some(format) = artifact {
@@ -257,7 +289,15 @@ impl Service {
                 include_str!("../../../../../factory/prompts/artifact.md")
             )
         } else {
-            agent.prompt.clone()
+            if spec.kind == Kind::Integration && state.project == "brados-live" {
+                format!(
+                    "{}\n{}",
+                    agent.prompt,
+                    include_str!("../../../../../factory/prompts/refresh.md")
+                )
+            } else {
+                agent.prompt.clone()
+            }
         };
         let profile = if artifact.is_none() && self.agents.endpoint == identity::ENDPOINT {
             let role = identity::profile(spec.kind);
@@ -273,24 +313,33 @@ impl Service {
         let result = self.socket.as_mut().ok_or("disconnected")?.launch(
             profile,
             access.as_ref(),
-            &agent.model,
-            &agent.effort,
+            model,
+            &spec.effort,
             &self.cwd,
             &instructions,
             &prompt.to_string(),
             schema,
-            prior.as_ref().map(Binding::thread),
+            if spec.kind == Kind::Integration && state.project == "brados-live" {
+                None // A resumed App Server thread can retain obsolete delivery instructions.
+            } else {
+                prior.as_ref().map(Binding::thread)
+            },
         );
         let (thread, turn, provider_started_at_ms) = match result {
             Ok(ids) => ids,
             Err(e) => {
                 eprintln!("launch {run} unresolved: {e}");
+                let at = now()?;
+                self.health.fail("launch", Fault::classify(&e), at)?;
+                self.health
+                    .fail(&format!("run/{run}"), Fault::classify(&e), at)?;
                 self.disconnect()?;
                 return self.report(run, Report::Unknown);
             }
         };
+        self.health.clear("launch", now()?)?;
         let binding = Binding::new(run, thread, turn)?;
-        let report = binding.started(agent.tier);
+        let report = binding.started(spec.model);
         if let Report::Started { session, .. } = &report {
             self.db.bind(key, session)?;
         }
@@ -307,12 +356,17 @@ impl Service {
             if self.socket.is_none() {
                 break;
             }
-            let claim = if self.agents.repo == github::BRADOS {
+            let mut protection = None;
+            let claim = if !self.health.admit(now()?) {
+                self.db.guarded_claim(|| false)?
+            } else if self.agents.repo == github::BRADOS {
                 self.db.guarded_claim(|| {
                     if Instant::now() < self.retry_protection {
                         return false;
                     }
-                    if github::integration_ready(&self.policy) {
+                    let ok = github::integration_ready(&self.policy);
+                    protection = Some(ok);
+                    if ok {
                         return true;
                     }
                     eprintln!("launch held: integration protection unverified");
@@ -322,11 +376,19 @@ impl Service {
             } else {
                 self.db.service_claim()?
             };
+            match protection {
+                Some(true) => self.health.clear("protection", now()?)?,
+                Some(false) => self.health.fail("protection", Fault::Protection, now()?)?,
+                None => {}
+            }
             let Some((key, effect)) = claim else {
                 break;
             };
             match effect {
-                Effect::Launch { .. } => self.launch(&key, effect)?,
+                Effect::Launch { .. } => {
+                    self.launch(&key, effect)?;
+                    break;
+                }
                 Effect::Cancel { run } => {
                     if let Some(binding) = self.bound(run)? {
                         if let Err(e) = self
@@ -336,6 +398,8 @@ impl Service {
                             .interrupt(binding.thread(), binding.turn())
                         {
                             eprintln!("interrupt {run} unresolved: {e}");
+                            self.health
+                                .fail(&format!("run/{run}"), Fault::classify(&e), now()?)?;
                             self.disconnect()?;
                         }
                     }
@@ -349,8 +413,11 @@ impl Service {
                         &self.db.snapshot()?,
                         &effect,
                     ) {
+                        self.health
+                            .fail(&format!("github/{key}"), Fault::Merge, now()?)?;
                         eprintln!("guarded merge {key} requires reconciliation: {e}");
                     }
+                    break;
                 }
                 Effect::Observe { .. } => {}
                 // Read-only effects are reconciled by key on this and later passes.
@@ -450,7 +517,11 @@ impl Service {
     fn poll_github(&mut self) -> Result<(), String> {
         let state = self.db.snapshot()?;
         self.polls.retain(|k, _| state.pending.contains_key(k));
-        for (key, effect) in self.db.service_outstanding()? {
+        // Service the oldest due poll first. A slow remote cannot consume
+        // one full network timeout for every pending PR in a single pass.
+        let mut outstanding = self.db.service_outstanding()?;
+        outstanding.sort_by_key(|(key, _)| self.polls.get(key).copied());
+        for (key, effect) in outstanding {
             if matches!(
                 effect,
                 Effect::Launch { .. } | Effect::Cancel { .. } | Effect::Observe { .. }
@@ -488,7 +559,7 @@ impl Service {
                 &self.policy,
                 &state,
                 &effect,
-            )?;
+            );
             let wait = if matches!(effect, Effect::Merge { .. }) {
                 60
             } else {
@@ -496,17 +567,53 @@ impl Service {
             };
             self.polls
                 .insert(key.clone(), Instant::now() + Duration::from_secs(wait));
+            let receipt = match receipt {
+                Ok(v) => {
+                    self.health.clear(&format!("poll/{key}"), now()?)?;
+                    v
+                }
+                Err(e) => {
+                    let fault = match e.as_str() {
+                        github::GH_LIMIT => Fault::GithubLimit,
+                        github::GH_TIMEOUT => Fault::GithubTimeout,
+                        _ => Fault::Github,
+                    };
+                    self.health.fail(&format!("poll/{key}"), fault, now()?)?;
+                    break;
+                }
+            };
             if let Some(result) = receipt {
                 self.submit(Command::Receipt { key, result })?;
             }
+            break;
         }
         Ok(())
     }
 
     pub fn step(&mut self) -> Result<(), String> {
+        let result = self.cycle();
+        let at = now()?;
+        if result.is_err() {
+            self.health.fail("executor", Fault::ExecutorError, at)?;
+        } else {
+            self.health.beat(&self.db.snapshot()?, at)?;
+        }
+        result
+    }
+    fn cycle(&mut self) -> Result<(), String> {
         self.drain()?;
         let state = self.db.snapshot()?;
         let at = now()?;
+        for (&id, run) in &state.runs {
+            if run.phase == RunPhase::Unknown
+                && self
+                    .db
+                    .ownership_since(id)?
+                    .is_some_and(|t| at.saturating_sub(t) >= 120)
+            {
+                self.report(id, Report::Escalate)?;
+            }
+        }
         if at.saturating_sub(state.now) > 3600 {
             runtime::recover(&mut self.db, at)?;
             self.wake = true;
@@ -519,6 +626,9 @@ impl Service {
             self.submit(Command::Tick)?;
         }
         if self.socket.is_none() {
+            if !self.health.due("provider", at) {
+                return self.poll_github();
+            }
             let connection = if self.agents.endpoint == identity::ENDPOINT {
                 identity::check_profiles(Path::new(identity::ROOT))?;
                 Socket::connect_host()
@@ -527,32 +637,70 @@ impl Service {
             };
             match connection {
                 Ok(s) => {
+                    self.health.clear("provider", now()?)?;
                     self.socket = Some(s);
                     self.wake = true;
                 }
                 Err(e) => {
+                    self.health.fail("provider", Fault::classify(&e), now()?)?;
                     eprintln!("App Server unavailable: {e}");
                     return self.poll_github();
                 }
             }
         }
-        if self.socket.as_mut().unwrap().pump().is_err() {
-            self.disconnect()?;
-            return self.poll_github();
-        }
-        self.events()?;
-        self.dispatch()?;
-        self.events()?;
-        if self.socket.is_some() && (self.wake || Instant::now() >= self.next_read) {
+        // Observe first. A failing notification stream or new launch cannot
+        // repeatedly cut in front of reconciliation of existing claims.
+        if self.wake || Instant::now() >= self.next_read {
             self.wake = false;
             self.next_read = Instant::now() + Duration::from_secs(10);
             self.observe()?;
         }
+        if let Some(socket) = self.socket.as_mut() {
+            if !self.health.due("notifications", now()?) {
+                return self.poll_github();
+            }
+            if let Err(e) = socket.pump() {
+                self.health
+                    .fail("notifications", Fault::classify(&e), now()?)?;
+                self.disconnect()?;
+                self.wake = true;
+                return self.poll_github();
+            }
+            self.health.clear("notifications", now()?)?;
+            self.events()?;
+            self.dispatch()?;
+            self.events()?;
+            if self.socket.is_some() && self.wake {
+                self.wake = false;
+                self.observe()?;
+            }
+        }
         self.poll_github()
     }
     pub fn run(&mut self) -> Result<(), String> {
+        let live =
+            self.agents.endpoint == identity::ENDPOINT && self.policy.project == "brados-live";
+        let watchdog = live.then(health::watchdog);
+        if live {
+            std::thread::spawn(|| loop {
+                let result = std::process::Command::new("/usr/bin/python3")
+                    .args(["-I", "-c", include_str!("refresh.py")])
+                    .current_dir(identity::ROOT)
+                    .status();
+                if !matches!(result,Ok(s) if s.success()) {
+                    health::external("refresh", Fault::RefreshFailed);
+                    eprintln!("integration refresh needs attention");
+                }
+                std::thread::sleep(Duration::from_secs(30));
+            });
+        }
         loop {
             self.step()?;
+            if let Some(pulse) = &watchdog {
+                pulse
+                    .send(())
+                    .map_err(|_| "executor watchdog disconnected")?;
+            }
             std::thread::sleep(if self.socket.is_some() {
                 Duration::from_millis(250)
             } else {

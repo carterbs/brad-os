@@ -70,14 +70,30 @@ pub fn poll(
     effect: &Effect,
 ) -> Result<Option<Receipt>, String> {
     let deadline = Instant::now() + Duration::from_secs(45);
-    inspect(repo, base, policy, state, effect, |path| {
-        get(path, deadline)
-    })
+    let mut fault = None;
+    let receipt = inspect(repo, base, policy, state, effect, |path| match checked_get(
+        path, deadline,
+    ) {
+        Ok(v) => Some(v),
+        Err(e) => {
+            fault = Some(e);
+            None
+        }
+    })?;
+    match (receipt, fault) {
+        (None, Some(e)) => Err(e.into()),
+        (value, _) => Ok(value),
+    }
 }
 
 pub(super) fn get(path: &str, deadline: Instant) -> Option<Value> {
+    checked_get(path, deadline).ok()
+}
+pub(super) const GH_TIMEOUT: &str = "GitHub read timeout";
+pub(super) const GH_LIMIT: &str = "GitHub response exceeds 4 MiB";
+fn checked_get(path: &str, deadline: Instant) -> Result<Value, &'static str> {
     if Instant::now() >= deadline {
-        return None;
+        return Err(GH_TIMEOUT);
     }
     const MAX: u64 = 4 * 1024 * 1024;
     let mut child = Command::new("gh")
@@ -87,14 +103,17 @@ pub(super) fn get(path: &str, deadline: Instant) -> Option<Value> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .ok()?;
-    let stdout = child.stdout.take()?;
+        .map_err(|_| "GitHub CLI unavailable")?;
+    let stdout = child.stdout.take().ok_or("GitHub pipe unavailable")?;
     let (tx, rx) = mpsc::sync_channel(1);
     thread::spawn(move || {
         let mut bytes = Vec::new();
-        if stdout.take(MAX + 1).read_to_end(&mut bytes).is_ok() && bytes.len() as u64 <= MAX {
-            let _ = tx.send(bytes);
-        }
+        let read = stdout.take(MAX + 1).read_to_end(&mut bytes);
+        let _ = tx.send(if bytes.len() as u64 > MAX {
+            Err(GH_LIMIT)
+        } else {
+            read.map(|_| bytes).map_err(|_| "GitHub pipe read failed")
+        });
     });
     let result = loop {
         match child.try_wait() {
@@ -103,17 +122,17 @@ pub(super) fn get(path: &str, deadline: Instant) -> Option<Value> {
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                break false;
+                return Err(GH_TIMEOUT);
             }
         }
     };
-    if !result {
-        return None;
-    }
     let bytes = rx
         .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        .ok()?;
-    serde_json::from_slice(&bytes).ok()
+        .map_err(|_| GH_TIMEOUT)??;
+    if !result {
+        return Err("GitHub request failed");
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "invalid GitHub response")
 }
 
 fn valid_component(s: &str) -> bool {
@@ -418,7 +437,30 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
                 }
                 let candidate = match task.spec.kind {
                     Kind::Code => {
-                        let sha = self.tip(&format!("factory/task-{}-{run}", r.issue))?;
+                        let branch = format!("factory/task-{}-{run}", r.issue);
+                        let sha = self.tip(&branch).or_else(|| {
+                            // A resumed worker can verify a commit already published by its
+                            // stopped predecessor. Require explicit absence and matching refs.
+                            let prior = r.parent?;
+                            let old = state.runs.get(&prior)?;
+                            if old.issue != r.issue
+                                || old.key != r.key
+                                || old.revision != r.revision
+                                || old.stopped.is_none()
+                                || old.quarantine.is_some()
+                                || self
+                                    .read(&format!("git/matching-refs/heads/{branch}"))?
+                                    .as_array()?
+                                    .iter()
+                                    .any(|v| v["ref"] == format!("refs/heads/{branch}"))
+                            {
+                                return None;
+                            }
+                            let original =
+                                self.tip(&format!("factory/task-{}-{prior}", r.issue))?;
+                            (self.tip(&format!("factory/issue-{}", r.issue))? == original)
+                                .then_some(original)
+                        })?;
                         let parents = self.parents(&sha)?;
                         let [actual] = parents.as_slice() else {
                             return None;
@@ -670,6 +712,38 @@ pub(super) mod tests {
     fn observe(s: &Snapshot, f: impl FnMut(&str) -> Option<Value>) -> Option<Receipt> {
         inspect("org/name", "main", &policy(), s, only(s), f).unwrap()
     }
+    #[test]
+    fn resumed_submission_requires_matching_prior_and_issue_refs() {
+        let mut s = check();
+        let mut old = s.runs[&2].clone();
+        old.phase = super::super::RunPhase::Stopped("blocked".into());
+        s.runs.insert(1, old);
+        s.runs.get_mut(&2).unwrap().parent = Some(1);
+        let fixture = |path: &str| match path {
+            "repos/org/name/git/ref/heads/factory/task-1-2" => None,
+            "repos/org/name/git/matching-refs/heads/factory/task-1-2" => Some(json!([])),
+            "repos/org/name/git/ref/heads/factory/task-1-1" => Some(
+                json!({"ref":"refs/heads/factory/task-1-1","object":{"type":"commit","sha":sha('b')}}),
+            ),
+            _ => api(path),
+        };
+        assert_eq!(
+            observe(&s, fixture),
+            Some(Receipt::Verified {
+                candidate: Some(sha('b'))
+            })
+        );
+        assert_eq!(
+            observe(&s, |p| if p.contains("issue-1") {
+                None
+            } else {
+                fixture(p)
+            }),
+            None
+        );
+        s.runs.get_mut(&1).unwrap().revision += 1;
+        assert_eq!(observe(&s, fixture), None);
+    }
     fn advance(s: &Snapshot, result: Receipt) -> Snapshot {
         step(
             s,
@@ -807,10 +881,7 @@ pub(super) mod tests {
             }
             Some(v)
         };
-        assert_eq!(
-            observe(&s, closed),
-            Some(Receipt::PrClosed)
-        );
+        assert_eq!(observe(&s, closed), Some(Receipt::PrClosed));
         let failure = |p: &str| {
             let mut v = api(p)?;
             if p.ends_with("pulls/7") {
@@ -837,10 +908,7 @@ pub(super) mod tests {
             api(p)
         }),Some(Receipt::Failed(reason)) if reason.contains("base")));
         let merging = advance(&s, observe(&s, api).unwrap());
-        assert_eq!(
-            observe(&merging, closed),
-            Some(Receipt::PrClosed)
-        );
+        assert_eq!(observe(&merging, closed), Some(Receipt::PrClosed));
         assert_eq!(
             observe(&merging, |p| {
                 let mut v = api(p)?;

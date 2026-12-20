@@ -1612,8 +1612,8 @@
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/SimplyDanny/SwiftLintPlugins";
 			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 0.63.2;
+				kind = revision;
+				revision = ef7d692fc6706e8f5628e26bcafaefa445c58a97;
 			};
 		};
 		5F6AEFF5F0EC412946C07B9F /* XCRemoteSwiftPackageReference "opentelemetry-swift-core" */ = {

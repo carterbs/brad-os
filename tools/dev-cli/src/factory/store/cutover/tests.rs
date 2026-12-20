@@ -389,3 +389,193 @@ fn only_proven_descendants() {
     assert!(verify(BASELINE, &ahead, "behind", true, true).is_none());
     assert!(verify(BASELINE, &ahead, "ahead", true, false).is_none());
 }
+
+#[test]
+fn same_base_prompt_rotation_is_rejected() {
+    use crate::factory::agents::Role;
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("db");
+    let original = manifest();
+    let mut revised = original.clone();
+    revised.roles.get_mut(&Role::Integrator).unwrap().prompt =
+        "Use the approved configured base.".into();
+    revised.digest = hash(&(
+        &revised.repo,
+        &revised.base,
+        &revised.endpoint,
+        &revised.roles,
+    ));
+
+    let old = Cutover {
+        workspace: root.path(),
+        agents: &original,
+        rates: None,
+        merge: false,
+    };
+    let old_pin = old.pins().unwrap().1;
+    let new = Cutover {
+        agents: &revised,
+        ..old
+    };
+    let (assumed_old, new_pin) = new.pins().unwrap();
+    assert_ne!(old_pin, assumed_old);
+    assert_ne!(old_pin, new_pin);
+    let identity = crate::factory::service::identity::check_pin(
+        crate::factory::service::identity::ENDPOINT,
+        &format!("{}/repo", crate::factory::service::identity::ROOT),
+        &assumed_old,
+    );
+    assert_eq!(identity.unwrap_err(), "live deployment pin mismatch");
+    eprintln!("reserved deployment identity: live deployment pin mismatch");
+
+    let mut db = Store::open(&path, policy()).unwrap();
+    db.service_init(&old_pin).unwrap();
+    let before = db.snapshot().unwrap();
+    for approval in [None, Some("synthetic-approval")] {
+        let err = new
+            .run(&path, policy(), approval, || Ok(proof()))
+            .err()
+            .unwrap();
+        assert_eq!(err, "service configuration digest mismatch");
+        eprintln!("same-base cutover: {err}");
+    }
+    db.require_pin(&old_pin).unwrap();
+    assert_eq!(
+        db.require_pin(&new_pin).unwrap_err(),
+        "service pin mismatch"
+    );
+    assert_eq!(db.snapshot().unwrap(), before);
+    db.verify_replay().unwrap();
+}
+
+#[test]
+fn exact_prompt_rotation_and_rollback() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("db");
+    let backup = root.path().join("rollback");
+    let mut prior = manifest();
+    prior
+        .roles
+        .get_mut(&crate::factory::agents::Role::Integrator)
+        .unwrap()
+        .prompt
+        .push_str(identity::PRIOR_PR_TEXT);
+    prior.digest = hash(&(&prior.repo, &prior.base, &prior.endpoint, &prior.roles));
+    let mut revised =
+        identity::rewrite_prompt(&prior, identity::PRIOR_PR_TEXT, identity::CURRENT_PR_TEXT)
+            .unwrap();
+    let config = Cutover {
+        workspace: root.path(),
+        agents: &revised,
+        rates: None,
+        merge: false,
+    };
+    let old = Cutover {
+        agents: &prior,
+        rates: None,
+        ..config
+    }
+    .integration_pin()
+    .unwrap();
+    let new = config.integration_pin().unwrap();
+    let mut db = Store::open(&path, policy()).unwrap();
+    db.service_init(&old).unwrap();
+    let before = db.snapshot().unwrap();
+    db.backup(&backup).unwrap();
+    let rotate =
+        |approval| config.rotate(&path, policy(), &prior, &backup, approval, || Ok(proof()));
+    let rehearsal = rotate(None).unwrap();
+    assert!(!rehearsal.applied);
+    assert_eq!(rehearsal.old, old);
+    assert_eq!(rehearsal.new, new);
+    assert!(rehearsal.rollback_sha256.is_some());
+    db.require_pin(&old).unwrap();
+
+    assert_eq!(
+        rotate(Some("unapproved")).err().unwrap(),
+        "stale migration approval"
+    );
+    let mut attempts = 0;
+    assert_eq!(
+        config
+            .rotate(
+                &path,
+                policy(),
+                &prior,
+                &backup,
+                Some(&rehearsal.approval),
+                || {
+                    attempts += 1;
+                    let mut p = proof();
+                    if attempts > 1 {
+                        p.protection_digest = "drift".into();
+                    }
+                    Ok(p)
+                }
+            )
+            .err()
+            .unwrap(),
+        "cutover evidence changed"
+    );
+    db.require_pin(&old).unwrap();
+    let copy = Store::open(&backup, policy()).unwrap();
+    copy.conn
+        .execute(
+            "INSERT INTO service_questions VALUES (1,'different rollback content')",
+            [],
+        )
+        .unwrap();
+    drop(copy);
+    assert_eq!(
+        rotate(Some(&rehearsal.approval)).err().unwrap(),
+        "rollback copy differs from source"
+    );
+    let alias = root.path().join("hardlink");
+    std::fs::hard_link(&backup, &alias).unwrap();
+    assert_eq!(rotate(None).err().unwrap(), "invalid rollback file");
+    std::fs::remove_file(&alias).unwrap();
+    std::fs::remove_file(&backup).unwrap();
+    db.backup(&backup).unwrap();
+    let rehearsal = rotate(None).unwrap();
+    assert!(rotate(Some(&rehearsal.approval)).unwrap().applied);
+    db.require_pin(&new).unwrap();
+    assert!(db.require_pin(&old).is_err());
+    assert_eq!(db.snapshot().unwrap(), before);
+    db.verify_replay().unwrap();
+    assert!(rotate(Some(&rehearsal.approval)).is_err());
+    drop(db);
+
+    let restored = root.path().join("restored");
+    std::fs::copy(&backup, &restored).unwrap();
+    let restored = Store::open(&restored, policy()).unwrap();
+    restored.require_pin(&old).unwrap();
+    assert_eq!(restored.snapshot().unwrap(), before);
+    restored.verify_replay().unwrap();
+
+    revised
+        .roles
+        .get_mut(&crate::factory::agents::Role::Planner)
+        .unwrap()
+        .prompt
+        .push_str(" forbidden change ");
+    revised.digest = hash(&(
+        &revised.repo,
+        &revised.base,
+        &revised.endpoint,
+        &revised.roles,
+    ));
+    let drift = Cutover {
+        workspace: root.path(),
+        agents: &revised,
+        rates: None,
+        merge: false,
+    };
+    assert_eq!(
+        drift
+            .rotate(&path, policy(), &prior, &backup, None, || Ok(proof()))
+            .err()
+            .unwrap(),
+        "unapproved deployment change"
+    );
+}

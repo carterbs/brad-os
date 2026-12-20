@@ -136,7 +136,10 @@ impl Store {
                 && i.pr.is_none()
                 && r.session.as_ref() == Some(&saved)
                 && codex::Binding::restore(&saved)?.run() == run
-                && matches!(r.phase, RunPhase::Running | RunPhase::Unknown)
+                && matches!(
+                    r.phase,
+                    RunPhase::Running | RunPhase::Unknown | RunPhase::Escalated
+                )
                 && r.stopped.is_none()
                 && r.quarantine.is_none()
                 && i.tasks.get(&r.key).is_some_and(|t| {
