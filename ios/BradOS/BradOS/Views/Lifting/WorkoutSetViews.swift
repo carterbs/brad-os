@@ -39,7 +39,7 @@ struct ExerciseCard: View {
                         .font(.caption)
                         .foregroundColor(Theme.textSecondary)
 
-                    if let lastSet {
+                    if isEditable, let lastSet {
                         Text("Last completed: \(formatWeight(lastSet.weight)) lbs × \(lastSet.reps) reps")
                             .font(.caption)
                             .foregroundColor(Theme.textSecondary)
@@ -141,10 +141,9 @@ struct ExerciseCard: View {
     }
 
     private func formatWeight(_ weight: Double) -> String {
-        if weight.truncatingRemainder(dividingBy: 1) == 0 {
-            return String(format: "%.0f", weight)
-        }
-        return String(format: "%.1f", weight)
+        let formattedWeight = String(weight)
+        guard formattedWeight.hasSuffix(".0") else { return formattedWeight }
+        return String(formattedWeight.dropLast(2))
     }
 
     /// Determines if a set can be logged - only the first pending set can be logged

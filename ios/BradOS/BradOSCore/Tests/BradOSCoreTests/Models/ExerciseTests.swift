@@ -142,6 +142,28 @@ struct ExerciseTests {
         #expect(history.mostRecentSet?.reps == 12)
     }
 
+    @Test("history preserves a precise fractional weight")
+    func mostRecentSetPreservesFractionalWeight() {
+        let entry = ExerciseHistoryEntry(
+            workoutId: "fractional-weight-workout",
+            date: Date(timeIntervalSince1970: 100),
+            weekNumber: 1,
+            mesocycleId: "mesocycle-1",
+            sets: [HistorySet(setNumber: 3, weight: 82.25, reps: 7)],
+            bestWeight: 82.25,
+            bestSetReps: 7
+        )
+        let history = ExerciseHistory(
+            exerciseId: "exercise-1",
+            exerciseName: "Bench Press",
+            entries: [entry],
+            personalRecord: nil
+        )
+
+        #expect(history.mostRecentSet?.weight == 82.25)
+        #expect(history.mostRecentSet?.reps == 7)
+    }
+
     @Test("history without completed sets has no most recent set")
     func mostRecentSetIsNilWhenHistoryIsEmpty() {
         let history = ExerciseHistory(
