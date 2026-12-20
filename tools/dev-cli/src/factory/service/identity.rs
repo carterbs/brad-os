@@ -1,5 +1,6 @@
 // Local BradOS deployment only. The trusted scheduler selects a capability from
 // the task kind. No prompt text, repository file or tool argument selects it.
+use super::super::agents::Role;
 use super::{github, hash, require, service_pin, Agents, Kind, Policy};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -23,6 +24,56 @@ pub(in crate::factory) fn check_pin(endpoint: &str, cwd: &str, old: &str) -> Res
         )?;
     }
     Ok(())
+}
+
+// The only approved prompt change. Derive the historical identity from the
+// exact inverse transform, rather than loosening the immutable host pin.
+pub(in crate::factory) const PRIOR_PR_TEXT: &str =
+    " to main after local validation, unless the approved intent requires draft-only.";
+pub(in crate::factory) const CURRENT_PR_TEXT: &str =
+    " to the configured protected integration base after local validation, unless the approved intent requires draft-only.";
+
+pub(in crate::factory) fn rewrite_prompt(
+    a: &Agents,
+    from: &str,
+    to: &str,
+) -> Result<Agents, String> {
+    require(
+        a.digest == hash(&(&a.repo, &a.base, &a.endpoint, &a.roles)),
+        "invalid agent digest",
+    )?;
+    let mut result = a.clone();
+    let role = result
+        .roles
+        .get_mut(&Role::Integrator)
+        .ok_or("missing Integrator")?;
+    require(
+        role.prompt.matches(from).count() == 1 && !role.prompt.contains(to),
+        "not the exact Integrator prompt transition",
+    )?;
+    role.prompt = role.prompt.replacen(from, to, 1);
+    result.digest = hash(&(&result.repo, &result.base, &result.endpoint, &result.roles));
+    Ok(result)
+}
+
+pub(in crate::factory) fn verify_historical_pin(a: &Agents, cwd: &str) -> Result<(), String> {
+    if a.endpoint != ENDPOINT && cwd != format!("{ROOT}/repo") {
+        return Ok(());
+    }
+    let historical = |roles: &_| {
+        service_pin(
+            cwd,
+            &hash(&(&a.repo, "main", &a.endpoint, roles)),
+            &None,
+            true,
+        )
+    };
+    if check_pin(&a.endpoint, cwd, &historical(&a.roles)).is_ok() {
+        return Ok(());
+    }
+    let prior = rewrite_prompt(a, CURRENT_PR_TEXT, PRIOR_PR_TEXT)
+        .map_err(|_| "live deployment pin mismatch")?;
+    check_pin(&a.endpoint, cwd, &historical(&prior.roles))
 }
 
 pub(super) fn verify(
@@ -53,13 +104,7 @@ pub(super) fn verify(
                 && a.digest == hash(&(&a.repo, &a.base, &a.endpoint, &a.roles)),
             "live deployment mismatch",
         )?;
-        let old = service_pin(
-            cwd,
-            &hash(&(&a.repo, "main", &a.endpoint, &a.roles)),
-            &None,
-            true,
-        );
-        check_pin(&a.endpoint, cwd, &old)?;
+        verify_historical_pin(a, cwd)?;
     }
     Ok(())
 }

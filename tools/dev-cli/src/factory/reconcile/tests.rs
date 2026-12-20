@@ -190,6 +190,73 @@ fn durable() {
     assert!(now.paused.contains(&1));
     host(&deployment, &mut db, &policy(), &r, &path, &path).unwrap();
     db.verify_replay().unwrap();
+
+    // Synthetic-only pin transition. This tests replay and authorization in
+    // isolation, without implementing or approving a deployment migration.
+    let mut revised = agents.clone();
+    revised
+        .roles
+        .get_mut(&agents::Role::Integrator)
+        .unwrap()
+        .prompt = "Use the approved configured base.".into();
+    revised.digest = hash(&(
+        &revised.repo,
+        &revised.base,
+        &revised.endpoint,
+        &revised.roles,
+    ));
+    let rotated = store::cutover::Cutover {
+        agents: &revised,
+        ..deployment
+    };
+    let next = rotated.pins().unwrap().1;
+    let mut fixture = rusqlite::Connection::open(&path).unwrap();
+    let tx = fixture.transaction().unwrap();
+    assert_eq!(
+        tx.execute(
+            "UPDATE service_config SET digest=? WHERE singleton=1 AND digest=?",
+            rusqlite::params![next, r.service_pin],
+        )
+        .unwrap(),
+        1
+    );
+    tx.commit().unwrap();
+
+    assert_eq!(db.snapshot().unwrap(), now);
+    db.verify_replay().unwrap();
+    db.require_pin(&next).unwrap();
+    assert_eq!(
+        host(&rotated, &mut db, &policy(), &r, &path, &path).unwrap_err(),
+        "wrong integration service pin or ref"
+    );
+    let current = Request {
+        service_pin: next,
+        ..r.clone()
+    };
+    assert_eq!(
+        transport::verify_evidence(&bytes, &current).unwrap_err(),
+        "wrong test subject"
+    );
+    assert_eq!(
+        host(&rotated, &mut db, &policy(), &current, &path, &path).unwrap_err(),
+        "conflicting request"
+    );
+    assert_eq!(
+        db.ingest(&r.envelope(Some(r.base.clone()), &now))
+            .unwrap_err(),
+        "service pin mismatch"
+    );
+    assert_eq!(db.snapshot().unwrap(), now);
+
+    let tx = fixture.transaction().unwrap();
+    tx.execute("UPDATE inbox SET response='{}' WHERE seq=1", [])
+        .unwrap();
+    tx.commit().unwrap();
+    assert_eq!(
+        db.verify_replay().unwrap_err(),
+        "replay mismatch at input 1"
+    );
+    eprintln!("historical reconciliation replay passed after synthetic rotation; stale authorization and damaged replay rejected");
 }
 struct Fake {
     tip: String,
