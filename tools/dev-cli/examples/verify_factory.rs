@@ -50,7 +50,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("Attention", 40),
         ("Wake", 46080),
         ("Foreman", 128),
-        ("TaskRecovery", 2560),
+        ("TaskRecovery", 3072),
         ("Reconcile", 520),
         ("Adoption", 353),
         ("Stranded", 0),
@@ -61,6 +61,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("IssueGate", 43),
         ("CodexRead", 2880),
         ("CodexSignals", 316),
+        ("OwnershipDeadline", 123),
+        ("MissedDeadline", 0),
+        ("StopRecovery", 48),
+        ("LegacyStop", 0),
         ("Queue0", 32),
         ("Queue1", 3744),
         ("Queue2", 13728),
@@ -82,6 +86,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             "IssueGate" => "IssueGate.tla",
             "CodexRead" => "CodexRead.tla",
             "CodexSignals" => "CodexSignals.tla",
+            "OwnershipDeadline" | "MissedDeadline" => "OwnershipDeadline.tla",
+            "StopRecovery" | "LegacyStop" => "StopRecovery.tla",
             "Delivery" => "Delivery.tla",
             _ => "Queue.tla",
         };
@@ -90,6 +96,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         fs::create_dir(&dir)?;
         for name in [spec, &config, "Contract.tla"] {
             fs::copy(root.join(name), dir.join(name))?;
+        }
+        if spec == "StopRecovery.tla" {
+            fs::copy(root.join("CodexSignals.tla"), dir.join("CodexSignals.tla"))?;
         }
         let output = Command::new("java")
             .current_dir(&dir)
@@ -103,7 +112,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         let log = String::from_utf8(output.stdout)?;
         println!("--- {case} ---\n{log}");
         eprint!("{}", String::from_utf8_lossy(&output.stderr));
-        let passed = if case == "UnsafeService" {
+        let passed = if case == "MissedDeadline" {
+            output.status.code() == Some(12)
+                && log.contains("Invariant Deadline is violated.")
+                && log.contains("age = 120")
+        } else if case == "LegacyStop" {
+            !output.status.success()
+                && log.contains("Temporal properties were violated")
+                && log.contains("matchedQuietReads = 2")
+        } else if case == "UnsafeService" {
             output.status.code() == Some(12)
                 && log.contains("Invariant Safety is violated.")
                 && log.contains("State 8:")

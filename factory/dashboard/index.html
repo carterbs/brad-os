@@ -1,0 +1,1076 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Factory floor · BradOS</title>
+    <style>
+      section {
+        min-width: 0;
+      }
+      .feed {
+        contain: inline-size;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #f5f6f3;
+        color: #182e2b;
+        font:
+          14px -apple-system,
+          BlinkMacSystemFont,
+          'Segoe UI',
+          sans-serif;
+        --green: #087660;
+        --soft: #62736f;
+        --line: #dfe5df;
+        --mono: ui-monospace, Menlo, monospace;
+      }
+      main,
+      nav {
+        width: min(1220px, 93%);
+        margin: auto;
+      }
+      header {
+        background: #132f2c;
+        color: #fff;
+      }
+      nav,
+      .line,
+      .row,
+      .stats,
+      .controls,
+      button,
+      .meta {
+        display: flex;
+        align-items: center;
+      }
+      nav,
+      .line {
+        justify-content: space-between;
+        gap: 12px;
+      }
+      nav {
+        height: 62px;
+      }
+      nav strong {
+        font-size: 17px;
+        letter-spacing: -0.4px;
+      }
+      nav svg {
+        margin-right: 11px;
+      }
+      nav small {
+        border-left: 1px solid #52706c;
+        padding-left: 14px;
+        margin-left: 14px;
+        color: #c9ded8;
+        font-size: 14px;
+      }
+      .controls,
+      .meta {
+        gap: 12px;
+      }
+      .controls {
+        font-size: 12px;
+        color: #c2d5cf;
+      }
+      button {
+        font: inherit;
+        cursor: pointer;
+        background: none;
+        border: 0;
+        color: inherit;
+        padding: 0;
+        justify-content: center;
+      }
+      button:hover,
+      summary:hover {
+        color: var(--green);
+      }
+      button:focus-visible,
+      summary:focus-visible {
+        outline: 3px solid #4ebc9b;
+        outline-offset: -3px;
+      }
+      #reload {
+        width: 31px;
+        height: 31px;
+        border: 1px solid #506965;
+        border-radius: 8px;
+        color: white;
+        font-size: 20px;
+      }
+      #reload:hover {
+        background: #345650;
+      }
+      h1,
+      h2,
+      p {
+        margin: 0;
+      }
+      h1 {
+        font-size: 31px;
+        letter-spacing: -1.3px;
+        font-weight: 680;
+      }
+      h2 {
+        font-size: 18px;
+        letter-spacing: -0.5px;
+        font-weight: 650;
+      }
+      .intro {
+        padding: 28px 0 20px;
+      }
+      .pill {
+        font-size: 12px;
+        border-radius: 20px;
+        padding: 5px 10px;
+        white-space: nowrap;
+        background: #def1e8;
+        color: #076951;
+        font-weight: 550;
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+      }
+      .pill:before {
+        content: '';
+        width: 7px;
+        height: 7px;
+        border-radius: 100%;
+        background: currentColor;
+      }
+      .warn {
+        background: #fff0d9;
+        color: #995208;
+      }
+      .off {
+        background: #fee6e3;
+        color: #ab3527;
+      }
+      .stats,
+      .panel,
+      .feed {
+        background: white;
+        border: 1px solid var(--line);
+        border-radius: 14px;
+      }
+      .stats {
+        margin-bottom: 26px;
+        padding: 17px 0;
+      }
+      .stats button {
+        align-items: flex-start;
+        flex-direction: column;
+        flex: 1;
+        padding: 0 24px;
+        gap: 6px;
+        text-align: left;
+      }
+      .stats button + button {
+        border-left: 1px solid var(--line);
+      }
+      .stats b {
+        font-size: 29px;
+        letter-spacing: -1px;
+        line-height: 1.1;
+        font-variant-numeric: tabular-nums;
+      }
+      .stats small {
+        font-size: 17px;
+        color: var(--soft);
+        letter-spacing: 0;
+      }
+      .stats span {
+        font-size: 13px;
+        color: #51645f;
+      }
+      .stats em {
+        display: flex;
+        gap: 4px;
+        margin-left: 16px;
+      }
+      .stats i {
+        width: 8px;
+        height: 19px;
+        background: #dfe9e4;
+        border-radius: 2px;
+      }
+      .stats .busy {
+        background: #159779;
+      }
+      .stats .held {
+        background: #df9435;
+      }
+      .stats button:nth-child(2) b {
+        color: var(--green);
+      }
+      .stats button:nth-child(3) b {
+        color: #aa5f0b;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1.82fr) minmax(300px, 1fr);
+        gap: 24px;
+      }
+      .section {
+        margin-bottom: 12px;
+        min-height: 30px;
+      }
+      .sub,
+      .meta,
+      time {
+        color: var(--soft);
+        font-size: 12px;
+      }
+      time,
+      .num,
+      .tag,
+      .id {
+        font-family: var(--mono);
+        font-size: 12px;
+      }
+      .panel,
+      .feed {
+        overflow: hidden;
+      }
+      .feed {
+        overflow-y: auto;
+        scrollbar-width: thin;
+      }
+      details + details {
+        border-top: 1px solid var(--line);
+      }
+      summary {
+        cursor: pointer;
+        list-style: none;
+        display: flex;
+        gap: 14px;
+        align-items: flex-start;
+        padding: 17px 18px;
+        transition: background 0.15s;
+      }
+      summary::-webkit-details-marker {
+        display: none;
+      }
+      summary:hover,
+      details[open] summary {
+        background: #f9fbf9;
+      }
+      .num {
+        font-size: 16px;
+        font-weight: 600;
+        padding: 11px 0;
+        width: 42px;
+        flex: none;
+        text-align: center;
+        border-radius: 10px;
+        color: #08624f;
+        background: #e2f2eb;
+      }
+      .num.hold {
+        background: #fff0db;
+        color: #9c550b;
+      }
+      .num.free {
+        background: #eef1ee;
+        color: #73827c;
+      }
+      .fill {
+        flex: 1;
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+      .name {
+        font-size: 16px;
+        font-weight: 640;
+        letter-spacing: -0.3px;
+      }
+      .id {
+        color: var(--green);
+        font-weight: 500;
+      }
+      .meta {
+        flex-wrap: wrap;
+        gap: 5px 11px;
+        margin-top: 6px;
+        line-height: 1.4;
+      }
+      .meta span + span:before {
+        content: '·';
+        margin-right: 10px;
+        color: #93a49d;
+      }
+      .clip {
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        overflow: hidden;
+        line-height: 1.45;
+        color: #50635f;
+        font-size: 13px;
+        margin-top: 7px;
+      }
+      .chev {
+        border-right: 1.5px solid #778e87;
+        border-bottom: 1.5px solid #778e87;
+        transform: rotate(45deg);
+        height: 7px;
+        width: 7px;
+        flex: none;
+        margin: 7px 2px 0 1px;
+      }
+      details[open] .chev {
+        transform: rotate(225deg);
+      }
+      .expanded {
+        padding: 0 22px 18px 74px;
+        background: #f9fbf9;
+        overflow-wrap: anywhere;
+      }
+      .expanded p,
+      .event p,
+      .qbody {
+        font-size: 13px;
+        line-height: 1.5;
+        color: #435853;
+      }
+      .tag {
+        text-transform: uppercase;
+        letter-spacing: 1px;
+        color: var(--soft);
+        font-size: 10px;
+        margin: 14px 0 5px;
+        display: block;
+      }
+      .tag:first-child {
+        margin-top: 0;
+      }
+      .log {
+        padding: 4px 0;
+        font-size: 13px;
+      }
+      .log time {
+        margin-right: 12px;
+      }
+      .event summary {
+        gap: 12px;
+        padding: 16px 17px;
+      }
+      .event strong {
+        font-size: 13px;
+      }
+      .event p {
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+        margin-top: 5px;
+      }
+      .event[open] p {
+        display: block;
+      }
+      .mark {
+        border-radius: 50%;
+        height: 23px;
+        width: 23px;
+        text-align: center;
+        color: #087660;
+        line-height: 23px;
+        background: #e2f2eb;
+        font-weight: 650;
+        flex: none;
+      }
+      .muted {
+        background: #ebeff5;
+        color: #506688;
+      }
+      .amber {
+        background: #fff1df;
+        color: #9e5f13;
+      }
+      select {
+        font:
+          12px -apple-system,
+          sans-serif;
+        padding: 5px 7px;
+        color: #415a54;
+        border: 1px solid #d6e0d9;
+        background: white;
+        border-radius: 7px;
+      }
+      .queue {
+        margin: 28px 0;
+      }
+      .tabs {
+        display: flex;
+        gap: 4px;
+        flex-wrap: wrap;
+      }
+      .tabs button {
+        padding: 7px 11px;
+        border-radius: 7px;
+        font-size: 13px;
+        color: #506560;
+      }
+      .tabs .selected {
+        background: #183e38;
+        color: white;
+      }
+      .qbody {
+        padding: 0 20px 16px;
+        overflow-wrap: anywhere;
+      }
+      .qitem summary {
+        padding: 14px 19px;
+        align-items: center;
+      }
+      .qitem .clip {
+        margin: 0;
+      }
+      .qitem strong {
+        min-width: 135px;
+      }
+      .blank {
+        padding: 30px;
+        color: var(--soft);
+        text-align: center;
+      }
+      .stale {
+        color: #a14a19;
+      }
+      footer {
+        color: var(--soft);
+        font-size: 12px;
+        margin: 24px 0 38px;
+      }
+      #error {
+        background: #ffe9d6;
+        padding: 12px;
+        margin-bottom: 18px;
+        border-radius: 9px;
+      }
+      #tick {
+        font-variant-numeric: tabular-nums;
+      }
+      @media (max-width: 900px) {
+        .grid {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .feed {
+          max-height: 440px;
+        }
+        .stats button {
+          padding: 0 14px;
+        }
+        .stats em {
+          display: none;
+        }
+        .stats b {
+          font-size: 26px;
+        }
+        .intro {
+          padding-top: 20px;
+        }
+        .stats {
+          margin-bottom: 18px;
+        }
+        .queue .section {
+          flex-wrap: wrap;
+        }
+      }
+      @media (max-width: 610px) {
+        main,
+        nav {
+          width: 94%;
+        }
+        nav small,
+        .wide {
+          display: none;
+        }
+        nav {
+          height: 53px;
+        }
+        h1 {
+          font-size: 24px;
+        }
+        .intro {
+          padding-bottom: 15px;
+        }
+        .stats {
+          display: grid;
+          grid-template-columns: 1fr 1fr;
+          gap: 15px 0;
+        }
+        .stats button:nth-child(odd) {
+          border-left: 0;
+        }
+        .stats button {
+          gap: 2px;
+        }
+        .stats span {
+          font-size: 12px;
+        }
+        summary {
+          gap: 9px;
+          padding: 15px 10px;
+        }
+        .num {
+          width: 31px;
+          font-size: 13px;
+          padding: 8px 0;
+        }
+        .expanded {
+          padding: 0 16px 14px;
+        }
+        .name {
+          font-size: 14px;
+        }
+        .meta {
+          gap: 4px 8px;
+        }
+        .meta span + span:before {
+          margin-right: 6px;
+        }
+        .pill {
+          font-size: 11px;
+          padding: 4px 7px;
+        }
+        .qitem summary {
+          flex-wrap: wrap;
+          gap: 6px 12px;
+        }
+        .qitem .fill {
+          flex-basis: 100%;
+          order: 4;
+        }
+        .qitem .chev {
+          margin-left: auto;
+        }
+        .tabs button {
+          padding: 7px 9px;
+        }
+        .line {
+          gap: 6px;
+        }
+        .sub {
+          font-size: 11px;
+        }
+        .slot .line {
+          flex-wrap: wrap;
+        }
+      }
+      #score {
+        margin: -8px 0 25px;
+        background: #e6efea;
+        border: 1px solid #d3e3d9;
+        border-radius: 12px;
+        padding: 14px 18px;
+      }
+      .scorehead {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+      .scoregrid {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 12px;
+        margin-top: 13px;
+      }
+      .scoregrid button {
+        text-align: left;
+        display: block;
+        font-size: 12px;
+        color: #405d52;
+      }
+      .scoregrid strong {
+        font-size: 21px;
+        font-weight: 630;
+        letter-spacing: -0.6px;
+        display: block;
+        margin-bottom: 3px;
+        color: #113f35;
+        font-variant-numeric: tabular-nums;
+      }
+      #score details {
+        font-size: 12px;
+        color: #405f55;
+        line-height: 1.5;
+      }
+      #score summary {
+        padding: 8px 0 0;
+        display: block;
+        text-decoration: underline;
+        text-underline-offset: 3px;
+      }
+      #score summary:hover,
+      #score details[open] summary {
+        background: none;
+      }
+      #score p {
+        max-width: 950px;
+        margin-top: 6px;
+      }
+      .result {
+        font-size: 12px;
+        margin-top: 8px;
+        color: #126751;
+        font-weight: 550;
+      }
+      .hot {
+        color: #a2570d;
+      }
+      .reason {
+        font-size: 12px;
+        padding: 4px 8px;
+        background: #f2f4f2;
+        border-radius: 5px;
+        color: #52635d;
+        white-space: nowrap;
+      }
+      .explain {
+        font-size: 13px;
+        color: #50635f;
+        line-height: 1.5;
+        margin: 0 0 13px;
+      }
+      .stats button:nth-child(3) b {
+        color: var(--green);
+      }
+      .stats button:nth-child(4) b {
+        color: #9c550b;
+      }
+      #inbox .line {
+        gap: 8px;
+      }
+      #inbox .event p {
+        -webkit-line-clamp: 2;
+      }
+      #inbox summary {
+        padding: 14px 16px;
+      }
+      @media (max-width: 900px) {
+        .scoregrid {
+          grid-template-columns: repeat(2, 1fr);
+        }
+        .section {
+          flex-wrap: wrap;
+        }
+        .scoregrid strong {
+          font-size: 19px;
+        }
+        #score {
+          padding: 12px;
+        }
+      }
+      .merge {
+        padding: 16px 18px;
+        display: flex;
+        gap: 12px;
+        align-items: baseline;
+        flex-wrap: wrap;
+      }
+      .merge + .merge {
+        border-top: 1px solid var(--line);
+      }
+      .merge a {
+        color: var(--green);
+        text-underline-offset: 3px;
+        font-weight: 600;
+      }
+      .merge p {
+        line-height: 1.5;
+        flex-basis: 100%;
+        overflow-wrap: anywhere;
+      }
+      .merge time {
+        margin-left: auto;
+      }
+      @media (max-width: 1060px) {
+        .stats button {
+          padding: 0 12px;
+        }
+        .stats em {
+          display: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <nav>
+        <div class="row">
+          <svg
+            width="30"
+            height="30"
+            viewBox="0 0 32 32"
+            fill="none"
+            aria-hidden="true"
+          >
+            <path d="M2 26V13l9-5v8l9-5v8l9-5v12H2Z" fill="#6ce0b3" />
+            <path d="M6 22h4m4 0h4m4 0h3" stroke="#153531" stroke-width="2.5" />
+            <path d="M4 12V4h4v6" fill="#6ce0b3" /></svg
+          ><strong>BradOS</strong><small>Factory</small>
+        </div>
+        <div class="controls">
+          <span id="tick">Connecting…</span
+          ><button id="reload" title="Refresh now" aria-label="Refresh now">
+            ↻
+          </button>
+        </div>
+      </nav>
+    </header>
+    <main>
+      <div class="line intro">
+        <h1>Factory floor</h1>
+        <span id="health" class="pill warn" role="status">Connecting</span>
+      </div>
+      <div hidden id="error">
+        Live data unavailable. Showing the last successful snapshot.
+      </div>
+      <div class="stats" id="stats"></div>
+      <section id="score">
+        <div class="scorehead">
+          <h2>Foreman performance</h2>
+          <span class="sub">Last 24 hours · excludes maintenance</span>
+        </div>
+        <div class="scoregrid" id="numbers"></div>
+        <details>
+          <summary>How these numbers work</summary>
+          <p>
+            Responses count the first applied foreman action tied to a distinct
+            blocked run. They include QA results, repair requests and guidance.
+            The clock starts when the task blocks and excludes recorded holds. A
+            repeat block means the next attempt on that task blocked again, even
+            if the reason changed. It does not establish fault. The oldest wait
+            covers the current foreman inbox, including older work.
+          </p>
+          <p>
+            Only actions recorded by the factory are visible. Work in a separate
+            QA session may be underway. Automatic branch refreshes, maintenance
+            commands and intake are excluded from response metrics.
+          </p>
+        </details>
+      </section>
+      <div class="grid">
+        <section id="workers">
+          <div class="line section">
+            <h2>Worker slots</h2>
+            <span class="sub">Select a slot for details</span>
+          </div>
+          <div id="slots" class="panel"></div>
+        </section>
+        <section id="inbox">
+          <div class="line section">
+            <h2>Foreman activity</h2>
+            <select id="filter" aria-label="Filter foreman activity">
+              <option>All actions</option>
+              <option>Recovery</option>
+              <option>Blocked again</option>
+              <option>Intake</option>
+              <option>Automatic</option>
+              <option>Maintenance</option>
+            </select>
+          </div>
+          <div class="feed" id="feed"></div>
+        </section>
+      </div>
+      <section class="queue" id="queue">
+        <div class="line section">
+          <h2>Task queue</h2>
+          <div class="tabs" id="tabs"></div>
+        </div>
+        <p id="explain" class="explain"></p>
+        <div class="panel" id="tasks"></div>
+      </section>
+      <section id="merged">
+        <div class="line section">
+          <h2>Merged PRs</h2>
+          <span class="sub" id="mergeSummary"></span>
+        </div>
+        <p class="explain">
+          Confirmed factory merges · Times show when the factory recorded each
+          merge.
+        </p>
+        <div class="panel" id="receipts"></div>
+      </section>
+      <footer>
+        Read-only · Local factory · Refreshes every 5 seconds · Times shown on
+        this Mac
+      </footer>
+    </main>
+    <script>
+      const $ = (id) => document.getElementById(id),
+        h = (x) =>
+          String(x ?? '').replace(
+            /[&<>"']/g,
+            (c) => '&#' + c.charCodeAt(0) + ';'
+          );
+      let data,
+        tab = 'Foreman',
+        pending = false;
+      const clock = (t) =>
+        new Date(t * 1000).toLocaleTimeString([], {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+          hour12: false,
+        });
+      const age = (t) => {
+        let s = Math.max(0, data.at - t);
+        return s < 60
+          ? s + 's'
+          : s < 3600
+            ? Math.floor(s / 60) + 'm'
+            : Math.floor(s / 3600) + 'h ' + Math.floor((s % 3600) / 60) + 'm';
+      };
+      const name = (k) =>
+        h(
+          k
+            .replace(/[-_]/g, ' ')
+            .replace(/^./, (x) => x.toUpperCase())
+            .replace(/\bios\b/gi, 'iOS')
+            .replace(/\bqa\b/gi, 'QA')
+            .replace(/\bapi\b/gi, 'API')
+        );
+      const dur = (n) =>
+        n == null
+          ? '—'
+          : n < 60
+            ? Math.floor(n) + 's'
+            : n < 3600
+              ? Math.floor(n / 60) + 'm'
+              : Math.floor(n / 3600) + 'h ' + Math.floor((n % 3600) / 60) + 'm';
+      const groups = () => {
+        const g = {
+          Foreman: [],
+          Automatic: [],
+          Ready: [],
+          Owner: [],
+          Held: [],
+        };
+        for (const q of data.queue) g[q.group].push(q);
+        g.Ready.sort(
+          (a, b) =>
+            a.rank - b.rank ||
+            a.seq - b.seq ||
+            a.issue - b.issue ||
+            a.key.localeCompare(b.key)
+        );
+        g.Foreman.sort((a, b) => (b.wait || 0) - (a.wait || 0));
+        return g;
+      };
+      function metric(v, label, to) {
+        return `<button data-go="${to}"><strong>${v}</strong>${label}</button>`;
+      }
+      function score(g) {
+        const m = data.metrics;
+        $('numbers').innerHTML =
+          metric(m.responses, 'Blockers answered', 'Recovery') +
+          metric(dur(m.median), 'Median response time', 'Recovery') +
+          metric(m.again, 'Blocked again on retry', 'Blocked again') +
+          metric(dur(g.Foreman[0]?.wait), 'Oldest open wait', 'Foreman');
+      }
+      function put(id, html) {
+        const el = $(id),
+          open = new Set(
+            [...el.querySelectorAll('details[open]')].map((d) => d.dataset.id)
+          ),
+          scroll = el.scrollTop;
+        const focus = el.contains(document.activeElement)
+          ? document.activeElement.closest('details')?.dataset.id
+          : null;
+        el.innerHTML = html;
+        for (const d of el.querySelectorAll('details')) {
+          if (open.has(d.dataset.id)) d.open = true;
+          if (focus === d.dataset.id)
+            d.querySelector('summary').focus({ preventScroll: true });
+        }
+        el.scrollTop = scroll;
+      }
+      function slot(s, i) {
+        const num = String(i + 1).padStart(2, '0');
+        if (!s)
+          return (
+            '<details class="slot"><summary><span class="num free">' +
+            num +
+            '</span><div class="fill"><b>Available</b><div class="meta">Waiting for an assignment</div></div></summary></details>'
+          );
+        const hold = s.status !== 'Running' || s.terminal,
+          quiet = s.last && data.at - s.last > 120,
+          history = s.history || [];
+        const activity = s.uncertain
+          ? (s.status === 'Escalated'
+              ? 'Escalated to foreman'
+              : 'Ownership uncertain') +
+            ' · ' +
+            age(s.uncertain) +
+            ' · slot reserved'
+          : s.terminal ||
+            s.ongoing?.at(-1) ||
+            (history.length
+              ? 'Last tool · ' + history[0][1]
+              : 'Waiting for session data');
+        return `<details class="slot" data-id="${s.run}"><summary><span class="num ${hold ? 'hold' : ''}">${num}</span><div class="fill">
+ <div class="line"><div class="name">${name(s.key)} <span class="id">#${s.issue}</span></div><span class="pill ${hold || quiet ? 'warn' : ''}">${h(s.status === 'Running' && s.terminal ? 'Awaiting sync' : s.status)}</span></div>
+ <div class="meta"><span>${h(s.model)} / ${h(s.role)}</span><span>${age(s.start)} elapsed</span><span class="${quiet ? 'stale' : ''}">${s.last ? 'Signal ' + age(s.last) + ' ago' : 'No signal yet'}</span></div>
+ <div class="clip">${h(activity)}${s.note ? ' — ' + h(s.note) : ''}</div></div><i class="chev"></i></summary>
+ <div class="expanded"><span class="tag">Run ${s.run} · Started ${clock(s.start)}</span><p>${h(s.objective)}</p>
+ ${s.note ? '<span class="tag">Worker update · ' + clock(s.noteAt) + '</span><p>' + h(s.note) + '</p>' : ''}
+ ${history.length ? '<span class="tag">Recent tool calls</span>' + history.map(([at, n]) => '<div class="log"><time>' + clock(at) + '</time>' + h(n) + '</div>').join('') : ''}
+ <span class="tag">Issue #${s.issue}</span><p>${h(s.outcome)}</p></div></details>`;
+      }
+      function feed() {
+        const f = $('filter').value;
+        const rows = data.feed.filter((e) =>
+          f === 'All actions'
+            ? ['Recovery', 'Intake'].includes(e.category)
+            : f === 'Blocked again'
+              ? e.outcome === f && data.at - e.at < 86400
+              : e.category === f
+        );
+        put(
+          'feed',
+          rows
+            .map(
+              (e, i) =>
+                `<details class="event" data-id="${e.at}-${h(e.title)}-${e.issue}"><summary><span class="mark ${e.status !== 'Applied' ? 'amber' : e.title === 'Proposed' ? 'muted' : ''}">${e.status !== 'Applied' ? '!' : e.title === 'Accepted' ? '✓' : e.title === 'Proposed' ? '+' : '↗'}</span><div class="fill"><div class="line"><strong>${h(e.title)} ${e.issue ? '<span class="id">#' + e.issue + '</span>' : ''}${e.status !== 'Applied' ? ' · ' + e.status : ''}</strong><time title="${new Date(e.at * 1000).toLocaleString()}">${data.at - e.at > 86400 ? new Date(e.at * 1000).toLocaleDateString() : clock(e.at)}</time></div><p>${h(e.text)}</p>${e.outcome ? '<div class="result ' + (e.outcome === 'Blocked again' ? 'hot' : '') + '">' + dur(e.delay) + ' to respond · ' + h(e.outcome) + (e.nextRun ? ' · Run ' + e.nextRun : '') + '</div>' : ''}</div></summary></details>`
+            )
+            .join('') ||
+            '<div class="blank">No matching actions in recent history</div>'
+        );
+      }
+      function queue() {
+        const g = groups();
+        const labels = {
+          Foreman: 'Needs foreman',
+          Automatic: 'Auto-resume',
+          Ready: 'Ready',
+          Owner: 'Owner review',
+          Held: 'Held',
+        };
+        $('explain').textContent = {
+          Foreman:
+            'Oldest first · ' +
+            g.Foreman.filter((q) => q.label === 'Mac QA').length +
+            ' Mac QA requests. Wait times exclude holds. Select a task to read the blocker.',
+          Automatic:
+            'The factory is checking, retrying or refreshing these tasks. No foreman action is currently required.',
+          Owner:
+            'These tasks require owner review before any retry. They are excluded from the foreman backlog.',
+          Ready:
+            'Eligible for a slot. Resume marks previously attempted tasks. Actual dispatch also depends on available workers and exclusive resources.',
+          Held: 'Paused by an operator or for maintenance. These tasks do not count toward foreman response time.',
+        }[tab];
+        $('tabs').innerHTML = Object.keys(g)
+          .map(
+            (k) =>
+              `<button class="${tab === k ? 'selected' : ''}" data-tab="${k}">${labels[k]} · ${g[k].length}</button>`
+          )
+          .join('');
+        put(
+          'tasks',
+          g[tab]
+            .map(
+              (q) =>
+                `<details class="qitem" data-id="${q.issue}-${h(q.key)}"><summary><span class="id">#${q.issue}</span><strong>${name(q.key)}${q.status === 'Ready' && q.run ? ' · Resume' : ''}</strong><span class="clip fill">${h(q.reason || q.outcome)}</span>${q.group !== 'Ready' ? '<span class="reason">' + h(q.label) + '</span>' : ''}<time>${q.wait != null ? dur(q.wait) : q.since ? age(q.since) + ' waiting' : ''}</time><i class="chev"></i></summary><div class="qbody">${h(q.outcome)}${q.reason ? '<span class="tag">Blocker · Run ' + q.run + (q.blockedAt ? ' · ' + new Date(q.blockedAt * 1000).toLocaleString() : '') + '</span>' + h(q.reason) : ''}</div></details>`
+            )
+            .join('') || '<div class="blank">No tasks in this group</div>'
+        );
+      }
+      function render() {
+        const s = data.slots,
+          g = groups(),
+          used = s.filter(Boolean).length;
+        $('stats').innerHTML =
+          `<button data-go="workers"><b class="row">${used}<small> / ${s.length}</small><em>${s.map((v) => '<i class="' + (v ? (v.status === 'Running' ? 'busy' : 'held') : '') + '"></i>').join('')}</em></b><span>Slots occupied</span></button><button data-go="Ready"><b>${g.Ready.length}</b><span>Waiting to be claimed</span></button><button data-go="Automatic"><b>${g.Automatic.length}</b><span>Auto-resume</span></button><button data-go="Foreman"><b>${g.Foreman.length}</b><span>Needs foreman</span></button><button data-go="Owner"><b>${g.Owner.length}</b><span>Owner review</span></button><button data-go="merged"><b>${data.merged.length}</b><span>PRs merged</span></button>`;
+        const repo = 'https://github.com/carterbs/brad-os';
+        $('mergeSummary').textContent =
+          data.merged.filter((m) => m.at && data.at - m.at < 86400).length +
+          ' in the last 24h · ' +
+          data.merged.length +
+          ' all time';
+        $('receipts').innerHTML =
+          data.merged
+            .map(
+              (m) =>
+                `<article class="merge"><a href="${repo}/pull/${m.pr}" target="_blank" rel="noopener noreferrer">PR #${m.pr} ↗</a><span class="id">Issue #${m.issue}</span><a class="id" href="${repo}/commit/${m.sha}" target="_blank" rel="noopener noreferrer">${m.sha.slice(0, 7)}</a><time>${m.at ? new Date(m.at * 1000).toLocaleString() : 'Time unavailable'}</time><p>${h(m.outcome)}</p></article>`
+            )
+            .join('') ||
+          '<div class="blank">No confirmed factory merges yet</div>';
+        score(g);
+        put('slots', s.map(slot).join(''));
+        feed();
+        queue();
+        resize();
+      }
+      function resize() {
+        $('feed').style.height =
+          innerWidth > 900 ? $('slots').offsetHeight + 'px' : '420px';
+      }
+      async function load() {
+        if (pending) return;
+        pending = true;
+        try {
+          const r = await fetch('/status', {
+            cache: 'no-store',
+            signal: AbortSignal.timeout(10000),
+          });
+          if (!r.ok) throw Error();
+          data = await r.json();
+          render();
+          $('tick').textContent = 'Updated ' + clock(data.at);
+          $('health').className =
+            'pill ' + (data.health === 'Running' ? '' : 'warn');
+          $('health').textContent = 'Executor · ' + data.health;
+          $('error').hidden = true;
+        } catch (e) {
+          $('error').hidden = false;
+          $('health').className = 'pill off';
+          $('health').textContent = 'Disconnected';
+          if (!data)
+            $('error').textContent =
+              'Cannot read the factory. Retrying automatically.';
+        } finally {
+          pending = false;
+        }
+      }
+      $('reload').onclick = load;
+      $('filter').onchange = () => data && feed();
+      $('tabs').onclick = (e) => {
+        if (e.target.dataset.tab) {
+          tab = e.target.dataset.tab;
+          queue();
+        }
+      };
+      $('numbers').onclick = $('stats').onclick = (e) => {
+        let k = e.target.closest('button')?.dataset.go;
+        if (!k) return;
+        if (['Recovery', 'Blocked again'].includes(k)) {
+          $('filter').value = k;
+          feed();
+          $('feed').scrollTop = 0;
+          $('inbox').scrollIntoView({ behavior: 'smooth' });
+          return;
+        }
+        if (k === 'merged') {
+          $('merged').scrollIntoView({ behavior: 'smooth' });
+          return;
+        }
+        if (k !== 'workers') {
+          tab = k;
+          queue();
+        }
+        $(k === 'workers' ? k : 'queue').scrollIntoView({ behavior: 'smooth' });
+      };
+      addEventListener('resize', resize);
+      load();
+      setInterval(load, 5000);
+    </script>
+  </body>
+</html>
