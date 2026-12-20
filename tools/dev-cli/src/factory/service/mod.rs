@@ -20,6 +20,37 @@ mod merge;
 mod observe;
 mod planner;
 
+// The private manifest remains pinned, including its deployment-specific
+// clone, branch and credential restrictions. Version these assignment updates
+// with the executor, just like the existing Mac and artifact instructions.
+fn live_guidance(role: Role) -> &'static str {
+    let source = match role {
+        Role::Planner => include_str!("../../../../../factory/prompts/planner.md"),
+        Role::Worker => include_str!("../../../../../factory/prompts/worker.md"),
+        Role::Inspector => include_str!("../../../../../factory/prompts/inspector.md"),
+        Role::Integrator => return include_str!("../../../../../factory/prompts/delivery.md"),
+        Role::Foreman => return "",
+    };
+    source
+        .split_once("## Local factory update")
+        .expect("missing live role instructions")
+        .1
+        .trim()
+}
+
+#[test]
+fn live_roles_and_refresh_keep_the_seed_read_only() {
+    assert!(live_guidance(Role::Planner).contains("two exclusive"));
+    assert!(live_guidance(Role::Worker).contains("QA-Tree"));
+    assert!(live_guidance(Role::Inspector).contains("named concrete risk"));
+    assert!(live_guidance(Role::Integrator).contains("No routine Integrator"));
+    assert!(live_guidance(Role::Foreman).is_empty());
+    let refresh = include_str!("../../../../../factory/prompts/refresh.md");
+    assert!(refresh.contains("git clone --no-local --no-checkout"));
+    assert!(refresh.contains("Never fetch or create worktrees in the seed"));
+    assert!(refresh.contains("DOT: BASE_REFRESH"));
+}
+
 fn now() -> Result<u64, String> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -304,13 +335,19 @@ impl Service {
         };
         let instructions = if refresh {
             prompt["role"] = json!("Worker");
-            include_str!("../../../../../factory/prompts/refresh.md").to_string()
+            format!(
+                "{}\n\n{}",
+                live_guidance(Role::Integrator),
+                include_str!("../../../../../factory/prompts/refresh.md")
+            )
         } else if artifact.is_some() {
             format!(
                 "{}\n\n{}",
                 agent.prompt,
                 include_str!("../../../../../factory/prompts/artifact.md")
             )
+        } else if state.project == "brados-live" {
+            format!("{}\n\nCurrent deployment instructions supersede older delivery and QA wording. Integration is a host operation. Never launch an Integrator or request elevated access.\n{}", agent.prompt, live_guidance(role))
         } else {
             agent.prompt.clone()
         };
