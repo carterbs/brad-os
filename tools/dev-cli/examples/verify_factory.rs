@@ -56,6 +56,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("Stranded", 0),
         ("FactoryService", 84),
         ("UnsafeService", 0),
+        ("PromptRotation", 112),
+        ("UnsafePromptRotation", 0),
         ("IssueGate", 43),
         ("CodexRead", 2880),
         ("CodexSignals", 316),
@@ -76,6 +78,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             "Adoption" | "Stranded" => "Adoption.tla",
             "TaskRecovery" => "TaskRecovery.tla",
             "FactoryService" | "UnsafeService" => "FactoryService.tla",
+            "PromptRotation" | "UnsafePromptRotation" => "PromptRotation.tla",
             "IssueGate" => "IssueGate.tla",
             "CodexRead" => "CodexRead.tla",
             "CodexSignals" => "CodexSignals.tla",
@@ -106,6 +109,12 @@ fn main() -> Result<(), Box<dyn Error>> {
                 && log.contains("State 8:")
                 && log.contains("trace = <<1, 2, 3, 4, 5, 12, 13>>")
                 && log.contains("external = 2")
+        } else if case == "UnsafePromptRotation" {
+            output.status.code() == Some(12)
+                && log.contains("Invariant Safety is violated.")
+                && log.contains("State 4: <UnsafeCommit")
+                && log.contains("fault = \"protection\"")
+                && log.contains("pin = \"new\"")
         } else if case == "Stranded" {
             output.status.code() == Some(13)
                 && log.contains("Temporal properties were violated.")

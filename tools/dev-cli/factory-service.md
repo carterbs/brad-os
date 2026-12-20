@@ -148,3 +148,40 @@ The private Mac deployment has additional [identity checks](src/factory/service/
 The provider configuration and the private grant helper retained under the archived recovery source are digest checked. Preserve both files. A missing file, changed policy or stale pin requires review. Never fall back to an unauthenticated socket, an ambient worker credential or a different permission profile. The provider capability is confined to the exact private loopback endpoint. The ordinary socket client cannot dial its reserved port.
 
 Planning, checks and review use the read profile. Code gets repository contents write access. Integration gets pull request write access. Only the trusted host exchanges the grant for a single repository. Reject unexpected scopes before atomically replacing the selected role's private GitHub configuration. Require the expected workspace profile, no extra writable roots and human approval settings before starting a turn. Private artifacts retain isolated, network-disabled access without a role credential. The Dot connector keeps its restricted approval and stopped-task recovery modes. The deployment grants no new foreman operations or release permissions.
+
+### Correcting the deployed Integrator prompt without changing the base
+
+The BradOS host can perform a narrow one-time prompt rotation on its existing
+protected `integration` base. The only accepted effective change replaces
+the obsolete instruction to open a PR against `main` with the configured
+protected integration base. Startup and reconciliation prove the original host
+identity by reconstructing the exact predecessor instructions; the executor
+and new reconciliation still require the current pin in SQLite.
+
+Use the authenticated maintenance host, not a worker or a connector. Freeze
+ingress, hold open issues, account for every provider turn and stop the executor
+without deleting its lock. Retain the previous manifests, prompts and
+executables and export a standalone rollback database with
+`factory-scheduler backup` (see its usage for policy and database arguments).
+Keep these files private and immutable through maintenance. Rehearse restoring
+both the database and prior deployment files in isolation before approval.
+Use the review/apply form below with the original workspace, mode and rates:
+
+```text
+factory-integration-cutover --rotate-integrator OLD_AGENTS ROLLBACK_DB DB POLICY NEW_AGENTS WORKSPACE protected -
+```
+
+Check both pins, the executable digest, the rollback digest, current paired
+GitHub protection/ancestry and the version. Re-run the identical command with
+the reviewed digest appended. Review is read-only; apply verifies replay,
+checks the full logical backup against the database, rechecks the projection
+and proof, and changes only the service pin in one transaction. Unfinished
+reconciliations are not quiescent. Use the matching new binaries and
+manifest together; keep ingress closed until replay, exact refs and
+provider preflight pass. The CLI does not install or restart the service.
+A repeated apply after success is rejected rather than rotating again.
+
+Before any new work or ingress is admitted, rollback restores the verified
+previous database and matching previous executables and manifest together.
+After new writes, never restore the old snapshot as routine rollback: stop
+and reconcile those new writes before deciding on recovery.
