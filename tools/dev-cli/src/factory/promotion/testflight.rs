@@ -361,7 +361,7 @@ impl AppStoreConnect {
             .collect::<Vec<_>>();
         if matches.len() != 1
             || matches[0].pointer("/attributes/isInternalGroup") != Some(&Value::Bool(true))
-            || matches[0].pointer("/attributes/publicLinkEnabled") == Some(&Value::Bool(true))
+            || matches[0].pointer("/attributes/publicLinkEnabled") != Some(&Value::Bool(false))
         {
             return Err(
                 "the configured existing group is not a unique internal TestFlight group".into(),
@@ -560,6 +560,15 @@ impl TestFlightProvider for LiveTestFlight {
             .filter(|value| *value > 0)
             .map(|value| value.to_string())
             .ok_or("TestFlight build number overflow".into())
+    }
+
+    fn verify_internal_destination(&mut self, group: &str) -> Result<(), String> {
+        if group != self.api.config.internal_group {
+            return Err("delivery group differs from the trusted TestFlight configuration".into());
+        }
+        let app = self.api.app_id()?;
+        self.api.internal_group_id(&app, group)?;
+        Ok(())
     }
 
     fn find_build(&mut self, version: &str, build_number: &str) -> Result<BuildLookup, String> {
@@ -874,6 +883,42 @@ mod tests {
         unavailable.failure("GET", &app_path(), "unavailable");
         let mut provider = LiveTestFlight::with_transport(config, unavailable);
         assert!(provider.next_build_number("1.0.0").is_err());
+    }
+
+    #[test]
+    fn upload_preflight_requires_the_exact_app_and_internal_group() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = test_config(directory.path());
+        let mock = MockTransport::default();
+        set_catalog(&mock);
+        let mut provider = LiveTestFlight::with_transport(config, mock.clone());
+        assert!(provider.verify_internal_destination("Internal").is_ok());
+        assert_eq!(mock.0.borrow().requests.len(), 2);
+
+        let config = test_config(directory.path());
+        let public = MockTransport::default();
+        public.response("GET", &app_path(), 200, test_app());
+        public.response(
+            "GET",
+            &group_path(),
+            200,
+            json!({"data":[{"type":"betaGroups","id":"group-1","attributes":{"name":"Internal","isInternalGroup":true,"publicLinkEnabled":true}}]}),
+        );
+        let mut provider = LiveTestFlight::with_transport(config, public);
+        assert!(provider.verify_internal_destination("Internal").is_err());
+        assert!(provider.verify_internal_destination("External").is_err());
+
+        let config = test_config(directory.path());
+        let unknown = MockTransport::default();
+        unknown.response("GET", &app_path(), 200, test_app());
+        unknown.response(
+            "GET",
+            &group_path(),
+            200,
+            json!({"data":[{"type":"betaGroups","id":"group-1","attributes":{"name":"Internal","isInternalGroup":true}}]}),
+        );
+        let mut provider = LiveTestFlight::with_transport(config, unknown);
+        assert!(provider.verify_internal_destination("Internal").is_err());
     }
 
     #[test]

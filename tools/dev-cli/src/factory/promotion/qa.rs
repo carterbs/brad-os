@@ -19,8 +19,51 @@ impl MacBuildConfig {
         if !self.export_options.is_file() {
             return Err("a local Xcode App Store export options plist is required".into());
         }
+        let options = load_export_options(&self.export_options)?;
+        validate_export_options(&options)?;
         Ok(())
     }
+}
+
+fn load_export_options(path: &Path) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let output = Command::new("/usr/bin/plutil")
+            .args(["-convert", "json", "-o", "-"])
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+            .map_err(|_| "macOS plutil is required to validate Xcode export options".to_owned())?;
+        if !output.status.success() {
+            return Err("Xcode export options are not a readable property list".into());
+        }
+        return serde_json::from_slice(&output.stdout)
+            .map_err(|_| "Xcode export options are not a valid property list dictionary".into());
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        Err("Xcode export options must be validated on the trusted Mac".into())
+    }
+}
+
+fn validate_export_options(options: &serde_json::Value) -> Result<(), String> {
+    if !options.is_object()
+        || options.get("destination").and_then(serde_json::Value::as_str) != Some("export")
+        || options.get("method").and_then(serde_json::Value::as_str) != Some("app-store-connect")
+        || options
+            .get("testFlightInternalTestingOnly")
+            .and_then(serde_json::Value::as_bool)
+            != Some(true)
+    {
+        return Err(
+            "Xcode export options must export an internal-testing-only App Store Connect build"
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -424,7 +467,11 @@ mod tests {
     fn mac_build_config(directory: &Path) -> MacBuildConfig {
         let export_options = directory.join("ExportOptions.plist");
         let key = directory.join("AuthKey_TESTKEY.p8");
-        fs::write(&export_options, b"mock export options").unwrap();
+        fs::write(
+            &export_options,
+            b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>destination</key><string>export</string><key>method</key><string>app-store-connect</string><key>testFlightInternalTestingOnly</key><true/></dict></plist>",
+        )
+        .unwrap();
         fs::write(&key, b"mock local signing key").unwrap();
         MacBuildConfig {
             export_options,
@@ -482,6 +529,36 @@ mod tests {
         }
         .validate()
         .is_err());
+    }
+
+    #[test]
+    fn export_options_cannot_upload_directly_or_target_external_distribution() {
+        let valid = serde_json::json!({
+            "destination": "export",
+            "method": "app-store-connect",
+            "testFlightInternalTestingOnly": true
+        });
+        assert!(validate_export_options(&valid).is_ok());
+
+        let direct_upload = serde_json::json!({
+            "destination": "upload",
+            "method": "app-store-connect",
+            "testFlightInternalTestingOnly": true
+        });
+        assert!(validate_export_options(&direct_upload).is_err());
+
+        let external_capable = serde_json::json!({
+            "destination": "export",
+            "method": "app-store-connect",
+            "testFlightInternalTestingOnly": false
+        });
+        assert!(validate_export_options(&external_capable).is_err());
+
+        let missing_scope = serde_json::json!({
+            "destination": "export",
+            "method": "app-store-connect"
+        });
+        assert!(validate_export_options(&missing_scope).is_err());
     }
 
     #[test]

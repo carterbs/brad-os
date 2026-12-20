@@ -387,6 +387,8 @@ impl ReleaseMac for MockQa {
 
 #[derive(Default)]
 struct MockTestFlight {
+    destination_attempts: u32,
+    destination_unavailable: bool,
     upload_attempts: u32,
     group_attempts: u32,
     exists: bool,
@@ -399,6 +401,15 @@ struct MockTestFlight {
 impl TestFlightProvider for MockTestFlight {
     fn next_build_number(&mut self, _version: &str) -> Result<String, String> {
         Ok("42".into())
+    }
+
+    fn verify_internal_destination(&mut self, group: &str) -> Result<(), String> {
+        self.destination_attempts += 1;
+        if self.destination_unavailable || group != "BradOS Internal" {
+            Err("mock internal TestFlight destination is unavailable".into())
+        } else {
+            Ok(())
+        }
     }
 
     fn find_build(&mut self, _version: &str, _build_number: &str) -> Result<BuildLookup, String> {
@@ -781,12 +792,14 @@ mod tests {
     #[derive(Default)]
     struct ScriptedTestFlight {
         next_number: Option<Result<String, String>>,
+        destination: Option<Result<(), String>>,
         lookups: VecDeque<Result<BuildLookup, String>>,
         upload: Option<WriteOutcome<()>>,
         group_lookups: VecDeque<Result<GroupLookup, String>>,
         assignment: Option<WriteOutcome<String>>,
         upload_attempts: u32,
         assignment_attempts: u32,
+        destination_attempts: u32,
     }
 
     struct FailedCandidateQa;
@@ -845,6 +858,11 @@ mod tests {
     impl TestFlightProvider for ScriptedTestFlight {
         fn next_build_number(&mut self, _version: &str) -> Result<String, String> {
             self.next_number.take().unwrap_or_else(|| Ok("42".into()))
+        }
+
+        fn verify_internal_destination(&mut self, _group: &str) -> Result<(), String> {
+            self.destination_attempts += 1;
+            self.destination.take().unwrap_or(Ok(()))
         }
 
         fn find_build(
@@ -1424,6 +1442,50 @@ mod tests {
         )
         .unwrap_err()
         .contains("without a local upload operation"));
+    }
+
+    #[test]
+    fn unverified_internal_destination_blocks_upload_before_any_external_write() {
+        let policy = policy();
+        let mut run = prepared_run();
+        let config = build_config(run.fixture._directory.path());
+        let ipa = run.fixture._directory.path().join("blocked-destination.ipa");
+        fs::write(&ipa, b"mock IPA").unwrap();
+        release_at(
+            &mut run.state,
+            &policy,
+            ReleaseAction::Upload("42".into()),
+        );
+        run.state
+            .release
+            .as_mut()
+            .unwrap()
+            .ipa_path = Some(ipa.to_string_lossy().into_owned());
+        let mut qa = MockQa { ipa };
+        let mut provider = ScriptedTestFlight {
+            destination: Some(Err("configured internal group is not visible".into())),
+            lookups: VecDeque::from([Ok(BuildLookup::Absent)]),
+            ..ScriptedTestFlight::default()
+        };
+
+        assert!(deliver(
+            &mut run,
+            &policy,
+            &mut qa,
+            &mut provider,
+            &config,
+            "BradOS Internal",
+        )
+        .unwrap_err()
+        .contains("not visible"));
+        assert_eq!(provider.destination_attempts, 1);
+        assert_eq!(provider.upload_attempts, 0);
+        assert_eq!(provider.lookups.len(), 1);
+        assert_eq!(run.state.writes.testflight_upload, 0);
+        assert!(matches!(
+            run.state.release.as_ref().unwrap().upload,
+            WriteState::NotStarted
+        ));
     }
 
     #[test]

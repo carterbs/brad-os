@@ -334,6 +334,7 @@ pub trait CandidateQa {
 
 pub trait TestFlightProvider {
     fn next_build_number(&mut self, version: &str) -> Result<String, String>;
+    fn verify_internal_destination(&mut self, group: &str) -> Result<(), String>;
     fn find_build(&mut self, version: &str, build_number: &str) -> Result<BuildLookup, String>;
     fn upload(&mut self, ipa_path: &Path, build_number: &str) -> WriteOutcome<()>;
     fn confirm_internal_group(
@@ -827,6 +828,7 @@ pub fn deliver_one(
             Ok(false)
         }
         ReleaseAction::Upload(number) => {
+            testflight.verify_internal_destination(group)?;
             let status = testflight.find_build(&release.build_version, &number)?;
             match status {
                 BuildLookup::Absent => {
