@@ -193,7 +193,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 "get_request" => write::status(&db, args),
                 "propose_issue" | "approve_issue" | "continue_artifact" | "cancel_issue"
-                | "resolve_blocker" | "hold_issue" => registry
+                | "resolve_blocker" | "hold_issue" | "set_task_model" => registry
                     .as_ref()
                     .ok_or("read only")?
                     .submit(&mut db, name, args),

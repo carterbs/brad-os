@@ -194,9 +194,10 @@ pub fn scoped(db: &Store, name: &str, args: Value, foreman: bool) -> Result<Valu
                     other => json!(other),
                 };
                 tasks[key] = json!({"kind":t.spec.kind,"objective":t.spec.objective,"deps":t.spec.deps,
-                    "model":t.spec.model,"run":t.last,"status":status,"retries":t.retries,"repairs":t.repairs});
+                    "model":t.spec.model,"effort":t.spec.effort,"run":t.last,"status":status,"retries":t.retries,"repairs":t.repairs});
             }
             detail["tasks"] = tasks;
+            detail["routing"] = json!(i.routing);
             if foreman {
                 detail["artifacts"] = if i.intent.artifact.is_some() && i.phase == Phase::Verified {
                     let artifacts = db
@@ -371,6 +372,7 @@ mod tests {
             &mut db,
             Actor::Dot,
             Command::Agree {
+                routing: Default::default(),
                 issue: 1,
                 digest: hash(&intent),
                 intent,
