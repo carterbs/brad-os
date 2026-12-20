@@ -52,6 +52,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("Foreman", 128),
         ("TaskRecovery", 2560),
         ("Reconcile", 520),
+        ("Adoption", 353),
+        ("Stranded", 0),
         ("FactoryService", 84),
         ("UnsafeService", 0),
         ("IssueGate", 43),
@@ -71,6 +73,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             "Wake" => "Wake.tla",
             "Foreman" => "Foreman.tla",
             "Reconcile" => "Reconcile.tla",
+            "Adoption" | "Stranded" => "Adoption.tla",
             "TaskRecovery" => "TaskRecovery.tla",
             "FactoryService" | "UnsafeService" => "FactoryService.tla",
             "IssueGate" => "IssueGate.tla",
@@ -103,6 +106,14 @@ fn main() -> Result<(), Box<dyn Error>> {
                 && log.contains("State 8:")
                 && log.contains("trace = <<1, 2, 3, 4, 5, 12, 13>>")
                 && log.contains("external = 2")
+        } else if case == "Stranded" {
+            output.status.code() == Some(13)
+                && log.contains("Temporal properties were violated.")
+                && log.contains("State 4: <Block")
+                && log.contains("State 5: Stuttering")
+                && log.contains("issueTip = \"Child\"")
+                && log.contains("taskTip = \"Child\"")
+                && log.contains("head = \"Old\"")
         } else if case == "Blind" {
             output.status.code() == Some(12)
                 && log.contains("Invariant OneWorker is violated.")

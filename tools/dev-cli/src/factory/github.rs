@@ -559,11 +559,25 @@ pub(super) fn reconciliation_refs(
         }
         _ => return None,
     }
+    if let Some(a) = &r.adoption {
+        if r.pr.is_some()
+            || head != r.candidate
+            || base != r.base
+            || api.tip(&format!("factory/task-{}-{}", r.issue, a.run))? != head
+        {
+            return None;
+        }
+    }
     if head == r.candidate {
         let commit = api.read(&format!("git/commits/{head}"))?;
         if commit["sha"] != head
             || commit["tree"]["sha"] != r.tree
-            || api.parents(&head)? != [&r.head, &r.base].map(String::as_str)
+            || api.parents(&head)?
+                != if r.adoption.is_some() {
+                    vec![r.head.as_str()]
+                } else {
+                    vec![r.head.as_str(), r.base.as_str()]
+                }
         {
             return None;
         }

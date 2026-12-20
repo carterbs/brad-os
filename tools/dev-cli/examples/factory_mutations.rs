@@ -23,6 +23,15 @@ struct Mutation {
 
 const MUTATIONS: &[Mutation] = &[
     Mutation {
+        name: "adopt after publication moved",
+        file: "reconcile.rs",
+        original: "remote.observe(r)? == (tip, base)",
+        replacement: "true",
+        test: "factory::reconcile::tests::adopt_only_the_confirmed_blocked_publication",
+        test_file: "reconcile/tests.rs",
+        assertion: "assert!(execute(&mut db, &r, &mut moved).is_err());",
+    },
+    Mutation {
         name: "release a Codex claim before worker stop",
         file: "codex/mod.rs",
         original: "(Ownership::Stopped, Self::Submitted) => Report::Submitted,",
