@@ -4,11 +4,12 @@ use super::{
     agents::{Agents, Role},
     codex::{socket::Socket, Binding, Ownership, Signal},
     meter::{Meter, RateCard},
-    store::Store,
+    store::{ActivityKind, Store},
     *,
 };
 use serde_json::{json, Value};
 use std::{
+    collections::BTreeMap,
     fs::File,
     path::Path,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -37,6 +38,7 @@ pub struct Service {
     next_read: Instant,
     retry_protection: Instant,
     polls: BTreeMap<String, Instant>,
+    activity_items: BTreeMap<u64, activity::ToolItems>,
     merge_enabled: bool,
     _lock: File,
 }
@@ -129,6 +131,7 @@ impl Service {
             next_read: Instant::now(),
             retry_protection: Instant::now(),
             polls: BTreeMap::new(),
+            activity_items: BTreeMap::new(),
             merge_enabled,
             _lock: lock,
         };
@@ -395,8 +398,25 @@ impl Service {
                 activity::Observation::TurnStarted { at_ms } => {
                     self.db.observe_turn_start(&binding, at_ms)?;
                 }
-                activity::Observation::Activity { at_ms, kind } => {
+                activity::Observation::Activity {
+                    at_ms,
+                    mut kind,
+                    item_id,
+                } => {
+                    if let Some(item_id) = item_id {
+                        let other_running = self.activity_items.entry(run).or_default().observe(
+                            item_id,
+                            at_ms,
+                            kind == ActivityKind::ToolStarted,
+                        );
+                        if kind == ActivityKind::ToolCompleted && other_running == Some(true) {
+                            kind = ActivityKind::ToolCompletedWithOtherRunning;
+                        }
+                    }
                     self.db.observe_activity(&binding, at_ms, kind)?;
+                    if kind == ActivityKind::TurnCompleted {
+                        self.activity_items.remove(&run);
+                    }
                 }
                 activity::Observation::Unverified => {
                     self.db.lose_activity_coverage(&binding)?;
@@ -408,6 +428,7 @@ impl Service {
 
     fn disconnect(&mut self) -> Result<(), String> {
         self.socket = None;
+        self.activity_items.clear();
         let state = self.db.snapshot()?;
         for (&run, attempt) in state
             .runs

@@ -27,10 +27,13 @@ The service also stores a timestamp-only activity projection keyed by the
 factory run. A successful bound turn start anchors its initial inactivity
 window. Correlated `item/started`, `item/completed` and `turn/completed`
 timestamps update last activity; item IDs and contents stay transient. A full,
-correlated history read can restore facts after reconnect only when its item
-coverage and timestamps are usable. A read that simply returns the same
-snapshot does not count as progress. Without subscription or replay coverage,
-report activity as unknown. The foreman can inspect this on demand with
+correlated history read can restore timestamp facts after reconnect but cannot
+prove a live subscription or replay boundary. Keep progress unknown until a
+newer correlated lifecycle event arrives. A stale replay does not restore
+coverage. Item IDs remain in a transient per-turn set so completing one tool
+preserves `tool_running=true` while another observed tool is still active; an
+uncertain aggregate remains null. A read that simply returns the same snapshot
+does not count as progress. The foreman can inspect this on demand with
 `live_get_activity`; it does not notify, alert, cancel, retry or affect dispatch.
 
 [Artifact assignments](../../docs/factory/artifacts.md) use the factory-artifact profile and a compiled [delivery instruction](../../factory/prompts/artifact.md). The worker returns a sha256 field in addition to normal evidence. Empty sha256 is required when blocked.

@@ -68,9 +68,13 @@ turn start anchors the first inactivity window; the last-activity field stays
 null until a timestamped tool lifecycle event or completed turn is observed.
 Quiet begins at five minutes and stalled begins at ten minutes of verified
 silence. The tool-running value is independent of those thresholds, so a long
-tool can remain marked as running while its turn is stalled. Missing telemetry,
-partial history or a reconnect without complete timestamp coverage reports
-unknown. An unchanged poll does not advance activity. This is a read-only view:
+tool can remain marked as running while its turn is stalled. A tool completion
+preserves the running state when another observed tool is still active. If a
+gap or incomplete history leaves the aggregate uncertain, the field is null.
+A reconnect expires live coverage: a full history read may restore timestamp
+facts, but status remains unknown until a newer correlated lifecycle event
+arrives. Missing telemetry, partial history and duplicate or stale replay do
+not restore coverage. An unchanged poll does not advance activity. This is a read-only view:
 it does not add journal events, raise alerts or change ownership, and repeated
 calls are silent. It is available only on a foreman launch and is prefixed
 `live_` on Dot's launcher.

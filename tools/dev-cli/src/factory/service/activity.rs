@@ -5,7 +5,10 @@ use crate::factory::{
     store::{ActivityKind, ActivityReading},
 };
 use serde_json::Value;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    collections::BTreeMap,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 pub(super) fn now_ms() -> Result<u64, String> {
     let millis = SystemTime::now()
@@ -15,11 +18,89 @@ pub(super) fn now_ms() -> Result<u64, String> {
     u64::try_from(millis).map_err(|error| error.to_string())
 }
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub(super) enum Observation {
-    TurnStarted { at_ms: u64 },
-    Activity { at_ms: u64, kind: ActivityKind },
+    TurnStarted {
+        at_ms: u64,
+    },
+    Activity {
+        at_ms: u64,
+        kind: ActivityKind,
+        item_id: Option<String>,
+    },
     Unverified,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+struct ToolState {
+    at_ms: u64,
+    running: Option<bool>,
+}
+
+/// Provider item IDs remain in this in-memory per-turn set only. The durable
+/// projection stores the aggregate state and never stores these identifiers.
+#[derive(Debug, Default)]
+pub(super) struct ToolItems(BTreeMap<String, ToolState>);
+
+impl ToolItems {
+    pub(super) fn observe(&mut self, id: String, at_ms: u64, running: bool) -> Option<bool> {
+        let next = ToolState {
+            at_ms,
+            running: Some(running),
+        };
+        match self.0.get(&id).copied() {
+            Some(previous) if previous.at_ms > at_ms => {}
+            Some(previous) if previous.at_ms == at_ms && previous.running != next.running => {
+                self.0.insert(
+                    id,
+                    ToolState {
+                        at_ms,
+                        running: None,
+                    },
+                );
+            }
+            Some(previous) if previous.at_ms == at_ms => {}
+            _ => {
+                self.0.insert(id, next);
+            }
+        }
+        self.any_running()
+    }
+
+    pub(super) fn merge(&mut self, other: &Self) {
+        for (id, incoming) in &other.0 {
+            match self.0.get(id).copied() {
+                Some(current) if current.at_ms > incoming.at_ms => {}
+                Some(current)
+                    if current.at_ms == incoming.at_ms && current.running != incoming.running =>
+                {
+                    self.0.insert(
+                        id.clone(),
+                        ToolState {
+                            at_ms: current.at_ms,
+                            running: None,
+                        },
+                    );
+                }
+                Some(current) if current.at_ms == incoming.at_ms => {}
+                _ => {
+                    self.0.insert(id.clone(), *incoming);
+                }
+            }
+        }
+    }
+
+    fn any_running(&self) -> Option<bool> {
+        self.0
+            .values()
+            .any(|item| item.running == Some(true))
+            .then_some(true)
+    }
+}
+
+pub(super) struct History {
+    pub(super) reading: ActivityReading,
+    pub(super) tools: ToolItems,
 }
 
 fn epoch_milliseconds(value: &Value) -> Option<u64> {
@@ -99,6 +180,7 @@ pub(super) fn event(event: &Value, binding: &Binding) -> Option<Observation> {
                     .map(|at_ms| Observation::Activity {
                         at_ms,
                         kind: ActivityKind::TurnCompleted,
+                        item_id: None,
                     })
                     .unwrap_or(Observation::Unverified),
             )
@@ -127,7 +209,11 @@ pub(super) fn event(event: &Value, binding: &Binding) -> Option<Observation> {
             };
             Some(
                 item_milliseconds(params, item, field)
-                    .map(|at_ms| Observation::Activity { at_ms, kind })
+                    .map(|at_ms| Observation::Activity {
+                        at_ms,
+                        kind,
+                        item_id: item["id"].as_str().map(str::to_owned),
+                    })
                     .unwrap_or(Observation::Unverified),
             )
         }
@@ -137,7 +223,12 @@ pub(super) fn event(event: &Value, binding: &Binding) -> Option<Observation> {
 
 /// Extract facts only when the latest bound turn is uniquely present and its
 /// full history provides timestamps for every known tool lifecycle item.
+#[cfg(test)]
 pub(super) fn history(thread: &Value, binding: &Binding) -> Option<ActivityReading> {
+    history_with_tools(thread, binding).map(|history| history.reading)
+}
+
+pub(super) fn history_with_tools(thread: &Value, binding: &Binding) -> Option<History> {
     if thread["id"] != binding.thread() {
         return None;
     }
@@ -153,6 +244,7 @@ pub(super) fn history(thread: &Value, binding: &Binding) -> Option<ActivityReadi
     let mut last_activity_at_ms = None;
     let mut tool_state_at_ms = None;
     let mut running = false;
+    let mut tools = ToolItems::default();
     for item in items {
         let kind = item["type"].as_str()?;
         if known_non_tool(kind) {
@@ -171,6 +263,13 @@ pub(super) fn history(thread: &Value, binding: &Binding) -> Option<ActivityReadi
                     return None;
                 }
                 running = true;
+                tools.0.insert(
+                    item["id"].as_str()?.to_owned(),
+                    ToolState {
+                        at_ms: started,
+                        running: Some(true),
+                    },
+                );
                 tool_state_at_ms =
                     Some(tool_state_at_ms.map_or(started, |seen: u64| seen.max(started)));
             }
@@ -180,6 +279,13 @@ pub(super) fn history(thread: &Value, binding: &Binding) -> Option<ActivityReadi
                     Some(last_activity_at_ms.map_or(completed, |seen| seen.max(completed)));
                 tool_state_at_ms =
                     Some(tool_state_at_ms.map_or(completed, |seen: u64| seen.max(completed)));
+                tools.0.insert(
+                    item["id"].as_str()?.to_owned(),
+                    ToolState {
+                        at_ms: completed,
+                        running: Some(false),
+                    },
+                );
             }
             _ => return None,
         }
@@ -195,12 +301,21 @@ pub(super) fn history(thread: &Value, binding: &Binding) -> Option<ActivityReadi
         tool_state_at_ms =
             Some(tool_state_at_ms.map_or(completed_at, |seen| seen.max(completed_at)));
         running = false;
+        for item in tools.0.values_mut() {
+            if item.at_ms <= completed_at {
+                item.at_ms = completed_at;
+                item.running = Some(false);
+            }
+        }
     }
-    Some(ActivityReading {
-        turn_started_at_ms: epoch_milliseconds(&turn["startedAt"]),
-        last_activity_at_ms,
-        tool_state_at_ms,
-        tool_running: Some(running),
+    Some(History {
+        reading: ActivityReading {
+            turn_started_at_ms: epoch_milliseconds(&turn["startedAt"]),
+            last_activity_at_ms,
+            tool_state_at_ms,
+            tool_running: Some(running),
+        },
+        tools,
     })
 }
 
@@ -263,7 +378,8 @@ mod tests {
             event(&started, &b),
             Some(Observation::Activity {
                 at_ms: 1000,
-                kind: ActivityKind::ToolStarted
+                kind: ActivityKind::ToolStarted,
+                item_id: Some("private-item".into()),
             })
         );
         let completed = json!({"method":"item/completed","params":{"threadId":"private-thread",
@@ -273,7 +389,8 @@ mod tests {
             event(&completed, &b),
             Some(Observation::Activity {
                 at_ms: 2000,
-                kind: ActivityKind::ToolCompleted
+                kind: ActivityKind::ToolCompleted,
+                item_id: Some("private-item".into()),
             })
         );
         let message = json!({"method":"item/started","params":{"threadId":"private-thread",
@@ -357,6 +474,46 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_history_keeps_tool_running_after_another_tool_completes() {
+        let b = binding();
+        let snapshot = json!({"id":"private-thread","turns":[{"id":"private-turn",
+        "status":"inProgress","startedAt":1000,"itemsView":"full","items":[
+            {"id":"first-item","type":"commandExecution","status":"completed",
+             "startedAtMs":1000100,"completedAtMs":1000300},
+            {"id":"second-item","type":"mcpToolCall","status":"inProgress",
+             "startedAtMs":1000200,"completedAtMs":null}
+        ]}]});
+        let restored = history(&snapshot, &b).unwrap();
+        assert_eq!(restored.last_activity_at_ms, Some(1_000_300));
+        assert_eq!(restored.tool_state_at_ms, Some(1_000_300));
+        assert_eq!(restored.tool_running, Some(true));
+    }
+
+    #[test]
+    fn overlapping_lifecycle_events_keep_running_state_and_ignore_replay() {
+        let mut items = ToolItems::default();
+        assert_eq!(items.observe("first".into(), 100, true), Some(true));
+        assert_eq!(items.observe("second".into(), 200, true), Some(true));
+        assert_eq!(items.observe("first".into(), 300, false), Some(true));
+        assert_eq!(items.observe("first".into(), 100, true), Some(true));
+        assert_eq!(items.observe("second".into(), 400, false), None);
+    }
+
+    #[test]
+    fn same_timestamp_conflicts_leave_tool_aggregate_unknown() {
+        let mut current = ToolItems::default();
+        assert_eq!(current.observe("same".into(), 100, true), Some(true));
+        assert_eq!(current.observe("same".into(), 100, false), None);
+
+        let mut current = ToolItems::default();
+        let mut history = ToolItems::default();
+        current.observe("same".into(), 100, true);
+        history.observe("same".into(), 100, false);
+        current.merge(&history);
+        assert_eq!(current.any_running(), None);
+    }
+
+    #[test]
     fn completed_turn_uses_provider_timestamp_and_clears_running_state() {
         let b = binding();
         let completed = json!({"method":"turn/completed","params":{"threadId":"private-thread",
@@ -365,7 +522,8 @@ mod tests {
             event(&completed, &b),
             Some(Observation::Activity {
                 at_ms: 1_234_000,
-                kind: ActivityKind::TurnCompleted
+                kind: ActivityKind::TurnCompleted,
+                item_id: None,
             })
         );
     }

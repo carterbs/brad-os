@@ -99,8 +99,12 @@ impl Service {
                     continue;
                 }
             };
-            if let Some(reading) = activity::history(&snapshot, &binding) {
-                self.db.restore_activity(&binding, &reading)?;
+            if let Some(history) = activity::history_with_tools(&snapshot, &binding) {
+                self.db.restore_activity(&binding, &history.reading)?;
+                self.activity_items
+                    .entry(run)
+                    .or_default()
+                    .merge(&history.tools);
             }
             let signal = codex::snapshot::terminal(&snapshot, binding.thread(), binding.turn());
             let turn = snapshot["turns"]
@@ -465,7 +469,7 @@ mod tests {
     }
 
     #[test]
-    fn production_service_projects_loopback_activity_and_restores_covered_replay() {
+    fn history_restores_activity_facts_but_not_reconnect_coverage() {
         let dir = tempdir().unwrap();
         let mut service = host(dir.path());
         let (socket, server) = codex::socket::tests::activity_assignment();
@@ -477,7 +481,7 @@ mod tests {
         assert_eq!(state.runs[&1].phase, RunPhase::Running);
         let observed = &facts[&1];
         assert_eq!(observed.turn_started_at_ms, Some(1_000_000));
-        assert_eq!(observed.last_activity_at_ms, Some(1_000_100));
+        assert_eq!(observed.last_activity_at_ms, Some(1_000_300));
         assert_eq!(observed.tool_running, Some(true));
         assert!(observed.covered);
 
@@ -488,18 +492,58 @@ mod tests {
         assert!(!facts[&1].covered);
 
         let history = json!({"id":"task","status":{"type":"active","activeFlags":[]},
-            "turns":[{"id":"activity-turn","status":"inProgress","startedAt":1000,
-                "itemsView":"full","items":[{"id":"transient-item","type":"commandExecution",
-                    "status":"inProgress","startedAtMs":1000100,"completedAtMs":null}]}]});
+        "turns":[{"id":"activity-turn","status":"inProgress","startedAt":1000,
+            "itemsView":"full","items":[
+                {"id":"first-tool","type":"commandExecution","status":"completed",
+                    "startedAtMs":1000100,"completedAtMs":1000300},
+                {"id":"second-tool","type":"mcpToolCall","status":"inProgress",
+                    "startedAtMs":1000200,"completedAtMs":null}
+            ]}]});
         let (socket, server) = codex::socket::tests::activity_history_replay(history);
         service.socket = Some(socket);
         service.observe().unwrap();
         server.join().unwrap();
         assert_eq!(service.bound(1).unwrap().unwrap(), binding);
         let (_, facts) = service.db.activity_view().unwrap();
-        assert_eq!(facts[&1].last_activity_at_ms, Some(1_000_100));
+        assert_eq!(facts[&1].last_activity_at_ms, Some(1_000_300));
+        assert_eq!(facts[&1].tool_running, None);
+        assert!(!facts[&1].covered);
+
+        service
+            .observe_activity_event(&json!({"method":"item/started","params":{
+                "threadId":"task","turnId":"activity-turn","startedAtMs":1000400,
+                "item":{"id":"new-item","type":"commandExecution"}}}))
+            .unwrap();
+        let (_, facts) = service.db.activity_view().unwrap();
+        assert_eq!(facts[&1].last_activity_at_ms, Some(1_000_400));
         assert_eq!(facts[&1].tool_running, Some(true));
         assert!(facts[&1].covered);
+
+        service
+            .observe_activity_event(&json!({"method":"turn/completed","params":{
+                "threadId":"task","turn":{"id":"activity-turn","completedAt":1001}}}))
+            .unwrap();
+        let (_, facts) = service.db.activity_view().unwrap();
+        assert_eq!(facts[&1].tool_running, Some(false));
+        assert!(!service.activity_items.contains_key(&1));
+    }
+
+    #[test]
+    fn overlapping_tool_completions_preserve_running_state_from_events() {
+        let dir = tempdir().unwrap();
+        let mut service = host(dir.path());
+        let (socket, server, _) = codex::socket::tests::activity_assignment_fixture(true, false);
+        service.socket = Some(socket);
+        service.step().unwrap();
+        server.join().unwrap();
+
+        let (_, facts) = service.db.activity_view().unwrap();
+        assert_eq!(facts[&1].last_activity_at_ms, Some(1_000_300));
+        assert_eq!(facts[&1].tool_running, Some(true));
+        assert!(facts[&1].covered);
+        let safe = serde_json::to_string(&facts).unwrap();
+        assert!(!safe.contains("first-tool"));
+        assert!(!safe.contains("second-tool"));
     }
 
     #[test]
@@ -510,7 +554,7 @@ mod tests {
             std::fs::create_dir(&root).unwrap();
             let mut service = host(&root);
             let (socket, server, dispatches) =
-                codex::socket::tests::activity_assignment_fixture(with_activity);
+                codex::socket::tests::activity_assignment_fixture(with_activity, true);
             service.socket = Some(socket);
             service.step().unwrap();
             server.join().unwrap();
@@ -531,7 +575,7 @@ mod tests {
         assert_eq!(with_activity.2, without_activity.2);
         assert_eq!(with_activity.4, 2);
         assert_eq!(without_activity.4, 2);
-        assert_eq!(with_activity.3.last_activity_at_ms, Some(1_000_100));
+        assert_eq!(with_activity.3.last_activity_at_ms, Some(1_000_300));
         assert_eq!(with_activity.3.tool_running, Some(true));
         assert_eq!(without_activity.3.last_activity_at_ms, None);
         assert_eq!(without_activity.3.tool_running, Some(false));

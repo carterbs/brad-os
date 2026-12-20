@@ -457,12 +457,13 @@ pub(in crate::factory) mod tests {
     }
 
     pub(in crate::factory) fn activity_assignment() -> (Socket, std::thread::JoinHandle<()>) {
-        let (socket, server, _) = activity_assignment_fixture(true);
+        let (socket, server, _) = activity_assignment_fixture(true, true);
         (socket, server)
     }
 
     pub(in crate::factory) fn activity_assignment_fixture(
         with_activity: bool,
+        complete_history: bool,
     ) -> (
         Socket,
         std::thread::JoinHandle<()>,
@@ -491,7 +492,21 @@ pub(in crate::factory) mod tests {
                 ws.send(Message::text(
                     json!({"method":"item/started","params":{"threadId":"task",
                         "turnId":"activity-turn","startedAtMs":1_000_100,
-                        "item":{"id":"transient-item","type":"commandExecution"}}})
+                        "item":{"id":"first-tool","type":"commandExecution"}}})
+                    .to_string(),
+                ))
+                .unwrap();
+                ws.send(Message::text(
+                    json!({"method":"item/started","params":{"threadId":"task",
+                        "turnId":"activity-turn","startedAtMs":1_000_200,
+                        "item":{"id":"second-tool","type":"mcpToolCall"}}})
+                    .to_string(),
+                ))
+                .unwrap();
+                ws.send(Message::text(
+                    json!({"method":"item/completed","params":{"threadId":"task",
+                        "turnId":"activity-turn","completedAtMs":1_000_300,
+                        "item":{"id":"first-tool","type":"commandExecution"}}})
                     .to_string(),
                 ))
                 .unwrap();
@@ -503,9 +518,11 @@ pub(in crate::factory) mod tests {
             );
 
             let r = take(ws, "thread/read");
-            let items = if with_activity {
-                json!([{"id":"transient-item","type":"commandExecution",
-                    "status":"inProgress","startedAtMs":1000100,"completedAtMs":null}])
+            let items = if with_activity && complete_history {
+                json!([{"id":"first-tool","type":"commandExecution","status":"completed",
+                    "startedAtMs":1000100,"completedAtMs":1000300},
+                    {"id":"second-tool","type":"mcpToolCall","status":"inProgress",
+                        "startedAtMs":1000200,"completedAtMs":null}])
             } else {
                 json!([])
             };
@@ -514,7 +531,8 @@ pub(in crate::factory) mod tests {
                 &r,
                 json!({"thread":{"id":"task","status":{"type":"active","activeFlags":[]},
                     "turns":[{"id":"activity-turn","status":"inProgress","startedAt":1000,
-                        "itemsView":"full","items":items}]}}),
+                        "itemsView":if complete_history {"full"} else {"summary"},
+                        "items":items}]}}),
             );
         });
         (socket.unwrap(), server, dispatches)

@@ -110,6 +110,7 @@ impl Activity {
 pub enum ActivityKind {
     ToolStarted,
     ToolCompleted,
+    ToolCompletedWithOtherRunning,
     TurnCompleted,
 }
 
@@ -332,8 +333,8 @@ impl Store {
     }
 
     /// Record one timestamped provider fact. Timestamps make duplicate and
-    /// delayed events idempotent; contradictory events at the same instant
-    /// make tool state unknown until a complete history read repairs it.
+    /// delayed events idempotent. A tool completion alone cannot prove that
+    /// every overlapping tool has stopped; full history supplies that aggregate.
     pub fn observe_activity(
         &mut self,
         binding: &Binding,
@@ -344,7 +345,9 @@ impl Store {
         let at = milliseconds(at_ms)?;
         let running = match kind {
             ActivityKind::ToolStarted => Some(true),
-            ActivityKind::ToolCompleted | ActivityKind::TurnCompleted => Some(false),
+            ActivityKind::ToolCompleted => None,
+            ActivityKind::ToolCompletedWithOtherRunning => Some(true),
+            ActivityKind::TurnCompleted => Some(false),
         }
         .map(i64::from);
         let tx = self
@@ -363,6 +366,7 @@ impl Store {
             .map_err(error)?;
         let (started, last, tool_state, old_running, covered) =
             existing.unwrap_or((None, None, None, None, 0));
+        let contradictory_tie = tool_state == Some(at) && old_running != running;
         let (next_state_at, next_running, next_covered) = match tool_state {
             None => (Some(at), running, covered),
             Some(previous) if at > previous => (Some(at), running, covered),
@@ -375,6 +379,16 @@ impl Store {
             }
             Some(previous) => (Some(previous), old_running, covered),
         };
+        let baseline = match (started, last) {
+            (Some(started), Some(last)) => Some(started.max(last)),
+            (started, last) => started.or(last),
+        };
+        let next_covered =
+            if !contradictory_tie && next_covered == 0 && baseline.is_some_and(|seen| at > seen) {
+                1
+            } else {
+                next_covered
+            };
         let next_last = last.map_or(at, |previous| previous.max(at));
         tx.execute(
             "INSERT INTO worker_activity
@@ -398,8 +412,9 @@ impl Store {
         tx.commit().map_err(error)
     }
 
-    /// A complete, correlated thread/read can re-establish coverage after a
-    /// reconnect. Partial or unsupported history must not call this method.
+    /// Restore timestamp and tool-state facts from complete, correlated
+    /// history. A history read cannot establish live event coverage after a
+    /// reconnect; only a newer authenticated lifecycle observation can.
     pub fn restore_activity(
         &mut self,
         binding: &Binding,
@@ -434,15 +449,17 @@ impl Store {
             )
             .optional()
             .map_err(error)?;
-        let (old_started, old_source, old_last, old_state, old_running, _) =
+        let (old_started, old_source, old_last, old_state, old_running, old_covered) =
             existing.unwrap_or((None, 0, None, None, None, 0));
-        let (next_state, next_running, covered) = match (state_at, old_state) {
-            (Some(next), Some(old)) if old > next => (Some(old), old_running, 0),
-            (Some(next), Some(old)) if old == next => (Some(old), running, 1),
-            (Some(next), _) => (Some(next), running, 1),
-            (None, Some(old)) => (Some(old), old_running, 1),
-            (None, None) => (None, running, 1),
+        let (next_state, next_running) = match (state_at, old_state) {
+            (Some(next), Some(old)) if old > next => (Some(old), old_running),
+            (Some(next), Some(old)) if old == next => (Some(old), running),
+            (Some(next), _) => (Some(next), running),
+            (None, Some(old)) => (Some(old), old_running),
+            (None, None) => (None, running),
         };
+        let stale_history = state_at.is_some_and(|next| old_state.is_some_and(|old| old > next));
+        let covered = if stale_history { 0 } else { old_covered };
         let next_started = if old_source == 2 {
             old_started
         } else {
@@ -584,7 +601,7 @@ mod tests {
             let (_, facts) = db.activity_view().unwrap();
             let facts = &facts[&1];
             assert_eq!(facts.last_activity_at_ms, Some(3_000));
-            assert_eq!(facts.tool_running, Some(false));
+            assert_eq!(facts.tool_running, None);
             assert!(facts.covered);
         }
 
@@ -617,7 +634,14 @@ mod tests {
             )
             .unwrap();
         let (_, facts) = reopened.activity_view().unwrap();
-        assert_eq!(facts[&1].tool_running, Some(false));
+        assert_eq!(facts[&1].tool_running, None);
+        assert!(!facts[&1].covered);
+        reopened
+            .observe_activity(&binding, 4_000, ActivityKind::ToolStarted)
+            .unwrap();
+        let (_, facts) = reopened.activity_view().unwrap();
+        assert_eq!(facts[&1].last_activity_at_ms, Some(4_000));
+        assert_eq!(facts[&1].tool_running, Some(true));
         assert!(facts[&1].covered);
         let safe = serde_json::to_string(&facts).unwrap();
         assert!(!safe.contains("private-thread"));
@@ -678,6 +702,67 @@ mod tests {
         let (_, facts) = db.activity_view().unwrap();
         assert_eq!(facts[&1].last_activity_at_ms, Some(900));
         assert_eq!(facts[&1].tool_running, None);
+        assert!(!facts[&1].covered);
+        db.observe_activity(&binding, 1_100, ActivityKind::ToolStarted)
+            .unwrap();
+        let (_, facts) = db.activity_view().unwrap();
+        assert_eq!(facts[&1].tool_running, Some(true));
+        assert!(facts[&1].covered);
+    }
+
+    #[test]
+    fn one_overlapping_tool_completion_does_not_claim_all_tools_stopped() {
+        let mut db = store(std::path::Path::new(":memory:"));
+        let binding = start_run(&mut db, 1, "private-thread", "private-turn");
+        db.start_activity(&binding, 1_000_000, true).unwrap();
+        db.observe_activity(&binding, 1_000_100, ActivityKind::ToolStarted)
+            .unwrap();
+        db.observe_activity(&binding, 1_000_200, ActivityKind::ToolStarted)
+            .unwrap();
+        db.observe_activity(&binding, 1_000_300, ActivityKind::ToolCompleted)
+            .unwrap();
+        let (_, facts) = db.activity_view().unwrap();
+        assert_eq!(facts[&1].last_activity_at_ms, Some(1_000_300));
+        assert_eq!(facts[&1].tool_running, None);
+        assert!(facts[&1].covered);
+
+        db.restore_activity(
+            &binding,
+            &ActivityReading {
+                turn_started_at_ms: Some(1_000_000),
+                last_activity_at_ms: Some(1_000_300),
+                tool_state_at_ms: Some(1_000_300),
+                tool_running: Some(true),
+            },
+        )
+        .unwrap();
+        let (_, facts) = db.activity_view().unwrap();
+        assert_eq!(facts[&1].tool_running, Some(true));
+    }
+
+    #[test]
+    fn history_can_seed_tool_state_and_turn_completion_clears_it() {
+        let mut db = store(std::path::Path::new(":memory:"));
+        let binding = start_run(&mut db, 1, "private-thread", "private-turn");
+        db.observe_turn_start(&binding, 1_000).unwrap();
+        db.restore_activity(
+            &binding,
+            &ActivityReading {
+                turn_started_at_ms: Some(1_000),
+                last_activity_at_ms: Some(2_000),
+                tool_state_at_ms: Some(2_000),
+                tool_running: Some(true),
+            },
+        )
+        .unwrap();
+        let (_, facts) = db.activity_view().unwrap();
+        assert_eq!(facts[&1].last_activity_at_ms, Some(2_000));
+        assert!(!facts[&1].covered);
+
+        db.observe_activity(&binding, 3_000, ActivityKind::TurnCompleted)
+            .unwrap();
+        let (_, facts) = db.activity_view().unwrap();
+        assert_eq!(facts[&1].tool_running, Some(false));
         assert!(facts[&1].covered);
     }
 }

@@ -107,11 +107,16 @@ the last-activity field. Only correlated provider lifecycle timestamps advance
 that field. Polling an unchanged snapshot does not count as progress.
 
 On reconnect or service restart, coverage expires. A complete, correlated
-`thread/read` may restore it when the bound turn is unique, the item history is
-full, and every relevant tool lifecycle item has usable timestamps. Otherwise
-the view remains unknown. The projection stores only run identity, timestamps,
-coverage and tool-running metadata; item IDs are transient. Reads do not emit
-events or alerts and do not change claims, outbox effects or dispatch.
+`thread/read` can restore timestamp and tool-state facts, but it cannot prove a
+live notification subscription or replay boundary. The view stays unknown until
+a correlated lifecycle event newer than the persisted turn start or last
+activity arrives; duplicate and stale observations do not restore coverage.
+Overlapping tool starts and completions are counted by transient item IDs, so
+completing one known tool preserves `true` while another remains active. If a
+gap or incomplete history prevents establishing the aggregate, tool-running
+stays null. The projection stores only run identity, timestamps, coverage and
+tool-running metadata; item IDs are transient. Reads do not emit events or
+alerts and do not change claims, outbox effects or dispatch.
 
 Repeat the fake-clock boundaries, tool lifecycle, recovery, privacy and loopback
 service checks without model dispatch:
@@ -119,7 +124,7 @@ service checks without model dispatch:
 ```sh
 cargo test --locked -p dev-cli --lib factory::service::activity
 cargo test --locked -p dev-cli --lib factory::store::activity
-cargo test --locked -p dev-cli --lib factory::service::observe::tests::production_service_projects_loopback_activity_and_restores_covered_replay
+cargo test --locked -p dev-cli --lib factory::service::observe::tests::history_restores_activity_facts_but_not_reconnect_coverage
 cargo test --locked -p dev-cli --lib factory::service::observe::tests::activity_telemetry_does_not_change_claims_outbox_or_dispatch_count
 cargo test --locked -p factory-mcp --test stdio dot_reads_verified_activity_on_demand_without_alerts_or_provider_ids
 ```

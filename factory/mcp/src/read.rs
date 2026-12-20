@@ -347,7 +347,7 @@ mod tests {
     use super::*;
     use dev_cli::factory::{
         hash,
-        store::{ActivityKind, QUIET_AFTER_MS},
+        store::{ActivityKind, ActivityReading, QUIET_AFTER_MS},
         Actor, Command, Envelope, Intent, Model, Report,
     };
     fn db() -> Store {
@@ -448,7 +448,21 @@ mod tests {
             .unwrap();
         let resumed = activity_view(&db, resumed_at).unwrap();
         assert_eq!(resumed["runs"][0]["status"], "productive");
-        assert_eq!(resumed["runs"][0]["tool_running"], false);
+        assert_eq!(resumed["runs"][0]["tool_running"], Value::Null);
+        db.restore_activity(
+            &binding,
+            &ActivityReading {
+                turn_started_at_ms: Some(start),
+                last_activity_at_ms: Some(resumed_at),
+                tool_state_at_ms: Some(resumed_at),
+                tool_running: Some(false),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            activity_view(&db, resumed_at).unwrap()["runs"][0]["tool_running"],
+            false
+        );
 
         db.lose_activity_coverage(&binding).unwrap();
         let unknown = activity_view(&db, resumed_at + 20 * 60 * 1000).unwrap();
