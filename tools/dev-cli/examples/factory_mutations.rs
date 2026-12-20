@@ -151,7 +151,7 @@ fn stage(workspace: &Path) -> Result<()> {
         "Cargo.toml", "Cargo.lock", "factory/agents.toml", "factory/prompts/artifact.md",
         "factory/prompts/unattended.md", "factory/prompts/foreman.md", "factory/prompts/planner.md",
         "factory/prompts/worker.md", "factory/prompts/inspector.md", "factory/prompts/integrator.md",
-        "factory/prompts/mac-qa.md", "factory/prompts/refresh.md", "factory/prompts/local-vm.md",
+        "factory/prompts/mac-qa.md", "factory/prompts/refresh.md", "factory/prompts/local-vm.md", "factory/prompts/delivery.md",
     ] {
         fs::copy(root.join(file), workspace.join(file))?;
     }
