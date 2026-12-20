@@ -82,7 +82,7 @@ impl Service {
                     Ok((t, false))
                 }
             });
-            self.events();
+            self.events()?;
             let (snapshot, previously_idle) = match read {
                 Ok(t) => t,
                 Err(e) => {
@@ -91,7 +91,7 @@ impl Service {
                     // A correlated RPC rejection leaves the subscription intact.
                     // Reconnecting here would discard completion and usage events.
                     if e != codex::socket::RPC_REJECTED {
-                        self.socket = None;
+                        self.disconnect()?;
                     }
                     if attempt.phase == RunPhase::Running || state.recovering.contains(&run) {
                         self.report(run, Report::Unknown)?;
@@ -99,6 +99,9 @@ impl Service {
                     continue;
                 }
             };
+            if let Some(reading) = activity::history(&snapshot, &binding) {
+                self.db.restore_activity(&binding, &reading)?;
+            }
             let signal = codex::snapshot::terminal(&snapshot, binding.thread(), binding.turn());
             let turn = snapshot["turns"]
                 .as_array()
@@ -459,6 +462,79 @@ mod tests {
             1
         );
         service.db.verify_replay().unwrap();
+    }
+
+    #[test]
+    fn production_service_projects_loopback_activity_and_restores_covered_replay() {
+        let dir = tempdir().unwrap();
+        let mut service = host(dir.path());
+        let (socket, server) = codex::socket::tests::activity_assignment();
+        service.socket = Some(socket);
+        service.step().unwrap();
+        server.join().unwrap();
+
+        let (state, facts) = service.db.activity_view().unwrap();
+        assert_eq!(state.runs[&1].phase, RunPhase::Running);
+        let observed = &facts[&1];
+        assert_eq!(observed.turn_started_at_ms, Some(1_000_000));
+        assert_eq!(observed.last_activity_at_ms, Some(1_000_100));
+        assert_eq!(observed.tool_running, Some(true));
+        assert!(observed.covered);
+
+        let binding = service.bound(1).unwrap().unwrap();
+        service.disconnect().unwrap();
+        let (_, facts) = service.db.activity_view().unwrap();
+        assert_eq!(facts[&1].tool_running, None);
+        assert!(!facts[&1].covered);
+
+        let history = json!({"id":"task","status":{"type":"active","activeFlags":[]},
+            "turns":[{"id":"activity-turn","status":"inProgress","startedAt":1000,
+                "itemsView":"full","items":[{"id":"transient-item","type":"commandExecution",
+                    "status":"inProgress","startedAtMs":1000100,"completedAtMs":null}]}]});
+        let (socket, server) = codex::socket::tests::activity_history_replay(history);
+        service.socket = Some(socket);
+        service.observe().unwrap();
+        server.join().unwrap();
+        assert_eq!(service.bound(1).unwrap().unwrap(), binding);
+        let (_, facts) = service.db.activity_view().unwrap();
+        assert_eq!(facts[&1].last_activity_at_ms, Some(1_000_100));
+        assert_eq!(facts[&1].tool_running, Some(true));
+        assert!(facts[&1].covered);
+    }
+
+    #[test]
+    fn activity_telemetry_does_not_change_claims_outbox_or_dispatch_count() {
+        let temp = tempdir().unwrap();
+        let exercise = |name: &str, with_activity: bool| {
+            let root = temp.path().join(name);
+            std::fs::create_dir(&root).unwrap();
+            let mut service = host(&root);
+            let (socket, server, dispatches) =
+                codex::socket::tests::activity_assignment_fixture(with_activity);
+            service.socket = Some(socket);
+            service.step().unwrap();
+            server.join().unwrap();
+            let state = service.db.snapshot().unwrap();
+            let (_, facts) = service.db.activity_view().unwrap();
+            (
+                state.claims(),
+                state.pending,
+                service.db.service_outstanding().unwrap(),
+                facts[&1].clone(),
+                dispatches.load(std::sync::atomic::Ordering::Relaxed),
+            )
+        };
+        let with_activity = exercise("with-activity", true);
+        let without_activity = exercise("without-activity", false);
+        assert_eq!(with_activity.0, without_activity.0);
+        assert_eq!(with_activity.1, without_activity.1);
+        assert_eq!(with_activity.2, without_activity.2);
+        assert_eq!(with_activity.4, 2);
+        assert_eq!(without_activity.4, 2);
+        assert_eq!(with_activity.3.last_activity_at_ms, Some(1_000_100));
+        assert_eq!(with_activity.3.tool_running, Some(true));
+        assert_eq!(without_activity.3.last_activity_at_ms, None);
+        assert_eq!(without_activity.3.tool_running, Some(false));
     }
 
     #[test]

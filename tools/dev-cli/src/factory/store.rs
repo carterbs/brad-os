@@ -7,6 +7,10 @@ use std::{path::Path, time::Duration};
 
 mod artifacts;
 pub use artifacts::artifact_visible;
+mod activity;
+pub use activity::{
+    Activity, ActivityKind, ActivityProgress, ActivityReading, QUIET_AFTER_MS, STALLED_AFTER_MS,
+};
 pub mod cutover;
 mod epochs;
 mod guard;
@@ -183,7 +187,7 @@ impl Store {
                 )
                 .map_err(error)?;
             }
-            1 | 2 => {
+            1 | 2 | 3 => {
                 if !tx
                     .query_row(
                         "SELECT EXISTS(SELECT 1 FROM project WHERE singleton=1 AND policy=?)",
@@ -199,6 +203,11 @@ impl Store {
         }
         if version < 2 {
             tx.execute_batch(guard::MIGRATION).map_err(error)?;
+        }
+        if version < 3 {
+            activity::migrate(&tx)?;
+        } else {
+            activity::verify_schema(&tx)?;
         }
         let tx = if guard::quarantined(&tx)? {
             tx

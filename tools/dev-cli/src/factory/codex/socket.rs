@@ -256,7 +256,7 @@ impl Socket {
         prompt: &str,
         schema: Value,
         resume: Option<&str>,
-    ) -> Result<(String, String), String> {
+    ) -> Result<(String, String, Option<u64>), String> {
         if !std::path::Path::new(cwd).is_absolute()
             || [model, effort, prompt].iter().any(|s| s.trim().is_empty())
             || resume.is_some_and(|v| v.trim().is_empty())
@@ -318,7 +318,14 @@ impl Socket {
                 "outputSchema":schema,"model":model,"effort":effort
             }),
         )?;
-        Ok((thread.to_owned(), id(&turn["turn"]["id"])?.to_owned()))
+        let started_at_ms = turn["turn"]["startedAt"]
+            .as_u64()
+            .and_then(|seconds| seconds.checked_mul(1000));
+        Ok((
+            thread.to_owned(),
+            id(&turn["turn"]["id"])?.to_owned(),
+            started_at_ms,
+        ))
     }
 
     pub fn read(&mut self, thread: &str) -> Result<Value, String> {
@@ -449,6 +456,95 @@ pub(in crate::factory) mod tests {
         (socket.unwrap(), server)
     }
 
+    pub(in crate::factory) fn activity_assignment() -> (Socket, std::thread::JoinHandle<()>) {
+        let (socket, server, _) = activity_assignment_fixture(true);
+        (socket, server)
+    }
+
+    pub(in crate::factory) fn activity_assignment_fixture(
+        with_activity: bool,
+    ) -> (
+        Socket,
+        std::thread::JoinHandle<()>,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        let dispatches = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = dispatches.clone();
+        let (socket, server) = serve(move |ws| {
+            init(ws);
+            let r = take(ws, "thread/start");
+            counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let mut config = settings();
+            config["model"] = r["params"]["model"].clone();
+            config["cwd"] = r["params"]["cwd"].clone();
+            reply(ws, &r, config);
+
+            let r = take(ws, "turn/start");
+            counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if with_activity {
+                ws.send(Message::text(
+                    json!({"method":"turn/started","params":{"threadId":"task",
+                        "turn":{"id":"activity-turn","startedAt":1000}}})
+                    .to_string(),
+                ))
+                .unwrap();
+                ws.send(Message::text(
+                    json!({"method":"item/started","params":{"threadId":"task",
+                        "turnId":"activity-turn","startedAtMs":1_000_100,
+                        "item":{"id":"transient-item","type":"commandExecution"}}})
+                    .to_string(),
+                ))
+                .unwrap();
+            }
+            reply(
+                ws,
+                &r,
+                json!({"turn":{"id":"activity-turn","startedAt":1000}}),
+            );
+
+            let r = take(ws, "thread/read");
+            let items = if with_activity {
+                json!([{"id":"transient-item","type":"commandExecution",
+                    "status":"inProgress","startedAtMs":1000100,"completedAtMs":null}])
+            } else {
+                json!([])
+            };
+            reply(
+                ws,
+                &r,
+                json!({"thread":{"id":"task","status":{"type":"active","activeFlags":[]},
+                    "turns":[{"id":"activity-turn","status":"inProgress","startedAt":1000,
+                        "itemsView":"full","items":items}]}}),
+            );
+        });
+        (socket.unwrap(), server, dispatches)
+    }
+
+    pub(in crate::factory) fn activity_history_replay(
+        snapshot: Value,
+    ) -> (Socket, std::thread::JoinHandle<()>) {
+        let (socket, server) = serve(move |ws| {
+            init(ws);
+            ws.send(Message::text(
+                json!({"method":"item/started","params":{"threadId":"task",
+                    "turnId":"activity-turn","startedAtMs":1000100,
+                    "item":{"id":"transient-item","type":"commandExecution"}}})
+                .to_string(),
+            ))
+            .unwrap();
+            ws.send(Message::text(
+                json!({"method":"item/started","params":{"threadId":"task",
+                    "turnId":"activity-turn","startedAtMs":999999,
+                    "item":{"id":"old-item","type":"commandExecution"}}})
+                .to_string(),
+            ))
+            .unwrap();
+            let r = take(ws, "thread/read");
+            reply(ws, &r, json!({"thread":snapshot}));
+        });
+        (socket.unwrap(), server)
+    }
+
     pub(in crate::factory) fn assignment(
         answer: Value,
         resume: bool,
@@ -525,7 +621,7 @@ pub(in crate::factory) mod tests {
                 std::fs::write(path, data).unwrap();
             }
             let turn = if resume { "second" } else { "first" };
-            reply(ws, &r, json!({"turn":{"id":turn}}));
+            reply(ws, &r, json!({"turn":{"id":turn,"startedAt":123}}));
             if resume {
                 let r = take(ws, "thread/read");
                 ws.send(Message::text(
@@ -616,7 +712,10 @@ pub(in crate::factory) mod tests {
         json!({"thread":{"id":"task","status":{"type":"idle"}},"modelProvider":"openai","model":"worker","reasoningEffort":"medium","cwd":"/worker",
         "approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"workspaceWrite","networkAccess":false}})
     }
-    fn launch(socket: &mut Socket, resume: Option<&str>) -> Result<(String, String), String> {
+    fn launch(
+        socket: &mut Socket,
+        resume: Option<&str>,
+    ) -> Result<(String, String, Option<u64>), String> {
         socket.launch(
             None,
             None,
@@ -644,7 +743,7 @@ pub(in crate::factory) mod tests {
                 let r = take(ws, "turn/start");
                 assert_eq!(r["params"]["outputSchema"]["type"], "object");
                 ws.send(Message::text(json!({"id":2,"method":"item/commandExecution/requestApproval","params":{"turnId":turn}}).to_string())).unwrap();
-                reply(ws, &r, json!({"turn":{"id":turn}}));
+                reply(ws, &r, json!({"turn":{"id":turn,"startedAt":1000}}));
                 ws.send(Message::text(
                     json!({"method":"turn/completed","params":{}}).to_string(),
                 ))
@@ -661,7 +760,7 @@ pub(in crate::factory) mod tests {
         for (resume, turn) in [(None, "one"), (Some("task"), "two")] {
             assert_eq!(
                 launch(&mut s, resume).unwrap(),
-                ("task".into(), turn.into())
+                ("task".into(), turn.into(), Some(1_000_000))
             );
             s.pump().unwrap();
             assert_eq!(s.read("task").unwrap()["id"], "task");

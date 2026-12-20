@@ -143,6 +143,112 @@ fn fixture() -> (tempfile::TempDir, Store, impl Fn() -> Client) {
 }
 
 #[test]
+fn dot_reads_verified_activity_on_demand_without_alerts_or_provider_ids() {
+    use dev_cli::factory::{
+        codex::Binding, store::ActivityKind, Actor, Command, Envelope, Intent, Model, Report,
+    };
+
+    let (dir, mut store, _) = fixture();
+    let intent = Intent {
+        artifact: None,
+        outcome: "Read worker activity".into(),
+        constraints: "No provider data".into(),
+        criteria: ["Preserve worker ownership".into()].into(),
+    };
+    let digest = dev_cli::factory::hash(&intent);
+    store
+        .apply(&Envelope {
+            schema: 1,
+            source: "fixture".into(),
+            id: "agree-activity".into(),
+            actor: Actor::Dot,
+            at: 1,
+            expected: Some(0),
+            command: Command::Agree {
+                issue: 1,
+                digest,
+                intent,
+                decision: "activity-decision".into(),
+                priority: 1,
+                head: "main".into(),
+                proposal: None,
+            },
+        })
+        .unwrap();
+    let (key, _) = store.service_claim().unwrap().unwrap();
+    let binding = Binding::new(1, "private-thread-id".into(), "private-turn-id".into()).unwrap();
+    let session = serde_json::to_string(&binding).unwrap();
+    store.bind(&key, &session).unwrap();
+    let state = store.snapshot().unwrap();
+    store
+        .apply(&Envelope {
+            schema: 1,
+            source: "fixture".into(),
+            id: "started-activity".into(),
+            actor: Actor::Provider,
+            at: state.now,
+            expected: Some(state.version),
+            command: Command::Observe {
+                run: 1,
+                report: Report::Started {
+                    session,
+                    model: Model::Sol,
+                },
+            },
+        })
+        .unwrap();
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    store
+        .start_activity(&binding, now_ms.saturating_sub(60_000), false)
+        .unwrap();
+    store
+        .observe_activity(
+            &binding,
+            now_ms.saturating_sub(30_000),
+            ActivityKind::ToolStarted,
+        )
+        .unwrap();
+    let events_before = store.event_head().unwrap();
+
+    let policy = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tools/dev-cli/factory-policy.example.json");
+    let approvals = dir.path().join("approvals.json");
+    let mut dot = Client::launch(&dir.path().join("state.db"), &policy, &approvals, "--dot");
+    let catalog = dot.request(2, "tools/list", json!({}));
+    let tool = catalog["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "live_get_activity")
+        .unwrap();
+    assert_eq!(tool["annotations"]["readOnlyHint"], true);
+    let activity = dot.call(3, "live_get_activity", json!({}));
+    assert_eq!(activity["runs"][0]["issue"], 1);
+    assert_eq!(activity["runs"][0]["task"], "plan");
+    assert_eq!(activity["runs"][0]["status"], "productive");
+    assert_eq!(activity["runs"][0]["tool_running"], true);
+    assert_eq!(activity["counts"]["productive"], 1);
+    assert_eq!(dot.call(4, "live_get_activity", json!({})), activity);
+    assert_eq!(store.event_head().unwrap(), events_before);
+    let text = activity.to_string();
+    assert!(!text.contains("private-thread-id"));
+    assert!(!text.contains("private-turn-id"));
+    assert!(!text.contains("private-item-id"));
+
+    let mut viewer = Client::launch(&dir.path().join("state.db"), &policy, Path::new(""), "");
+    let catalog = viewer.request(2, "tools/list", json!({}));
+    assert!(!catalog["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|tool| tool["name"] == "get_activity" || tool["name"] == "live_get_activity"));
+    drop(viewer);
+}
+
+#[test]
 fn repeated_proposal_commits_once_and_wakes_idle_subscriber() {
     let (_dir, mut store, connect) = fixture();
     let mut client = connect();
@@ -339,7 +445,7 @@ fn scoped_artifact_reads_use_the_authenticated_tool_namespace() {
         let name = format!("{prefix}get_artifact");
         let entries = list["tools"].as_array().unwrap();
         if mode == "--dot" {
-            assert_eq!(entries.len(), 11);
+            assert_eq!(entries.len(), 12);
             assert_eq!(client.call(50, "live_needs_attention", json!({})), false);
             assert!(entries
                 .iter()

@@ -1,5 +1,10 @@
 //! Explicit projections keep provider identities, raw receipts and diagnostics local.
-use dev_cli::factory::{meter, store::Store, Phase, RunPhase, Snapshot, Status};
+use dev_cli::factory::{
+    codex::Binding,
+    meter,
+    store::{Activity, ActivityProgress, Store},
+    Phase, RunPhase, Snapshot, Status,
+};
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
 
@@ -110,6 +115,77 @@ fn usage(state: &Snapshot, filter: Option<u64>) -> Result<Value, String> {
     Ok(report)
 }
 
+fn activity_status(
+    state: &Snapshot,
+    run: u64,
+    activity: Option<&Activity>,
+    now_ms: u64,
+) -> &'static str {
+    let attempt = &state.runs[&run];
+    if attempt.stopped.is_some() || matches!(attempt.phase, RunPhase::Stopped(_)) {
+        return "terminal";
+    }
+    if matches!(attempt.phase, RunPhase::Launching) && attempt.session.is_none() {
+        return "queued";
+    }
+    let binding_is_current = attempt
+        .session
+        .as_deref()
+        .and_then(|session| Binding::restore(session).ok())
+        .is_some_and(|binding| binding.run() == run);
+    if matches!(attempt.phase, RunPhase::Unknown | RunPhase::Draining)
+        || state.recovering.contains(&run)
+        || attempt.quarantine.is_some()
+        || !binding_is_current
+    {
+        return "unverified_ownership";
+    }
+    if state.attention.contains(&run) {
+        return "awaiting_input";
+    }
+    match activity.map_or(ActivityProgress::Unknown, |facts| facts.progress(now_ms)) {
+        ActivityProgress::Productive => "productive",
+        ActivityProgress::Quiet => "quiet",
+        ActivityProgress::Stalled => "stalled",
+        ActivityProgress::Unknown => "unknown",
+    }
+}
+
+fn activity_view(db: &Store, now_ms: u64) -> Result<Value, String> {
+    let (state, facts) = db
+        .activity_view()
+        .map_err(|_| "cannot read worker activity")?;
+    let mut counts = serde_json::Map::new();
+    for name in [
+        "productive",
+        "quiet",
+        "stalled",
+        "unknown",
+        "queued",
+        "awaiting_input",
+        "terminal",
+        "unverified_ownership",
+    ] {
+        counts.insert(name.into(), json!(0));
+    }
+    let mut runs = Vec::with_capacity(state.runs.len());
+    for (&run, attempt) in &state.runs {
+        let activity = facts.get(&run);
+        let status = activity_status(&state, run, activity, now_ms);
+        let count = counts.get_mut(status).expect("known activity status");
+        *count = json!(count.as_u64().unwrap_or(0) + 1);
+        runs.push(json!({
+            "issue":attempt.issue,
+            "task":attempt.key,
+            "run":run,
+            "status":status,
+            "last_activity_at_ms":activity.and_then(|value| value.last_activity_at_ms),
+            "tool_running":activity.and_then(|value| value.tool_running),
+        }));
+    }
+    Ok(json!({"runs":runs,"counts":counts,"version":state.version}))
+}
+
 fn public_event(text: &str) -> &str {
     // Truncate at the earliest diagnostic boundary, regardless of any
     // additional delimiters supplied inside an untrusted reason.
@@ -211,6 +287,15 @@ pub fn scoped(db: &Store, name: &str, args: Value, foreman: bool) -> Result<Valu
             db.artifact(issue, run, offset)
                 .map_err(|_| "artifact unavailable")?
         }
+        "get_activity" if foreman => {
+            let _: Empty = parse(args)?;
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| "cannot classify worker activity")?
+                .as_millis();
+            let now_ms = u64::try_from(now_ms).map_err(|_| "cannot classify worker activity")?;
+            return activity_view(db, now_ms);
+        }
         "list_issues" => {
             let _: Empty = parse(args)?;
             json!({"issues":state.issues.keys().map(|id|summary(&state,*id)).collect::<Vec<_>>(),
@@ -260,7 +345,11 @@ pub fn scoped(db: &Store, name: &str, args: Value, foreman: bool) -> Result<Valu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dev_cli::factory::{hash, Actor, Command, Envelope, Intent, Report};
+    use dev_cli::factory::{
+        hash,
+        store::{ActivityKind, QUIET_AFTER_MS},
+        Actor, Command, Envelope, Intent, Model, Report,
+    };
     fn db() -> Store {
         Store::open(
             std::path::Path::new(":memory:"),
@@ -283,6 +372,180 @@ mod tests {
             command,
         })
         .unwrap();
+    }
+
+    fn accept(db: &mut Store, issue: u64) {
+        let intent = Intent {
+            artifact: None,
+            outcome: "Read activity".into(),
+            constraints: "No provider data".into(),
+            criteria: ["Keep worker ownership".into()].into(),
+        };
+        send(
+            db,
+            Actor::Dot,
+            Command::Agree {
+                issue,
+                digest: hash(&intent),
+                intent,
+                decision: format!("activity-{issue}"),
+                priority: 1,
+                head: "main".into(),
+                proposal: None,
+            },
+        );
+    }
+
+    fn launch(db: &mut Store) -> Binding {
+        db.service_init("read-activity-test").unwrap();
+        accept(db, 1);
+        let (key, effect) = db.service_claim().unwrap().unwrap();
+        assert!(matches!(
+            effect,
+            dev_cli::factory::Effect::Launch { run: 1, .. }
+        ));
+        let binding = Binding::new(1, "private-thread".into(), "private-turn".into()).unwrap();
+        let session = serde_json::to_string(&binding).unwrap();
+        db.bind(&key, &session).unwrap();
+        send(
+            db,
+            Actor::Provider,
+            Command::Observe {
+                run: 1,
+                report: Report::Started {
+                    session,
+                    model: Model::Sol,
+                },
+            },
+        );
+        binding
+    }
+
+    #[test]
+    fn foreman_activity_read_shows_productive_stalled_recovery_and_unknown_privately() {
+        let mut db = db();
+        let binding = launch(&mut db);
+        let start = 1_000_000;
+        db.start_activity(&binding, start, true).unwrap();
+        let initial = activity_view(&db, start + 1).unwrap();
+        assert_eq!(initial["runs"][0]["status"], "productive");
+        assert_eq!(initial["runs"][0]["last_activity_at_ms"], Value::Null);
+        assert_eq!(initial["runs"][0]["tool_running"], false);
+        assert_eq!(initial["counts"]["productive"], 1);
+
+        db.observe_activity(&binding, start + 1_000, ActivityKind::ToolStarted)
+            .unwrap();
+        let quiet = activity_view(&db, start + 1_000 + QUIET_AFTER_MS).unwrap();
+        assert_eq!(quiet["runs"][0]["status"], "quiet");
+        assert_eq!(quiet["runs"][0]["tool_running"], true);
+        let stalled = activity_view(&db, start + 1_000 + 10 * 60 * 1000).unwrap();
+        assert_eq!(stalled["runs"][0]["status"], "stalled");
+        assert_eq!(stalled["runs"][0]["tool_running"], true);
+        assert_eq!(stalled["counts"]["stalled"], 1);
+
+        let resumed_at = start + 1_000 + 10 * 60 * 1000;
+        db.observe_activity(&binding, resumed_at, ActivityKind::ToolCompleted)
+            .unwrap();
+        let resumed = activity_view(&db, resumed_at).unwrap();
+        assert_eq!(resumed["runs"][0]["status"], "productive");
+        assert_eq!(resumed["runs"][0]["tool_running"], false);
+
+        db.lose_activity_coverage(&binding).unwrap();
+        let unknown = activity_view(&db, resumed_at + 20 * 60 * 1000).unwrap();
+        assert_eq!(unknown["runs"][0]["status"], "unknown");
+        assert_eq!(unknown["runs"][0]["tool_running"], Value::Null);
+        assert_eq!(unknown["counts"]["unknown"], 1);
+        let text = unknown.to_string();
+        assert!(!text.contains("private-thread"));
+        assert!(!text.contains("private-turn"));
+        assert!(!text.contains("private-item"));
+        assert!(scoped(&db, "get_activity", json!({}), false).is_err());
+        assert!(scoped(&db, "get_activity", json!({"run":1}), true).is_err());
+    }
+
+    #[test]
+    fn activity_view_preserves_queued_waiting_terminal_and_unverified_states() {
+        let mut db = db();
+        db.service_init("read-activity-test").unwrap();
+        accept(&mut db, 1);
+        db.service_claim().unwrap().unwrap();
+        assert_eq!(
+            activity_view(&db, 1).unwrap()["runs"][0]["status"],
+            "queued"
+        );
+
+        let binding = Binding::new(1, "private-thread".into(), "private-turn".into()).unwrap();
+        let session = serde_json::to_string(&binding).unwrap();
+        let key = db
+            .service_outstanding()
+            .unwrap()
+            .into_iter()
+            .find(|(_, effect)| matches!(effect, dev_cli::factory::Effect::Launch { run: 1, .. }))
+            .unwrap()
+            .0;
+        db.bind(&key, &session).unwrap();
+        send(
+            &mut db,
+            Actor::Provider,
+            Command::Observe {
+                run: 1,
+                report: Report::Started {
+                    session,
+                    model: Model::Sol,
+                },
+            },
+        );
+        send(
+            &mut db,
+            Actor::Provider,
+            Command::Attention {
+                run: 1,
+                waiting: true,
+            },
+        );
+        assert_eq!(
+            activity_view(&db, 1).unwrap()["runs"][0]["status"],
+            "awaiting_input"
+        );
+        send(
+            &mut db,
+            Actor::Provider,
+            Command::Attention {
+                run: 1,
+                waiting: false,
+            },
+        );
+        send(
+            &mut db,
+            Actor::Provider,
+            Command::Observe {
+                run: 1,
+                report: Report::Unknown,
+            },
+        );
+        assert_eq!(
+            activity_view(&db, 1).unwrap()["runs"][0]["status"],
+            "unverified_ownership"
+        );
+        let mut snapshot = db.snapshot().unwrap();
+        snapshot.attention.insert(1);
+        assert_eq!(
+            activity_status(&snapshot, 1, None, 1),
+            "unverified_ownership"
+        );
+        send(&mut db, Actor::Dot, Command::Cancel(1));
+        send(
+            &mut db,
+            Actor::Provider,
+            Command::Observe {
+                run: 1,
+                report: Report::Cancelled,
+            },
+        );
+        assert_eq!(
+            activity_view(&db, 1).unwrap()["runs"][0]["status"],
+            "terminal"
+        );
     }
     #[test]
     fn diagnostics_cannot_smuggle_event_suffixes() {

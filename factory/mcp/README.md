@@ -62,6 +62,19 @@ An approval is a capability to submit that exact decision. Revoking it requires 
 
 ## Tools
 
+The trusted foreman can call `live_get_activity({})` on demand. It returns a
+per-run status plus productive, quiet, stalled and unknown counts. A verified
+turn start anchors the first inactivity window; the last-activity field stays
+null until a timestamped tool lifecycle event or completed turn is observed.
+Quiet begins at five minutes and stalled begins at ten minutes of verified
+silence. The tool-running value is independent of those thresholds, so a long
+tool can remain marked as running while its turn is stalled. Missing telemetry,
+partial history or a reconnect without complete timestamp coverage reports
+unknown. An unchanged poll does not advance activity. This is a read-only view:
+it does not add journal events, raise alerts or change ownership, and repeated
+calls are silent. It is available only on a foreman launch and is prefixed
+`live_` on Dot's launcher.
+
 | Read tool | Arguments |
 | --- | --- |
 | list_issues | Empty object. Includes inert proposals and the current version |
@@ -70,6 +83,7 @@ An approval is a capability to submit that exact decision. Revoking it requires 
 | needs_attention | Empty object. Returns a bare JSON boolean. No version, project, reasons or identifiers |
 | get_blockers | Empty object. Only a foreman sees worker questions |
 | get_usage | Optional issue |
+| get_activity | Foreman only. Empty object; on-demand progress and stalled counts |
 | get_request | request_id. Returns not_found, queued, applied or rejected |
 | list_events | after, limit from 1 through 100 |
 

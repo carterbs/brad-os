@@ -95,6 +95,39 @@ The [service verifier](../../tools/dev-cli/examples/verify_factory/service.rs) s
 
 When changing the service protocol, update the model, its replay mapping, negative controls and integration fixtures in the same PR. Investigate counterexamples and review new state counts before changing the contract digest. These checks cover the specified bounded traces. They do not exhaust all service interleavings, transport failures, provider behavior or runtime configurations.
 
+## Worker activity view
+
+`live_get_activity({})` is an on-demand foreman read. It reports each durable
+run as queued, awaiting input, terminal, unverified ownership, productive,
+quiet, stalled or unknown, along with nullable last activity and tool-running
+facts. Quiet starts at five minutes and stalled at ten minutes of verified
+silence. These thresholds are independent of whether a tool is still running.
+The successful turn-start response anchors the initial window without filling
+the last-activity field. Only correlated provider lifecycle timestamps advance
+that field. Polling an unchanged snapshot does not count as progress.
+
+On reconnect or service restart, coverage expires. A complete, correlated
+`thread/read` may restore it when the bound turn is unique, the item history is
+full, and every relevant tool lifecycle item has usable timestamps. Otherwise
+the view remains unknown. The projection stores only run identity, timestamps,
+coverage and tool-running metadata; item IDs are transient. Reads do not emit
+events or alerts and do not change claims, outbox effects or dispatch.
+
+Repeat the fake-clock boundaries, tool lifecycle, recovery, privacy and loopback
+service checks without model dispatch:
+
+```sh
+cargo test --locked -p dev-cli --lib factory::service::activity
+cargo test --locked -p dev-cli --lib factory::store::activity
+cargo test --locked -p dev-cli --lib factory::service::observe::tests::production_service_projects_loopback_activity_and_restores_covered_replay
+cargo test --locked -p dev-cli --lib factory::service::observe::tests::activity_telemetry_does_not_change_claims_outbox_or_dispatch_count
+cargo test --locked -p factory-mcp --test stdio dot_reads_verified_activity_on_demand_without_alerts_or_provider_ids
+```
+
+The activity read changes no scheduler state or transition, so it does not add
+an action to the scheduler TLA+ models. The coverage boundary is tested in the
+production service adapter and SQLite projection with a synthetic App Server.
+
 ## Compare production behavior with TLA+
 
 The verification runner reads TLC exports, calls the production reducer and fails on extra or missing observable behavior within these bounds.

@@ -13,6 +13,7 @@ use std::{
     path::Path,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+mod activity;
 pub(in crate::factory) mod identity;
 mod merge;
 mod observe;
@@ -116,6 +117,7 @@ impl Service {
             db.require_pin(&expected)?;
         }
         db.service_init(&expected)?;
+        db.lose_live_activity_coverage()?;
         let mut host = Self {
             db,
             policy,
@@ -276,11 +278,11 @@ impl Service {
             schema,
             prior.as_ref().map(Binding::thread),
         );
-        let (thread, turn) = match result {
+        let (thread, turn, provider_started_at_ms) = match result {
             Ok(ids) => ids,
             Err(e) => {
                 eprintln!("launch {run} unresolved: {e}");
-                self.socket = None;
+                self.disconnect()?;
                 return self.report(run, Report::Unknown);
             }
         };
@@ -290,7 +292,10 @@ impl Service {
             self.db.bind(key, session)?;
         }
         self.wake = true;
-        self.report(run, report)
+        self.report(run, report)?;
+        let started_at_ms = provider_started_at_ms.unwrap_or(activity::now_ms()?);
+        self.db
+            .start_activity(&binding, started_at_ms, provider_started_at_ms.is_some())
     }
 
     fn dispatch(&mut self) -> Result<(), String> {
@@ -328,7 +333,7 @@ impl Service {
                             .interrupt(binding.thread(), binding.turn())
                         {
                             eprintln!("interrupt {run} unresolved: {e}");
-                            self.socket = None;
+                            self.disconnect()?;
                         }
                     }
                     self.wake = true;
@@ -352,20 +357,73 @@ impl Service {
         Ok(())
     }
 
-    fn events(&mut self) {
-        if let Some(socket) = &mut self.socket {
-            for event in socket.events() {
-                self.meter.event(&event);
-                if event.get("id").is_some()
-                    || matches!(
-                        event["method"].as_str(),
-                        Some("thread/status/changed" | "turn/completed" | "thread/closed")
-                    )
-                {
-                    self.wake = true;
+    fn events(&mut self) -> Result<(), String> {
+        let events = self.socket.as_mut().map(Socket::events).unwrap_or_default();
+        for event in events {
+            self.meter.event(&event);
+            self.observe_activity_event(&event)?;
+            if event.get("id").is_some()
+                || matches!(
+                    event["method"].as_str(),
+                    Some("thread/status/changed" | "turn/completed" | "thread/closed")
+                )
+            {
+                self.wake = true;
+            }
+        }
+        Ok(())
+    }
+
+    fn observe_activity_event(&mut self, event: &Value) -> Result<(), String> {
+        let state = self.db.snapshot()?;
+        for (&run, attempt) in state
+            .runs
+            .iter()
+            .filter(|(_, attempt)| attempt.stopped.is_none())
+        {
+            let Some(session) = attempt.session.as_deref() else {
+                continue;
+            };
+            let binding = Binding::restore(session)?;
+            if binding.run() != run {
+                return Err("worker activity binding does not match run".into());
+            }
+            let Some(observation) = activity::event(event, &binding) else {
+                continue;
+            };
+            match observation {
+                activity::Observation::TurnStarted { at_ms } => {
+                    self.db.observe_turn_start(&binding, at_ms)?;
+                }
+                activity::Observation::Activity { at_ms, kind } => {
+                    self.db.observe_activity(&binding, at_ms, kind)?;
+                }
+                activity::Observation::Unverified => {
+                    self.db.lose_activity_coverage(&binding)?;
                 }
             }
         }
+        Ok(())
+    }
+
+    fn disconnect(&mut self) -> Result<(), String> {
+        self.socket = None;
+        let state = self.db.snapshot()?;
+        for (&run, attempt) in state
+            .runs
+            .iter()
+            .filter(|(_, attempt)| attempt.stopped.is_none())
+        {
+            let Some(session) = attempt.session.as_deref() else {
+                continue;
+            };
+            if let Ok(binding) = Binding::restore(session) {
+                if binding.run() == run {
+                    self.db.lose_activity_coverage(&binding)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn poll_github(&mut self) -> Result<(), String> {
@@ -458,12 +516,12 @@ impl Service {
             }
         }
         if self.socket.as_mut().unwrap().pump().is_err() {
-            self.socket = None;
+            self.disconnect()?;
             return self.poll_github();
         }
-        self.events();
+        self.events()?;
         self.dispatch()?;
-        self.events();
+        self.events()?;
         if self.socket.is_some() && (self.wake || Instant::now() >= self.next_read) {
             self.wake = false;
             self.next_read = Instant::now() + Duration::from_secs(10);
