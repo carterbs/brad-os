@@ -51,8 +51,10 @@ impl Store {
         let (tx, state) = guard::before(tx, &self.policy, None).map_err(|_| UNAVAILABLE)?;
         let attempt = state.runs.get(&run).ok_or(UNBOUND)?;
         require(
-            matches!(attempt.phase, RunPhase::Running | RunPhase::Unknown)
-                && attempt.stopped.is_none()
+            matches!(
+                attempt.phase,
+                RunPhase::Running | RunPhase::Unknown | RunPhase::Escalated
+            ) && attempt.stopped.is_none()
                 && attempt.quarantine.is_none(),
             UNBOUND,
         )?;

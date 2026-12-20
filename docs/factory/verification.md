@@ -259,3 +259,9 @@ pins 112 reachable abstract states; `UnsafePromptRotation` must exhibit a
 counterexample if the post-CAS protection check is made advisory. This model
 does not prove private host access, process ownership or GitHub assertions;
 the operator must supply those observations at rollout.
+
+### Bounded ownership uncertainty
+
+[OwnershipDeadline](../../formal/factory/OwnershipDeadline.tla) models a supervisor check with elapsed time. At the first check at or after 120 seconds of continuous uncertainty, an Unknown assignment becomes Escalated and retains its slot. The timeline starts with the first ownership loss after the last confirmed start. Repeated unknown reads and restarts cannot postpone the deadline. A confirmed running observation clears the escalation. A confirmed stop allows reuse of the slot. The clock requires a functioning supervisor. A suspended Mac or blocked provider read can delay the next check. MissedDeadline removes escalation and must fail the deadline invariant.
+
+[StopRecovery](../../formal/factory/StopRecovery.tla) tests the step after independent confirmation. Two matching quiet reads and a missing or unusable answer yield a bounded retry for read-only work and a blocker for possible writers. A provider safety failure on a bound verification requires two matching full failed observations, no outstanding tools, and an idle or unloaded thread. It becomes a blocker without automatic retry. Generic errors, incomplete snapshots and live operations cannot establish that proof. LegacyStop uses the original signal mapping and must fail the progress property. These bounded checks assume a fair supervisor and do not prove that an external provider always becomes reachable.

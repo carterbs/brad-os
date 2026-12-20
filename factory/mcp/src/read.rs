@@ -49,6 +49,12 @@ fn blockers(state: &Snapshot, incident: bool) -> Value {
         rows.push(json!({"kind":"Quarantined"}));
     }
     for (&id, i) in &state.issues {
+        if matches!(
+            i.phase,
+            Phase::Cancelled | Phase::Merged(_) | Phase::Verified
+        ) {
+            continue;
+        }
         if state.paused.contains(&id) {
             rows.push(json!({"issue":id,"kind":"Paused"}));
         }
@@ -80,6 +86,9 @@ fn blockers(state: &Snapshot, incident: bool) -> Value {
         }
         if state.recovering.contains(run) {
             rows.push(json!({"issue":r.issue,"task":r.key,"run":run,"kind":"Recovering"}));
+        }
+        if r.phase == RunPhase::Escalated {
+            rows.push(json!({"issue":r.issue,"task":r.key,"run":run,"kind":"Escalated","question":"Ownership unconfirmed for two minutes. Slot reserved. Inspect the bound provider turn before any replacement."}));
         }
         if matches!(r.phase, RunPhase::Unknown | RunPhase::Draining) {
             rows.push(json!({"issue":r.issue,"task":r.key,"run":run,"kind":r.phase}));
@@ -136,6 +145,7 @@ fn public_event(text: &str) -> &str {
         | ["issue", n, "intent", "amended"]
         | ["issue", n, "cancellation", "requested"]
         | ["run", n, "blocked" | "integrated" | "quarantined"]
+        | ["Dot:", "run", n, "ownership", "escalated"]
         | ["run", n, "ownership", "unknown"]
         | ["Dot:", "run", n, "awaiting", "input"]
         | ["Dot:", "run", n, "attention", "cleared"]

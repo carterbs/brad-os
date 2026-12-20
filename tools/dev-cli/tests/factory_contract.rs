@@ -41,7 +41,7 @@ fn protocol_alphabet_matches_specification() {
             Backoff,
             Blocked
         ),
-        inventory!(RunPhase, Launching, Running, Unknown, Draining, Stopped),
+        inventory!(RunPhase, Launching, Running, Unknown, Escalated, Draining, Stopped),
         inventory!(
             Command,
             ReconcileIssueHead,
@@ -67,7 +67,9 @@ fn protocol_alphabet_matches_specification() {
             ContinueArtifact,
             Release
         ),
-        inventory!(Report, Started, Unknown, Submitted, Transient, Blocked, Cancelled, Plan),
+        inventory!(
+            Report, Started, Unknown, Escalate, Submitted, Transient, Blocked, Cancelled, Plan
+        ),
         inventory!(Effect, Launch, Observe, Cancel, Check, Publish, Pr, Gate, Merge, Release),
         inventory!(
             Receipt,

@@ -76,6 +76,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if recovery {
         listed.as_array_mut().unwrap().extend(tools::recovery());
+        listed.as_array_mut().unwrap().extend(tools::qa());
     }
     let current_registry = || {
         write::Registry::load(
@@ -148,10 +149,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             }
                         }
                     }
+                    if recovery && dot {
+                        let qa = write::qa::queue(&db, json!({}))?;
+                        if qa["version"] == result["version"] {
+                            result["mac_qa"] = json!({"runs":qa["requests"].as_array().unwrap().iter().map(|r|&r["run"]).collect::<Vec<_>>(),"handoff":"Foreman Mac QA agent required. Keep blocked until verified. Use live_list_qa_requests and live_report_qa or attach exact tested SHA, verdict and evidence via live_resolve_stopped_task."});
+                        }
+                    }
                     Ok(result)
                 }
                 "cancel_issue" | "hold_issue" | "resolve_blocker" if dot => {
                     Err("local operator only".into())
+                }
+                "list_qa_requests" if recovery && dot => write::qa::queue(&db, args),
+                "report_qa" | "request_repair" if recovery && dot => {
+                    current_registry()?;
+                    write::qa::submit(&mut db, name, args)
                 }
                 "resolve_stopped_task" | "revise_blocked_issue" if recovery && dot => {
                     current_registry()?.recover_task(

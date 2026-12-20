@@ -255,7 +255,7 @@ impl Store {
         let issues = state.issues.iter().map(|(id, issue)| {
             let tasks = issue.tasks.values().map(|task| {
                 let waiting =
-                    matches!(task.status, Status::Assigned(run) if state.attention.contains(&run));
+                    matches!(task.status, Status::Assigned(run) if state.attention.contains(&run) || state.runs.get(&run).is_some_and(|r|r.phase==RunPhase::Escalated));
                 (&task.status, waiting)
             });
             (&issue.phase, state.paused.contains(id), tasks)
@@ -624,6 +624,21 @@ impl Store {
             return Err("snapshot disagrees with replay".into());
         }
         Ok(())
+    }
+
+    // Replay-safe timer. Repeated reads and restarts never reset it. Only a
+    // confirmed Started report for this generation starts a new interval.
+    pub fn ownership_since(&self, run: u64) -> Result<Option<u64>, String> {
+        self.conn
+            .query_row(
+                "SELECT MIN(at) FROM events WHERE summary=?1 AND cause>COALESCE((
+            SELECT MAX(seq) FROM inbox WHERE json_extract(observed,'$.command.Observe.run')=?2
+            AND json_type(observed,'$.command.Observe.report.Started')='object'
+            AND substr(response,1,5)='{\"Ok\"'),0)",
+                params![format!("run {run} ownership unknown"), run],
+                |row| row.get(0),
+            )
+            .map_err(error)
     }
 
     pub fn events(&self, after: u64, limit: u32) -> Result<Vec<Event>, String> {
