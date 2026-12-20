@@ -118,3 +118,31 @@ cargo test --locked -p dev-cli --lib factory
 ```
 
 The subprocess tests exercise real stdio, SQLite, idempotent intake, live notifications, reconnection, read-only isolation and resolution. See the [formal verification guide](../../docs/factory/verification.md) for the attention model and contract checks. The trusted manifest now pins shared unattended instructions, so review the deployment digest before upgrading a running project.
+
+### Foreman recovery and simulator QA
+
+The recovery-enabled Dot port exposes three additional tools. See the [foreman instructions](../prompts/foreman-recovery.md) for the Mac QA handoff.
+
+- `live_list_qa_requests` reads stopped simulator requests with their evidence requirements. A listing does not launch a QA agent.
+- `live_report_qa` returns a pass or failure with the tested commit or tree to the same stopped assignment. The foreman checks that the reported evidence covers the candidate. The worker verifies applicable evidence before submission.
+- `live_request_repair` routes a stopped downstream finding to a satisfied upstream code task and invalidates dependents. The issue must have no active workers.
+
+Both writes require a version, idempotency key, issue, task, run, assigned head and evidence. Check the receipt with `live_get_request`. Escalated assignments still own a slot. They are not stopped blockers.
+
+## Foreman model selection
+
+Both `live_accept_proposal` and `live_approve_issue` accept an optional `routing` object. The equivalent scheduler input is `Agree.routing`. For example, include this field alongside the normal approval arguments.
+
+```json
+{"routing":{"by_kind":{"Code":{"model":"Astra","effort":"high"}},"by_task":{"docs":{"model":"Luna","effort":"medium"}}}}
+```
+
+The role manifest supplies defaults. Kind overrides apply to Planning, Code, Check, Review and Integration. Exact planned keys take precedence. Omitting effort inherits the previous value. The planner receives required task keys. Missing keys block the plan so a typo cannot silently launch default work. Use Planning for the bootstrap task. A new intent clears prior routing.
+
+Read `live_get_issue` for task keys, effective models and efforts. A foreman can change a waiting, ready, backed-off or blocked task using `live_set_task_model`.
+
+```json
+{"request_id":"route-42-check-1","expected_version":17,"issue":42,"task":"check","model":"Astra","effort":"high"}
+```
+
+Use Luna, Sol or Astra and a permitted effort. Read the receipt with `live_get_request` and refresh the issue. A queued receipt is provisional. Reuse an ID only with identical arguments. A change preserves the role, retry budget, dependencies and existing blocker. Resolve a stopped task separately. A tier change starts a fresh thread on its next attempt. Live ownership, checks in progress and completed work reject edits. Never start a parallel worker. Private foreman mode uses the same names without `live_`. Read-only clients cannot submit assignments.

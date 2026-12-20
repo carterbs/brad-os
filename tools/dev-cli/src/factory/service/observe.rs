@@ -76,14 +76,21 @@ impl Service {
                 break;
             };
             let read = client.read(binding.thread()).and_then(|t| {
-                if stopped(&t, &binding) {
-                    client.read(binding.thread()).map(|after| (after, true))
+                if failed_review(&t, &binding) {
+                    client.read(binding.thread()).map(|after| {
+                        let failed = failed_review(&after, &binding);
+                        (after, false, failed)
+                    })
+                } else if stopped(&t, &binding) {
+                    client
+                        .read(binding.thread())
+                        .map(|after| (after, true, false))
                 } else {
-                    Ok((t, false))
+                    Ok((t, false, false))
                 }
             });
             self.events();
-            let (snapshot, previously_idle) = match read {
+            let (snapshot, previously_idle, failed) = match read {
                 Ok(t) => t,
                 Err(e) => {
                     eprintln!("Codex read failed for {run}: {e}");
@@ -121,7 +128,9 @@ impl Service {
                     .tasks
                     .get(&attempt.key)
                     .map(|t| Role::for_kind(t.spec.kind));
-                let model = role.map_or("unavailable", |r| self.agents.roles[&r].model.as_str());
+                let model = role
+                    .and_then(|r| self.agents.model_id(r, attempt.model))
+                    .unwrap_or("unavailable");
                 let sample = self.meter.sample(
                     run,
                     binding.thread(),
@@ -132,6 +141,20 @@ impl Service {
                 self.submit(Command::Usage(sample))?;
             }
             let report = match signal {
+                _ if failed
+                    && !draining
+                    && attempt.quarantine.is_none()
+                    && matches!(
+                        state.issues[&attempt.issue].tasks[&attempt.key].spec.kind,
+                        Kind::Review | Kind::Check
+                    ) =>
+                {
+                    let message="Provider safety flag stopped this verification. No result accepted. Review the failed turn with the owner before any further action. Do not automatically retry.";
+                    if self.db.question(run)?.is_none() {
+                        self.db.record_question(run, message)?;
+                    }
+                    Report::Blocked("Provider safety flag".into())
+                }
                 Err(Signal::Running | Signal::Attention(_)) => {
                     if !draining {
                         if attempt.phase != RunPhase::Running {
@@ -183,8 +206,16 @@ impl Service {
                 }
                 _ => Report::Unknown,
             };
+            let report = settle_result(
+                report,
+                confirmed,
+                state.issues[&attempt.issue].tasks[&attempt.key].spec.kind,
+            );
             if report == Report::Unknown
-                && matches!(attempt.phase, RunPhase::Unknown | RunPhase::Draining)
+                && matches!(
+                    attempt.phase,
+                    RunPhase::Unknown | RunPhase::Escalated | RunPhase::Draining
+                )
                 && !state.recovering.contains(&run)
             {
                 continue;
@@ -192,6 +223,44 @@ impl Service {
             self.report(run, report)?;
         }
         Ok(())
+    }
+}
+
+// An unusable answer does not invalidate two matching idle, quiet reads.
+// Only read-only roles can automatically repeat work. Writers may have
+// published before losing their response and need foreman reconciliation.
+fn settle_result(report: Report, confirmed: bool, kind: Kind) -> Report {
+    if !confirmed || report != Report::Unknown {
+        return report;
+    }
+    match kind {
+        Kind::Code | Kind::Integration => Report::Blocked(
+            "Turn stopped without a usable answer. Check published refs or PRs before retrying."
+                .into(),
+        ),
+        _ => Report::Transient,
+    }
+}
+#[test]
+fn stopped_without_answer_is_distinct_from_unknown_ownership() {
+    for kind in [
+        Kind::Planning,
+        Kind::Review,
+        Kind::Check,
+        Kind::Code,
+        Kind::Integration,
+    ] {
+        assert_eq!(settle_result(Report::Unknown, false, kind), Report::Unknown);
+        assert_eq!(
+            settle_result(Report::Submitted, true, kind),
+            Report::Submitted
+        );
+        let result = settle_result(Report::Unknown, true, kind);
+        if matches!(kind, Kind::Code | Kind::Integration) {
+            assert!(matches!(result, Report::Blocked(_)))
+        } else {
+            assert_eq!(result, Report::Transient)
+        }
     }
 }
 
@@ -216,6 +285,45 @@ fn quiet(turn: &Value) -> bool {
         })
 }
 
+// Provider-declared failure of the exact latest turn, never inferred from
+// silence or from notLoaded alone. No retry and no successful receipt.
+fn failed_review(snapshot: &Value, binding: &Binding) -> bool {
+    let Some((t, older)) = snapshot["turns"].as_array().and_then(|v| v.split_last()) else {
+        return false;
+    };
+    snapshot["id"] == binding.thread()
+        && matches!(
+            snapshot["status"]["type"].as_str(),
+            Some("notLoaded" | "idle")
+        )
+        && snapshot["status"].get("activeFlags").is_none()
+        && t["id"] == binding.turn()
+        && !older.iter().any(|v| v["id"] == binding.turn())
+        && t["status"] == "failed"
+        && t["itemsView"] == "full"
+        && quiet(t)
+        && t["error"]["message"].as_str().is_some_and(|m| {
+            m.starts_with("This content was flagged for possible cybersecurity risk.")
+        })
+}
+#[test]
+fn failed_read_only_requires_full_bound_terminal_failure() {
+    let b = Binding::new(1, "thread".into(), "turn".into()).unwrap();
+    let s = json!({"id":"thread","status":{"type":"notLoaded"},"turns":[{"id":"turn","status":"failed","itemsView":"full","error":{"message":"This content was flagged for possible cybersecurity risk."},"items":[{"type":"commandExecution","status":"completed"}]}]});
+    assert!(failed_review(&s, &b));
+    for (path, v) in [
+        ("/status/type", json!("active")),
+        ("/turns/0/id", json!("other")),
+        ("/turns/0/itemsView", json!("summary")),
+        ("/turns/0/items/0/status", json!("inProgress")),
+        ("/turns/0/error", Value::Null),
+        ("/turns/0/status", json!("completed")),
+    ] {
+        let mut copy = s.clone();
+        *copy.pointer_mut(path).unwrap() = v;
+        assert!(!failed_review(&copy, &b));
+    }
+}
 fn stopped(snapshot: &Value, binding: &Binding) -> bool {
     let Some((turn, prior)) = snapshot["turns"]
         .as_array()

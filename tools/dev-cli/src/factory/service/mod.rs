@@ -191,7 +191,14 @@ impl Service {
         let attempt = &state.runs[&run];
         let role = Role::for_kind(spec.kind);
         let agent = &self.agents.roles[&role];
-        if runner != "local" || agent.tier != spec.model || agent.effort != spec.effort {
+        let mut authorized = (*spec).clone();
+        authorized.model = agent.tier;
+        authorized.effort.clone_from(&agent.effort);
+        state.issues[&issue].routing.apply(&mut authorized);
+        let Some(model) = self.agents.model_id(role, spec.model) else {
+            return self.report(run, Report::Blocked("no configured model for tier".into()));
+        };
+        if runner != "local" || authorized.model != spec.model || authorized.effort != spec.effort {
             return self.report(run, Report::Blocked("role policy mismatch".into()));
         }
         let prior = resume.as_deref().map(Binding::restore).transpose()?;
@@ -205,7 +212,18 @@ impl Service {
       "project":state.project,"issue":issue,"run":run,"operation":key,"intent":state.issues[&issue].intent,
       "allowed_paths":self.policy.paths,"task":spec,"prerequisites":attempt.deps,
       "feedback":attempt.parent.and_then(|r|state.feedback.get(&r))});
+        if spec.kind == Kind::Planning && !state.issues[&issue].routing.by_task.is_empty() {
+            prompt["required_task_keys"] = json!(state.issues[&issue]
+                .routing
+                .by_task
+                .keys()
+                .collect::<Vec<_>>());
+        }
         let artifact = state.issues[&issue].intent.artifact;
+        if artifact.is_none() && state.project == "brados-live" {
+            prompt["mac_qa"] = json!(include_str!("../../../../../factory/prompts/mac-qa.md"));
+            prompt["delivery_target"]=json!("Use the configured base for every PR. Prior turns naming a different base are obsolete.");
+        }
         use codex::socket::ArtifactAccess;
         let mut access = None;
         if let Some(format) = artifact {
@@ -252,7 +270,15 @@ impl Service {
                 include_str!("../../../../../factory/prompts/artifact.md")
             )
         } else {
-            agent.prompt.clone()
+            if spec.kind == Kind::Integration && state.project == "brados-live" {
+                format!(
+                    "{}\n{}",
+                    agent.prompt,
+                    include_str!("../../../../../factory/prompts/refresh.md")
+                )
+            } else {
+                agent.prompt.clone()
+            }
         };
         let profile = if artifact.is_none() && self.agents.endpoint == identity::ENDPOINT {
             let role = identity::profile(spec.kind);
@@ -268,13 +294,17 @@ impl Service {
         let result = self.socket.as_mut().ok_or("disconnected")?.launch(
             profile,
             access.as_ref(),
-            &agent.model,
-            &agent.effort,
+            model,
+            &spec.effort,
             &self.cwd,
             &instructions,
             &prompt.to_string(),
             schema,
-            prior.as_ref().map(Binding::thread),
+            if spec.kind == Kind::Integration && state.project == "brados-live" {
+                None // A resumed App Server thread can retain obsolete delivery instructions.
+            } else {
+                prior.as_ref().map(Binding::thread)
+            },
         );
         let (thread, turn) = match result {
             Ok(ids) => ids,
@@ -285,7 +315,7 @@ impl Service {
             }
         };
         let binding = Binding::new(run, thread, turn)?;
-        let report = binding.started(agent.tier);
+        let report = binding.started(spec.model);
         if let Report::Started { session, .. } = &report {
             self.db.bind(key, session)?;
         }
@@ -428,6 +458,16 @@ impl Service {
         self.drain()?;
         let state = self.db.snapshot()?;
         let at = now()?;
+        for (&id, run) in &state.runs {
+            if run.phase == RunPhase::Unknown
+                && self
+                    .db
+                    .ownership_since(id)?
+                    .is_some_and(|t| at.saturating_sub(t) >= 120)
+            {
+                self.report(id, Report::Escalate)?;
+            }
+        }
         if at.saturating_sub(state.now) > 3600 {
             runtime::recover(&mut self.db, at)?;
             self.wake = true;
@@ -472,6 +512,18 @@ impl Service {
         self.poll_github()
     }
     pub fn run(&mut self) -> Result<(), String> {
+        if self.agents.endpoint == identity::ENDPOINT && self.policy.project == "brados-live" {
+            std::thread::spawn(|| loop {
+                let result = std::process::Command::new("/usr/bin/python3")
+                    .args(["-I", "-c", include_str!("refresh.py")])
+                    .current_dir(identity::ROOT)
+                    .status();
+                if !matches!(result,Ok(s) if s.success()) {
+                    eprintln!("integration refresh needs attention");
+                }
+                std::thread::sleep(Duration::from_secs(30));
+            });
+        }
         loop {
             self.step()?;
             std::thread::sleep(if self.socket.is_some() {

@@ -12,7 +12,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const USAGE: &str = "factory-scheduler OP DB POLICY.json [ARGS]
   init | apply (one trusted JSON envelope on stdin) | snapshot | incident
-  events AFTER LIMIT | recover UTC_SECONDS | backup NEW_DB | verify-replay";
+  events AFTER LIMIT | recover UTC_SECONDS | backup NEW_DB | export-task-routing NEW_DB | verify-replay";
 
 fn create(path: &Path) -> Result<()> {
     let mut options = OpenOptions::new();
@@ -58,6 +58,11 @@ fn main() -> Result<()> {
         }
         ("events", [after, limit]) => output(store.events(after.parse()?, limit.parse()?)?),
         ("recover", [at]) => output(runtime::recover(&mut store, at.parse()?)?),
+        ("export-task-routing", [destination]) => {
+            let path = &std::path::absolute(destination)?;
+            create(path)?;
+            output(store.export_task_routing(path)?)
+        }
         ("backup", [destination]) => {
             let path = &std::path::absolute(destination)?;
             create(path)?;
