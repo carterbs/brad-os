@@ -239,3 +239,15 @@ mod tests {
         }
     }
 }
+pub fn qa() -> [Value; 3] {
+    let sha = json!({"type":"string","pattern":"^[0-9a-f]{40}$"});
+    let common = json!({"issue":number(),"task":identifier(),"run":number(),"assigned_head":sha,"evidence":text()});
+    let mut report = common.clone();
+    report["tested"] = sha;
+    report["verdict"] = json!({"type":"string","enum":["pass","fail"]});
+    let mut repair = common;
+    repair["target"] = identifier();
+    [tool("list_qa_requests","List blocked Mac QA handoffs. Foreman spawns an independent Mac simulator agent. Keep blocked until exact evidence is available.",json!({}),&[]),
+ command("report_qa","Return independently verified simulator evidence to a stopped worker. Supply tested commit or tree. Does not mark complete.",report,&["issue","task","run","assigned_head","tested","verdict","evidence"]),
+ command("request_repair","Route stopped downstream findings to a satisfied upstream code task and rerun dependents.",repair,&["issue","task","run","assigned_head","target","evidence"])]
+}

@@ -114,6 +114,7 @@ pub enum RunPhase {
     Launching,
     Running,
     Unknown,
+    Escalated,
     Draining,
     Stopped(String),
 }
@@ -121,6 +122,7 @@ pub enum RunPhase {
 pub enum Report {
     Started { session: String, model: Model },
     Unknown,
+    Escalate,
     Submitted,
     Transient,
     Blocked(String),

@@ -118,3 +118,13 @@ cargo test --locked -p dev-cli --lib factory
 ```
 
 The subprocess tests exercise real stdio, SQLite, idempotent intake, live notifications, reconnection, read-only isolation and resolution. See the [formal verification guide](../../docs/factory/verification.md) for the attention model and contract checks. The trusted manifest now pins shared unattended instructions, so review the deployment digest before upgrading a running project.
+
+### Foreman recovery and simulator QA
+
+The recovery-enabled Dot port exposes three additional tools. See the [foreman instructions](../prompts/foreman-recovery.md) for the Mac QA handoff.
+
+- `live_list_qa_requests` reads stopped simulator requests with their evidence requirements. A listing does not launch a QA agent.
+- `live_report_qa` returns a pass or failure with the tested commit or tree to the same stopped assignment. The foreman checks that the reported evidence covers the candidate. The worker verifies applicable evidence before submission.
+- `live_request_repair` routes a stopped downstream finding to a satisfied upstream code task and invalidates dependents. The issue must have no active workers.
+
+Both writes require a version, idempotency key, issue, task, run, assigned head and evidence. Check the receipt with `live_get_request`. Escalated assignments still own a slot. They are not stopped blockers.

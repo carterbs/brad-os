@@ -286,7 +286,7 @@ fn admissions(old: &Snapshot, new: &Snapshot, p: &Policy, input: &Envelope) -> R
             require(next == r, "altered terminal run")?;
         } else if next.stopped.is_some() {
             require(
-                matches!(&input.command,Command::Observe{run,report} if run==id&&!matches!(report,Report::Unknown|Report::Started{..})),
+                matches!(&input.command,Command::Observe{run,report} if run==id&&!matches!(report,Report::Unknown|Report::Escalate|Report::Started{..})),
                 "unconfirmed stop",
             )?;
         }
