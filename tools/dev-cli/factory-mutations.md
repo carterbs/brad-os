@@ -12,6 +12,7 @@ First all designated tests must pass on the staged source. The runner then edits
 
 | Injected fault | Expected observation in the correct implementation |
 | --- | --- |
+| Adopt after a ref moves | A changed second observation prevents a receipt. |
 | Accept Codex submission before independent stop evidence | The claim remains reserved until a fresh post-stop read. |
 | Increase recorded runner capacity by one | The planner waits when the only approved runner is paused. |
 | Treat unknown ownership as a confirmed stop | Five occupied slots leave the sixth issue waiting. |
@@ -25,6 +26,6 @@ First all designated tests must pass on the staged source. The runner then edits
 
 A mutant counts as killed only when its exact test fails at the designated assertion. A surviving mutant, missing test, changed or ambiguous source anchor, compiler error, unexpected panic or infrastructure failure fails the check. When refactoring the targeted code or tests, update the corresponding source and assertion snippets in `examples/factory_mutations.rs` and verify the baseline and each kill again.
 
-These checks establish sensitivity to ten specific defects. They do not quantify mutation coverage across the entire scheduler.
+These checks establish sensitivity to eleven specific defects. They do not quantify mutation coverage across the entire scheduler.
 
 CI also supplies the admission decision dump emitted by the [refinement runner](examples/verify_factory.rs). The unmodified scheduler must match all 1,152 decisions. In the isolated over-admission build the very same comparison must fail with a TLC counterexample. For example, with two equally ranked tasks, one global slot and zero runner slots, TLC schedules neither. The faulty implementation launches issue 2.
