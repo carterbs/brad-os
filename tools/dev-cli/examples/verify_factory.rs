@@ -49,13 +49,22 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("RoleDispatch", 45),
         ("Attention", 40),
         ("Wake", 46080),
-        ("Foreman", 96),
-        ("TaskRecovery", 1920),
+        ("Foreman", 128),
+        ("TaskRecovery", 3072),
+        ("Reconcile", 520),
+        ("Adoption", 353),
+        ("Stranded", 0),
         ("FactoryService", 84),
         ("UnsafeService", 0),
+        ("PromptRotation", 112),
+        ("UnsafePromptRotation", 0),
         ("IssueGate", 43),
         ("CodexRead", 2880),
         ("CodexSignals", 316),
+        ("OwnershipDeadline", 123),
+        ("MissedDeadline", 0),
+        ("StopRecovery", 48),
+        ("LegacyStop", 0),
         ("Queue0", 32),
         ("Queue1", 3744),
         ("Queue2", 13728),
@@ -69,11 +78,16 @@ fn main() -> Result<(), Box<dyn Error>> {
             "Attention" => "Attention.tla",
             "Wake" => "Wake.tla",
             "Foreman" => "Foreman.tla",
+            "Reconcile" => "Reconcile.tla",
+            "Adoption" | "Stranded" => "Adoption.tla",
             "TaskRecovery" => "TaskRecovery.tla",
             "FactoryService" | "UnsafeService" => "FactoryService.tla",
+            "PromptRotation" | "UnsafePromptRotation" => "PromptRotation.tla",
             "IssueGate" => "IssueGate.tla",
             "CodexRead" => "CodexRead.tla",
             "CodexSignals" => "CodexSignals.tla",
+            "OwnershipDeadline" | "MissedDeadline" => "OwnershipDeadline.tla",
+            "StopRecovery" | "LegacyStop" => "StopRecovery.tla",
             "Delivery" => "Delivery.tla",
             _ => "Queue.tla",
         };
@@ -82,6 +96,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         fs::create_dir(&dir)?;
         for name in [spec, &config, "Contract.tla"] {
             fs::copy(root.join(name), dir.join(name))?;
+        }
+        if spec == "StopRecovery.tla" {
+            fs::copy(root.join("CodexSignals.tla"), dir.join("CodexSignals.tla"))?;
         }
         let output = Command::new("java")
             .current_dir(&dir)
@@ -95,12 +112,34 @@ fn main() -> Result<(), Box<dyn Error>> {
         let log = String::from_utf8(output.stdout)?;
         println!("--- {case} ---\n{log}");
         eprint!("{}", String::from_utf8_lossy(&output.stderr));
-        let passed = if case == "UnsafeService" {
+        let passed = if case == "MissedDeadline" {
+            output.status.code() == Some(12)
+                && log.contains("Invariant Deadline is violated.")
+                && log.contains("age = 120")
+        } else if case == "LegacyStop" {
+            !output.status.success()
+                && log.contains("Temporal properties were violated")
+                && log.contains("matchedQuietReads = 2")
+        } else if case == "UnsafeService" {
             output.status.code() == Some(12)
                 && log.contains("Invariant Safety is violated.")
                 && log.contains("State 8:")
                 && log.contains("trace = <<1, 2, 3, 4, 5, 12, 13>>")
                 && log.contains("external = 2")
+        } else if case == "UnsafePromptRotation" {
+            output.status.code() == Some(12)
+                && log.contains("Invariant Safety is violated.")
+                && log.contains("State 4: <UnsafeCommit")
+                && log.contains("fault = \"protection\"")
+                && log.contains("pin = \"new\"")
+        } else if case == "Stranded" {
+            output.status.code() == Some(13)
+                && log.contains("Temporal properties were violated.")
+                && log.contains("State 4: <Block")
+                && log.contains("State 5: Stuttering")
+                && log.contains("issueTip = \"Child\"")
+                && log.contains("taskTip = \"Child\"")
+                && log.contains("head = \"Old\"")
         } else if case == "Blind" {
             output.status.code() == Some(12)
                 && log.contains("Invariant OneWorker is violated.")

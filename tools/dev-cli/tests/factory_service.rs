@@ -184,6 +184,7 @@ fn replay(crash: bool) {
         &manifest,
         fs::read_to_string(factory.join("agents.toml"))
             .unwrap()
+            .replace("carterbs/brad-os", "fixture/offline")
             .replace("ws://127.0.0.1:4500", &ws),
     )
     .unwrap();

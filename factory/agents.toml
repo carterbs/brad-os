@@ -1,7 +1,7 @@
 # Trusted local deployment. Model IDs select App Server models. Tiers bind
 # assignments to the scheduler policy. Restart only with the pinned configuration.
 repo = "carterbs/brad-os"
-base = "main"
+base = "integration"
 endpoint = "ws://127.0.0.1:4500"
 
 unattended = "prompts/unattended.md"

@@ -51,8 +51,10 @@ impl Store {
         let (tx, state) = guard::before(tx, &self.policy, None).map_err(|_| UNAVAILABLE)?;
         let attempt = state.runs.get(&run).ok_or(UNBOUND)?;
         require(
-            matches!(attempt.phase, RunPhase::Running | RunPhase::Unknown)
-                && attempt.stopped.is_none()
+            matches!(
+                attempt.phase,
+                RunPhase::Running | RunPhase::Unknown | RunPhase::Escalated
+            ) && attempt.stopped.is_none()
                 && attempt.quarantine.is_none(),
             UNBOUND,
         )?;
@@ -293,6 +295,25 @@ impl Store {
     /// Distribution has its own executor and credentials.
     pub fn service_claim(&mut self) -> Result<Option<(String, Effect)>, String> {
         self.claim_matching(managed)
+    }
+
+    // Probe before the send linearization point, without holding a transaction
+    // over GitHub I/O. Continue cancellations and observations during an outage.
+    pub(in crate::factory) fn guarded_claim(
+        &mut self,
+        protected: impl FnOnce() -> bool,
+    ) -> Result<Option<(String, Effect)>, String> {
+        let waiting: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM outbox
+             WHERE sent=0 AND retired=0 AND launch IS NOT NULL)",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(error)?;
+        let allow = waiting && protected();
+        self.claim_matching(|e| managed(e) && (allow || !matches!(e, Effect::Launch { .. })))
     }
 
     /// Read the immutable assignment even after the launch has retired.

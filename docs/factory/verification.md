@@ -1,10 +1,10 @@
 # Verifying the factory service and Rust scheduler
 
-This is a test specification. The [Rust implementation](../../tools/dev-cli/src/factory) includes bounded exhaustive models, property tests and SQLite recovery tests. The models establish finite safety results only. The goal is to test the same [contract](scheduler.md) at three levels.
+This is a test specification. The [Rust implementation](../../tools/dev-cli/src/factory) includes bounded exhaustive models, property tests and SQLite recovery tests. The models establish bounded safety results and a conditional progress check for adoption. The goal is to test the same [contract](scheduler.md) at three levels.
 
 ## Reproduce the TLC verification
 
-Run these commands from the checkout root with Java 21 and Rust stable. The [verification runner](../../tools/dev-cli/examples/verify_factory.rs) verifies the SHA-256 of the official v1.7.4 release before executing TLC. The [CI workflow](../../.github/workflows/ci.yml) runs the same checks on pull requests to main.
+Run these commands from the checkout root with Java 21 and Rust stable. The [verification runner](../../tools/dev-cli/examples/verify_factory.rs) verifies the SHA-256 of the official v1.7.4 release before executing TLC. The [CI workflow](../../.github/workflows/ci.yml) runs the same checks on pull requests to integration and main.
 
 ```sh
 curl -fsSL https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar -o /tmp/tla2tools.jar
@@ -30,8 +30,10 @@ TLC 2.19 (5a47802), OpenJDK 21.0.13, breadth-first exploration with one worker, 
 | Admission | 2,304 | 1,152 | 1 | Exact launch order matched |
 | RoleDispatch | 375 | 45 | 9 | All 15 task and attempt combinations matched |
 | Attention | 80 | 40 | 1 | Wait, clear, recovery and claim ownership matched |
-| TaskRecovery | 3,840 | 1,920 | 1 | Rejection, same-task recovery and fresh planning matched |
-| Foreman | 192 | 96 | 1 | Dot admission matched the Rust reducer |
+| TaskRecovery | 5,120 | 2,560 | 1 | Rejection, same-task recovery and fresh planning matched |
+| Adoption | 705 | 353 | 5 | Held publication safety and conditional progress |
+| Reconcile | 1,042 | 520 | 5 | Held issue publication and confirmation safety |
+| Foreman | 256 | 128 | 1 | Dot admission matched the Rust reducer |
 | Wake | 92,160 | 46,080 | 1 | Every modeled wake decision matched the scheduler |
 | FactoryService | 168 | 84 | 12 | SQLite trace replay and restart matched |
 | IssueGate | 86 | 43 | 1 | All evidence combinations and issue outcomes matched |
@@ -50,9 +52,21 @@ TLC 2.19 (5a47802), OpenJDK 21.0.13, breadth-first exploration with one worker, 
 
 ## Foreman escalation
 
+[Adoption](../../formal/factory/Adoption.tla) covers a gap in the earlier safety models. Delivery combines publication and recording the head in one action. Reconcile begins with equal tips and assumes a host claim before publication. Neither safety invariant requires recovery after an unrecorded worker push. Adoption separately advances the task ref, issue ref and stored head. A stopped blocker can retain two child refs without a receipt. Five stable predicates abstract the exact assignment, ownership, protection, ancestry and checked evidence. Under weak fairness of the authorized host action, a continuously verified held publication eventually gets a receipt. Ref drift can disable that obligation. There is no guarantee of operator availability, evidence creation, atomic GitHub and SQLite reads, general scheduler liveness or eventual merge.
+
+[Stranded](../../formal/factory/Stranded.cfg) disables recovery. TLC must report a temporal violation after both pushes and the blocked stop, stuttering at state 5 (704 generated, 352 distinct). The model is an abstraction. The Rust mutation suite separately removes the final observation guard and requires the moving-ref test to fail.
+
+[Reconcile](../../formal/factory/Reconcile.tla) checks the trusted actor, six admission conditions including the pinned integration ref, concurrent ref movement, delayed confirmation and invalidation. The model abstracts the host and network. Exercise SQLite, fake observations, divergent local Git refs and the real offline replay executable with the following commands.
+
+```sh
+cargo build --locked -p dev-cli --bin factory-reconcile
+BRAD_TEST_RECONCILER="$PWD/target/debug/factory-reconcile" cargo test --locked -p dev-cli --lib factory::reconcile
+cargo test --locked -p dev-cli --test factory_scheduler
+```
+
 [TaskRecovery](../../formal/factory/TaskRecovery.tla) crosses actors, provider phases, version, target, blocker, binding, outstanding input, action and decision freshness. The [comparison](../../tools/dev-cli/examples/verify_factory/recovery.rs) checks the reducer and successor identity. The standalone fixture `recovery_through_real_stdio` drives the MCP binary through a disposable database and verifies the resumed thread, new turn and feedback with a fake provider. It never calls a model or live factory.
 
-[Foreman](../../formal/factory/Foreman.tla) checks three actors across fresh or stale versions, present or missing proposals, intact or incorrect intent digests, spent decisions and existing links. The [comparison](../../tools/dev-cli/examples/verify_factory/foreman.rs) uses inert reducer inputs and verifies one planning task on acceptance. This does not authenticate the client, compare conversation text to an intent, or prove the new MCP operation exists.
+[Foreman](../../formal/factory/Foreman.tla) checks four actors across fresh or stale versions, present or missing proposals, intact or incorrect intent digests, spent decisions and existing links. The [comparison](../../tools/dev-cli/examples/verify_factory/foreman.rs) uses inert reducer inputs and verifies one planning task on acceptance. This does not authenticate the client, compare conversation text to an intent, or prove the new MCP operation exists.
 
 [Wake](../../formal/factory/Wake.tla) checks when Dot may stop polling. The [verifier](../../tools/dev-cli/examples/verify_factory/wake.rs) compares every vector with the [scheduler decision](../../tools/dev-cli/src/factory/wake.rs) called by MCP. It crosses nine issue phases, eight task states, five approval cases and seven flags, including another actionable issue. The invariant independently lists quiet states. A durable matching submission ends the need for Dot to submit, even before a worker starts. Only current assignments can raise a worker wait. SQLite fact extraction, registry freshness and MCP transport are outside this bounded model. A failed read must surface as an error.
 
@@ -89,7 +103,7 @@ The verification runner reads TLC exports, calls the production reducer and fail
 - [Delivery mapping and replay](../../formal/factory/delivery-refinement.md) compares both directions across 1,584 stable states and 2,968 observable edges. The provider supplies the authoritative conditional ref and merge guards.
 - [Admission](../../formal/factory/Admission.tla) specifies exact dispatch order for two waiting planners. The older issue has a larger ID. TLC enumerates both priorities, zero through three aging intervals, global and local limits zero through two and a shared-resource conflict flag. Each vector is replayed by holding capacity, agreeing to both issues and restoring capacity in Rust. This narrows the reservation choices permitted by Queue.
 - [RoleDispatch](../../formal/factory/RoleDispatch.tla) explores a task of each of five kinds, with an initial attempt and two retries. Each generation can be reserved, sent or stopped. Duplicate and stale sends and stops cannot change ownership. The [Rust comparison](../../tools/dev-cli/examples/verify_factory/roles.rs) checks the role on each launch, one live claim, retry parent IDs, stale stop handling and exhaustion. Planning maps to Planner, Code and Check to Worker, Review to Inspector and Integration to Integrator. Foreman never receives a task. The comparison covers role selection independently of the service's graph requirements and the provider's actual model availability.
-- [Kani](../../tools/dev-cli/factory-kani.md) checks production admission predicates directly. [Mutation tests](../../tools/dev-cli/factory-mutations.md) inject six production defects, including an over-admission that must produce a TLC mismatch. [SQLite checks](../../tools/dev-cli/factory-invariants.md) quarantine unsafe proposals before they become visible. [Two real local jobs](../../tools/dev-cli/factory-smoke.md) exercise restart and artifact handoff.
+- [Kani](../../tools/dev-cli/factory-kani.md) checks production admission predicates directly. [Mutation tests](../../tools/dev-cli/factory-mutations.md) inject eleven production defects, including an over-admission that must produce a TLC mismatch. [SQLite checks](../../tools/dev-cli/factory-invariants.md) quarantine unsafe proposals before they become visible. [Two real local jobs](../../tools/dev-cli/factory-smoke.md) exercise restart and artifact handoff.
 
 These results are bounded. They do not prove arbitrary Rust executions equivalent to the models, fairness, provider honesty or independence of every hidden field. A new scheduling feature must extend the relevant model, projection, generated inputs and negative controls together. Stuttering is allowed. Deadlock freedom is outside these checks.
 
@@ -221,3 +235,33 @@ Use a controlled clock and deterministic fake runtime. Check invariants after ev
 | Usage unavailable or cumulative over resume | Missing costs stay unknown. Only measured deltas are counted. |
 
 Use temporary Git repositories, real SQLite transactions, synthetic data and controlled process termination. Keep model calls, personal data and live distribution out of deterministic CI. Separately certify each adapter against its claimed capabilities before enabling it. Follow the repository's [workflow and coverage rules](../conventions/workflow.md).
+
+
+### Same-base Integrator prompt rotation
+
+`PromptRotation.tla` abstracts the offline operator transaction in
+`store/cutover.rs`. A review observes the exact predecessor pin, authorized
+one-prompt scope, quiescence and replay-verified rollback copy without making
+a write. Approval and concurrent-state checks gate the private SQLite CAS.
+The policy/protection and projection checks following that provisional CAS
+must pass before the successor is visible. Rejected attempts (including a
+retry once the successor is already installed) preserve the observable pin
+and replayed state. Historical trust identity and delivery base stay unchanged.
+The verified backup and matching prior deployment files remain the external
+rollback boundary once the transaction commits, before accepting any new
+ingress.
+
+The Rust tests exercise both review and apply, stale approval, an unrelated
+role change, a differing rollback image and post-CAS protection drift with
+the real store. Separate reconciliation tests verify historical replay under
+the old pin and refusal of stale live authorization. The TLC configuration
+pins 112 reachable abstract states; `UnsafePromptRotation` must exhibit a
+counterexample if the post-CAS protection check is made advisory. This model
+does not prove private host access, process ownership or GitHub assertions;
+the operator must supply those observations at rollout.
+
+### Bounded ownership uncertainty
+
+[OwnershipDeadline](../../formal/factory/OwnershipDeadline.tla) models a supervisor check with elapsed time. At the first check at or after 120 seconds of continuous uncertainty, an Unknown assignment becomes Escalated and retains its slot. The timeline starts with the first ownership loss after the last confirmed start. Repeated unknown reads and restarts cannot postpone the deadline. A confirmed running observation clears the escalation. A confirmed stop allows reuse of the slot. The clock requires a functioning supervisor. A suspended Mac or blocked provider read can delay the next check. MissedDeadline removes escalation and must fail the deadline invariant.
+
+[StopRecovery](../../formal/factory/StopRecovery.tla) tests the step after independent confirmation. Two matching quiet reads and a missing or unusable answer yield a bounded retry for read-only work and a blocker for possible writers. A provider safety failure on a bound verification requires two matching full failed observations, no outstanding tools, and an idle or unloaded thread. It becomes a blocker without automatic retry. Generic errors, incomplete snapshots and live operations cannot establish that proof. LegacyStop uses the original signal mapping and must fail the progress property. These bounded checks assume a fair supervisor and do not prove that an external provider always becomes reachable.

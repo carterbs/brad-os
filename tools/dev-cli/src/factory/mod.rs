@@ -20,6 +20,8 @@ mod fixtures;
 pub mod store;
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reconciliations: BTreeMap<String, reconcile::Claim>,
     pub capacity: Option<(u32, BTreeMap<String, u32>)>,
     pub usage: Usage,
     pub feedback: BTreeMap<u64, String>,
@@ -112,6 +114,7 @@ pub enum RunPhase {
     Launching,
     Running,
     Unknown,
+    Escalated,
     Draining,
     Stopped(String),
 }
@@ -119,6 +122,7 @@ pub enum RunPhase {
 pub enum Report {
     Started { session: String, model: Model },
     Unknown,
+    Escalate,
     Submitted,
     Transient,
     Blocked(String),
@@ -169,6 +173,7 @@ pub enum Effect {
 mod usage;
 pub use usage::*;
 mod integration;
+pub mod reconcile;
 mod recovery;
 pub use recovery::Recovery;
 #[cfg(test)]
@@ -178,6 +183,7 @@ mod tests;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Actor {
+    Reconciler,
     Dot,
     Provider,
     Worker,
@@ -199,6 +205,10 @@ pub struct Transition {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {
+    ReconcileIssueHead {
+        request: reconcile::Request,
+        observed_base: Option<String>,
+    },
     Tick,
     Recover,
     Restart {
@@ -436,10 +446,16 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
         Release(r) => r.privileged(),
         _ => false,
     };
+    require(
+        input.actor != Actor::Reconciler || matches!(input.command, ReconcileIssueHead { .. }),
+        "reconciler is scoped",
+    )?;
     if !matches!(input.command, Propose { .. }) {
         require(
             input.actor
-                == if privileged {
+                == if matches!(input.command, ReconcileIssueHead { .. }) {
+                    Actor::Reconciler
+                } else if privileged {
                     Actor::Dot
                 } else {
                     Actor::Provider
@@ -457,6 +473,16 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
     s.version = s.version.checked_add(1).ok_or("version overflow")?;
     s.ordinal = 0;
     s.now = s.now.max(input.at);
+    if let ReconcileIssueHead {
+        request,
+        observed_base,
+    } = &input.command
+    {
+        require(input.at == state.now, "host cannot advance clock")?;
+        reconcile::transition(&mut s, input, request, observed_base.clone())?;
+        let events = std::mem::take(&mut s.events);
+        return Ok(Transition { state: s, events });
+    }
     if !matches!(input.command, Restart { .. }) && state.version > 0 && s.now - state.now > 3600
         || matches!(input.command, Recover)
     {
@@ -630,6 +656,7 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
     if s.recovering.is_empty() {
         s.refill(p)?;
     }
+    reconcile::fence(state, &s)?;
     let idle = s.claims().is_empty()
         && s.issues.values().all(|i| {
             matches!(

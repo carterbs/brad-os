@@ -36,7 +36,7 @@ The required MCP operation is `live_accept_proposal`. One call submits the agree
 
 - Authenticate the foreman at the transport or exclusive launcher boundary. Bind the principal to a single project. Never accept the caller's role, project or an approval flag as authority. A shared connector available to other agents cannot grant this role merely by naming a tool.
 - Dot supplies an immutable proposal key, reviewed intent digest, decision reference, stable request ID and expected scheduler version. The reference is for audit and deduplication. Dot's authenticated action attests to agreement. The factory does not infer consent from the text of a message.
-- Store the structured intent before review. For existing plain text, preserve the complete proposal as the outcome and show the derived constraints and criterion before approval. Recompute its digest over the exact outcome, constraints, criteria and optional artifact type. Reject missing, changed, superseded or already linked proposals. The host resolves the protected main SHA, allocates a fresh issue ID and applies project priority policy. No caller-selected refs, replacement intent or executable instructions in the approval payload.
+- Store the structured intent before review. For existing plain text, preserve the complete proposal as the outcome and show the derived constraints and criterion before approval. Recompute its digest over the exact outcome, constraints, criteria and optional artifact type. Reject missing, changed, superseded or already linked proposals. The host resolves the protected integration SHA, allocates a fresh issue ID and applies project priority policy. No caller-selected refs, replacement intent or executable instructions in the approval payload.
 - Durably enqueue one existing Dot `Agree` command with those bindings. The scheduler transaction consumes the decision, links the proposal and creates one issue with one planning task. Admission can wait for capacity. Keep all worker limits, verification, CI and protected merge rules unchanged.
 - Return a durable receipt. After a timeout or restart, look up the same request before retrying. Identical retries return the original status. Reject reuse with different arguments. A concurrent loser must reconcile the existing link or refresh after a stale version. A queued receipt does not prove adoption. Surface a failed submission to Dot.
 - A rejection creates no work. A material change needs a fresh proposal and agreement. Legacy registered approvals remain valid only for their original scope.
@@ -63,13 +63,13 @@ Proposals are inert. An authorized approval command records the exact outcome, c
 | Active | Code integrated and required tasks satisfied | Candidate, reconcile the single issue PR |
 | Candidate | Changed base, review feedback or failed acceptance | Active, invalidate affected evidence and schedule repairs |
 | Candidate | Current merge policy satisfied | Merging, enqueue guarded merge |
-| Merging | Confirmed matching merge on main | Merged, store SHA and append one release input |
+| Merging | Confirmed matching merge on integration | Merged, store SHA and await independent release evidence |
 | Merging | Ambiguous provider result | Stay merging and reconcile before further writes |
 | Any open state | Blocker or changed intent | Suspend affected dispatch, record reason and inform Dot |
 | Blocked | Recorded resolution and valid revision | Re-evaluate from the last safe state |
 | Open | Cancellation | Stop new claims, reconcile outstanding effects, then mark cancelled if unmerged |
 
-A confirmed merge wins a cancellation race. Keep an audit record. Never silently revert main. Dot can revise a plan within intent. Product scope changes require a new agreed revision. Fence old runs, preserve historical results and invalidate dependent work before activating a replacement graph. A merged issue stays merged through release failures.
+A confirmed merge wins a cancellation race. Keep an audit record. Never silently revert integration or main. Dot can revise a plan within intent. Product scope changes require a new agreed revision. Fence old runs, preserve historical results and invalidate dependent work before activating a replacement graph. A merged issue stays merged through release failures.
 
 ### Plan validation
 

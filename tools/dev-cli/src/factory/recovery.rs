@@ -18,20 +18,12 @@ pub enum Recovery {
 }
 
 impl Snapshot {
-    /// Read-only preflight. The reducer repeats this on the transaction snapshot.
-    pub fn recovery_command(
-        &self,
-        issue: u64,
-        key: &str,
-        run: u64,
-        action: &Recovery,
-    ) -> Result<Command, String> {
+    pub(super) fn confirm_blocked(&self, issue: u64, key: &str, run: u64) -> Result<(), String> {
         let i = self.issues.get(&issue).ok_or("unknown issue")?;
         let t = i.tasks.get(key).ok_or("unknown task")?;
         let r = self.runs.get(&run).ok_or("unknown run")?;
         require(
             matches!(i.phase, Phase::Planning | Phase::Active)
-                && !self.paused.contains(&issue)
                 && matches!(t.status, Status::Blocked(_))
                 && t.last == Some(run)
                 && r.issue == issue
@@ -51,7 +43,22 @@ impl Snapshot {
                     other.issue == issue && other.key == key && other.stopped.is_none()
                 }),
             "requires the current confirmed stopped blocked attempt",
+        )
+    }
+    /// Read-only preflight. The reducer repeats this on the transaction snapshot.
+    pub fn recovery_command(
+        &self,
+        issue: u64,
+        key: &str,
+        run: u64,
+        action: &Recovery,
+    ) -> Result<Command, String> {
+        self.confirm_blocked(issue, key, run)?;
+        require(
+            !self.paused.contains(&issue),
+            "requires the current confirmed stopped blocked attempt",
         )?;
+        let i = &self.issues[&issue];
         match action {
             Recovery::Guide { rationale, options } => {
                 let mut reason = rationale.clone();

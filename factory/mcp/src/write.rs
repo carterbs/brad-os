@@ -1,5 +1,6 @@
 //! Legacy approvals and a separately enabled, trusted foreman port.
 mod accept;
+pub mod qa;
 mod recover;
 pub use accept::Port;
 use dev_cli::factory::{hash, store::Store, Actor, Command, Envelope, Intent};
@@ -171,7 +172,11 @@ fn enqueue(db: &mut Store, key: String, version: u64, command: Command) -> Resul
     let request = Envelope {
         source: SOURCE.into(),
         id: key.clone(),
-        actor: Actor::Dot,
+        actor: if matches!(command, Command::Feedback { .. }) {
+            Actor::Provider
+        } else {
+            Actor::Dot
+        },
         expected: Some(version),
         schema: 1,
         at: SystemTime::now()

@@ -13,6 +13,7 @@ use std::{
     path::Path,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+pub(in crate::factory) mod identity;
 mod merge;
 mod observe;
 mod planner;
@@ -33,11 +34,41 @@ pub struct Service {
     socket: Option<Socket>,
     wake: bool,
     next_read: Instant,
+    retry_protection: Instant,
     polls: BTreeMap<String, Instant>,
     merge_enabled: bool,
     _lock: File,
 }
 
+pub(super) fn executor_lock(path: &Path) -> Result<File, String> {
+    // Separate from SQLite's POSIX locks. Release automatically on process death.
+    let mut name = path.as_os_str().to_owned();
+    name.push(".executor.lock");
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(name)
+        .map_err(|e| e.to_string())?;
+    lock.try_lock()
+        .map_err(|e| format!("cannot acquire factory executor lock: {e}"))?;
+    Ok(lock)
+}
+pub(super) fn service_pin(
+    cwd: &str,
+    agents: &str,
+    rates: &Option<RateCard>,
+    merge: bool,
+) -> String {
+    hash(&(
+        cwd,
+        agents,
+        rates,
+        merge,
+        include_str!("../codex/CODEX_VERSION"),
+    ))
+}
 impl Service {
     pub fn open(
         path: &Path,
@@ -54,18 +85,23 @@ impl Service {
             .into_string()
             .map_err(|_| "invalid repository path")?;
         let path = path.canonicalize().map_err(|e| e.to_string())?;
-        // Separate from SQLite's POSIX locks. Release automatically on process death.
-        let mut name = path.as_os_str().to_owned();
-        name.push(".executor.lock");
-        let lock = File::options()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(name)
-            .map_err(|e| e.to_string())?;
-        lock.try_lock()
-            .map_err(|e| format!("cannot acquire factory executor lock: {e}"))?;
+        identity::verify(
+            &path,
+            &policy,
+            &agents,
+            &cwd,
+            merge_enabled,
+            rates.is_some(),
+        )?;
+        if agents.endpoint == identity::ENDPOINT {
+            identity::check_profiles(Path::new(identity::ROOT))?;
+        }
+        let lock = executor_lock(&path)?;
+        require(
+            !agents.repo.eq_ignore_ascii_case(github::BRADOS)
+                || (agents.repo == github::BRADOS && agents.base == github::INTEGRATION),
+            "BradOS issue delivery requires integration",
+        )?;
         let planner = &agents.roles[&Role::Planner];
         require(
             policy.planner.model == planner.tier
@@ -74,13 +110,12 @@ impl Service {
             "planner policy does not match local deployment",
         )?;
         let mut db = Store::open_existing(&path, policy.clone())?;
-        db.service_init(&hash(&(
-            &cwd,
-            &agents.digest,
-            &rates,
-            merge_enabled,
-            include_str!("../codex/CODEX_VERSION"),
-        )))?;
+        let expected = service_pin(&cwd, &agents.digest, &rates, merge_enabled);
+        if agents.endpoint == identity::ENDPOINT {
+            // This host must already have the separately reviewed cutover receipt.
+            db.require_pin(&expected)?;
+        }
+        db.service_init(&expected)?;
         let mut host = Self {
             db,
             policy,
@@ -90,6 +125,7 @@ impl Service {
             socket: None,
             wake: true,
             next_read: Instant::now(),
+            retry_protection: Instant::now(),
             polls: BTreeMap::new(),
             merge_enabled,
             _lock: lock,
@@ -170,6 +206,10 @@ impl Service {
       "allowed_paths":self.policy.paths,"task":spec,"prerequisites":attempt.deps,
       "feedback":attempt.parent.and_then(|r|state.feedback.get(&r))});
         let artifact = state.issues[&issue].intent.artifact;
+        if artifact.is_none() && state.project == "brados-live" {
+            prompt["mac_qa"] = json!(include_str!("../../../../../factory/prompts/mac-qa.md"));
+            prompt["delivery_target"]=json!("Use the configured base for every PR. Prior turns naming a different base are obsolete.");
+        }
         use codex::socket::ArtifactAccess;
         let mut access = None;
         if let Some(format) = artifact {
@@ -216,9 +256,29 @@ impl Service {
                 include_str!("../../../../../factory/prompts/artifact.md")
             )
         } else {
-            agent.prompt.clone()
+            if spec.kind == Kind::Integration && state.project == "brados-live" {
+                format!(
+                    "{}\n{}",
+                    agent.prompt,
+                    include_str!("../../../../../factory/prompts/refresh.md")
+                )
+            } else {
+                agent.prompt.clone()
+            }
+        };
+        let profile = if artifact.is_none() && self.agents.endpoint == identity::ENDPOINT {
+            let role = identity::profile(spec.kind);
+            if let Err(error) = identity::check_profiles(Path::new(identity::ROOT))
+                .and_then(|_| identity::provision(role))
+            {
+                return self.report(run, Report::Blocked(error));
+            }
+            Some(role)
+        } else {
+            None
         };
         let result = self.socket.as_mut().ok_or("disconnected")?.launch(
+            profile,
             access.as_ref(),
             &agent.model,
             &agent.effort,
@@ -226,7 +286,11 @@ impl Service {
             &instructions,
             &prompt.to_string(),
             schema,
-            prior.as_ref().map(Binding::thread),
+            if spec.kind == Kind::Integration && state.project == "brados-live" {
+                None // A resumed App Server thread can retain obsolete delivery instructions.
+            } else {
+                prior.as_ref().map(Binding::thread)
+            },
         );
         let (thread, turn) = match result {
             Ok(ids) => ids,
@@ -251,7 +315,22 @@ impl Service {
             if self.socket.is_none() {
                 break;
             }
-            let Some((key, effect)) = self.db.service_claim()? else {
+            let claim = if self.agents.repo == github::BRADOS {
+                self.db.guarded_claim(|| {
+                    if Instant::now() < self.retry_protection {
+                        return false;
+                    }
+                    if github::integration_ready(&self.policy) {
+                        return true;
+                    }
+                    eprintln!("launch held: integration protection unverified");
+                    self.retry_protection = Instant::now() + Duration::from_secs(30);
+                    false
+                })?
+            } else {
+                self.db.service_claim()?
+            };
+            let Some((key, effect)) = claim else {
                 break;
             };
             match effect {
@@ -365,6 +444,16 @@ impl Service {
         self.drain()?;
         let state = self.db.snapshot()?;
         let at = now()?;
+        for (&id, run) in &state.runs {
+            if run.phase == RunPhase::Unknown
+                && self
+                    .db
+                    .ownership_since(id)?
+                    .is_some_and(|t| at.saturating_sub(t) >= 120)
+            {
+                self.report(id, Report::Escalate)?;
+            }
+        }
         if at.saturating_sub(state.now) > 3600 {
             runtime::recover(&mut self.db, at)?;
             self.wake = true;
@@ -377,7 +466,13 @@ impl Service {
             self.submit(Command::Tick)?;
         }
         if self.socket.is_none() {
-            match Socket::connect(&self.agents.endpoint) {
+            let connection = if self.agents.endpoint == identity::ENDPOINT {
+                identity::check_profiles(Path::new(identity::ROOT))?;
+                Socket::connect_host()
+            } else {
+                Socket::connect(&self.agents.endpoint)
+            };
+            match connection {
                 Ok(s) => {
                     self.socket = Some(s);
                     self.wake = true;
@@ -403,6 +498,18 @@ impl Service {
         self.poll_github()
     }
     pub fn run(&mut self) -> Result<(), String> {
+        if self.agents.endpoint == identity::ENDPOINT && self.policy.project == "brados-live" {
+            std::thread::spawn(|| loop {
+                let result = std::process::Command::new("/usr/bin/python3")
+                    .args(["-I", "-c", include_str!("refresh.py")])
+                    .current_dir(identity::ROOT)
+                    .status();
+                if !matches!(result,Ok(s) if s.success()) {
+                    eprintln!("integration refresh needs attention");
+                }
+                std::thread::sleep(Duration::from_secs(30));
+            });
+        }
         loop {
             self.step()?;
             std::thread::sleep(if self.socket.is_some() {
@@ -414,6 +521,13 @@ impl Service {
     }
 }
 
+#[cfg(test)]
+fn fixture_agents(manifest: &Path) -> Agents {
+    let mut a = Agents::load(manifest).unwrap();
+    a.repo = "fixture/offline".into();
+    a.digest = hash(&(&a.repo, &a.base, &a.endpoint, &a.roles));
+    a
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -539,7 +653,7 @@ mod tests {
         let mut host = Service::open(
             &path,
             policy(),
-            Agents::load(&manifest).unwrap(),
+            fixture_agents(&manifest),
             tmp.path(),
             None,
             false,

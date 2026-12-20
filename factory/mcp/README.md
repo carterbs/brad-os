@@ -32,7 +32,7 @@ For [single-step approval](../../docs/factory/scheduler.md#foreman-agreement), s
 The project must match the pinned policy. An absolute local Git path also works for fixtures. The retired list names superseded proposal keys. They cannot be submitted by this port, including through legacy decisions, and do not wake Dot. Their issue numbers remain reserved. Restart the connector after changing the port configuration.
 
 1. Create an inert proposal using `live_propose_issue`. Prefer text containing a JSON object with `outcome`, `constraints`, a nonempty `criteria` array and optionally `artifact` of `html` or `pdf`. Plain text is preserved as one outcome. Text beginning with a brace must be a valid intent.
-2. After adoption read `live_list_issues.reviewable`. Show the owner the intent. On agreement call `live_accept_proposal` with `proposal`, its `digest`, a unique stable `decision` reference, `request_id` and `expected_version`. No registry write is needed. The host resolves refs/heads/main with Git, uses priority 1 and selects the next issue number above the registry and scheduler high-water marks.
+2. After adoption read `live_list_issues.reviewable`. Show the owner the intent. On agreement call `live_accept_proposal` with `proposal`, its `digest`, a unique stable `decision` reference, `request_id` and `expected_version`. No registry write is needed. The host resolves refs/heads/integration with Git, uses priority 1 and selects the next issue number above the registry and scheduler high-water marks.
 3. Reconcile through `live_get_request` and `live_list_issues.links`. The returned issue number is provisional until applied. Replaying identical inputs resolves the prior receipt even if Git is offline. Concurrent commands can race on a version. After rejection refresh state, check the link and digest, then resubmit only if still needed with a fresh request ID.
 
 ## Stopped-task recovery
@@ -118,3 +118,13 @@ cargo test --locked -p dev-cli --lib factory
 ```
 
 The subprocess tests exercise real stdio, SQLite, idempotent intake, live notifications, reconnection, read-only isolation and resolution. See the [formal verification guide](../../docs/factory/verification.md) for the attention model and contract checks. The trusted manifest now pins shared unattended instructions, so review the deployment digest before upgrading a running project.
+
+### Foreman recovery and simulator QA
+
+The recovery-enabled Dot port exposes three additional tools. See the [foreman instructions](../prompts/foreman-recovery.md) for the Mac QA handoff.
+
+- `live_list_qa_requests` reads stopped simulator requests with their evidence requirements. A listing does not launch a QA agent.
+- `live_report_qa` returns a pass or failure with the tested commit or tree to the same stopped assignment. The foreman checks that the reported evidence covers the candidate. The worker verifies applicable evidence before submission.
+- `live_request_repair` routes a stopped downstream finding to a satisfied upstream code task and invalidates dependents. The issue must have no active workers.
+
+Both writes require a version, idempotency key, issue, task, run, assigned head and evidence. Check the receipt with `live_get_request`. Escalated assignments still own a slot. They are not stopped blockers.
