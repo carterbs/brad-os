@@ -215,6 +215,29 @@ impl Service {
         if runner != "local" || authorized.model != spec.model || authorized.effort != spec.effort {
             return self.report(run, Report::Blocked("role policy mismatch".into()));
         }
+        // Keep the durable DAG node and launch claim, including legacy plans.
+        // A fresh claim allows one PR request or a read-only refresh check.
+        let refresh = spec.kind == Kind::Integration && state.project == "brados-live";
+        if refresh {
+            let current = &state.issues[&issue];
+            let deadline = Instant::now() + Duration::from_secs(45);
+            if let Some(report) = merge::prepare(
+                issue,
+                &head,
+                current.pr.as_deref(),
+                current.head == head
+                    && self.merge_enabled
+                    && self.agents.endpoint == identity::ENDPOINT,
+                |p| github::get(p, deadline),
+                || {
+                    identity::check_profiles(Path::new(identity::ROOT))
+                        .and_then(|_| identity::provision("integration"))
+                },
+                merge::execute,
+            ) {
+                return self.report(run, report);
+            }
+        }
         let prior = resume.as_deref().map(Binding::restore).transpose()?;
         if prior
             .as_ref()
@@ -277,25 +300,20 @@ impl Service {
         } else {
             codex::output_schema()
         };
-        let instructions = if artifact.is_some() {
+        let instructions = if refresh {
+            prompt["role"] = json!("Worker");
+            include_str!("../../../../../factory/prompts/refresh.md").to_string()
+        } else if artifact.is_some() {
             format!(
                 "{}\n\n{}",
                 agent.prompt,
                 include_str!("../../../../../factory/prompts/artifact.md")
             )
         } else {
-            if spec.kind == Kind::Integration && state.project == "brados-live" {
-                format!(
-                    "{}\n{}",
-                    agent.prompt,
-                    include_str!("../../../../../factory/prompts/refresh.md")
-                )
-            } else {
-                agent.prompt.clone()
-            }
+            agent.prompt.clone()
         };
         let profile = if artifact.is_none() && self.agents.endpoint == identity::ENDPOINT {
-            let role = identity::profile(spec.kind);
+            let role = identity::profile(if refresh { Kind::Check } else { spec.kind });
             if let Err(error) = identity::check_profiles(Path::new(identity::ROOT))
                 .and_then(|_| identity::provision(role))
             {
@@ -314,8 +332,8 @@ impl Service {
             &instructions,
             &prompt.to_string(),
             schema,
-            if spec.kind == Kind::Integration && state.project == "brados-live" {
-                None // A resumed App Server thread can retain obsolete delivery instructions.
+            if refresh {
+                None
             } else {
                 prior.as_ref().map(Binding::thread)
             },
