@@ -1381,3 +1381,291 @@ fn recovery_is_explicit_scoped_and_replay_safe() {
         db.verify_replay().unwrap();
     }
 }
+
+#[test]
+fn blocked_revision_rejects_rejected_material_and_reference() {
+    use dev_cli::factory::{
+        hash, Actor, Command, Effect, Envelope, Intent, Model, Recovery, Report,
+    };
+
+    let (dir, mut db, _) = fixture();
+    let root = dir.path();
+    let policy = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tools/dev-cli/factory-policy.example.json");
+    let approvals = root.join("approvals.json");
+    let port = root.join("port");
+    fs::write(
+        &port,
+        json!({"project":"demo","repository":root,"retired":[]}).to_string(),
+    )
+    .unwrap();
+    let current = Intent {
+        artifact: None,
+        outcome: "Current scope".into(),
+        constraints: "Local only".into(),
+        criteria: ["current".into()].into(),
+    };
+    let rejected = Intent {
+        artifact: None,
+        outcome: "Rejected material".into(),
+        constraints: "Local only".into(),
+        criteria: ["rejected".into()].into(),
+    };
+    let rejected_text = serde_json::to_string(&rejected).unwrap();
+    let fresh = Intent {
+        artifact: None,
+        outcome: "Fresh material".into(),
+        constraints: "Local only".into(),
+        criteria: ["fresh".into()].into(),
+    };
+    let send = |db: &mut Store, id: &str, actor, command| {
+        let version = db.snapshot().unwrap().version;
+        db.apply(&Envelope {
+            schema: 1,
+            id: id.into(),
+            source: "fixture".into(),
+            expected: Some(version),
+            actor,
+            at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+            command,
+        })
+        .unwrap();
+    };
+    send(
+        &mut db,
+        "propose-rejected",
+        Actor::Worker,
+        Command::Propose {
+            key: "rejected-proposal".into(),
+            text: rejected_text.clone(),
+        },
+    );
+    send(
+        &mut db,
+        "reject-proposal",
+        Actor::Dot,
+        Command::Reject {
+            decision: "spent-rejection-ref".into(),
+            proposal: Some("rejected-proposal".into()),
+            idea: rejected_text.clone(),
+            rationale: "Keep the agreed scope".into(),
+        },
+    );
+    send(
+        &mut db,
+        "agree-current",
+        Actor::Dot,
+        Command::Agree {
+            routing: Default::default(),
+            issue: 9,
+            intent: current.clone(),
+            digest: hash(&current),
+            decision: "initial-agreement".into(),
+            priority: 1,
+            head: "main".into(),
+            proposal: None,
+        },
+    );
+    let (operation, effect) = db.service_claim().unwrap().unwrap();
+    assert!(matches!(effect, Effect::Launch { run: 1, .. }));
+    let binding =
+        dev_cli::factory::codex::Binding::new(1, "revision-thread".into(), "revision-turn".into())
+            .unwrap();
+    db.bind(&operation, &json!(binding).to_string()).unwrap();
+    send(
+        &mut db,
+        "start-current",
+        Actor::Provider,
+        Command::Observe {
+            run: 1,
+            report: binding.started(Model::Sol),
+        },
+    );
+    send(
+        &mut db,
+        "block-current",
+        Actor::Provider,
+        Command::Observe {
+            run: 1,
+            report: Report::Blocked("needs a fresh plan".into()),
+        },
+    );
+    send(
+        &mut db,
+        "propose-fresh",
+        Actor::Worker,
+        Command::Propose {
+            key: "fresh-proposal".into(),
+            text: serde_json::to_string(&fresh).unwrap(),
+        },
+    );
+    let before = db.snapshot().unwrap();
+    let mut client = Client::options(
+        &root.join("state.db"),
+        &policy,
+        &approvals,
+        "--dot",
+        Some(&port),
+        true,
+    );
+    let current_digest = hash(&current);
+    let exact_args = json!({
+        "request_id":"revision-rejected-material",
+        "expected_version":before.version,
+        "issue":9,
+        "task":"plan",
+        "run":1,
+        "current_digest":current_digest.clone(),
+        "proposal":"rejected-proposal",
+        "digest":hash(&rejected),
+        "owner_decision":"fresh-owner-decision"
+    });
+    let exact_response = client.request_raw(
+        2,
+        "tools/call",
+        json!({"name":"live_revise_blocked_issue","arguments":exact_args}),
+    );
+    assert!(tool_call_failed(&exact_response), "{exact_response}");
+    assert!(db
+        .mailbox_status("foreman-mcp", "revision-rejected-material")
+        .unwrap()
+        .is_none());
+    assert_eq!(db.snapshot().unwrap(), before);
+
+    let reused_args = json!({
+        "request_id":"revision-reused-rejection-ref",
+        "expected_version":before.version,
+        "issue":9,
+        "task":"plan",
+        "run":1,
+        "current_digest":current_digest.clone(),
+        "proposal":"fresh-proposal",
+        "digest":hash(&fresh),
+        "owner_decision":"spent-rejection-ref"
+    });
+    let reused_response = client.request_raw(
+        3,
+        "tools/call",
+        json!({"name":"live_revise_blocked_issue","arguments":reused_args}),
+    );
+    assert!(tool_call_failed(&reused_response), "{reused_response}");
+    assert!(db
+        .mailbox_status("foreman-mcp", "revision-reused-rejection-ref")
+        .unwrap()
+        .is_none());
+    assert_eq!(db.snapshot().unwrap(), before);
+
+    for (id, proposal, revision, decision) in [
+        (
+            "direct-rejected-material",
+            "rejected-proposal",
+            rejected.clone(),
+            "fresh-owner-decision",
+        ),
+        (
+            "direct-reused-rejection-ref",
+            "fresh-proposal",
+            fresh.clone(),
+            "spent-rejection-ref",
+        ),
+    ] {
+        let input = Envelope {
+            schema: 1,
+            id: id.into(),
+            source: "fixture-direct".into(),
+            expected: Some(before.version),
+            actor: Actor::Dot,
+            at: 0,
+            command: Command::RecoverTask {
+                issue: 9,
+                key: "plan".into(),
+                run: 1,
+                action: Recovery::Revise {
+                    current_digest: current_digest.clone(),
+                    proposal: proposal.into(),
+                    digest: hash(&revision),
+                    owner_decision: decision.into(),
+                },
+            },
+        };
+        assert!(db.apply(&input).is_err());
+        assert_eq!(db.snapshot().unwrap(), before);
+    }
+
+    let stale_args = json!({
+        "request_id":"revision-stale-version",
+        "expected_version":before.version.saturating_sub(1),
+        "issue":9,
+        "task":"plan",
+        "run":1,
+        "current_digest":current_digest.clone(),
+        "proposal":"fresh-proposal",
+        "digest":hash(&fresh),
+        "owner_decision":"another-fresh-owner-decision"
+    });
+    let stale_response = client.request_raw(
+        4,
+        "tools/call",
+        json!({"name":"live_revise_blocked_issue","arguments":stale_args}),
+    );
+    assert!(tool_call_failed(&stale_response), "{stale_response}");
+    assert!(db
+        .mailbox_status("foreman-mcp", "revision-stale-version")
+        .unwrap()
+        .is_none());
+    assert_eq!(db.snapshot().unwrap(), before);
+
+    let fresh_args = json!({
+        "request_id":"revision-fresh-material",
+        "expected_version":before.version,
+        "issue":9,
+        "task":"plan",
+        "run":1,
+        "current_digest":current_digest.clone(),
+        "proposal":"fresh-proposal",
+        "digest":hash(&fresh),
+        "owner_decision":"fresh-owner-decision"
+    });
+    let queued = client.call(5, "live_revise_blocked_issue", fresh_args.clone());
+    assert_eq!(queued["status"], "queued");
+    assert_eq!(
+        client.call(6, "live_revise_blocked_issue", fresh_args.clone()),
+        queued
+    );
+    let mut conflicting = fresh_args.clone();
+    conflicting["owner_decision"] = json!("conflicting-owner-decision");
+    let conflict_response = client.request_raw(
+        7,
+        "tools/call",
+        json!({"name":"live_revise_blocked_issue","arguments":conflicting}),
+    );
+    assert!(tool_call_failed(&conflict_response), "{conflict_response}");
+    assert!(db.consume().unwrap());
+    assert_eq!(
+        db.mailbox_status("foreman-mcp", "revision-fresh-material")
+            .unwrap()
+            .unwrap()
+            .1,
+        "applied"
+    );
+    assert_eq!(db.snapshot().unwrap().issues[&9].intent, fresh);
+    assert_eq!(db.snapshot().unwrap().links["fresh-proposal"], 9);
+    assert_eq!(db.snapshot().unwrap().issues[&9].revision, 1);
+    drop(client);
+    drop(db);
+
+    let db = Store::open_existing(
+        &root.join("state.db"),
+        serde_json::from_slice(&fs::read(&policy).unwrap()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        db.snapshot().unwrap().rejections["spent-rejection-ref"].idea,
+        rejected_text
+    );
+    assert_eq!(db.snapshot().unwrap().issues[&9].intent, fresh);
+    db.verify_replay().unwrap();
+}

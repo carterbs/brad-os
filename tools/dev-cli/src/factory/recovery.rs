@@ -107,6 +107,10 @@ impl Snapshot {
                     .map_err(|_| "revision requires a structured intent")?;
                 intent.validate()?;
                 require(hash(&intent) == *digest, "revision digest mismatch")?;
+                require(
+                    !self.rejects_decision(owner_decision, Some(proposal), &intent),
+                    "proposal or decision was rejected",
+                )?;
                 Ok(Command::Amend {
                     issue,
                     intent,

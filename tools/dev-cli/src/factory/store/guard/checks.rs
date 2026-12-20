@@ -392,7 +392,12 @@ fn delivery(old: &Snapshot, new: &Snapshot, p: &Policy, input: &Envelope) -> Res
                             decision,
                             digest,
                             ..
-                        } => issue == id && decision == &i.decision && digest == &i.digest,
+                        } => {
+                            issue == id
+                                && decision == &i.decision
+                                && digest == &i.digest
+                                && !old.rejects_decision(decision, None, &i.intent)
+                        }
                         Command::RecoverTask {
                             issue,
                             key,
@@ -410,6 +415,7 @@ fn delivery(old: &Snapshot, new: &Snapshot, p: &Policy, input: &Envelope) -> Res
                             && digest == &i.digest
                             && owner_decision == &i.decision
                             && !old.consumed(owner_decision)
+                            && !old.rejects_decision(owner_decision, Some(proposal), &i.intent)
                             && !old.links.contains_key(proposal)
                             && new.links.get(proposal) == Some(id)
                             && old
@@ -631,4 +637,64 @@ pub(super) fn transition(
     snapshot(new, p)?;
     admissions(old, new, p, input)?;
     delivery(old, new, p, input)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::factory::{fixtures, store::Store};
+
+    #[test]
+    fn transition_guard_rejects_rejected_amendment_material_and_reference() {
+        let p = fixtures::policy();
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Store::open(&dir.path().join("guard-rejection.db"), p.clone()).unwrap();
+        let mut rejected = fixtures::intent();
+        rejected.outcome = "Rejected scope".into();
+        let idea = serde_json::to_string(&rejected).unwrap();
+        db.apply(&Envelope {
+            source: "dot".into(),
+            id: "guard-rejection".into(),
+            expected: Some(0),
+            actor: Actor::Dot,
+            at: 0,
+            schema: 1,
+            command: Command::Reject {
+                decision: "spent-rejection-ref".into(),
+                proposal: None,
+                idea,
+                rationale: "Keep the agreed scope".into(),
+            },
+        })
+        .unwrap();
+        db.apply(&fixtures::agree(1)).unwrap();
+        let old = db.snapshot().unwrap();
+        let mut without_rejection = old.clone();
+        without_rejection.rejections.clear();
+        let mut fresh = fixtures::intent();
+        fresh.outcome = "Freshly approved scope".into();
+
+        for (id, intent, decision) in [
+            ("guard-exact-material", rejected, "fresh-exact-ref"),
+            ("guard-spent-reference", fresh, "spent-rejection-ref"),
+        ] {
+            let input = Envelope {
+                source: "dot".into(),
+                id: id.into(),
+                expected: Some(old.version),
+                actor: Actor::Dot,
+                at: 0,
+                schema: 1,
+                command: Command::Amend {
+                    issue: 1,
+                    digest: hash(&intent),
+                    intent,
+                    decision: decision.into(),
+                },
+            };
+            let mut proposed = decide(&without_rejection, &input, &p).unwrap();
+            proposed.state.rejections = old.rejections.clone();
+            assert!(transition(&old, &proposed.state, &p, &input).is_err());
+        }
+    }
 }

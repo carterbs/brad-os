@@ -57,6 +57,10 @@ impl Snapshot {
                     hash(&intent) == digest && i.digest != digest,
                     "invalid changed intent",
                 )?;
+                require(
+                    !self.rejects_decision(&decision, None, &intent),
+                    "proposal or decision was rejected",
+                )?;
                 require(!self.writing(id), "reconcile outstanding writes first")?;
                 self.invalidate(id, &keys)?;
                 let i = self.get(id)?;

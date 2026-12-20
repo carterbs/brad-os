@@ -868,6 +868,118 @@ mod tests {
     }
 
     #[test]
+    fn amendment_rejects_rejected_material_and_reference_atomically() {
+        use crate::factory::{fixtures::intent, Actor, Command, Intent};
+
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("rejection-amend.db");
+        let mut db = Store::open(&path, policy()).unwrap();
+        let mut rejected = intent();
+        rejected.outcome = "Rejected scope".into();
+        let rejected_text = serde_json::to_string(&rejected).unwrap();
+        let rejection = Envelope {
+            source: "dot".into(),
+            id: "record-rejection".into(),
+            expected: Some(0),
+            actor: Actor::Dot,
+            at: 0,
+            schema: 1,
+            command: Command::Reject {
+                decision: "spent-rejection-ref".into(),
+                proposal: None,
+                idea: rejected_text.clone(),
+                rationale: "Keep the agreed scope".into(),
+            },
+        };
+        db.apply(&rejection).unwrap();
+        db.apply(&agree(1)).unwrap();
+        let before = db.snapshot().unwrap();
+        let amendment = |id: &str, expected, intent: Intent, decision: &str| Envelope {
+            source: "dot".into(),
+            id: id.into(),
+            expected: Some(expected),
+            actor: Actor::Dot,
+            at: 0,
+            schema: 1,
+            command: Command::Amend {
+                issue: 1,
+                digest: hash(&intent),
+                intent,
+                decision: decision.into(),
+            },
+        };
+
+        let exact = amendment(
+            "amend-rejected-material",
+            before.version,
+            rejected.clone(),
+            "fresh-exact-ref",
+        );
+        let exact_error = db.apply(&exact).unwrap_err();
+        assert_eq!(db.apply(&exact).unwrap_err(), exact_error);
+        assert_eq!(db.snapshot().unwrap(), before);
+
+        let mut fresh = intent();
+        fresh.outcome = "Freshly approved scope".into();
+        let reused = amendment(
+            "amend-reused-rejection-ref",
+            before.version,
+            fresh.clone(),
+            "spent-rejection-ref",
+        );
+        assert!(db.apply(&reused).is_err());
+        assert_eq!(db.snapshot().unwrap(), before);
+
+        let stale = amendment(
+            "amend-stale-version",
+            before.version.saturating_sub(1),
+            fresh.clone(),
+            "fresh-stale-ref",
+        );
+        assert!(db.apply(&stale).is_err());
+        assert_eq!(db.snapshot().unwrap(), before);
+        let mut conflict = stale.clone();
+        conflict.command = Command::Amend {
+            issue: 1,
+            digest: hash(&rejected),
+            intent: rejected,
+            decision: "different-payload".into(),
+        };
+        assert!(db
+            .apply(&conflict)
+            .unwrap_err()
+            .contains("conflicting input identity"));
+        assert_eq!(db.snapshot().unwrap(), before);
+
+        drop(db);
+        let mut db = Store::open_existing(&path, policy()).unwrap();
+        assert_eq!(db.snapshot().unwrap(), before);
+        assert_eq!(
+            db.snapshot().unwrap().rejections["spent-rejection-ref"].idea,
+            rejected_text
+        );
+
+        let accepted = amendment(
+            "amend-fresh-material",
+            before.version,
+            fresh.clone(),
+            "fresh-owner-approval",
+        );
+        let revised = db.apply(&accepted).unwrap();
+        assert_eq!(revised.state.issues[&1].intent, fresh);
+        assert_eq!(revised.state.issues[&1].decision, "fresh-owner-approval");
+        assert!(revised.state.issues[&1]
+            .previous_decisions
+            .contains("decision-1"));
+        assert_eq!(db.apply(&accepted).unwrap(), revised);
+        drop(db);
+
+        let db = Store::open_existing(&path, policy()).unwrap();
+        assert_eq!(db.snapshot().unwrap(), revised.state);
+        db.verify_replay().unwrap();
+    }
+
+    #[test]
     fn fail_closed_on_corrupt_or_incompatible_state() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("db");

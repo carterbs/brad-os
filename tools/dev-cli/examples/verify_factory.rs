@@ -51,7 +51,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("RoleDispatch", 45),
         ("Attention", 40),
         ("Wake", 92160),
-        ("Foreman", 1024),
+        ("Foreman", 2048),
         ("TaskRecovery", 3072),
         ("Reconcile", 520),
         ("Adoption", 353),
