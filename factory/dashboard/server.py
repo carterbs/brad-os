@@ -124,7 +124,15 @@ def session(r):
     return dict(data, ongoing=list(tools.values())[-3:])
 
 
-def performance(c, state, now):
+def is_qa(question):
+    # Match the foreman MCP's native request markers (mcp/src/write/qa.rs).
+    return bool(re.search(
+        "mac_qa|coresimulator|swiftpm|xcodebuild|xcresult|simulator walkthrough|simulator verification",
+        question, re.I,
+    ))
+
+
+def performance(c, state, now, questions):
     import statistics
     from collections import defaultdict
 
@@ -220,6 +228,10 @@ def performance(c, state, now):
                 ),
                 default=None,
             )
+        if category == "Recovery" and (
+            is_qa(questions.get(n, "")) or title.startswith("QA · ")
+        ):
+            category = "QA"
         rows.append(
             dict(
                 at=at,
@@ -242,7 +254,7 @@ def performance(c, state, now):
     for row in rows:
         n = row["run"]
         if (
-            row["category"] != "Recovery"
+            row["category"] not in ("Recovery", "QA")
             or row["status"] != "Applied"
             or n not in blocked
             or n in replies
@@ -282,10 +294,17 @@ def performance(c, state, now):
             else:
                 row["outcome"] = "Awaiting follow-up"
     recent = [v for v in replies.values() if now - v["at"] < 86400]
+    def summary(category):
+        actions = [v for v in recent if v["category"] == category]
+        return dict(
+            responses=len(actions),
+            median=statistics.median(v["delay"] for v in actions) if actions else None,
+            again=sum(v["outcome"] == "Blocked again" for v in actions),
+        )
+
     metrics = dict(
-        responses=len(recent),
-        median=statistics.median([v["delay"] for v in recent]) if recent else None,
-        again=sum(v["outcome"] == "Blocked again" for v in recent),
+        **summary("Recovery"),
+        qa=summary("QA"),
         accepted=sum(
             v["category"] == "Intake"
             and v["title"] == "Accepted"
@@ -321,12 +340,8 @@ def route(t, question, paused, manual, active):
     if name == "Blocked":
         if "Provider safety flag" in question:
             return "Owner", "Owner review"
-        if re.search(
-            "mac_qa|coresimulator|swiftpm|xcodebuild|xcresult|simulator walkthrough|simulator verification",
-            question,
-            re.I,
-        ):
-            return "Foreman", "Mac QA"
+        if is_qa(question):
+            return "QA", "Mac QA"
         return "Foreman", "Decision"
     if name in ("Checking", "Integrating", "Backoff"):
         return "Automatic", {
@@ -368,6 +383,51 @@ def merged_prs(c, state):
     return sorted(merged.values(), key=lambda row: row["at"] or 0, reverse=True)
 
 
+def observer_health(path, now, slots):
+    # The viewer is independent of the executor, so a frozen writer cannot
+    # leave a green badge indefinitely. Never use worker silence as stop proof.
+    try:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as c:
+            c.execute("begin")
+            row = c.execute("SELECT data FROM health WHERE id=1").fetchone()
+            if not row:
+                return "Starting", ["Waiting for the first executor heartbeat"], []
+            data = json.loads(row[0])
+            history = list(c.execute(
+                "SELECT at,scope,fault FROM history ORDER BY seq DESC LIMIT 12"
+            ))
+        notes = []
+        stale = not 0 <= now - data["heartbeat"] < 120
+        if stale:
+            notes.append("Executor heartbeat missing for two minutes or clock changed")
+        messages = {
+            "NoCompletion": "Work pending for 30 minutes without a worker finishing",
+            "HistoryLimit": "Incoming WebSocket message exceeded 64 MiB",
+            "RequestLimit": "Outgoing request exceeded 8 MiB",
+            "EventBytes": "Notification buffer exceeded 16 MiB",
+            "EventCount": "More than 4,096 notifications pending",
+            "Timeout": "App Server response exceeded 15 seconds",
+            "Unbound": "Launch has no confirmed session",
+            "Protection": "Integration protection check unavailable",
+            "Unconfirmed": "Worker ownership or result unconfirmed",
+        }
+        for key, item in data["issues"].items():
+            label = messages.get(item["fault"], item["fault"])
+            scope = key.replace("run/", "Run ")
+            action = "launches paused pending probe" if item["pause"] else (
+                "isolated for recheck" if item["isolated"] and key.startswith("run/") else "checking"
+            )
+            notes.append(f"{scope} · {label} · {action}")
+        for slot in slots:
+            if slot and slot["status"] in ("Escalated", "Unknown", "Recovering") and (
+                f'run/{slot["run"]}' not in data["issues"]
+            ):
+                notes.append(f'Run {slot["run"]} · {slot["status"]}')
+        return ("Stalled" if stale else "Degraded" if notes else "Running"), notes, history
+    except (sqlite3.Error, OSError, KeyError, ValueError, TypeError):
+        return "Unknown", ["Executor health journal unavailable"], []
+
+
 def snapshot():
     with closing(sqlite3.connect(DB.as_uri() + "?mode=ro", uri=True, timeout=2)) as c:
         c.execute("pragma query_only=on")
@@ -378,7 +438,7 @@ def snapshot():
         questions = dict(c.execute("select run,question from service_questions"))
         now = int(time.time())
         merged = merged_prs(c, state)
-        changes, metrics, blocked, elapsed = performance(c, state, now)
+        changes, metrics, blocked, elapsed = performance(c, state, now, questions)
         uncertain = {}
         for n, r in state["runs"].items():
             if r["phase"] in ("Unknown", "Escalated"):
@@ -390,7 +450,8 @@ def snapshot():
                     (f"run {n} ownership unknown", int(n)),
                 ).fetchone()[0]
         incident = bool(c.execute("select count(*) from incident").fetchone()[0])
-    slots = [None] * (state.get("capacity") or policy)["limit"]
+    capacity = state.get("capacity")
+    slots = [None] * (capacity[0] if isinstance(capacity, list) else (capacity or policy)["limit"])
     live = set()
     for n, r in state["runs"].items():
         if r.get("stopped") is not None:
@@ -496,7 +557,12 @@ def snapshot():
         health = "Running" if b"state = running" in p.stdout else "Check executor"
     except (OSError, subprocess.TimeoutExpired):
         health = "Unknown"
+    observed, alerts, history = observer_health(DB.with_suffix(".health.sqlite"), now, slots)
+    if health == "Running":
+        health = observed
     return dict(
+        alerts=alerts,
+        incidents=history,
         at=now,
         metrics=metrics,
         merged=merged,

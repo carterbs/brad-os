@@ -70,14 +70,30 @@ pub fn poll(
     effect: &Effect,
 ) -> Result<Option<Receipt>, String> {
     let deadline = Instant::now() + Duration::from_secs(45);
-    inspect(repo, base, policy, state, effect, |path| {
-        get(path, deadline)
-    })
+    let mut fault = None;
+    let receipt = inspect(repo, base, policy, state, effect, |path| match checked_get(
+        path, deadline,
+    ) {
+        Ok(v) => Some(v),
+        Err(e) => {
+            fault = Some(e);
+            None
+        }
+    })?;
+    match (receipt, fault) {
+        (None, Some(e)) => Err(e.into()),
+        (value, _) => Ok(value),
+    }
 }
 
 pub(super) fn get(path: &str, deadline: Instant) -> Option<Value> {
+    checked_get(path, deadline).ok()
+}
+pub(super) const GH_TIMEOUT: &str = "GitHub read timeout";
+pub(super) const GH_LIMIT: &str = "GitHub response exceeds 4 MiB";
+fn checked_get(path: &str, deadline: Instant) -> Result<Value, &'static str> {
     if Instant::now() >= deadline {
-        return None;
+        return Err(GH_TIMEOUT);
     }
     const MAX: u64 = 4 * 1024 * 1024;
     let mut child = Command::new("gh")
@@ -87,14 +103,17 @@ pub(super) fn get(path: &str, deadline: Instant) -> Option<Value> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .ok()?;
-    let stdout = child.stdout.take()?;
+        .map_err(|_| "GitHub CLI unavailable")?;
+    let stdout = child.stdout.take().ok_or("GitHub pipe unavailable")?;
     let (tx, rx) = mpsc::sync_channel(1);
     thread::spawn(move || {
         let mut bytes = Vec::new();
-        if stdout.take(MAX + 1).read_to_end(&mut bytes).is_ok() && bytes.len() as u64 <= MAX {
-            let _ = tx.send(bytes);
-        }
+        let read = stdout.take(MAX + 1).read_to_end(&mut bytes);
+        let _ = tx.send(if bytes.len() as u64 > MAX {
+            Err(GH_LIMIT)
+        } else {
+            read.map(|_| bytes).map_err(|_| "GitHub pipe read failed")
+        });
     });
     let result = loop {
         match child.try_wait() {
@@ -103,17 +122,17 @@ pub(super) fn get(path: &str, deadline: Instant) -> Option<Value> {
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                break false;
+                return Err(GH_TIMEOUT);
             }
         }
     };
-    if !result {
-        return None;
-    }
     let bytes = rx
         .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        .ok()?;
-    serde_json::from_slice(&bytes).ok()
+        .map_err(|_| GH_TIMEOUT)??;
+    if !result {
+        return Err("GitHub request failed");
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "invalid GitHub response")
 }
 
 fn valid_component(s: &str) -> bool {
