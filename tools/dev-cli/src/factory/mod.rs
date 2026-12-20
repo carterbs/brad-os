@@ -10,10 +10,13 @@ pub mod service;
 pub mod wake;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+mod routing;
+pub use routing::*;
 mod plan;
 pub use plan::*;
 mod delivery;
 mod queue;
+pub mod release_qa;
 pub use delivery::*;
 #[cfg(test)]
 mod fixtures;
@@ -45,6 +48,8 @@ pub struct Snapshot {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Issue {
+    #[serde(default, skip_serializing_if = "Routing::is_empty")]
+    pub routing: Routing,
     /// Resolved policy used to interpret the accepted graph.
     pub policy_digest: String,
     pub previous_decisions: BTreeSet<String>,
@@ -114,6 +119,7 @@ pub enum RunPhase {
     Launching,
     Running,
     Unknown,
+    Escalated,
     Draining,
     Stopped(String),
 }
@@ -121,6 +127,7 @@ pub enum RunPhase {
 pub enum Report {
     Started { session: String, model: Model },
     Unknown,
+    Escalate,
     Submitted,
     Transient,
     Blocked(String),
@@ -216,7 +223,14 @@ pub enum Command {
         key: String,
         text: String,
     },
+    SetTaskModel {
+        issue: u64,
+        key: String,
+        route: Route,
+    },
     Agree {
+        #[serde(default, skip_serializing_if = "Routing::is_empty")]
+        routing: Routing,
         issue: u64,
         intent: Intent,
         digest: String,
@@ -372,9 +386,13 @@ impl Snapshot {
             .get_mut(&id)
             .ok_or_else(|| "unknown issue".into())
     }
-    fn accept(&mut self, id: u64, plan: Plan, p: &Policy) -> Result<(), String> {
+    fn accept(&mut self, id: u64, mut plan: Plan, p: &Policy) -> Result<(), String> {
         let i = self.get(id)?;
-        match plan.validate(p, &i.intent) {
+        let result = i
+            .routing
+            .route_plan(&mut plan)
+            .and_then(|()| plan.validate(p, &i.intent));
+        match result {
             Err(reason) => {
                 i.phase = Phase::Blocked(reason.clone());
                 self.events
@@ -434,6 +452,7 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
         Propose { .. } => false,
         Amend { .. } | ContinueArtifact { .. } => true,
         Agree { .. }
+        | SetTaskModel { .. }
         | Revise { .. }
         | Hold { .. }
         | RecoverTask { .. }
@@ -516,7 +535,9 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
                 "proposal conflict",
             )?;
         }
+        SetTaskModel { issue, key, route } => s.set_task_model(p, issue, key, route)?,
         Agree {
+            routing,
             issue,
             intent,
             digest,
@@ -526,6 +547,7 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
             proposal,
         } => {
             intent.validate()?;
+            routing.validate(p)?;
             require(
                 nonempty(&decision) && nonempty(&head) && priority <= 3 && hash(&intent) == digest,
                 "invalid agreement",
@@ -539,7 +561,7 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
             }
             if let Some(i) = s.issues.get(&issue) {
                 require(
-                    i.decision == decision && i.digest == digest,
+                    i.decision == decision && i.digest == digest && i.routing == routing,
                     "issue already exists",
                 )?;
             } else {
@@ -557,8 +579,9 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
                         phase: Phase::Planning,
                         tasks: BTreeMap::from([(
                             p.planner.key.clone(),
-                            Task::new(p.planner.clone()),
+                            Task::new(routing.planner(p)),
                         )]),
+                        routing,
                         revision: 0,
                         graph: None,
                         pr: None,
@@ -685,3 +708,4 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
 
 #[cfg(test)]
 mod control_tests;
+pub mod vm;

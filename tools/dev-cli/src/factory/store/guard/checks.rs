@@ -33,6 +33,12 @@ fn tasks(s: &Snapshot, p: &Policy) -> Result<(), String> {
                 && i.previous_decisions.iter().all(|d| decisions.insert(d)),
             "invalid agreement binding",
         )?;
+        i.routing.validate(p)?;
+        for t in i.tasks.values() {
+            let mut expected = t.spec.clone();
+            i.routing.apply(&mut expected);
+            require(expected == t.spec, "inconsistent task routing")?;
+        }
         if let Some(pr) = &i.pr {
             require(prs.insert(pr) && nonempty(pr), "duplicate PR")?;
         }
@@ -51,7 +57,7 @@ fn tasks(s: &Snapshot, p: &Policy) -> Result<(), String> {
                 i.tasks.len() == 1
                     && i.tasks
                         .get(&p.planner.key)
-                        .is_some_and(|t| t.spec == p.planner),
+                        .is_some_and(|t| t.spec == i.routing.planner(p)),
                 "invalid planning task",
             )?;
         }
@@ -286,7 +292,7 @@ fn admissions(old: &Snapshot, new: &Snapshot, p: &Policy, input: &Envelope) -> R
             require(next == r, "altered terminal run")?;
         } else if next.stopped.is_some() {
             require(
-                matches!(&input.command,Command::Observe{run,report} if run==id&&!matches!(report,Report::Unknown|Report::Started{..})),
+                matches!(&input.command,Command::Observe{run,report} if run==id&&!matches!(report,Report::Unknown|Report::Escalate|Report::Started{..})),
                 "unconfirmed stop",
             )?;
         }
@@ -367,10 +373,18 @@ fn delivery(old: &Snapshot, new: &Snapshot, p: &Policy, input: &Envelope) -> Res
             None => require(
                 input.actor == Actor::Dot
                     && matches!(&input.command,
-                Command::Agree{issue,decision,digest,..} if issue==id && decision==&i.decision && digest==&i.digest),
+                Command::Agree{issue,decision,digest,routing,..} if routing==&i.routing && issue==id && decision==&i.decision && digest==&i.digest),
                 "issue without agreement",
             )?,
             Some(previous) => {
+                if previous.routing != i.routing && previous.digest == i.digest {
+                    require(
+                        input.actor == Actor::Dot
+                            && input.expected == Some(old.version)
+                            && matches!(&input.command, Command::SetTaskModel{issue,..} if issue == id),
+                        "unauthorized routing change",
+                    )?;
+                }
                 if previous.digest != i.digest || previous.decision != i.decision {
                     let authorized = match &input.command {
                         Command::Amend {

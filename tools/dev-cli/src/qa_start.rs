@@ -58,10 +58,14 @@ pub fn run(raw_args: &[String], root_dir: &Path, qa_state_root: &Path) -> io::Re
         ));
     }
 
-    let project_id = args
-        .project_id
-        .clone()
-        .unwrap_or_else(|| "brad-os".to_string());
+    let isolated = sanitized_session.starts_with("factory-");
+    let project_id = if isolated {
+        format!("demo-brad-{}", ports::checksum_seed(&sanitized_session)?)
+    } else {
+        args.project_id
+            .clone()
+            .unwrap_or_else(|| "brad-os".to_string())
+    };
 
     let session_dir = qa_state_root.join("sessions").join(&sanitized_session);
     let device_locks_dir = qa_state_root.join("device-locks");
@@ -75,6 +79,18 @@ pub fn run(raw_args: &[String], root_dir: &Path, qa_state_root: &Path) -> io::Re
     let api_pid_file = pid_dir.join("api.pid");
     let otel_pid_file = pid_dir.join("otel.pid");
 
+    if isolated {
+        if !args.start_api || !args.start_otel || args.project_id.is_some() {
+            return Err(io::Error::other(
+                "factory sessions require isolated API, telemetry and generated project",
+            ));
+        }
+        if args.setup_simulator {
+            synthetic_config(root_dir)?;
+        }
+        fs::create_dir_all(session_dir.parent().unwrap())?;
+        fs::create_dir(&session_dir)?; // never reuse another run's data or lease
+    }
     fs::create_dir_all(&log_dir)?;
     fs::create_dir_all(&pid_dir)?;
     fs::create_dir_all(&otel_dir)?;
@@ -88,15 +104,22 @@ pub fn run(raw_args: &[String], root_dir: &Path, qa_state_root: &Path) -> io::Re
     create_worktree_link(root_dir, &worktree_link)?;
 
     let existing_state = QaState::from_file(&state_file).unwrap_or_default();
-    let ports = existing_state.api_port.map_or_else(
-        || ports::Ports::derive(&sanitized_session),
-        |api| {
-            Ok(ports::Ports {
-                api,
-                otel: existing_state.otel_port.unwrap_or(api + 1),
-            })
-        },
-    )?;
+    let _reservation;
+    let ports = if isolated {
+        let (ports, lock) = ports::reserve(qa_state_root, &sanitized_session)?;
+        _reservation = lock;
+        ports
+    } else {
+        existing_state.api_port.map_or_else(
+            || ports::Ports::derive(&sanitized_session),
+            |api| {
+                Ok(ports::Ports {
+                    api,
+                    otel: existing_state.otel_port.unwrap_or(api + 1),
+                })
+            },
+        )?
+    };
 
     let mut lock_guard = SimLockGuard::new(None, false);
     let mut process_guard = StartupProcessGuard::new();
@@ -184,6 +207,23 @@ pub fn run(raw_args: &[String], root_dir: &Path, qa_state_root: &Path) -> io::Re
     );
 
     Ok(())
+}
+
+fn synthetic_config(root: &Path) -> io::Result<()> {
+    use std::io::Write;
+    let path = root.join("ios/BradOS/BradOS/GoogleService-Info.plist");
+    let expected = include_bytes!("qa_start/synthetic.plist");
+    match fs::File::create_new(&path) {
+        Ok(mut f) => f.write_all(expected),
+        Err(e)
+            if e.kind() == io::ErrorKind::AlreadyExists
+                && path.symlink_metadata()?.is_file()
+                && fs::read(&path)? == expected =>
+        {
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
 }
 
 pub fn print_usage() {
@@ -311,7 +351,49 @@ fn start_api(
             "Standalone API build failed with exit code {build_status}"
         )));
     }
-    run_dev_firestore_preflight(project_id, root_dir)?;
+    let isolated = sanitized_session.starts_with("factory-");
+    if isolated {
+        if action != ApiStartupAction::StartFresh {
+            return Err(io::Error::other("factory API must be fresh"));
+        }
+        let jar =
+            PathBuf::from(env::var_os("HOME").ok_or_else(|| io::Error::other("missing HOME"))?)
+                .join(".cache/firebase/emulators/cloud-firestore-emulator-v1.20.2.jar");
+        let db_port = port + 2;
+        let pid_file = api_pid_file.with_file_name("firestore.pid");
+        let marker = format!("--project_id {project_id}");
+        let pid = run_to_file_detach(
+            "nohup",
+            &[
+                "java",
+                "-jar",
+                jar.to_str()
+                    .ok_or_else(|| io::Error::other("invalid emulator path"))?,
+                "--host",
+                "127.0.0.1",
+                "--port",
+                &db_port.to_string(),
+                "--project_id",
+                project_id,
+            ],
+            Some(root_dir),
+            &[],
+            &["GOOGLE_APPLICATION_CREDENTIALS", "FIREBASE_CONFIG"],
+            &api_log.with_file_name("firestore.log"),
+        )?;
+        process_guard.track(SpawnedProcess {
+            pid,
+            pid_file: pid_file.clone(),
+            identity: QaProcessIdentity::new(root_dir, &marker),
+        });
+        fs::write(pid_file, format!("{pid}\n"))?;
+        wait_for_port_listener("Firestore", db_port, pid, timeout_seconds)?;
+        if listener_pids(&runner, db_port)? != [pid] {
+            return Err(io::Error::other("Firestore port ownership mismatch"));
+        }
+    } else {
+        run_dev_firestore_preflight(project_id, root_dir)?;
+    }
 
     if let ApiStartupAction::Reuse(pid) = action {
         println!("Standalone API already running for {sanitized_session} (pid {pid}).");
@@ -321,7 +403,17 @@ fn start_api(
     let api_environment = build_api_environment(
         project_id,
         port,
-        resolve_optional_feature_secrets(project_id),
+        if isolated {
+            vec![
+                ("APP_CHECK_BYPASS".into(), "true".into()),
+                (
+                    "FIRESTORE_EMULATOR_HOST".into(),
+                    format!("127.0.0.1:{}", port + 2),
+                ),
+            ]
+        } else {
+            resolve_optional_feature_secrets(project_id)
+        },
         &env::var("JEV_MODEL").unwrap_or_else(|_| "jev-1.13.0".to_string()),
     );
     let environment_refs = api_environment
@@ -335,11 +427,24 @@ fn start_api(
         &["node", "packages/functions/lib/server.js"],
         Some(root_dir),
         &environment_refs,
-        &[
-            "FIREBASE_CONFIG",
-            "FIRESTORE_EMULATOR_HOST",
-            "FUNCTIONS_EMULATOR",
-        ],
+        if isolated {
+            &[
+                "FIREBASE_CONFIG",
+                "FUNCTIONS_EMULATOR",
+                "GOOGLE_APPLICATION_CREDENTIALS",
+                "OPENAI_API_KEY",
+                "TYPESAFE_API_KEY",
+                "STRAVA_CLIENT_ID",
+                "STRAVA_CLIENT_SECRET",
+                "STRAVA_WEBHOOK_VERIFY_TOKEN",
+            ]
+        } else {
+            &[
+                "FIREBASE_CONFIG",
+                "FIRESTORE_EMULATOR_HOST",
+                "FUNCTIONS_EMULATOR",
+            ]
+        },
         api_log,
     )?;
     process_guard.track(SpawnedProcess {
@@ -598,15 +703,9 @@ fn start_otel(
     };
     let collector_port = config.collector_port.to_string();
     let output_dir = config.output_dir.to_string_lossy().to_string();
-    let tsx_program = root_dir
-        .join("node_modules")
-        .join(".bin")
-        .join("tsx")
-        .to_string_lossy()
-        .into_owned();
     let pid = run_to_file_detach(
-        &tsx_program,
-        &["scripts/otel-collector/index.ts"],
+        "node",
+        &["--import", "tsx", "scripts/otel-collector/index.ts"],
         Some(root_dir),
         &[
             ("OTEL_COLLECTOR_PORT", collector_port.as_str()),
@@ -800,55 +899,30 @@ fn lease_and_boot(
         sanitized_session,
     )?;
 
-    let _ = run_status("xcrun", &["simctl", "boot", &udid], Some(root_dir), &[]);
-    let _ = run_status(
-        "xcrun",
-        &["simctl", "bootstatus", &udid, "-b"],
-        Some(root_dir),
-        &[],
-    );
-    let _ = run_status(
-        "xcrun",
-        &[
-            "simctl",
-            "spawn",
-            &udid,
-            "launchctl",
-            "setenv",
+    let mut guard = SimLockGuard::new(Some(PathBuf::from(&lock)), true);
+    let simctl = |args: &[&str]| -> io::Result<()> {
+        if run_status("xcrun", args, Some(root_dir), &[])? != 0 {
+            return Err(io::Error::other(
+                "simulator boot or environment injection failed",
+            ));
+        }
+        Ok(())
+    };
+    simctl(&["simctl", "bootstatus", &udid, "-b"])?;
+    for (key, value) in [
+        (
             "BRAD_OS_API_URL",
-            &format!("http://127.0.0.1:{api_port}/api/dev"),
-        ],
-        Some(root_dir),
-        &[],
-    )?;
-    let _ = run_status(
-        "xcrun",
-        &[
-            "simctl",
-            "spawn",
-            &udid,
-            "launchctl",
-            "setenv",
+            format!("http://127.0.0.1:{api_port}/api/dev"),
+        ),
+        (
             "BRAD_OS_OTEL_BASE_URL",
-            &format!("http://127.0.0.1:{otel_port}"),
-        ],
-        Some(root_dir),
-        &[],
-    )?;
-    let _ = run_status(
-        "xcrun",
-        &[
-            "simctl",
-            "spawn",
-            &udid,
-            "launchctl",
-            "setenv",
-            "BRAD_OS_QA_ID",
-            sanitized_session,
-        ],
-        Some(root_dir),
-        &[],
-    )?;
+            format!("http://127.0.0.1:{otel_port}"),
+        ),
+        ("BRAD_OS_QA_ID", sanitized_session.to_owned()),
+    ] {
+        simctl(&["simctl", "spawn", &udid, "launchctl", "setenv", key, &value])?;
+    }
+    guard.release = false;
     Ok((Some(udid), Some(name), Some(PathBuf::from(lock)), true))
 }
 
@@ -973,6 +1047,26 @@ mod tests {
         parts.iter().map(|value| value.to_string()).collect()
     }
 
+    #[test]
+    fn factory_config_never_overwrites_local_credentials() {
+        let root = tempdir().unwrap();
+        let dir = root.path().join("ios/BradOS/BradOS");
+        fs::create_dir_all(&dir).unwrap();
+        synthetic_config(root.path()).unwrap();
+        synthetic_config(root.path()).unwrap();
+        let path = dir.join("GoogleService-Info.plist");
+        fs::write(&path, "local").unwrap();
+        assert!(synthetic_config(root.path()).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), "local");
+        for arg in ["--no-api", "--no-otel"] {
+            assert!(run(
+                &args_of(&["--id", "factory-x", arg]),
+                root.path(),
+                root.path()
+            )
+            .is_err());
+        }
+    }
     #[test]
     fn prints_usage() {
         assert!(USAGE.contains("--help"));
