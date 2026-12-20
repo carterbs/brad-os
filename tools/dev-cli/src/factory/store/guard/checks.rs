@@ -446,10 +446,11 @@ fn delivery(old: &Snapshot, new: &Snapshot, p: &Policy, input: &Envelope) -> Res
                             && i.head == r.candidate
                             && previous.pr == i.pr
                             && previous.digest == i.digest
-                            && old
-                                .reconciliations
-                                .get(&r.id)
-                                .is_some_and(|c| c.observed_base.is_none() && c.request == *r)
+                            && (r.adoption.is_some()
+                                || old
+                                    .reconciliations
+                                    .get(&r.id)
+                                    .is_some_and(|c| c.observed_base.is_none() && c.request == *r))
                             && new.reconciliations.get(&r.id).is_some_and(|c| {
                                 c.observed_base.as_ref() == Some(base) && c.request == *r
                             })
@@ -566,9 +567,29 @@ pub(super) fn transition(
                 && before.pr == r.pr
                 && old.project == r.project
                 && new.reconciliations == expected
-                && match observed_base {
-                    None => prior.is_none() && old.version == r.version && before == after,
-                    Some(_) => {
+                && match (&r.adoption, observed_base) {
+                    (Some(a), Some(base)) => {
+                        let mut expected_issue = before.clone();
+                        expected_issue.head = r.candidate.clone();
+                        let t = expected_issue
+                            .tasks
+                            .get_mut(&a.task)
+                            .ok_or("missing task")?;
+                        let blocked = matches!(t.status, Status::Blocked(_))
+                            && t.last == Some(a.run)
+                            && t.spec.kind == Kind::Code;
+                        t.status = Status::Satisfied(a.run);
+                        blocked
+                            && before.pr.is_none()
+                            && prior.is_none()
+                            && old.version == r.version
+                            && base == &r.base
+                            && after == &expected_issue
+                            && old.confirm_blocked(r.issue, &a.task, a.run).is_ok()
+                    }
+                    (Some(_), None) => false,
+                    (None, None) => prior.is_none() && old.version == r.version && before == after,
+                    (None, Some(_)) => {
                         prior.is_some_and(|c| c.observed_base.is_none() && c.request == *r)
                             && after.head == r.candidate
                             && after.head != before.head

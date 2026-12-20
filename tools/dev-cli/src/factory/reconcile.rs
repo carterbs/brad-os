@@ -9,7 +9,17 @@ pub(super) const DELIVERY_REF: &str = "refs/heads/integration";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Adoption {
+    pub task: String,
+    pub run: u64,
+    pub tested_tree: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Request {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adoption: Option<Adoption>,
     pub delivery_ref: String,
     pub service_pin: String,
     pub id: String,
@@ -63,7 +73,7 @@ impl Request {
                 && i.digest == self.intent
                 && i.pr == self.pr
                 && i.head == self.head
-                && self.head != self.base
+                && (self.adoption.is_some() || self.head != self.base)
                 && self.candidate != self.head
                 && self.candidate != self.base
                 && [&self.head, &self.base, &self.candidate, &self.tree]
@@ -72,6 +82,34 @@ impl Request {
                 && valid_hex(&self.evidence, 64),
             "incorrect reconciliation binding",
         )?;
+        if let Some(a) = &self.adoption {
+            s.confirm_blocked(self.issue, &a.task, a.run)?;
+            require(
+                i.phase == Phase::Active
+                    && i.pr.is_none()
+                    && i.tasks[&a.task].spec.kind == Kind::Code
+                    && valid_hex(&a.tested_tree, 40)
+                    && i.tasks.values().all(|t| {
+                        t.spec.kind == Kind::Code || !matches!(t.status, Status::Satisfied(_))
+                    })
+                    && !s.runs.iter().any(|(id, r)| {
+                        r.issue == self.issue
+                            && (s.recovering.contains(id)
+                                || s.attention.contains(id)
+                                || (*id > a.run && r.key == a.task))
+                    })
+                    && !s.reconciliations.values().any(|c| {
+                        c.request.issue == self.issue
+                            && (c.observed_base.is_none()
+                                || c.request.candidate == self.candidate
+                                || c.request
+                                    .adoption
+                                    .as_ref()
+                                    .is_some_and(|prior| prior.run == a.run))
+                    }),
+                "conflicting publication or ownership",
+            )?;
+        }
         require(
             s.paused.contains(&self.issue)
                 && matches!(i.phase, Phase::Active | Phase::Candidate)
@@ -123,6 +161,29 @@ pub(super) fn transition(
         "invalid host envelope",
     )?;
     let confirmed = observed_base.is_some();
+    if let Some(a) = &r.adoption {
+        require(
+            r.version == s.version - 1
+                && observed_base.as_ref() == Some(&r.base)
+                && !s.reconciliations.contains_key(&r.id),
+            "invalid adoption receipt",
+        )?;
+        s.reconciliations.insert(
+            r.id.clone(),
+            Claim {
+                request: r.clone(),
+                observed_base,
+            },
+        );
+        let i = s.get(r.issue)?;
+        i.head = r.candidate.clone();
+        i.tasks.get_mut(&a.task).unwrap().status = Status::Satisfied(a.run);
+        s.events.push(format!(
+            "issue {} adopted blocked run {} task {} evidence {}",
+            r.issue, a.run, a.task, r.evidence
+        ));
+        return Ok(());
+    }
     if !confirmed {
         require(
             r.version == s.version - 1
@@ -220,6 +281,16 @@ fn execute(db: &mut Store, r: &Request, remote: &mut impl Remote) -> Result<Clai
     };
     r.validate(&s)?;
     let (tip, base) = remote.observe(r)?;
+    if let Some(a) = &r.adoption {
+        require(
+            !claimed && tip == r.candidate && base == r.base && db.assigned_head(a.run)? == r.head,
+            "unexpected publication or assignment",
+        )?;
+        remote.verify(r)?;
+        require(remote.observe(r)? == (tip, base), "publication moved")?;
+        let result = db.ingest(&r.envelope(Some(r.base.clone()), &s))?;
+        return Ok(result.state.reconciliations[&r.id].clone());
+    }
     if tip == r.head {
         require(base == r.base, "stale integration")?;
         remote.verify(r)?;

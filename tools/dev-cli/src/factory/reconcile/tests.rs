@@ -13,14 +13,18 @@ fn deployment(a: &agents::Agents) -> store::cutover::Cutover<'_> {
     }
 }
 fn seed(db: &mut Store) -> Request {
+    seed_head(db, &"a".repeat(40))
+}
+fn seed_head(db: &mut Store, parent: &str) -> Request {
     let a = agents::Agents::load(&manifest_path()).unwrap();
     let (_, pin) = deployment(&a).pins().unwrap();
     db.service_init(&pin).unwrap();
     let mut a = agree(1);
     if let Command::Agree { head, .. } = &mut a.command {
-        *head = "a".repeat(40)
+        *head = parent.into()
     }
     db.apply(&a).unwrap();
+    db.service_claim().unwrap().unwrap();
     let mut graph = plan();
     graph.tasks.push(Spec {
         key: "review".into(),
@@ -30,6 +34,24 @@ fn seed(db: &mut Store) -> Request {
         ..spec()
     });
     let mut send = |command, actor| {
+        let s = db.snapshot().unwrap();
+        if matches!(command, Command::Observe { run: 2, .. }) {
+            let (key, _) = db.service_claim().unwrap().unwrap();
+            let binding = codex::Binding::new(2, "thread".into(), "turn".into()).unwrap();
+            db.bind(&key, &serde_json::json!(binding).to_string())
+                .unwrap();
+            db.apply(&Envelope {
+                actor: Actor::Provider,
+                command: Command::Observe {
+                    run: 2,
+                    report: binding.started(Model::Luna),
+                },
+                id: "start".into(),
+                expected: Some(s.version),
+                ..agree(1)
+            })
+            .unwrap();
+        }
         let s = db.snapshot().unwrap();
         db.apply(&Envelope {
             command,
@@ -65,6 +87,7 @@ fn seed(db: &mut Store) -> Request {
     );
     let s = db.snapshot().unwrap();
     Request {
+        adoption: None,
         delivery_ref: DELIVERY_REF.into(),
         service_pin: pin,
         id: "r".into(),
@@ -73,7 +96,7 @@ fn seed(db: &mut Store) -> Request {
         project: s.project,
         intent: s.issues[&1].digest.clone(),
         pr: None,
-        head: "a".repeat(40),
+        head: parent.into(),
         base: "b".repeat(40),
         candidate: "c".repeat(40),
         tree: "d".repeat(40),
@@ -433,4 +456,273 @@ fn old_pin_or_main_ref_rejected_even_at_identical_sha() {
         .unwrap_err()
         .contains("service pin"));
     assert_eq!(state, db.snapshot().unwrap());
+}
+
+#[test]
+fn adopt_only_the_confirmed_blocked_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Store::open(&dir.path().join("db"), policy()).unwrap();
+    let mut r = seed(&mut db);
+    r.adoption = Some(Adoption {
+        task: "a".into(),
+        run: 2,
+        tested_tree: "f".repeat(40),
+    });
+    let before = db.snapshot().unwrap();
+    let mut remote = Fake {
+        tip: r.head.clone(),
+        integration: r.base.clone(),
+        pushes: 0,
+        lose: false,
+    };
+    assert!(execute(&mut db, &r, &mut remote).is_err());
+    remote.tip = r.candidate.clone();
+    remote.integration = r.tree.clone();
+    assert!(execute(&mut db, &r, &mut remote).is_err());
+    remote.integration = r.base.clone();
+    for bad in [
+        Request {
+            version: 0,
+            ..r.clone()
+        },
+        Request {
+            intent: "other".into(),
+            ..r.clone()
+        },
+        Request {
+            delivery_ref: "refs/heads/main".into(),
+            ..r.clone()
+        },
+        Request {
+            adoption: Some(Adoption {
+                run: 1,
+                ..r.adoption.clone().unwrap()
+            }),
+            ..r.clone()
+        },
+    ] {
+        assert!(execute(&mut db, &bad, &mut remote).is_err());
+    }
+    let mut competing = before.clone();
+    competing.runs.insert(3, before.runs[&2].clone());
+    assert!(r.validate(&competing).is_err());
+    assert_eq!(before, db.snapshot().unwrap());
+    struct Moved(std::cell::Cell<bool>);
+    impl Remote for Moved {
+        fn observe(&self, r: &Request) -> Result<(String, String), String> {
+            let tip = if self.0.replace(true) {
+                &r.head
+            } else {
+                &r.candidate
+            };
+            Ok((tip.clone(), r.base.clone()))
+        }
+        fn publish(&mut self, _: &Request) -> Result<(), String> {
+            panic!("adoption cannot push")
+        }
+    }
+    let mut moved = Moved(false.into());
+    assert!(execute(&mut db, &r, &mut moved).is_err());
+    let receipt = execute(&mut db, &r, &mut remote).unwrap();
+    let after = db.snapshot().unwrap();
+    assert_eq!(after.runs, before.runs);
+    assert_eq!(after.paused, before.paused);
+    assert_eq!(after.issues[&1].head, r.candidate);
+    assert_eq!(after.issues[&1].tasks["a"].status, Status::Satisfied(2));
+    assert_eq!(after.issues[&1].tasks["review"].status, Status::Waiting);
+    assert_eq!(execute(&mut db, &r, &mut remote).unwrap(), receipt);
+    r.tree = r.head.clone();
+    assert!(execute(&mut db, &r, &mut remote).is_err());
+    assert_eq!(after, db.snapshot().unwrap());
+    assert_eq!(remote.pushes, 0);
+    // A later integration reconciliation is a separate two-parent publication.
+    let merge = Request {
+        adoption: None,
+        version: after.version,
+        id: "merge".into(),
+        head: r.candidate.clone(),
+        candidate: "9".repeat(40),
+        tree: "8".repeat(40),
+        ..r
+    };
+    execute(&mut db, &merge, &mut remote).unwrap();
+    assert_eq!(remote.pushes, 1);
+    let merged = db.snapshot().unwrap();
+    assert_eq!(merged.issues[&1].head, merge.candidate);
+    assert_eq!(merged.issues[&1].tasks["review"].status, Status::Waiting);
+    assert_eq!(merged.reconciliations.len(), 2);
+    db.verify_replay().unwrap();
+}
+
+#[test]
+fn checked_adoption_cli() {
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+    let exe = std::env::var_os("BRAD_TEST_RECONCILER");
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let g = |args: &[&str]| {
+        let result = Command::new("git")
+            .current_dir(root)
+            .args([
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{:?}", result.stderr);
+        String::from_utf8(result.stdout).unwrap().trim().to_string()
+    };
+    g(&["init", "--template=", "-b", "integration"]);
+    g(&["commit", "--allow-empty", "-m", "parent"]);
+    let parent = g(&["rev-parse", "HEAD"]);
+    g(&["switch", "-c", "child"]);
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("src/test"), "fixture").unwrap();
+    g(&["add", "src"]);
+    g(&["commit", "-m", "child"]);
+    let child = g(&["rev-parse", "HEAD"]);
+    let tree = g(&["rev-parse", "HEAD^{tree}"]);
+    g(&["switch", "integration"]);
+    fs::write(root.join("other"), "integration").unwrap();
+    g(&["add", "other"]);
+    g(&["commit", "-m", "advance"]);
+    g(&["bundle", "create", "bundle", "integration", "child"]);
+    let mut p = policy();
+    p.checks = github::CHECKS.map(str::to_string).into_iter().collect();
+    let mut db = Store::open(&root.join("db"), p.clone()).unwrap();
+    let mut r = seed_head(&mut db, &parent);
+    let initial = db.snapshot().unwrap();
+    drop(db);
+    r.base = g(&["rev-parse", "integration"]);
+    r.tree = tree;
+    r.candidate = child;
+    r.adoption = Some(Adoption {
+        task: "a".into(),
+        run: 2,
+        tested_tree: g(&["merge-tree", "--write-tree", "integration", "child"]),
+    });
+    let evidence = serde_json::to_vec(&json!({
+        "delivery_ref":r.delivery_ref, "service_pin":r.service_pin,
+        "issue":1, "intent":r.intent, "head":parent, "base":r.base,
+        "candidate":r.candidate, "tree":r.tree, "passed":["npm run validate"],
+        "log_digest":format!("{:x}",Sha256::digest(b"fixture passed")),
+        "review":{"adoption":r.adoption,"version":r.version,"reviewer":"fixture",
+                  "approved":true,"test_log":"fixture passed"}
+    }))
+    .unwrap();
+    r.evidence = format!("{:x}", Sha256::digest(&evidence));
+    fs::write(root.join("request"), serde_json::to_vec(&r).unwrap()).unwrap();
+    fs::write(root.join("policy"), serde_json::to_vec(&p).unwrap()).unwrap();
+    // Only serve fixture files to authenticated-GET-shaped reads. No network fallback.
+    let gh = root.join("gh");
+    fs::write(
+        &gh,
+        "#!/bin/sh\ntest \"$5\" = GET && /bin/cat \"$6.json\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o700)).unwrap();
+    let serve = |path: &str, value: serde_json::Value| {
+        let file = root.join("repos/carterbs/brad-os").join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, value.to_string()).unwrap();
+    };
+    for name in ["main", "integration"] {
+        for suffix in ["", "/required_pull_request_reviews"] {
+            let path = format!("branches/{name}/protection{suffix}");
+            let value =
+                github::fixture_protection(&format!("repos/carterbs/brad-os/{path}")).unwrap();
+            serve(&format!("{path}.json"), value);
+        }
+    }
+    let tip = |name: &str, sha: &str| {
+        serve(
+            &format!("git/ref/heads/{name}.json"),
+            json!({"ref":format!("refs/heads/{name}"),"object":{"type":"commit","sha":sha}}),
+        )
+    };
+    tip("integration", &r.base);
+    tip("factory/issue-1", &r.candidate);
+    tip("factory/task-1-2", &parent);
+    serve(
+        "pulls?state=all&head=carterbs%3Afactory%2Fissue-1&per_page=2.json",
+        json!([]),
+    );
+    let commit = |parents: serde_json::Value| {
+        serve(
+            &format!("git/commits/{}.json", r.candidate),
+            json!({"sha":r.candidate,"tree":{"sha":r.tree},"parents":parents}),
+        )
+    };
+    commit(json!([{"sha":parent},{"sha":r.base}]));
+    let paths = BTreeSet::from(["src".into()]);
+    let work = tempfile::tempdir().unwrap();
+    transport::prepare(work.path(), &r, &root.join("bundle"), &paths).unwrap();
+    let mut wrong = r.clone();
+    wrong.adoption.as_mut().unwrap().tested_tree = r.tree.clone();
+    assert!(transport::prepare(work.path(), &wrong, &root.join("bundle"), &paths).is_err());
+    transport::verify_evidence(&evidence, &r).unwrap();
+    assert!(transport::verify_evidence(&evidence, &wrong).is_err());
+    assert!(transport::verify_evidence(b"changed", &r).is_err());
+    let observe = || {
+        github::reconciliation_refs(&r, &p.checks, |path| {
+            serde_json::from_slice(&fs::read(root.join(format!("{path}.json"))).ok()?).ok()
+        })
+    };
+    assert!(observe().is_none());
+    tip("factory/task-1-2", &r.candidate);
+    assert!(observe().is_none());
+    commit(json!([{"sha":parent}]));
+    assert_eq!(observe(), Some((r.candidate.clone(), r.base.clone())));
+    let Some(exe) = exe else { return };
+    tip("factory/task-1-2", &parent);
+    commit(json!([{"sha":parent},{"sha":r.base}]));
+    let invoke = || {
+        Command::new(&exe)
+            .current_dir(root)
+            .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
+            .args(["db", "policy"])
+            .arg(manifest_path())
+            .arg(env!("CARGO_MANIFEST_DIR"))
+            .args(["manual", "-", "request", "bundle", "evidence"])
+            .output()
+            .unwrap()
+    };
+    assert!(!invoke().status.success());
+    fs::write(root.join("evidence"), &evidence).unwrap();
+    assert!(!invoke().status.success());
+    tip("factory/task-1-2", &r.candidate);
+    assert!(!invoke().status.success());
+    commit(json!([{"sha":parent}]));
+    assert_eq!(
+        Store::open_existing(&root.join("db"), p.clone())
+            .unwrap()
+            .snapshot()
+            .unwrap(),
+        initial
+    );
+    let result = invoke();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Claim>(&result.stdout)
+            .unwrap()
+            .request,
+        r
+    );
+    fs::write(gh, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::remove_file(root.join("evidence")).unwrap();
+    assert_eq!(invoke().stdout, result.stdout);
+    let db = Store::open_existing(&root.join("db"), p).unwrap();
+    assert_eq!(db.snapshot().unwrap().issues[&1].head, r.candidate);
+    db.verify_replay().unwrap();
 }

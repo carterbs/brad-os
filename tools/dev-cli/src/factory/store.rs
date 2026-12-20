@@ -289,8 +289,20 @@ impl Store {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(error)?;
+        let mut retired = None;
         if let Command::ReconcileIssueHead { request, .. } = &input.command {
             check_pin(&tx, &request.service_pin)?;
+            if let Some(a) = &request.adoption {
+                let saved: String = tx.query_row(
+                    "SELECT b.session FROM service_bindings b JOIN outbox o ON b.operation=o.key
+                     WHERE o.sent=1 AND o.retired=1 AND o.launch=?
+                     AND NOT EXISTS(SELECT 1 FROM service_ingress WHERE consumed=0)",
+                    [a.run.to_string()], |r|r.get(0)
+                ).map_err(|_|"missing retired binding or pending mailbox")?;
+                let binding = codex::Binding::restore(&saved)?;
+                require(binding.run() == a.run, "wrong retired launch")?;
+                retired = Some((a.run, binding));
+            }
         }
         let body = serde_json::to_string(input).map_err(error)?;
         let previous: Option<(String, String)> = tx
@@ -308,6 +320,17 @@ impl Store {
             return serde_json::from_str(&response).map_err(error)?;
         }
         let (tx, old) = guard::before(tx, &self.policy, Some(input))?;
+        if let Some((run, binding)) = retired {
+            let session = old
+                .runs
+                .get(&run)
+                .and_then(|r| r.session.as_deref())
+                .ok_or("missing provider session")?;
+            require(
+                codex::Binding::restore(session)? == binding,
+                "wrong stopped provider binding",
+            )?;
+        }
         if old.version > 0
             && input.at.saturating_sub(old.now) > 3600
             && !matches!(input.command, Command::Recover)
