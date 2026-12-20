@@ -41,7 +41,7 @@ fn protocol_alphabet_matches_specification() {
             Backoff,
             Blocked
         ),
-        inventory!(RunPhase, Launching, Running, Unknown, Draining, Stopped),
+        inventory!(RunPhase, Launching, Running, Unknown, Escalated, Draining, Stopped),
         inventory!(
             Command,
             ReconcileIssueHead,
@@ -49,6 +49,7 @@ fn protocol_alphabet_matches_specification() {
             Recover,
             Restart,
             Propose,
+            SetTaskModel,
             Agree,
             Amend,
             Revise,
@@ -67,7 +68,9 @@ fn protocol_alphabet_matches_specification() {
             ContinueArtifact,
             Release
         ),
-        inventory!(Report, Started, Unknown, Submitted, Transient, Blocked, Cancelled, Plan),
+        inventory!(
+            Report, Started, Unknown, Escalate, Submitted, Transient, Blocked, Cancelled, Plan
+        ),
         inventory!(Effect, Launch, Observe, Cancel, Check, Publish, Pr, Gate, Merge, Release),
         inventory!(
             Receipt,
@@ -140,6 +143,15 @@ fn implementation_and_proof_are_bound_to_contract() {
         "tools/dev-cli/src/factory",
         "tools/dev-cli/src/bin/factory-reconcile.rs",
         "tools/dev-cli/src/bin/factory-scheduler.rs",
+        "tools/dev-cli/src/bin/factory-batch-test.rs",
+        "tools/dev-cli/src/runner.rs",
+        "tools/dev-cli/src/qa_process.rs",
+        "tools/dev-cli/factory-policy.example.json",
+        "tools/dev-cli/src/qa_start.rs",
+        "tools/dev-cli/src/qa_start",
+        "tools/dev-cli/src/qa_stop",
+        "scripts/qa-build.sh",
+        "scripts/qa-launch.sh",
         "tools/dev-cli/src/bin/factory-service.rs",
         "tools/dev-cli/src/bin/factory-integration-cutover.rs",
         "tools/dev-cli/src/bin/factory-worktree-check.rs",

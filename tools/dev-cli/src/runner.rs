@@ -209,7 +209,14 @@ pub fn run_to_file_detach(
         .stderr(Stdio::from(log))
         .spawn()?;
 
-    Ok(child.id())
+    let pid = child.id();
+    // A batch runner lives through cleanup. Reap exited children so ownership
+    // probes never mistake its zombies for unrelated processes.
+    std::thread::spawn(move || {
+        let mut child = child;
+        let _ = child.wait();
+    });
+    Ok(pid)
 }
 
 pub fn read_lines_tail(path: &Path, max_lines: usize) -> io::Result<Vec<String>> {

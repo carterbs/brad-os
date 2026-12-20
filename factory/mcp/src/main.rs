@@ -1,5 +1,6 @@
 //! Local single-principal MCP. The trusted launcher supplies all authority.
 //! No request can select a project, a credential, a provider or a database.
+mod failures;
 mod protocol;
 mod read;
 mod tools;
@@ -76,6 +77,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if recovery {
         listed.as_array_mut().unwrap().extend(tools::recovery());
+        listed.as_array_mut().unwrap().extend(tools::qa());
+        listed.as_array_mut().unwrap().push(tools::failures());
     }
     let current_registry = || {
         write::Registry::load(
@@ -119,9 +122,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     *cursor.lock().unwrap() = None;
                     Ok(json!({}))
                 }
+                "list_failures" if dot && recovery => failures::list(Path::new(path), &db, args),
                 "needs_attention" if registry.is_some() => {
                     if args != json!({}) {
                         return Err("invalid arguments".into());
+                    }
+                    if recovery
+                        && dot
+                        && failures::status(Path::new(path), None, 1)["attention"] == true
+                    {
+                        return Ok(json!(true));
                     }
                     if dot {
                         current_registry()?
@@ -148,10 +158,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             }
                         }
                     }
+                    if recovery && dot {
+                        result["executor"] = failures::status(Path::new(path), None, 3);
+                        let qa = write::qa::queue(&db, json!({}))?;
+                        if qa["version"] == result["version"] {
+                            result["mac_qa"] = json!({"runs":qa["requests"].as_array().unwrap().iter().map(|r|&r["run"]).collect::<Vec<_>>(),"handoff":"Stopped native work. Preserve candidates and holds. Workers own QA. Reconcile access before resuming or return existing exact-tree evidence via live_report_qa."});
+                        }
+                    }
                     Ok(result)
                 }
                 "cancel_issue" | "hold_issue" | "resolve_blocker" if dot => {
                     Err("local operator only".into())
+                }
+                "list_qa_requests" if recovery && dot => write::qa::queue(&db, args),
+                "report_qa" | "request_repair" if recovery && dot => {
+                    current_registry()?;
+                    write::qa::submit(&mut db, name, args)
                 }
                 "resolve_stopped_task" | "revise_blocked_issue" if recovery && dot => {
                     current_registry()?.recover_task(
@@ -181,7 +203,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 "get_request" => write::status(&db, args),
                 "propose_issue" | "approve_issue" | "continue_artifact" | "cancel_issue"
-                | "resolve_blocker" | "hold_issue" => registry
+                | "resolve_blocker" | "hold_issue" | "set_task_model" => registry
                     .as_ref()
                     .ok_or("read only")?
                     .submit(&mut db, name, args),

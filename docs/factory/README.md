@@ -1,10 +1,14 @@
 # Software factory architecture
 
+For the private BradOS deployment follow [worker-owned QA and frozen release verification](worker-qa.md). The Integration role remains in the persisted graph for compatibility. Current-base PR preparation runs in Rust and the exceptional clean refresh uses the read profile. The generic service instructions below also cover other deployments.
+
 **Design record • 18 December 2026 • Local scheduler implemented • No production runtime deployed**
 
 The factory turns agreed product intent into verified changes. BradOS is the first application it builds, a personal iOS app with a backend. The implemented service runs locally against a dedicated Codex App Server. Cloud delegation remains a design goal. Its success measure is useful, verified software delivered per hour of owner attention.
 
 Start with the [decision register](decisions.md) for settled choices and open questions. The [Rust scheduler](scheduler.md), [storage and recovery](persistence.md), [delivery and events](delivery.md) and [verification plan](verification.md) describe the implementation and the wider delivery design. When changing policy, update its decision, behavior and test together. Detailed algorithms are proposals unless recorded as accepted.
+
+Open the [local factory dashboard](../../factory/dashboard/README.md) to inspect slots, the ready queue, automatic retries and foreman response times.
 
 Start with the [operator CLI](../../tools/dev-cli/factory-cli.md) and [local service guide](../../tools/dev-cli/factory-service.md). The service reads a trusted policy and [role manifest](../../factory/agents.toml). It runs the scheduler without inference and sends assigned work to Codex over a loopback WebSocket. Starting it can incur model costs.
 

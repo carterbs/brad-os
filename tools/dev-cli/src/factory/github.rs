@@ -70,14 +70,30 @@ pub fn poll(
     effect: &Effect,
 ) -> Result<Option<Receipt>, String> {
     let deadline = Instant::now() + Duration::from_secs(45);
-    inspect(repo, base, policy, state, effect, |path| {
-        get(path, deadline)
-    })
+    let mut fault = None;
+    let receipt = inspect(repo, base, policy, state, effect, |path| match checked_get(
+        path, deadline,
+    ) {
+        Ok(v) => Some(v),
+        Err(e) => {
+            fault = Some(e);
+            None
+        }
+    })?;
+    match (receipt, fault) {
+        (None, Some(e)) => Err(e.into()),
+        (value, _) => Ok(value),
+    }
 }
 
 pub(super) fn get(path: &str, deadline: Instant) -> Option<Value> {
+    checked_get(path, deadline).ok()
+}
+pub(super) const GH_TIMEOUT: &str = "GitHub read timeout";
+pub(super) const GH_LIMIT: &str = "GitHub response exceeds 4 MiB";
+fn checked_get(path: &str, deadline: Instant) -> Result<Value, &'static str> {
     if Instant::now() >= deadline {
-        return None;
+        return Err(GH_TIMEOUT);
     }
     const MAX: u64 = 4 * 1024 * 1024;
     let mut child = Command::new("gh")
@@ -87,14 +103,17 @@ pub(super) fn get(path: &str, deadline: Instant) -> Option<Value> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .ok()?;
-    let stdout = child.stdout.take()?;
+        .map_err(|_| "GitHub CLI unavailable")?;
+    let stdout = child.stdout.take().ok_or("GitHub pipe unavailable")?;
     let (tx, rx) = mpsc::sync_channel(1);
     thread::spawn(move || {
         let mut bytes = Vec::new();
-        if stdout.take(MAX + 1).read_to_end(&mut bytes).is_ok() && bytes.len() as u64 <= MAX {
-            let _ = tx.send(bytes);
-        }
+        let read = stdout.take(MAX + 1).read_to_end(&mut bytes);
+        let _ = tx.send(if bytes.len() as u64 > MAX {
+            Err(GH_LIMIT)
+        } else {
+            read.map(|_| bytes).map_err(|_| "GitHub pipe read failed")
+        });
     });
     let result = loop {
         match child.try_wait() {
@@ -103,17 +122,17 @@ pub(super) fn get(path: &str, deadline: Instant) -> Option<Value> {
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                break false;
+                return Err(GH_TIMEOUT);
             }
         }
     };
-    if !result {
-        return None;
-    }
     let bytes = rx
         .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        .ok()?;
-    serde_json::from_slice(&bytes).ok()
+        .map_err(|_| GH_TIMEOUT)??;
+    if !result {
+        return Err("GitHub request failed");
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "invalid GitHub response")
 }
 
 fn valid_component(s: &str) -> bool {
@@ -206,6 +225,71 @@ fn inspect(
         return Ok(None);
     }
     Ok(Api { repo, base, fetch }.observe(policy, state, effect))
+}
+
+pub(super) const WORKER_QA: &str = "Worker QA v1";
+
+fn qa_record(commit: &Value) -> Option<()> {
+    let tree = oid(&commit["tree"]["sha"])?;
+    let message = commit["message"].as_str()?;
+    for key in ["QA-Tree: ", "QA-Tests: ", "QA-Review: ", "QA-UI: "] {
+        let mut values = message.lines().filter_map(|line| line.strip_prefix(key));
+        let value = values.next()?.trim();
+        if values.next().is_some()
+            || value.is_empty()
+            || (key == "QA-Tree: " && value != tree)
+            || value == "N/A"
+        {
+            return None;
+        }
+    }
+    Some(())
+}
+
+pub(super) fn current_base(head: &str, fetch: impl FnMut(&str) -> Option<Value>) -> Option<bool> {
+    let mut api = Api {
+        repo: BRADOS,
+        base: INTEGRATION,
+        fetch,
+    };
+    let tip = api.tip(INTEGRATION)?;
+    match api.relation(&tip, head)? {
+        "ahead" => Some(true),
+        "diverged" => Some(false),
+        _ => None,
+    }
+}
+
+/// Some(true) permits a single create. Any ambiguous history fences the claim.
+pub(super) fn pr_needed(
+    issue: u64,
+    head: &str,
+    known: Option<&str>,
+    fetch: impl FnMut(&str) -> Option<Value>,
+) -> Option<bool> {
+    let mut api = Api {
+        repo: BRADOS,
+        base: INTEGRATION,
+        fetch,
+    };
+    if api.tip(&format!("factory/issue-{issue}"))? != head {
+        return None;
+    }
+    let list = api.read(&format!(
+        "pulls?state=all&head=carterbs%3Afactory%2Fissue-{issue}&per_page=2"
+    ))?;
+    match list.as_array()?.as_slice() {
+        [] if known.is_none() => Some(true),
+        [row] => {
+            let id = row["number"].as_u64()?.to_string();
+            if known.is_some_and(|k| k != id) {
+                return None;
+            }
+            let pr = api.pr(issue, head, Some(&id))?;
+            (pr["state"] == "open" && pr["merged"] == false).then_some(false)
+        }
+        _ => None,
+    }
 }
 
 struct Api<'a, F> {
@@ -418,7 +502,41 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
                 }
                 let candidate = match task.spec.kind {
                     Kind::Code => {
-                        let sha = self.tip(&format!("factory/task-{}-{run}", r.issue))?;
+                        let branch = format!("factory/task-{}-{run}", r.issue);
+                        let sha = self.tip(&branch).or_else(|| {
+                            // A resumed worker can verify a commit already published by its
+                            // stopped predecessor. Require explicit absence and matching refs.
+                            let prior = r.parent?;
+                            let old = state.runs.get(&prior)?;
+                            if old.issue != r.issue
+                                || old.key != r.key
+                                || old.revision != r.revision
+                                || old.stopped.is_none()
+                                || old.quarantine.is_some()
+                                || self
+                                    .read(&format!("git/matching-refs/heads/{branch}"))?
+                                    .as_array()?
+                                    .iter()
+                                    .any(|v| v["ref"] == format!("refs/heads/{branch}"))
+                            {
+                                return None;
+                            }
+                            let original =
+                                self.tip(&format!("factory/task-{}-{prior}", r.issue))?;
+                            (self.tip(&format!("factory/issue-{}", r.issue))? == original)
+                                .then_some(original)
+                        })?;
+                        if task.spec.rationale == WORKER_QA && state.project == "brados-live" {
+                            let commit = self.read(&format!("git/commits/{sha}"))?;
+                            if commit["sha"] != sha {
+                                return None;
+                            }
+                            if qa_record(&commit).is_none() {
+                                return Some(Receipt::Failed(
+                                    "missing worker QA evidence for published tree".into(),
+                                ));
+                            }
+                        }
                         let parents = self.parents(&sha)?;
                         let [actual] = parents.as_slice() else {
                             return None;
@@ -670,6 +788,79 @@ pub(super) mod tests {
     fn observe(s: &Snapshot, f: impl FnMut(&str) -> Option<Value>) -> Option<Receipt> {
         inspect("org/name", "main", &policy(), s, only(s), f).unwrap()
     }
+    #[test]
+    fn live_code_checks_task_tree_before_accepting_candidate() {
+        let mut s = check();
+        s.project = "brados-live".into();
+        let key = s.runs[&2].key.clone();
+        s.issues
+            .get_mut(&1)
+            .unwrap()
+            .tasks
+            .get_mut(&key)
+            .unwrap()
+            .spec
+            .rationale = WORKER_QA.into();
+        for (actual, tree) in [('b', 'c'), ('a', 'c'), ('b', 'd')] {
+            let receipt = observe(&s, |path| {
+                let mut v = api(path)?;
+                if path.contains("git/commits/") {
+                    v["sha"] = json!(sha(actual));
+                    v["tree"] = json!({"sha":sha(tree)});
+                    v["message"] = json!(format!(
+                        "QA-Tree: {}\nQA-Tests: passed\nQA-Review: reviewed\nQA-UI: observed",
+                        sha('c')
+                    ));
+                }
+                Some(v)
+            });
+            if actual != 'b' {
+                assert_eq!(receipt, None);
+            } else if tree != 'c' {
+                assert!(matches!(receipt, Some(Receipt::Failed(_))));
+            } else {
+                assert_eq!(
+                    receipt,
+                    Some(Receipt::Verified {
+                        candidate: Some(sha('b'))
+                    })
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn resumed_submission_requires_matching_prior_and_issue_refs() {
+        let mut s = check();
+        let mut old = s.runs[&2].clone();
+        old.phase = super::super::RunPhase::Stopped("blocked".into());
+        s.runs.insert(1, old);
+        s.runs.get_mut(&2).unwrap().parent = Some(1);
+        let fixture = |path: &str| match path {
+            "repos/org/name/git/ref/heads/factory/task-1-2" => None,
+            "repos/org/name/git/matching-refs/heads/factory/task-1-2" => Some(json!([])),
+            "repos/org/name/git/ref/heads/factory/task-1-1" => Some(
+                json!({"ref":"refs/heads/factory/task-1-1","object":{"type":"commit","sha":sha('b')}}),
+            ),
+            _ => api(path),
+        };
+        assert_eq!(
+            observe(&s, fixture),
+            Some(Receipt::Verified {
+                candidate: Some(sha('b'))
+            })
+        );
+        assert_eq!(
+            observe(&s, |p| if p.contains("issue-1") {
+                None
+            } else {
+                fixture(p)
+            }),
+            None
+        );
+        s.runs.get_mut(&1).unwrap().revision += 1;
+        assert_eq!(observe(&s, fixture), None);
+    }
     fn advance(s: &Snapshot, result: Receipt) -> Snapshot {
         step(
             s,
@@ -807,10 +998,7 @@ pub(super) mod tests {
             }
             Some(v)
         };
-        assert_eq!(
-            observe(&s, closed),
-            Some(Receipt::PrClosed)
-        );
+        assert_eq!(observe(&s, closed), Some(Receipt::PrClosed));
         let failure = |p: &str| {
             let mut v = api(p)?;
             if p.ends_with("pulls/7") {
@@ -837,10 +1025,7 @@ pub(super) mod tests {
             api(p)
         }),Some(Receipt::Failed(reason)) if reason.contains("base")));
         let merging = advance(&s, observe(&s, api).unwrap());
-        assert_eq!(
-            observe(&merging, closed),
-            Some(Receipt::PrClosed)
-        );
+        assert_eq!(observe(&merging, closed), Some(Receipt::PrClosed));
         assert_eq!(
             observe(&merging, |p| {
                 let mut v = api(p)?;
@@ -932,6 +1117,65 @@ mod integration_delivery {
     use crate::factory::{fixtures::*, *};
     use serde_json::json;
 
+    #[test]
+    fn evidence_and_refresh_are_bound_to_git_objects() {
+        let mut commit = json!({"tree":{"sha":sha('b')},"message":format!("QA-Tree: {}\nQA-Tests: 4 passed\nQA-Review: fixed race\nQA-UI: observed save",sha('b'))});
+        assert!(qa_record(&commit).is_some());
+        commit["tree"]["sha"] = json!(sha('a'));
+        assert!(qa_record(&commit).is_none());
+        commit["message"] = json!(format!(
+            "QA-Tree: {}\nQA-Tests: passed\nQA-Tests: failed",
+            sha('a')
+        ));
+        assert!(qa_record(&commit).is_none());
+        for (relation, expected) in [
+            ("ahead", Some(true)),
+            ("diverged", Some(false)),
+            ("behind", None),
+        ] {
+            assert_eq!(
+                current_base(&sha('b'), |p| if p.contains("compare/") {
+                    Some(json!({"status":relation,"merge_base_commit":{"sha":sha('a')}}))
+                } else {
+                    fixture(p, INTEGRATION, false)
+                }),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn pr_creation_requires_unique_history_and_current_branch() {
+        let read = |p: &str| fixture(p, INTEGRATION, false);
+        let empty = |p: &str| {
+            if p.contains("pulls?") {
+                Some(json!([]))
+            } else {
+                read(p)
+            }
+        };
+        assert_eq!(pr_needed(1, &sha('b'), None, empty), Some(true));
+        assert_eq!(pr_needed(1, &sha('b'), Some("7"), empty), None);
+        assert_eq!(pr_needed(1, &sha('b'), Some("7"), read), Some(false));
+        assert_eq!(pr_needed(1, &sha('b'), Some("8"), read), None);
+        assert_eq!(pr_needed(1, &sha('a'), None, read), None);
+        assert_eq!(
+            pr_needed(1, &sha('b'), None, |p| fixture(p, "main", false)),
+            None
+        );
+        assert_eq!(
+            pr_needed(1, &sha('b'), None, |p| fixture(p, INTEGRATION, true)),
+            None
+        );
+        assert_eq!(
+            pr_needed(1, &sha('b'), None, |p| if p.contains("pulls?") {
+                Some(json!([{}, {}]))
+            } else {
+                read(p)
+            }),
+            None
+        );
+    }
     fn fixture(path: &str, base_name: &str, delivered: bool) -> Option<Value> {
         let p = path.strip_prefix("repos/carterbs/brad-os/")?;
         let tip = if delivered { sha('c') } else { sha('a') };

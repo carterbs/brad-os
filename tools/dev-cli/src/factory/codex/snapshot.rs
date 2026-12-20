@@ -57,6 +57,12 @@ pub(in crate::factory) fn terminal<'a>(
     }
 }
 
+// Unloading alone says nothing about ownership. Only the exclusive service
+// may use this path after checking two full, quiet, bound terminal reads.
+pub(in crate::factory) fn archived_text(turn: &Value) -> Result<&str, Signal> {
+    text(turn)
+}
+
 fn text(turn: &Value) -> Result<&str, Signal> {
     // TurnItemsView defaults to full in the 0.172.0-alpha.2 schema.
     if turn.get("itemsView").is_some_and(|v| v != "full") {

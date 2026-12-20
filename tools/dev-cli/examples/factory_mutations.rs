@@ -133,6 +133,8 @@ fn copy_sources(from: &Path, to: &Path) -> Result<()> {
             copy_sources(&entry.path(), &dest)?;
         } else if kind.is_file()
             && (entry.file_name() == "CODEX_VERSION"
+                || entry.file_name() == "refresh.py"
+                || entry.file_name() == "synthetic.plist"
                 || entry.path().extension().is_some_and(|ext| ext == "rs"))
         {
             fs::copy(entry.path(), dest)?;
@@ -148,6 +150,7 @@ fn stage(workspace: &Path) -> Result<()> {
         "Cargo.toml", "Cargo.lock", "factory/agents.toml", "factory/prompts/artifact.md",
         "factory/prompts/unattended.md", "factory/prompts/foreman.md", "factory/prompts/planner.md",
         "factory/prompts/worker.md", "factory/prompts/inspector.md", "factory/prompts/integrator.md",
+        "factory/prompts/mac-qa.md", "factory/prompts/refresh.md",
     ] {
         fs::copy(root.join(file), workspace.join(file))?;
     }
