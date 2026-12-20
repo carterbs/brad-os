@@ -90,7 +90,7 @@ pub(super) fn resolve(text: &str, agents: &Agents, issue: &Issue, policy: &Polic
                 model: agent.tier,
                 effort: agent.effort.clone(),
                 rationale: if j.kind == Kind::Code && policy.project == "brados-live" {
-                    super::super::github::WORKER_QA.into()
+                    super::super::github::journey::VERSION.into()
                 } else {
                     format!("Configured {role:?}")
                 },

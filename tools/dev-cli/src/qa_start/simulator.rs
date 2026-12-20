@@ -21,7 +21,6 @@ fn ios_section_re() -> io::Result<Regex> {
 pub fn parse_available_simulators(raw: &str) -> Vec<SimulatorCandidate> {
     let mut candidates = Vec::new();
     let mut in_ios = false;
-    let mut saw_ios_header = false;
 
     let re = match ios_section_re() {
         Ok(re) => re,
@@ -29,18 +28,8 @@ pub fn parse_available_simulators(raw: &str) -> Vec<SimulatorCandidate> {
     };
 
     for line in raw.lines() {
-        if line.starts_with("-- iOS") {
-            if !saw_ios_header {
-                saw_ios_header = true;
-                in_ios = true;
-            } else {
-                in_ios = false;
-            }
-            continue;
-        }
-
         if line.starts_with("--") {
-            in_ios = false;
+            in_ios = line.starts_with("-- iOS ");
             continue;
         }
 
@@ -231,6 +220,15 @@ mod tests {
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0].name, "iPhone 15");
         assert_eq!(parsed[0].udid, "00000000-AAAA-AAAA-AAAA-AAAAAAAAAAAA");
+    }
+
+    #[test]
+    fn explicit_lease_can_target_later_ios_runtime() {
+        let devices = format!("{SAMPLE}-- iOS 26.5 --\n    iPhone 17 (AA-BB) (Booted)\n");
+        let dir = tempdir().unwrap();
+        assert_eq!(parse_available_simulators(&devices).len(), 3);
+        let device = choose_simulator(Some("AA-BB"), &devices, dir.path(), "factory-a").unwrap();
+        assert_eq!(device.0, "iPhone 17");
     }
 
     #[test]

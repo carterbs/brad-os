@@ -167,6 +167,9 @@ fn implementation_and_proof_are_bound_to_contract() {
         "Cargo.toml",
         "tools/dev-cli/Cargo.toml",
         ".github/workflows/ci.yml",
+        ".github/workflows/factory-ui.yml",
+        "ios/BradOS/factory.yml",
+        "ios/BradOS/FactoryUITests/FactoryJourneyTests.swift",
         ".github/main-ruleset.json",
     ] {
         collect(&root.join(name), &mut files, name == "factory");

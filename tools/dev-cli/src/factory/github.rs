@@ -23,6 +23,7 @@ pub(super) const CHECKS: [&str; 5] = [
 ];
 
 pub(super) mod cutover;
+pub(super) mod journey;
 
 pub(super) fn supported_checks(checks: &BTreeSet<String>) -> bool {
     !checks.is_empty() && checks.iter().all(|name| CHECKS.contains(&name.as_str()))
@@ -503,35 +504,43 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
                 let candidate = match task.spec.kind {
                     Kind::Code => {
                         let branch = format!("factory/task-{}-{run}", r.issue);
-                        let sha = self.tip(&branch).or_else(|| {
-                            // A resumed worker can verify a commit already published by its
-                            // stopped predecessor. Require explicit absence and matching refs.
-                            let prior = r.parent?;
-                            let old = state.runs.get(&prior)?;
-                            if old.issue != r.issue
-                                || old.key != r.key
-                                || old.revision != r.revision
-                                || old.stopped.is_none()
-                                || old.quarantine.is_some()
-                                || self
-                                    .read(&format!("git/matching-refs/heads/{branch}"))?
-                                    .as_array()?
-                                    .iter()
-                                    .any(|v| v["ref"] == format!("refs/heads/{branch}"))
-                            {
-                                return None;
-                            }
-                            let original =
-                                self.tip(&format!("factory/task-{}-{prior}", r.issue))?;
-                            (self.tip(&format!("factory/issue-{}", r.issue))? == original)
-                                .then_some(original)
-                        })?;
-                        if task.spec.rationale == WORKER_QA && state.project == "brados-live" {
+                        let (sha, published_run) =
+                            self.tip(&branch).map(|sha| (sha, *run)).or_else(|| {
+                                // A resumed worker can verify a commit already published by its
+                                // stopped predecessor. Require explicit absence and matching refs.
+                                let prior = r.parent?;
+                                let old = state.runs.get(&prior)?;
+                                if old.issue != r.issue
+                                    || old.key != r.key
+                                    || old.revision != r.revision
+                                    || old.stopped.is_none()
+                                    || old.quarantine.is_some()
+                                    || self
+                                        .read(&format!("git/matching-refs/heads/{branch}"))?
+                                        .as_array()?
+                                        .iter()
+                                        .any(|v| v["ref"] == format!("refs/heads/{branch}"))
+                                {
+                                    return None;
+                                }
+                                let original =
+                                    self.tip(&format!("factory/task-{}-{prior}", r.issue))?;
+                                (self.tip(&format!("factory/issue-{}", r.issue))? == original)
+                                    .then_some((original, prior))
+                            })?;
+                        if matches!(task.spec.rationale.as_str(), WORKER_QA | journey::VERSION)
+                            && state.project == "brados-live"
+                        {
                             let commit = self.read(&format!("git/commits/{sha}"))?;
                             if commit["sha"] != sha {
                                 return None;
                             }
-                            if qa_record(&commit).is_none() {
+                            if qa_record(&commit).is_none()
+                                || (task.spec.rationale == journey::VERSION
+                                    && !journey::verify(&commit, r.issue, published_run, |path| {
+                                        self.read(path)
+                                    })?)
+                            {
                                 return Some(Receipt::Failed(
                                     "missing worker QA evidence for published tree".into(),
                                 ));

@@ -20,4 +20,5 @@ schemes:
         BradOS: all
         FactoryUITests: [test]
     test:
+      debugEnabled: false
       targets: [FactoryUITests]

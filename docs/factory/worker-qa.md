@@ -6,6 +6,8 @@ The worker owns repairs and repeat verification. An Inspector is optional for an
 
 ## Mac environment
 
+Use [hosted simulator journeys](hosted-ui.md) from sandboxed workers for approved public Code candidates. The following direct commands are for an isolated Mac runner with native access.
+
 Use a fresh isolated checkout per run, Node 22, Java 21 or newer, the cached Firestore 1.20.2 jar, XcodeGen and a trusted Xcode installation. Run the following on an isolated Mac QA runner. Select a dedicated disposable iPhone by UDID. Change the suffix on a fresh retry and retain evidence from earlier runs.
 
 ```sh
