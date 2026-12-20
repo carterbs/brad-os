@@ -8,13 +8,14 @@ struct ActivityCard: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: Theme.Spacing.space4) {
+            HStack(spacing: Theme.Spacing.space3) {
                 Image(systemName: activityType.iconName)
-                    .font(.system(size: Theme.Typography.cardHeaderIcon, weight: .medium))
+                    .font(.system(size: Theme.Typography.iconSM, weight: .medium))
                     .foregroundColor(activityType.color)
-                    .frame(width: Theme.Dimensions.iconFrameMD, height: Theme.Dimensions.iconFrameMD)
+                    .frame(width: 36, height: 36)
                     .background(activityType.color.opacity(0.12))
                     .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
+                    .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: Theme.Spacing.space1) {
                     Text(activityType.displayName)
@@ -25,16 +26,23 @@ struct ActivityCard: View {
                         .font(.subheadline)
                         .foregroundColor(Theme.textSecondary)
                 }
+                .fixedSize(horizontal: false, vertical: true)
 
                 Spacer()
 
                 Image(systemName: "chevron.right")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundColor(Theme.textTertiary)
+                    .accessibilityHidden(true)
             }
-            .daymarkSection(padding: Theme.Spacing.space4)
+            .padding(Theme.Spacing.space4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(minHeight: Theme.Dimensions.listRowMinHeight)
+            .contentShape(Rectangle())
         }
         .buttonStyle(PlainButtonStyle())
+        .accessibilityLabel("\(activityType.displayName), \(activityType.daymarkSubtitle)")
+        .accessibilityHint("Opens \(activityType.displayName.lowercased()) activities")
     }
 }
 
@@ -116,5 +124,5 @@ struct ActivityQuickCard: View {
     }
     .padding(Theme.Spacing.space5)
     .background(AuroraBackground().ignoresSafeArea())
-    .preferredColorScheme(.dark)
+    .preferredColorScheme(.light)
 }
