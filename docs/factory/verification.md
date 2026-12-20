@@ -235,3 +235,27 @@ Use a controlled clock and deterministic fake runtime. Check invariants after ev
 | Usage unavailable or cumulative over resume | Missing costs stay unknown. Only measured deltas are counted. |
 
 Use temporary Git repositories, real SQLite transactions, synthetic data and controlled process termination. Keep model calls, personal data and live distribution out of deterministic CI. Separately certify each adapter against its claimed capabilities before enabling it. Follow the repository's [workflow and coverage rules](../conventions/workflow.md).
+
+
+### Same-base Integrator prompt rotation
+
+`PromptRotation.tla` abstracts the offline operator transaction in
+`store/cutover.rs`. A review observes the exact predecessor pin, authorized
+one-prompt scope, quiescence and replay-verified rollback copy without making
+a write. Approval and concurrent-state checks gate the private SQLite CAS.
+The policy/protection and projection checks following that provisional CAS
+must pass before the successor is visible. Rejected attempts (including a
+retry once the successor is already installed) preserve the observable pin
+and replayed state. Historical trust identity and delivery base stay unchanged.
+The verified backup and matching prior deployment files remain the external
+rollback boundary once the transaction commits, before accepting any new
+ingress.
+
+The Rust tests exercise both review and apply, stale approval, an unrelated
+role change, a differing rollback image and post-CAS protection drift with
+the real store. Separate reconciliation tests verify historical replay under
+the old pin and refusal of stale live authorization. The TLC configuration
+pins 112 reachable abstract states; `UnsafePromptRotation` must exhibit a
+counterexample if the post-CAS protection check is made advisory. This model
+does not prove private host access, process ownership or GitHub assertions;
+the operator must supply those observations at rollout.
