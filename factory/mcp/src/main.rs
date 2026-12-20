@@ -1,5 +1,6 @@
 //! Local single-principal MCP. The trusted launcher supplies all authority.
 //! No request can select a project, a credential, a provider or a database.
+mod failures;
 mod protocol;
 mod read;
 mod tools;
@@ -77,6 +78,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if recovery {
         listed.as_array_mut().unwrap().extend(tools::recovery());
         listed.as_array_mut().unwrap().extend(tools::qa());
+        listed.as_array_mut().unwrap().push(tools::failures());
     }
     let current_registry = || {
         write::Registry::load(
@@ -120,9 +122,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     *cursor.lock().unwrap() = None;
                     Ok(json!({}))
                 }
+                "list_failures" if dot && recovery => failures::list(Path::new(path), &db, args),
                 "needs_attention" if registry.is_some() => {
                     if args != json!({}) {
                         return Err("invalid arguments".into());
+                    }
+                    if recovery
+                        && dot
+                        && failures::status(Path::new(path), None, 1)["attention"] == true
+                    {
+                        return Ok(json!(true));
                     }
                     if dot {
                         current_registry()?
@@ -150,6 +159,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                     if recovery && dot {
+                        result["executor"] = failures::status(Path::new(path), None, 3);
                         let qa = write::qa::queue(&db, json!({}))?;
                         if qa["version"] == result["version"] {
                             result["mac_qa"] = json!({"runs":qa["requests"].as_array().unwrap().iter().map(|r|&r["run"]).collect::<Vec<_>>(),"handoff":"Foreman Mac QA agent required. Keep blocked until verified. Use live_list_qa_requests and live_report_qa or attach exact tested SHA, verdict and evidence via live_resolve_stopped_task."});

@@ -265,3 +265,43 @@ the operator must supply those observations at rollout.
 [OwnershipDeadline](../../formal/factory/OwnershipDeadline.tla) models a supervisor check with elapsed time. At the first check at or after 120 seconds of continuous uncertainty, an Unknown assignment becomes Escalated and retains its slot. The timeline starts with the first ownership loss after the last confirmed start. Repeated unknown reads and restarts cannot postpone the deadline. A confirmed running observation clears the escalation. A confirmed stop allows reuse of the slot. The clock requires a functioning supervisor. A suspended Mac or blocked provider read can delay the next check. MissedDeadline removes escalation and must fail the deadline invariant.
 
 [StopRecovery](../../formal/factory/StopRecovery.tla) tests the step after independent confirmation. Two matching quiet reads and a missing or unusable answer yield a bounded retry for read-only work and a blocker for possible writers. A provider safety failure on a bound verification requires two matching full failed observations, no outstanding tools, and an idle or unloaded thread. It becomes a blocker without automatic retry. Generic errors, incomplete snapshots and live operations cannot establish that proof. LegacyStop uses the original signal mapping and must fail the progress property. These bounded checks assume a fair supervisor and do not prove that an external provider always becomes reachable.
+
+### Executor progress and failure evidence
+
+The five-slot ObserverProgress model checks peer progress after reconnection.
+FloorProgress composes a three-slot cohort with an outage and watchdog.
+NoDeadlock requires an enabled internal step even if the provider never
+returns. Temporal checks additionally require that recovery runs, readable
+peers get observed after the provider recovers, and outstanding work eventually
+advances or triggers an alarm. The model assumes a functioning clock, a fair
+supervisor, and opportunities for the executor to complete passes. A permanent
+outage can prevent a delivery. No timeout proves a worker has stopped.
+
+FaultRecovery covers local and shared faults, cooldown, probes and recovery.
+The verifier compares all 24 decision inputs with the Rust executor policy.
+FailureJournal checks two committed faults, recovery, repeated restarts,
+disconnects and one-record pages. The invariant compares the readable history
+with an independent sequence of observed faults. Catch-up assumes a reader
+that continues polling after reconnect. The negative cases remove the
+watchdog, suppress visibility, allow unsafe admission, freeze retry, drop a
+failure or erase it on recovery. Each must fail for its specified reason.
+
+The executor writes operational events to project.health.sqlite beside
+project.db. Preserve both files when moving a deployment. The operational
+journal never authorizes a mutation. An incident and its active state commit
+together. Recovery appends a separate record. The scheduler's existing inbox
+retains rejected inputs and worker or receipt failures. The foreman can call
+live_list_failures with after and scheduler_after set to zero and advance each
+cursor independently. Missing telemetry raises attention. Storage loss or
+a process failure before detection or commit can leave only the missing
+heartbeat as evidence. Raw payloads and credentials stay out of the projection.
+
+An exhausted size budget goes directly to isolation. Three consecutive
+transient failures trigger a 30-second probe interval. A shared failure
+gates launches while an affected worker retains its claim. Read-only checks
+continue. Watchdog deadlines are independent of worker run time. A completed
+executor pass updates the heartbeat at five-second intervals. At 120 seconds
+without a heartbeat the dashboard and MCP report a stall. At 300 seconds
+without a completed pass the live executor exits so launchd can reopen and
+reconcile the existing journal. Thirty minutes of pending work without a
+worker stopping raises a throughput warning. It never kills a worker.
