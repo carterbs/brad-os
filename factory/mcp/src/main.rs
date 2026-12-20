@@ -162,7 +162,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         result["executor"] = failures::status(Path::new(path), None, 3);
                         let qa = write::qa::queue(&db, json!({}))?;
                         if qa["version"] == result["version"] {
-                            result["mac_qa"] = json!({"runs":qa["requests"].as_array().unwrap().iter().map(|r|&r["run"]).collect::<Vec<_>>(),"handoff":"Foreman Mac QA agent required. Keep blocked until verified. Use live_list_qa_requests and live_report_qa or attach exact tested SHA, verdict and evidence via live_resolve_stopped_task."});
+                            result["mac_qa"] = json!({"runs":qa["requests"].as_array().unwrap().iter().map(|r|&r["run"]).collect::<Vec<_>>(),"handoff":"Stopped native work. Preserve candidates and holds. Workers own QA. Reconcile access before resuming or return existing exact-tree evidence via live_report_qa."});
                         }
                     }
                     Ok(result)
