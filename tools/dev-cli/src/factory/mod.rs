@@ -16,6 +16,7 @@ mod plan;
 pub use plan::*;
 mod delivery;
 mod queue;
+pub mod release_qa;
 pub use delivery::*;
 #[cfg(test)]
 mod fixtures;

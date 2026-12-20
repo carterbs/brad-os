@@ -272,8 +272,8 @@ pub fn qa() -> [Value; 3] {
     report["verdict"] = json!({"type":"string","enum":["pass","fail"]});
     let mut repair = common;
     repair["target"] = identifier();
-    [tool("list_qa_requests","List blocked Mac QA handoffs. Foreman spawns an independent Mac simulator agent. Keep blocked until exact evidence is available.",json!({}),&[]),
- command("report_qa","Return independently verified simulator evidence to a stopped worker. Supply tested commit or tree. Does not mark complete.",report,&["issue","task","run","assigned_head","tested","verdict","evidence"]),
+    [tool("list_qa_requests","List stopped native work for recovery. Preserve candidates and holds. Workers own QA.",json!({}),&[]),
+ command("report_qa","Return existing exact-tree simulator evidence to a stopped worker. Supply tested commit or tree. Does not mark complete.",report,&["issue","task","run","assigned_head","tested","verdict","evidence"]),
  command("request_repair","Route stopped downstream findings to a satisfied upstream code task and rerun dependents.",repair,&["issue","task","run","assigned_head","target","evidence"])]
 }
 
@@ -283,4 +283,21 @@ pub fn failures() -> Value {
         "scheduler_after":{"type":"integer","minimum":0,"maximum":i64::MAX},
         "limit":{"type":"integer","minimum":1,"maximum":100}
     }), &[])
+}
+
+#[test]
+fn recovery_preserves_legacy_tools_without_requiring_a_handoff() {
+    let tools = qa();
+    assert_eq!(tools[0]["name"], "list_qa_requests");
+    assert_eq!(tools[1]["name"], "report_qa");
+    assert_eq!(tools[2]["name"], "request_repair");
+    for text in [
+        include_str!("../../prompts/foreman-recovery.md"),
+        include_str!("../../prompts/foreman.md"),
+    ] {
+        assert!(text.contains("Workers own implementation"));
+        assert!(text.contains("live_report_qa"));
+        assert!(!text.contains("Serialize simulator use"));
+        assert!(!text.contains("Spawn one dedicated Mac QA agent"));
+    }
 }
