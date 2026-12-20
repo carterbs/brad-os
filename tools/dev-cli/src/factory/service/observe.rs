@@ -1,4 +1,17 @@
 use super::*;
+// Resume after the run that broke the connection, even if it is still
+// escalated. Wrap around once so a permanently unreadable run cannot
+// starve its peers and still gets checked for eventual recovery.
+fn observation_order<T>(
+    runs: &BTreeMap<u64, T>,
+    after: Option<u64>,
+) -> impl Iterator<Item = (&u64, &T)> {
+    use std::ops::Bound::{Excluded, Unbounded};
+    let cursor = after.unwrap_or(0);
+    runs.range((Excluded(cursor), Unbounded))
+        .chain(runs.range(..=cursor))
+}
+
 impl Service {
     pub(super) fn bound(&self, run: u64) -> Result<Option<Binding>, String> {
         let Some(key) = self.db.launch_key(run)? else {
@@ -51,27 +64,45 @@ impl Service {
 
     pub(super) fn observe(&mut self) -> Result<(), String> {
         let state = self.db.snapshot()?;
-        for (&run, attempt) in state.runs.iter().filter(|(_, r)| r.stopped.is_none()) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        for (&run, attempt) in observation_order(&state.runs, self.health.cursor())
+            .filter(|(_, r)| r.stopped.is_none())
+        {
             if attempt.phase == RunPhase::Launching {
                 continue;
             }
+            if Instant::now() >= deadline {
+                self.health.rotate(run.saturating_sub(1));
+                self.wake = true;
+                break;
+            }
+            let scope = format!("run/{run}");
             let Some(binding) = self.bound(run)? else {
                 if attempt.phase == RunPhase::Draining && self.db.launch_key(run)?.is_none() {
                     self.report(run, Report::Cancelled)?;
-                } else if state.recovering.contains(&run) {
-                    self.report(run, Report::Unknown)?;
+                } else if self.health.due(&scope, now()?) || state.recovering.contains(&run) {
+                    self.health.fail(&scope, Fault::Unbound, now()?)?;
+                    if state.recovering.contains(&run) || attempt.phase == RunPhase::Running {
+                        self.report(run, Report::Unknown)?;
+                    }
                 }
                 continue;
             };
             match &attempt.session {
-                None => self.report(run, binding.started(attempt.model))?,
+                None => {
+                    self.health.clear(&scope, now()?)?;
+                    self.report(run, binding.started(attempt.model))?;
+                }
                 Some(session) if Binding::restore(session)? != binding => {
                     return Err("session binding does not match launch".into())
                 }
                 Some(_) => {}
             }
+            if !self.health.due(&scope, now()?) && !state.recovering.contains(&run) {
+                continue;
+            }
             // The exclusive App Server owns turns on this connection. Verify
-            // idle and tool quiescence before fetching the result separately.
+            // termination and tool quiescence before fetching the result separately.
             let Some(client) = self.socket.as_mut() else {
                 break;
             };
@@ -90,7 +121,7 @@ impl Service {
                 }
             });
             self.events();
-            let (snapshot, previously_idle, failed) = match read {
+            let (snapshot, previously_stopped, failed) = match read {
                 Ok(t) => t,
                 Err(e) => {
                     eprintln!("Codex read failed for {run}: {e}");
@@ -98,22 +129,28 @@ impl Service {
                     // A correlated RPC rejection leaves the subscription intact.
                     // Reconnecting here would discard completion and usage events.
                     if e != codex::socket::RPC_REJECTED {
+                        self.health.rotate(run);
                         self.socket = None;
                     }
+                    self.health.fail(&scope, Fault::classify(&e), now()?)?;
                     if attempt.phase == RunPhase::Running || state.recovering.contains(&run) {
                         self.report(run, Report::Unknown)?;
                     }
                     continue;
                 }
             };
-            let signal = codex::snapshot::terminal(&snapshot, binding.thread(), binding.turn());
             let turn = snapshot["turns"]
                 .as_array()
                 .and_then(|ts| ts.last())
                 .unwrap_or(&Value::Null);
             let matches = turn["id"] == binding.turn();
             let draining = attempt.phase == RunPhase::Draining;
-            let confirmed = previously_idle && stopped(&snapshot, &binding);
+            let confirmed = previously_stopped && stopped(&snapshot, &binding);
+            let signal = if confirmed && snapshot["status"]["type"] == "notLoaded" {
+                codex::snapshot::archived_text(turn)
+            } else {
+                codex::snapshot::terminal(&snapshot, binding.thread(), binding.turn())
+            };
             if matches
                 && matches!(
                     turn["status"].as_str(),
@@ -156,6 +193,7 @@ impl Service {
                     Report::Blocked("Provider safety flag".into())
                 }
                 Err(Signal::Running | Signal::Attention(_)) => {
+                    self.health.clear(&scope, now()?)?;
                     if !draining {
                         if attempt.phase != RunPhase::Running {
                             self.report(run, binding.started(attempt.model))?;
@@ -211,6 +249,11 @@ impl Service {
                 confirmed,
                 state.issues[&attempt.issue].tasks[&attempt.key].spec.kind,
             );
+            if report == Report::Unknown {
+                self.health.fail(&scope, Fault::Unconfirmed, now()?)?;
+            } else {
+                self.health.clear(&scope, now()?)?;
+            }
             if report == Report::Unknown
                 && matches!(
                     attempt.phase,
@@ -226,7 +269,7 @@ impl Service {
     }
 }
 
-// An unusable answer does not invalidate two matching idle, quiet reads.
+// An unusable answer does not invalidate two matching terminal, quiet reads.
 // Only read-only roles can automatically repeat work. Writers may have
 // published before losing their response and need foreman reconciliation.
 fn settle_result(report: Report, confirmed: bool, kind: Kind) -> Report {
@@ -332,7 +375,12 @@ fn stopped(snapshot: &Value, binding: &Binding) -> bool {
         return false;
     };
     snapshot["id"] == binding.thread()
-        && snapshot["status"]["type"] == "idle"
+        && (snapshot["status"]["type"] == "idle"
+            || (snapshot["status"]["type"] == "notLoaded"
+                && turn["status"] == "completed"
+                && turn["itemsView"] == "full"
+                && turn["completedAt"].as_u64().is_some_and(|at| at > 0)
+                && turn.get("error") == Some(&Value::Null)))
         && snapshot["status"].get("activeFlags").is_none()
         && turn["id"] == binding.turn()
         && turn["error"].is_null()
@@ -401,7 +449,46 @@ mod tests {
     }
 
     #[test]
-    fn stopped_requires_idle_matching_latest_turn_and_quiescence() {
+    fn broken_connections_rotate_past_the_failing_run() {
+        let runs = BTreeMap::from([(91, ()), (93, ()), (94, ())]);
+        for (after, expected) in [(91, [93, 94, 91]), (93, [94, 91, 93]), (94, [91, 93, 94])] {
+            assert_eq!(
+                observation_order(&runs, Some(after))
+                    .map(|(n, _)| *n)
+                    .collect::<Vec<_>>(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn unloaded_turn_requires_full_dated_quiet_completion() {
+        let b = binding(1);
+        let snapshot = json!({"id":"thread","status":{"type":"notLoaded"},
+            "turns":[{"id":"turn","status":"completed","completedAt":100,"itemsView":"full","error":null,
+                "items":[{"type":"commandExecution","status":"completed"},{"type":"agentMessage","text":"ok"}]}]});
+        assert!(stopped(&snapshot, &b));
+        for (path, value) in [
+            ("/turns/0/status", json!("inProgress")),
+            ("/turns/0/status", json!("interrupted")),
+            ("/turns/0/completedAt", Value::Null),
+            ("/turns/0/itemsView", json!("summary")),
+            ("/turns/0/id", json!("later")),
+            ("/turns/0/items/0/status", json!("inProgress")),
+            ("/status/activeFlags", json!(["waitingOnApproval"])),
+        ] {
+            let mut stale = snapshot.clone();
+            if path == "/status/activeFlags" {
+                stale["status"]["activeFlags"] = value;
+            } else {
+                *stale.pointer_mut(path).unwrap() = value;
+            }
+            assert!(!stopped(&stale, &b), "{path}");
+        }
+    }
+
+    #[test]
+    fn stopped_requires_matching_latest_turn_and_quiescence() {
         let b = binding(1);
         let mut snapshot = json!({"id":"thread","status":{"type":"idle"},
             "turns":[{"id":"prior"},{"id":"turn","status":"completed","error":null,
@@ -458,6 +545,44 @@ mod tests {
         host
     }
 
+    #[test]
+    fn oversized_read_retains_claim_and_reconnect_serves_the_next_worker() {
+        let dir = tempdir().unwrap();
+        let mut service = host(dir.path());
+        service
+            .db
+            .apply(&Envelope {
+                at: now().unwrap(),
+                ..agree(2)
+            })
+            .unwrap();
+        for (n, thread) in [(1, "bad"), (2, "good")] {
+            let (key, e) = service.db.service_claim().unwrap().unwrap();
+            assert!(matches!(e,Effect::Launch{run,..} if run==n));
+            let b = Binding::new(n, thread.into(), format!("turn{n}")).unwrap();
+            service.db.bind(&key, &json!(b).to_string()).unwrap();
+        }
+        runtime::recover(&mut service.db, now().unwrap()).unwrap();
+        for oversized in [true, false] {
+            let (socket, server) = codex::socket::tests::peer_read(oversized);
+            service.socket = Some(socket);
+            service.observe().unwrap();
+            server.join().unwrap();
+            assert_eq!(service.socket.is_none(), oversized);
+        }
+        let state = service.db.snapshot().unwrap();
+        assert_eq!(state.runs[&1].phase, RunPhase::Unknown);
+        assert_eq!(state.runs[&2].phase, RunPhase::Running);
+        assert_eq!(state.claims().len(), 2);
+        assert!(!service.health.due("run/1", now().unwrap()));
+        let page = service.db.failure_page(Some(0), 20).unwrap();
+        assert!(page["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["run"] == 1 && r["kind"] == "Unknown"));
+        service.db.verify_replay().unwrap();
+    }
     #[test]
     fn ambiguous_launch_retains_claim_until_binding_is_recovered() {
         let dir = tempdir().unwrap();

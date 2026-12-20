@@ -166,7 +166,7 @@
         align-items: flex-start;
         flex-direction: column;
         flex: 1;
-        padding: 0 24px;
+        padding: 0 16px;
         gap: 6px;
         text-align: left;
       }
@@ -446,6 +446,7 @@
         font-size: 12px;
         margin: 24px 0 38px;
       }
+      #alerts,
       #error {
         background: #ffe9d6;
         padding: 12px;
@@ -642,6 +643,9 @@
       .stats button:nth-child(3) b {
         color: var(--green);
       }
+      .stats button[data-go='QA'] b {
+        color: #5646a5;
+      }
       .stats button:nth-child(4) b {
         color: #9c550b;
       }
@@ -733,7 +737,16 @@
       <div hidden id="error">
         Live data unavailable. Showing the last successful snapshot.
       </div>
+      <div hidden id="alerts" role="alert"></div>
       <div class="stats" id="stats"></div>
+      <details
+        hidden
+        id="incidentLog"
+        style="margin: -10px 0 20px; font-size: 13px"
+      >
+        <summary>Recent executor events</summary>
+        <div id="incidents"></div>
+      </details>
       <section id="score">
         <div class="scorehead">
           <h2>Foreman performance</h2>
@@ -744,11 +757,12 @@
           <summary>How these numbers work</summary>
           <p>
             Responses count the first applied foreman action tied to a distinct
-            blocked run. They include QA results, repair requests and guidance.
+            blocked run. QA requests are counted separately from other blockers.
             The clock starts when the task blocks and excludes recorded holds. A
             repeat block means the next attempt on that task blocked again, even
             if the reason changed. It does not establish fault. The oldest wait
-            covers the current foreman inbox, including older work.
+            in each queue includes older work. QA response time includes
+            testing.
           </p>
           <p>
             Only actions recorded by the factory are visible. Work in a separate
@@ -771,6 +785,8 @@
             <select id="filter" aria-label="Filter foreman activity">
               <option>All actions</option>
               <option>Recovery</option>
+              <option>QA activity</option>
+              <option>QA repeats</option>
               <option>Blocked again</option>
               <option>Intake</option>
               <option>Automatic</option>
@@ -849,6 +865,7 @@
       const groups = () => {
         const g = {
           Foreman: [],
+          QA: [],
           Automatic: [],
           Ready: [],
           Owner: [],
@@ -862,6 +879,7 @@
             a.issue - b.issue ||
             a.key.localeCompare(b.key)
         );
+        g.QA.sort((a, b) => (b.wait || 0) - (a.wait || 0));
         g.Foreman.sort((a, b) => (b.wait || 0) - (a.wait || 0));
         return g;
       };
@@ -874,7 +892,11 @@
           metric(m.responses, 'Blockers answered', 'Recovery') +
           metric(dur(m.median), 'Median response time', 'Recovery') +
           metric(m.again, 'Blocked again on retry', 'Blocked again') +
-          metric(dur(g.Foreman[0]?.wait), 'Oldest open wait', 'Foreman');
+          metric(dur(g.Foreman[0]?.wait), 'Oldest blocker', 'Foreman') +
+          metric(m.qa.responses, 'QA requests answered', 'QA activity') +
+          metric(dur(m.qa.median), 'Median QA response', 'QA activity') +
+          metric(m.qa.again, 'Blocked again after QA', 'QA repeats') +
+          metric(dur(g.QA[0]?.wait), 'Oldest QA request', 'QA');
       }
       function put(id, html) {
         const el = $(id),
@@ -929,10 +951,14 @@
         const f = $('filter').value;
         const rows = data.feed.filter((e) =>
           f === 'All actions'
-            ? ['Recovery', 'Intake'].includes(e.category)
-            : f === 'Blocked again'
-              ? e.outcome === f && data.at - e.at < 86400
-              : e.category === f
+            ? ['Recovery', 'QA', 'Intake'].includes(e.category)
+            : f === 'QA activity'
+              ? e.category === 'QA'
+              : ['Blocked again', 'QA repeats'].includes(f)
+                ? e.category === (f === 'QA repeats' ? 'QA' : 'Recovery') &&
+                  e.outcome === 'Blocked again' &&
+                  data.at - e.at < 86400
+                : e.category === f
         );
         put(
           'feed',
@@ -949,6 +975,7 @@
         const g = groups();
         const labels = {
           Foreman: 'Needs foreman',
+          QA: 'QA requests',
           Automatic: 'Auto-resume',
           Ready: 'Ready',
           Owner: 'Owner review',
@@ -956,9 +983,8 @@
         };
         $('explain').textContent = {
           Foreman:
-            'Oldest first · ' +
-            g.Foreman.filter((q) => q.label === 'Mac QA').length +
-            ' Mac QA requests. Wait times exclude holds. Select a task to read the blocker.',
+            'Decisions, guidance and recovery · oldest first. Mac QA requests have their own queue.',
+          QA: 'Mac verification requested · oldest first. Waits exclude holds and include time spent testing. External QA sessions may already be underway.',
           Automatic:
             'The factory is checking, retrying or refreshing these tasks. No foreman action is currently required.',
           Owner:
@@ -988,7 +1014,7 @@
           g = groups(),
           used = s.filter(Boolean).length;
         $('stats').innerHTML =
-          `<button data-go="workers"><b class="row">${used}<small> / ${s.length}</small><em>${s.map((v) => '<i class="' + (v ? (v.status === 'Running' ? 'busy' : 'held') : '') + '"></i>').join('')}</em></b><span>Slots occupied</span></button><button data-go="Ready"><b>${g.Ready.length}</b><span>Waiting to be claimed</span></button><button data-go="Automatic"><b>${g.Automatic.length}</b><span>Auto-resume</span></button><button data-go="Foreman"><b>${g.Foreman.length}</b><span>Needs foreman</span></button><button data-go="Owner"><b>${g.Owner.length}</b><span>Owner review</span></button><button data-go="merged"><b>${data.merged.length}</b><span>PRs merged</span></button>`;
+          `<button data-go="workers"><b class="row">${used}<small> / ${s.length}</small><em>${s.map((v) => '<i class="' + (v ? (v.status === 'Running' ? 'busy' : 'held') : '') + '"></i>').join('')}</em></b><span>Slots occupied</span></button><button data-go="Ready"><b>${g.Ready.length}</b><span>Waiting to be claimed</span></button><button data-go="Automatic"><b>${g.Automatic.length}</b><span>Auto-resume</span></button><button data-go="Foreman"><b>${g.Foreman.length}</b><span>Needs foreman</span></button><button data-go="QA"><b>${g.QA.length}</b><span>QA requests</span></button><button data-go="Owner"><b>${g.Owner.length}</b><span>Owner review</span></button><button data-go="merged"><b>${data.merged.length}</b><span>PRs merged</span></button>`;
         const repo = 'https://github.com/carterbs/brad-os';
         $('mergeSummary').textContent =
           data.merged.filter((m) => m.at && data.at - m.at < 86400).length +
@@ -1028,6 +1054,21 @@
           $('health').className =
             'pill ' + (data.health === 'Running' ? '' : 'warn');
           $('health').textContent = 'Executor · ' + data.health;
+          $('alerts').hidden = !data.alerts?.length;
+          $('alerts').innerHTML = (data.alerts || []).map(h).join('<br>');
+          $('incidentLog').hidden = !data.incidents?.length;
+          $('incidents').innerHTML = (data.incidents || [])
+            .map(
+              ([at, scope, fault]) =>
+                '<p>' +
+                h(new Date(at * 1000).toLocaleString()) +
+                ' · ' +
+                h(scope) +
+                ' · ' +
+                h(fault) +
+                '</p>'
+            )
+            .join('');
           $('error').hidden = true;
         } catch (e) {
           $('error').hidden = false;
@@ -1051,7 +1092,9 @@
       $('numbers').onclick = $('stats').onclick = (e) => {
         let k = e.target.closest('button')?.dataset.go;
         if (!k) return;
-        if (['Recovery', 'Blocked again'].includes(k)) {
+        if (
+          ['Recovery', 'Blocked again', 'QA activity', 'QA repeats'].includes(k)
+        ) {
           $('filter').value = k;
           feed();
           $('feed').scrollTop = 0;
