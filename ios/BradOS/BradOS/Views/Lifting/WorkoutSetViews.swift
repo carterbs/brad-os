@@ -16,6 +16,7 @@ enum EditedField {
 /// Card displaying an exercise with its sets
 struct ExerciseCard: View {
     let exercise: WorkoutExercise
+    let lastSet: HistorySet?
     let isEditable: Bool
     let localEdits: [String: SetEditState]
     let onSetEdited: (String, Double, Int, EditedField) -> Void
@@ -37,6 +38,13 @@ struct ExerciseCard: View {
                     Text("Rest: \(exercise.formattedRestTime)")
                         .font(.caption)
                         .foregroundColor(Theme.textSecondary)
+
+                    if let lastSet {
+                        Text("Last completed: \(formatWeight(lastSet.weight)) lbs × \(lastSet.reps) reps")
+                            .font(.caption)
+                            .foregroundColor(Theme.textSecondary)
+                            .monospacedDigit()
+                    }
                 }
 
                 Spacer()
@@ -130,6 +138,13 @@ struct ExerciseCard: View {
     private var canRemoveSet: Bool {
         // Can only remove if there's more than one set and at least one is pending
         exercise.sets.count > 1 && exercise.sets.contains { $0.status == .pending }
+    }
+
+    private func formatWeight(_ weight: Double) -> String {
+        if weight.truncatingRemainder(dividingBy: 1) == 0 {
+            return String(format: "%.0f", weight)
+        }
+        return String(format: "%.1f", weight)
     }
 
     /// Determines if a set can be logged - only the first pending set can be logged
