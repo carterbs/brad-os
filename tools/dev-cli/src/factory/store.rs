@@ -255,7 +255,7 @@ impl Store {
         let issues = state.issues.iter().map(|(id, issue)| {
             let tasks = issue.tasks.values().map(|task| {
                 let waiting =
-                    matches!(task.status, Status::Assigned(run) if state.attention.contains(&run));
+                    matches!(task.status, Status::Assigned(run) if state.attention.contains(&run) || state.runs.get(&run).is_some_and(|r|r.phase==RunPhase::Escalated));
                 (&task.status, waiting)
             });
             (&issue.phase, state.paused.contains(id), tasks)
@@ -594,7 +594,16 @@ impl Store {
         let tx = self.conn.unchecked_transaction().map_err(error)?;
         require(!guard::quarantined(&tx)?, "dispatch quarantined")?;
         let mut state = Snapshot::default();
-        let mut history = epochs::History::load(&tx, &self.policy)?;
+        // A routing copy has exactly one boundary. Derive the old policy from
+        // the trusted target, never from a policy supplied by the database.
+        let boundary = epochs::routing_boundary(&tx)?;
+        let prior = if boundary.is_some() {
+            self.policy.before_task_routing()?
+        } else {
+            self.policy.clone()
+        };
+        let mut history = epochs::History::load(&tx, &prior)?;
+        let mut upgraded = false;
         let mut stmt = tx
             .prepare("SELECT seq,observed,response FROM inbox ORDER BY seq")
             .map_err(error)?;
@@ -610,7 +619,15 @@ impl Store {
         for row in rows {
             let (seq, request, response) = row.map_err(error)?;
             let input = serde_json::from_str(&request).map_err(error)?;
-            let actual = decide(&state, &input, history.policy());
+            let actual = decide(
+                &state,
+                &input,
+                if upgraded {
+                    &self.policy
+                } else {
+                    history.policy()
+                },
+            );
             if serde_json::to_string(&actual).map_err(error)? != response {
                 return Err(format!("replay mismatch at input {seq}"));
             }
@@ -618,12 +635,36 @@ impl Store {
                 state = change.state;
             }
             history.after(seq, &mut state)?;
+            if boundary == Some(seq) {
+                require(
+                    history.policy() == &prior,
+                    "routing before legacy transitions",
+                )?;
+                epochs::rebind(&mut state, &self.policy);
+                upgraded = true;
+            }
         }
         history.finish()?;
+        require(upgraded == boundary.is_some(), "unreached routing boundary")?;
         if state != verified(&tx)? {
             return Err("snapshot disagrees with replay".into());
         }
         Ok(())
+    }
+
+    // Replay-safe timer. Repeated reads and restarts never reset it. Only a
+    // confirmed Started report for this generation starts a new interval.
+    pub fn ownership_since(&self, run: u64) -> Result<Option<u64>, String> {
+        self.conn
+            .query_row(
+                "SELECT MIN(at) FROM events WHERE summary=?1 AND cause>COALESCE((
+            SELECT MAX(seq) FROM inbox WHERE json_extract(observed,'$.command.Observe.run')=?2
+            AND json_type(observed,'$.command.Observe.report.Started')='object'
+            AND substr(response,1,5)='{\"Ok\"'),0)",
+                params![format!("run {run} ownership unknown"), run],
+                |row| row.get(0),
+            )
+            .map_err(error)
     }
 
     pub fn events(&self, after: u64, limit: u32) -> Result<Vec<Event>, String> {

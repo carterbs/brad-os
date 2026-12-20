@@ -100,7 +100,9 @@ pub(super) fn verify(
                 && !rates
                 && p.limit == 5
                 && p.runners.get("local").is_some_and(|r| r.limit == 5)
-                && hash(p) == POLICY
+                && (hash(p) == POLICY
+                    || p.before_task_routing()
+                        .is_ok_and(|old| hash(&old) == POLICY))
                 && a.digest == hash(&(&a.repo, &a.base, &a.endpoint, &a.roles)),
             "live deployment mismatch",
         )?;

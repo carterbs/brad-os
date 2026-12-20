@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -e
+
+script_directory="${BASH_SOURCE[0]%/*}"
+repo_root="$(cd "$script_directory/.." && pwd)"
+cd "$repo_root"
+
+if [ "$#" -eq 0 ]; then
+  printf 'Usage: scripts/factory-worker-test <command> [arguments...]\n' >&2
+  exit 2
+fi
+
+IFS= read -r expected_major < .nvmrc
+if ! command -v node >/dev/null 2>&1; then
+  printf 'ERROR: Node %s from .nvmrc is required, but node is not on PATH.\n\n' "$expected_major" >&2
+  printf 'Fix with:\n  nvm install %s && nvm use %s\n  # or: brew install node@%s\n' \
+    "$expected_major" "$expected_major" "$expected_major" >&2
+  exit 1
+fi
+
+node scripts/check-node-version.js
+exec "$@"

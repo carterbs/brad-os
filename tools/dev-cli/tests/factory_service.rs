@@ -108,7 +108,12 @@ fn reply(socket: &mut TcpStream, req: &Value, seen: &mut BTreeSet<&'static str>)
             assert!(required.iter().any(|name| name == field));
         }
         assert_eq!(prompt["head"], "main");
-        assert_eq!(req["model"], "gpt-5.4-mini");
+        if prompt["task"]["key"] == "a" {
+            assert_eq!(req["model"], "gpt-6.3-astra");
+            assert_eq!(req["reasoning"]["effort"], "high");
+        } else {
+            assert_eq!(req["model"], "gpt-5.4-mini");
+        }
         assert_eq!(prompt["role"], "Worker");
         if prompt["task"]["key"] == "a" {
             assert_eq!(prompt["run"], 2);
@@ -194,10 +199,27 @@ fn replay(crash: bool) {
         fs::copy(file.path(), home.join("prompts").join(file.file_name())).unwrap();
     }
     let policy = home.join("policy.json");
-    fs::write(&policy, serde_json::to_vec(&fixtures::policy()).unwrap()).unwrap();
+    let mut allowed = fixtures::policy();
+    allowed
+        .runners
+        .get_mut("local")
+        .unwrap()
+        .efforts
+        .insert("high".into());
+    fs::write(&policy, serde_json::to_vec(&allowed).unwrap()).unwrap();
     let path = home.join("scheduler.db");
-    let mut db = Store::open(&path, fixtures::policy()).unwrap();
+    let mut db = Store::open(&path, allowed.clone()).unwrap();
     let mut agreement = fixtures::agree(1);
+    let Command::Agree { routing, .. } = &mut agreement.command else {
+        unreachable!()
+    };
+    routing.by_task.insert(
+        "a".into(),
+        Route {
+            model: Model::Astra,
+            effort: Some("high".into()),
+        },
+    );
     agreement.at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -324,7 +346,7 @@ fn replay(crash: bool) {
     }
     drop((service, server, db));
     assert_eq!(seen, BTreeSet::from(["planner", "a", "b"]));
-    let db = Store::open_existing(&path, fixtures::policy()).unwrap();
+    let db = Store::open_existing(&path, allowed.clone()).unwrap();
     db.verify_replay().unwrap();
     let state = db.snapshot().unwrap();
     let tasks = &state.issues[&1].tasks;
