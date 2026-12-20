@@ -7,16 +7,24 @@ struct TodayFocusView: View {
     let plan: [MealPlanEntry]
     let changedSlots: Set<String>
     var prepAheadMealIds: Set<String> = []
+    let recipeCache: RecipeCacheService
 
     @State private var selectedDayIndex: Int
+    @State private var selectedMeal: MealPlanEntry?
 
     private let dayNames = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
     private let fullDayNames = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 
-    init(plan: [MealPlanEntry], changedSlots: Set<String>, prepAheadMealIds: Set<String> = []) {
+    init(
+        plan: [MealPlanEntry],
+        changedSlots: Set<String>,
+        prepAheadMealIds: Set<String> = [],
+        recipeCache: RecipeCacheService = .shared
+    ) {
         self.plan = plan
         self.changedSlots = changedSlots
         self.prepAheadMealIds = prepAheadMealIds
+        self.recipeCache = recipeCache
         // Default to today
         let weekday = Calendar.current.component(.weekday, from: Date())
         _selectedDayIndex = State(initialValue: (weekday + 5) % 7)
@@ -27,6 +35,9 @@ struct TodayFocusView: View {
             focusCard
 
             dayChipScroller
+        }
+        .sheet(item: $selectedMeal) { entry in
+            recipePreview(for: entry)
         }
     }
 
@@ -40,7 +51,8 @@ struct TodayFocusView: View {
             dayName: fullDayNames[selectedDayIndex],
             meals: entries,
             changedSlots: changedSlots,
-            prepAheadMealIds: prepAheadMealIds
+            prepAheadMealIds: prepAheadMealIds,
+            onMealTap: { selectedMeal = $0 }
         )
         .frame(maxWidth: .infinity, alignment: .leading)
         .daymarkSection()
@@ -128,6 +140,17 @@ struct TodayFocusView: View {
     private var currentDayIndex: Int {
         let weekday = Calendar.current.component(.weekday, from: Date())
         return (weekday + 5) % 7
+    }
+
+    @ViewBuilder
+    private func recipePreview(for entry: MealPlanEntry) -> some View {
+        if let mealId = entry.mealId {
+            RecipeServingPreviewView(
+                mealId: mealId,
+                mealName: entry.mealName ?? "Recipe",
+                recipeCache: recipeCache
+            )
+        }
     }
 }
 

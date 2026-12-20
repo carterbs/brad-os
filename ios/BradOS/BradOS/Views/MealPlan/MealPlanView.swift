@@ -182,7 +182,8 @@ struct MealPlanView: View {
                 TodayFocusView(
                     plan: viewModel.visiblePlan,
                     changedSlots: viewModel.changedSlots,
-                    prepAheadMealIds: viewModel.prepAheadMealIds
+                    prepAheadMealIds: viewModel.prepAheadMealIds,
+                    recipeCache: viewModel.recipeCache
                 )
 
                 SaveToGroceryListButton(viewModel: viewModel)
