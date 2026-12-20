@@ -28,6 +28,9 @@ struct WorkoutView: View {
     // Local edit state (set ID -> edited values)
     @State var localSetEdits: [String: SetEditState] = [:]
 
+    // Most recent completed set by exercise ID, loaded independently of logging
+    @State private var lastSetByExerciseID: [String: HistorySet] = [:]
+
     // Full-screen timer overlay
     @State var showingTimerOverlay = false
 
@@ -128,6 +131,15 @@ struct WorkoutView: View {
         }
         .task {
             await loadWorkout()
+        }
+        .task(id: workout?.id) {
+            guard let exercises = workout?.exercises else {
+                lastSetByExerciseID = [:]
+                return
+            }
+
+            lastSetByExerciseID = [:]
+            await loadLastSetReferences(for: exercises)
         }
         .refreshable {
             await loadWorkout()
@@ -338,6 +350,7 @@ struct WorkoutView: View {
             ForEach(exercises) { exercise in
                 ExerciseCard(
                     exercise: exercise,
+                    lastSet: lastSetByExerciseID[exercise.exerciseId],
                     isEditable: workoutStatus == .inProgress,
                     localEdits: localSetEditsForExercise(exercise.exerciseId),
                     onSetEdited: { setId, weight, reps, editedField in
@@ -360,6 +373,20 @@ struct WorkoutView: View {
                         Task { await removeSet(exerciseId: exercise.exerciseId) }
                     }
                 )
+            }
+        }
+    }
+
+    private func loadLastSetReferences(for exercises: [WorkoutExercise]) async {
+        for exerciseID in Set(exercises.map(\.exerciseId)) {
+            do {
+                let history = try await apiClient.getExerciseHistory(id: exerciseID)
+                guard !Task.isCancelled else { return }
+                if let lastSet = history.mostRecentSet {
+                    lastSetByExerciseID[exerciseID] = lastSet
+                }
+            } catch {
+                // History is a read-only reference; keep it absent when unavailable.
             }
         }
     }
