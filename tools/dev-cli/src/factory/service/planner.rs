@@ -79,24 +79,32 @@ pub(super) fn resolve(text: &str, agents: &Agents, issue: &Issue, policy: &Polic
         .into_iter()
         .map(|j| {
             let role = Role::for_kind(j.kind);
+            let live_code = j.kind == Kind::Code && policy.project == "brados-live";
+            let instructions = |text: String| {
+                if live_code {
+                    qa_route::route(&text)
+                } else {
+                    text
+                }
+            };
             let agent = &agents.roles[&role];
             Spec {
                 key: j.key,
                 kind: j.kind,
-                objective: j.objective,
-                evidence: j.evidence,
+                objective: instructions(j.objective),
+                evidence: instructions(j.evidence),
                 deps: j.deps,
                 resources: BTreeSet::new(),
                 model: agent.tier,
                 effort: agent.effort.clone(),
-                rationale: if j.kind == Kind::Code && policy.project == "brados-live" {
+                rationale: if live_code {
                     super::super::github::WORKER_QA.into()
                 } else {
                     format!("Configured {role:?}")
                 },
                 runners: vec!["local".into()],
                 paths: j.paths,
-                criteria: j.criteria,
+                criteria: j.criteria.into_iter().map(instructions).collect(),
                 review: j.review,
             }
         })
@@ -163,6 +171,9 @@ mod tests {
         read_as(text, None)
     }
     fn read_as(text: &str, format: Option<ArtifactFormat>) -> Report {
+        read_project(text, format, fixtures::policy())
+    }
+    fn read_project(text: &str, format: Option<ArtifactFormat>, policy: Policy) -> Report {
         let roles = [
             (Role::Worker, Model::Luna),
             (Role::Inspector, Model::Sol),
@@ -188,7 +199,6 @@ mod tests {
             endpoint: String::new(),
             digest: "pinned".into(),
         };
-        let policy = fixtures::policy();
         let state = decide(&Snapshot::default(), &fixtures::agree(1), &policy)
             .unwrap()
             .state;
@@ -196,6 +206,35 @@ mod tests {
         issue.intent.artifact = format;
         issue.digest = hash(&issue.intent);
         resolve(text, &agents, &issue, &policy)
+    }
+
+    #[test]
+    fn live_code_plans_store_vm_routing_without_altering_reviews() {
+        let mut policy = fixtures::policy();
+        policy.project = "brados-live".into();
+        let mut code = job("app", "Code", &[]);
+        let original="Preserve the candidate and return DOT: MAC_QA with its tree. Ask the foreman to open Profile.";
+        code["evidence"] = json!(original);
+        let mut inspect = job("audit", "Review", &["app"]);
+        inspect["review"] = json!("app");
+        inspect["evidence"] = json!(original);
+        let text = proposal(vec![
+            code,
+            inspect,
+            job("ship", "Integration", &["app", "audit"]),
+        ])
+        .to_string();
+        let Report::Plan(plan) = read_project(&text, None, policy) else {
+            panic!("missing plan")
+        };
+        assert_eq!(plan.tasks[0].rationale, github::WORKER_QA);
+        assert!(plan.tasks[0].evidence.contains("assigned VM, open Profile"));
+        assert!(!plan.tasks[0].evidence.contains("MAC_QA"));
+        assert_eq!(plan.tasks[1].evidence, original);
+        let Report::Plan(old) = read(&text) else {
+            panic!("missing original")
+        };
+        assert_eq!(old.tasks[0].evidence, original);
     }
 
     #[test]
