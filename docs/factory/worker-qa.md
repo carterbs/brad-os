@@ -16,7 +16,11 @@ cat proof-1/source.txt
 git write-tree
 ```
 
-The first line is the staged tree. The remaining lines identify the journey and compressed archive by SHA-256. Only ios/BradOS, packages/functions, scripts/otel-collector, package.json, package-lock.json and tsconfig.json are archived. Inspect journey.log and screen-*.png. Keep evidence private and untracked. Report anything outside this scope separately. Use a fresh directory after every repair.
+The first line is the staged tree. The remaining lines identify the journey and compressed archive by SHA-256. By default, only ios/BradOS, packages/functions, scripts/otel-collector, package.json, package-lock.json and tsconfig.json are archived. Inspect journey.log and screen-*.png. Keep evidence private and untracked. Report anything outside this scope separately. Use a fresh directory after every repair.
+
+When SwiftPM tests are assigned, append `--brados-core` after the evidence directory. This adds the staged .nvmrc, scripts/check-node-version.js and scripts/factory-worker-test to the archive. The disposable guest runs BradOSCore tests with the wrapper before the UI journey. Check core.log for passing tests. A guest without the extension fails this request. When checking workout completion, require the synthetic original ID, completed server state and exactly one successful PUT with no duplicates. The guest appends development API completion counts per workout ID to journey.log as [total, successful]. Missing or incomplete counts cannot establish exactly-once delivery.
+
+A correlated rejection on the first reads of a freshly bound VM turn can race transcript creation. The executor retries only the read once on the same connection within the startup window. An unresolved read follows the normal ownership and revocation rules. Explicit recovery of a blocked recheck on the same confirmed issue head and revision requires another fresh turn and new evidence.
 
 The service gives each eligible Code turn a random loopback bearer lease via the shell environment. Never log or forward it. The listener starts processing after the durable thread and turn binding. It serves only that lease, accepts one request at a time and expires after two hours or earlier on cancellation, quarantine, pause, lost ownership or executor restart. The host fixes all paths and commands. Only a read-only offline kit and the individual job enter each fresh Tart clone. Each guest has a disconnected network adapter, its own loopback API, emulator, telemetry, build directories and iPhone. Guest results are untrusted worker observations. They cannot authorize promotion. The executor logs slot, queue time, digests, reported pass, attachment count and elapsed time.
 
@@ -46,3 +50,25 @@ On an isolated QA runner check out the manifest integration SHA detached. Run th
 Prepare a private evidence JSON object with the manifest digest in `candidate`, the entire receipt in `integration_tests`, an exploratory report reference in `exploratory_ui`, and `observations` keyed by issue ID then exact criterion text with observed results. List all defects under `failures`. Run `factory-scheduler verify-qa DB POLICY MANIFEST EVIDENCE LOG` on the trusted host. Missing evidence, failures, log mismatch or changed refs hold promotion. Recheck the remote, reviews and CI under the protected release process. The CLI validates supplied evidence and local refs. It does not approve, merge or distribute. Never substitute this check for an independently protected promotion gate.
 
 Use `factory-scheduler metrics DB POLICY` on successive snapshots to measure merged issues, runs, queue seconds, blocked runs, current graph repairs and retries, active work and archived batch failures. Calculate throughput from deltas over elapsed time. Graph counters can reset when a plan changes.
+
+## Recovering unpublished Code work
+
+A trusted operator may authorize a finite batch of retained private candidates in
+`private/recovery-batch.json` under the live host root. Keep this file private.
+Set `until` to the UTC epoch second when admission stops, `limit` to the maximum
+number of merged issues and `items` to an ordered array of at most 32 records.
+Each record binds the numeric `issue`, stopped `run`, scheduler `head`, retained
+commit `candidate` and private worktree `path`. Verify scope, task authorization,
+candidate identity and the simulator scenarios before inclusion. Omit scope
+changes, uncertain publications and work requiring a separate owner decision.
+
+The service selects one eligible issue at a time. It requires a confirmed blocked
+Code generation with a matching Mac QA question, no hold, a single independent
+Code task, no PR, positive absence of remote task and issue refs and a protected
+integration descendant. A versioned RecoverTask command records the chosen base.
+The worker gets a fresh VM session and repeats QA on that base. Check and Publish
+both require the new task and issue tips to agree, the recorded parent to remain
+in integration history, and Worker QA v1 evidence for the published tree.
+A failed successor needs new authorization. Expiry does not terminate live work.
+The backlog health entry reports unheld blocked or checking Code with no live,
+ready or delayed work. It cannot release a claim or override a hold.
