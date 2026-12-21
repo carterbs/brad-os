@@ -155,6 +155,7 @@ impl Snapshot {
         }
         ready.sort_unstable();
         for (_, _, id, key, since) in ready {
+            let fresh = self.recheck_parent(self.issues[&id].tasks[&key].last);
             let issue = self.issues.get_mut(&id).ok_or("missing issue")?;
             let task = &issue.tasks[&key];
             let Ok((slot, runner)) = live.fit(id, &task.spec, p, p.limit) else {
@@ -166,7 +167,8 @@ impl Snapshot {
             let resume = parent
                 .and_then(|prior| self.runs.get(&prior))
                 .filter(|r| {
-                    r.runner == runner
+                    !fresh
+                        && r.runner == runner
                         && r.model == spec.model
                         && r.revision == issue.revision
                         && r.quarantine.is_none()

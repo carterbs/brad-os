@@ -26,6 +26,8 @@ struct Evidence {
     passed: bool,
     log: String,
     images: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    core: Option<String>,
 }
 fn require(ok: bool, message: &'static str) -> io::Result<()> {
     if ok {
@@ -103,11 +105,14 @@ fn request(url: &str, body: &Path) -> io::Result<Vec<u8>> {
     )?;
     Ok(bytes)
 }
-fn save(dir: &Path, reply: &[u8], source: &str) -> io::Result<()> {
+fn save(dir: &Path, reply: &[u8], source: &str, core: bool) -> io::Result<()> {
     let evidence: Evidence = serde_json::from_slice(reply)?;
     fs::create_dir(dir)?;
     fs::write(dir.join("source.txt"), source)?;
     fs::write(dir.join("journey.log"), &evidence.log)?;
+    if let Some(summary) = evidence.core.as_deref() {
+        fs::write(dir.join("core.log"), summary)?;
+    }
     for (i, encoded) in evidence.images.iter().enumerate() {
         let png = STANDARD.decode(encoded).map_err(Error::other)?;
         require(png.starts_with(b"\x89PNG\r\n\x1a\n"), "invalid screenshot")?;
@@ -115,7 +120,9 @@ fn save(dir: &Path, reply: &[u8], source: &str) -> io::Result<()> {
     }
     println!("{} screenshots in {}", evidence.images.len(), dir.display());
     require(
-        evidence.passed && !evidence.images.is_empty(),
+        evidence.passed
+            && !evidence.images.is_empty()
+            && (!core || evidence.core.is_some_and(|log| !log.trim().is_empty())),
         "QA failed, inspect journey.log",
     )
 }
@@ -123,10 +130,14 @@ pub fn client(args: Vec<String>) -> io::Result<()> {
     if args == ["--guest"] {
         return guest::main();
     }
-    let [test, dest] = args.as_slice() else {
-        return Err(Error::other(
-            "usage: factory-vm Journey.swift NEW_EVIDENCE_DIRECTORY",
-        ));
+    let (test, dest, core) = match args.as_slice() {
+        [test, dest] => (test, dest, false),
+        [test, dest, flag] if flag == "--brados-core" => (test, dest, true),
+        _ => {
+            return Err(Error::other(
+                "usage: factory-vm Journey.swift NEW_EVIDENCE_DIRECTORY [--brados-core]",
+            ))
+        }
     };
     let lease = std::env::var(ENV).map_err(|_| Error::other("no active factory Code lease"))?;
     let swift = fs::read(test)?;
@@ -141,7 +152,8 @@ pub fn client(args: Vec<String>) -> io::Result<()> {
     };
     let tree = String::from_utf8(output(git().arg("write-tree"))?).map_err(Error::other)?;
     let tree = tree.trim();
-    let archive = output(git().args([
+    let mut archive = git();
+    archive.args([
         "archive",
         "--format=tar.gz",
         tree,
@@ -152,7 +164,15 @@ pub fn client(args: Vec<String>) -> io::Result<()> {
         "package.json",
         "package-lock.json",
         "tsconfig.json",
-    ]))?;
+    ]);
+    if core {
+        archive.args([
+            ".nvmrc",
+            "scripts/check-node-version.js",
+            "scripts/factory-worker-test",
+        ]);
+    }
+    let archive = output(&mut archive)?;
     require(archive.len() <= MAX_SOURCE, "archive too large")?;
     let mut file = tempfile::NamedTempFile::new_in(".")?;
     file.write_all(&(swift.len() as u32).to_be_bytes())?;
@@ -168,6 +188,7 @@ pub fn client(args: Vec<String>) -> io::Result<()> {
         Path::new(dest),
         &reply,
         &format!("{tree}\n{}\n{}\n", hex(&swift), hex(&archive)),
+        core,
     );
     require(
         output(git().arg("write-tree"))? == format!("{tree}\n").as_bytes(),
@@ -236,7 +257,16 @@ mod integration {
 echo "$@" >> operations
 case "$1:$3" in
 run:*) exec /bin/sleep 30 ;;
-exec:*/factory-vm) echo '{"passed":true,"log":"guest","images":["iVBORw0KGgo="]}' ;;
+exec:*/factory-vm)
+  if test -e expect-core; then
+    archive=$(find . -name source.tar.gz -print -quit)
+    for f in .nvmrc scripts/check-node-version.js scripts/factory-worker-test; do
+      tar tf "$archive" | grep -Fxq "$f" || exit 1
+    done
+    echo '{"passed":true,"log":"guest","images":["iVBORw0KGgo="],"core":"swift passed"}'
+  else
+    echo '{"passed":true,"log":"guest","images":["iVBORw0KGgo="]}'
+  fi ;;
 esac
 "#,
         )
@@ -264,6 +294,9 @@ esac
         for p in [
             "ios/BradOS/app",
             "packages/functions/api",
+            ".nvmrc",
+            "scripts/check-node-version.js",
+            "scripts/factory-worker-test",
             "scripts/otel-collector/tool",
             "package.json",
             "package-lock.json",
@@ -275,19 +308,21 @@ esac
             fs::write(f, "staged").unwrap();
         }
         git(&["add", "."]);
-        let status = Command::new(std::env::current_exe().unwrap())
-            .current_dir(&worker)
-            .env(ENV, lease.credential())
-            .env("BRAD_TEST_VM_CLIENT", "1")
-            .env("NO_PROXY", "127.0.0.1")
-            .args([
-                "--exact",
-                "factory::vm::integration::isolated_client",
-                "--nocapture",
-            ])
-            .status()
-            .unwrap();
-        assert!(status.success());
+        let call = || {
+            Command::new(std::env::current_exe().unwrap())
+                .current_dir(&worker)
+                .env(ENV, lease.credential())
+                .env("BRAD_TEST_VM_CLIENT", "1")
+                .env("NO_PROXY", "127.0.0.1")
+                .args([
+                    "--exact",
+                    "factory::vm::integration::isolated_client",
+                    "--nocapture",
+                ])
+                .status()
+                .unwrap()
+        };
+        assert!(call().success());
         assert_eq!(
             fs::read_to_string(worker.join("proof/journey.log")).unwrap(),
             "guest"
@@ -296,6 +331,22 @@ esac
         let ops = fs::read_to_string(root.join("operations")).unwrap();
         assert!(ops.contains("--net-fd=0") && ops.matches(":ro").count() == 2);
         assert!(ops.ends_with("delete factory-qa-1\n"));
+        fs::write(root.join("expect-core"), "test").unwrap();
+        assert!(call().success());
+        assert_eq!(
+            fs::read_to_string(worker.join("second/core.log")).unwrap(),
+            "swift passed"
+        );
+        assert_eq!(
+            fs::read_to_string(worker.join("proof/source.txt"))
+                .unwrap()
+                .lines()
+                .next(),
+            fs::read_to_string(worker.join("second/source.txt"))
+                .unwrap()
+                .lines()
+                .next()
+        );
         fs::remove_file(tart).unwrap();
         let file = root.join("bad");
         fs::write(&file, b"\0\0\0\x01st").unwrap();
@@ -304,7 +355,16 @@ esac
     #[test]
     fn isolated_client() {
         if std::env::var_os("BRAD_TEST_VM_CLIENT").is_some() {
-            client(vec!["Journey.swift".into(), "proof".into()]).unwrap();
+            if Path::new("proof").exists() {
+                client(vec![
+                    "Journey.swift".into(),
+                    "second".into(),
+                    "--brados-core".into(),
+                ])
+                .unwrap();
+            } else {
+                client(vec!["Journey.swift".into(), "proof".into()]).unwrap();
+            }
         }
     }
     #[test]
@@ -318,7 +378,25 @@ esac
         .iter()
         .enumerate()
         {
-            assert!(save(&dir.path().join(i.to_string()), s.as_bytes(), "source").is_err());
+            assert!(save(
+                &dir.path().join(i.to_string()),
+                s.as_bytes(),
+                "source",
+                false
+            )
+            .is_err());
+        }
+        let legacy = br#"{"passed":true,"log":"guest","images":["iVBORw0KGgo="]}"#;
+        assert!(save(&dir.path().join("missing-core"), legacy, "tree", true).is_err());
+        let ok =
+            br#"{"passed":true,"log":"guest","images":["iVBORw0KGgo="],"core":"tests passed"}"#;
+        {
+            let dest = dir.path().join("core");
+            save(&dest, ok, "tree", true).unwrap();
+            assert_eq!(
+                fs::read_to_string(dest.join("core.log")).unwrap(),
+                "tests passed"
+            );
         }
         assert!(client(vec![]).is_err());
         for lease in ["", "no.port", "0.abc", "1234.abc\n"] {

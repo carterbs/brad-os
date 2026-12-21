@@ -449,6 +449,27 @@ pub(in crate::factory) mod tests {
         );
         take(ws, "initialized");
     }
+    pub(in crate::factory) fn early_read(recover: bool) -> (Socket, std::thread::JoinHandle<()>) {
+        let (socket, server) = serve(move |ws| {
+            init(ws);
+            for i in 0..2 {
+                let req = take(ws, "thread/read");
+                assert_eq!(req["params"]["threadId"], "new");
+                if i == 1 && recover {
+                    reply(
+                        ws,
+                        &req,
+                        json!({"thread":{"id":"new","status":{"type":"active","activeFlags":[]},
+                        "turns":[{"id":"turn1","status":"inProgress","items":[]}]}}),
+                    );
+                } else {
+                    ws.send(Message::text(json!({"id":req["id"],"error":{"code":-32600,"message":"not yet readable"}}).to_string())).unwrap();
+                }
+            }
+        });
+        (socket.unwrap(), server)
+    }
+
     // Use a small receive budget to trigger tungstenite's real Capacity path.
     pub(in crate::factory) fn peer_read(oversized: bool) -> (Socket, std::thread::JoinHandle<()>) {
         let (socket, server) = serve(move |ws| {

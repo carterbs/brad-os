@@ -23,6 +23,7 @@ pub(super) const CHECKS: [&str; 5] = [
 ];
 
 pub(super) mod cutover;
+pub(super) mod verified;
 
 pub(super) fn supported_checks(checks: &BTreeSet<String>) -> bool {
     !checks.is_empty() && checks.iter().all(|name| CHECKS.contains(&name.as_str()))
@@ -142,7 +143,7 @@ fn valid_component(s: &str) -> bool {
         && s.bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
 }
-fn valid_sha(s: &str) -> bool {
+pub(super) fn valid_sha(s: &str) -> bool {
     s.len() == 40
         && s.bytes()
             .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
@@ -506,6 +507,11 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
                         let sha = self.tip(&branch).or_else(|| {
                             // A resumed worker can verify a commit already published by its
                             // stopped predecessor. Require explicit absence and matching refs.
+                            if state.recheck_parent(r.parent)
+                                || super::service::backlog::base(state, r.parent).is_some()
+                            {
+                                return None;
+                            }
                             let prior = r.parent?;
                             let old = state.runs.get(&prior)?;
                             if old.issue != r.issue
@@ -526,7 +532,15 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
                             (self.tip(&format!("factory/issue-{}", r.issue))? == original)
                                 .then_some(original)
                         })?;
-                        if task.spec.rationale == WORKER_QA && state.project == "brados-live" {
+                        if (task.spec.rationale == WORKER_QA
+                            || state.recheck_parent(r.parent)
+                            || r.parent
+                                .and_then(|n| state.feedback.get(&n))
+                                .is_some_and(|f| {
+                                    f.starts_with("Fresh VM retry of required check failed: ")
+                                }))
+                            && state.project == "brados-live"
+                        {
                             let commit = self.read(&format!("git/commits/{sha}"))?;
                             if commit["sha"] != sha {
                                 return None;
@@ -541,7 +555,10 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
                         let [actual] = parents.as_slice() else {
                             return None;
                         };
-                        if parent != actual {
+                        if (parent != actual
+                            || super::service::backlog::base(state, r.parent).is_some())
+                            && !self.first_publication(state, *run, parent, actual, &sha)
+                        {
                             // A prior worker's publication might not have been
                             // observed yet. Wait until the local tip catches up.
                             return match self.relation(actual, parent)? {
@@ -578,7 +595,13 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
                 if issue.tasks.get(&r.key)?.status != Status::Integrating(*run) {
                     return None;
                 }
-                if self.parents(candidate)?.as_slice() != std::slice::from_ref(parent) {
+                let parents = self.parents(candidate)?;
+                let [actual] = parents.as_slice() else {
+                    return None;
+                };
+                if (actual != parent || super::service::backlog::base(state, r.parent).is_some())
+                    && !self.first_publication(state, *run, parent, actual, candidate)
+                {
                     return None;
                 }
                 let tip = self.tip(&format!("factory/issue-{}", r.issue))?;
@@ -671,11 +694,32 @@ pub(super) fn reconciliation_refs(
         ([], None) => {}
         ([row], Some(id)) if row["number"].as_u64()?.to_string() == id => {
             let pr = api.pr(r.issue, &head, Some(id))?;
-            if pr["state"] != "open" || pr["merged"] != false || pr["base"]["sha"] != base {
+            // A behind PR can report the base it was last compared against.
+            // Only the protected ref authorizes the refresh. The PR snapshot
+            // must still be on that ref's history. Gate checks stay strict.
+            let reported = oid(&pr["base"]["sha"])?;
+            if pr["state"] != "open"
+                || pr["merged"] != false
+                || (reported != base
+                    && (api.relation(reported, &base)? != "ahead" || api.tip(INTEGRATION)? != base))
+            {
                 return None;
             }
         }
         _ => return None,
+    }
+    if let Some(a) = &r.recheck {
+        // Require a positive empty response, not an ambiguous failed lookup.
+        let branch = format!("factory/task-{}-{}", r.issue, a.run);
+        if api.tip(&format!("factory/task-{}-{}", r.issue, a.published_run))? != a.published
+            || !api
+                .read(&format!("git/matching-refs/heads/{branch}"))?
+                .as_array()?
+                .is_empty()
+            || api.parents(&a.published)? != [r.head.as_str()]
+        {
+            return None;
+        }
     }
     if let Some(a) = &r.adoption {
         if r.pr.is_some()
@@ -694,7 +738,7 @@ pub(super) fn reconciliation_refs(
                 != if r.adoption.is_some() {
                     vec![r.head.as_str()]
                 } else {
-                    vec![r.head.as_str(), r.base.as_str()]
+                    vec![r.publication_parent(), r.base.as_str()]
                 }
         {
             return None;
@@ -725,7 +769,7 @@ pub(super) mod tests {
         .unwrap()
         .state
     }
-    fn check() -> Snapshot {
+    pub(super) fn check() -> Snapshot {
         let mut input = agree(1);
         if let crate::factory::Command::Agree { head, .. } = &mut input.command {
             *head = sha('a')
@@ -1310,4 +1354,229 @@ mod integration_delivery {
         assert_eq!(ledger["active"], Value::Null);
         assert_eq!(ledger["merged"]["1"], sha('c'));
     }
+}
+
+#[cfg(test)]
+mod refreshed_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn private_base_requires_positive_absence_and_ancestry() {
+        let head = "a".repeat(40);
+        let tip = "b".repeat(40);
+        for bad in ["", "task", "issue", "compare", "unknown"] {
+            let result = private_base(1, &head, |p| {
+                if p.contains("matching-refs") {
+                    if bad == "unknown" {
+                        return None;
+                    }
+                    return Some(if !bad.is_empty() && p.contains(bad) {
+                        json!([{}])
+                    } else {
+                        json!([])
+                    });
+                }
+                if p.ends_with("/heads/integration") {
+                    return Some(
+                        json!({"ref":"refs/heads/integration","object":{"type":"commit","sha":tip}}),
+                    );
+                }
+                (bad != "compare")
+                    .then(|| json!({"status":"ahead","merge_base_commit":{"sha":head}}))
+            });
+            assert_eq!(result.is_some(), bad.is_empty(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn refreshed_parent_needs_both_refs_exact_qa_and_integration_lineage() {
+        let a = "a".repeat(40);
+        let b = "b".repeat(40);
+        let c = "c".repeat(40);
+        let d = "d".repeat(40);
+        for bad in ["", "task", "issue", "qa", "base", "ancestor", "unknown"] {
+            let mut api = Api {
+                repo: BRADOS,
+                base: INTEGRATION,
+                fetch: |p: &str| {
+                    let path = p.strip_prefix("repos/carterbs/brad-os/")?;
+                    if let Some(name) = path.strip_prefix("git/ref/heads/") {
+                        let tip = match name {
+                            "integration" if bad != "base" => &d,
+                            "factory/task-1-2" if bad != "task" => &b,
+                            "factory/issue-1" if bad != "issue" => &b,
+                            _ => &a,
+                        };
+                        return Some(
+                            json!({"ref":format!("refs/heads/{name}"),"object":{"type":"commit","sha":tip}}),
+                        );
+                    }
+                    if path == format!("git/commits/{b}") && bad != "qa" {
+                        return Some(
+                            json!({"sha": b,"tree":{"sha":d},"message":format!("QA-Tree: {d}\nQA-Tests: passed\nQA-Review: reviewed\nQA-UI: observed")}),
+                        );
+                    }
+                    if path == format!("compare/{a}...{c}") && bad != "ancestor" {
+                        return Some(json!({"status":"ahead","merge_base_commit":{"sha":a}}));
+                    }
+                    if path == format!("compare/{c}...{d}") && bad != "unknown" {
+                        return Some(json!({"status":"ahead","merge_base_commit":{"sha":c}}));
+                    }
+                    None
+                },
+            };
+            assert_eq!(api.refreshed(1, 2, &a, &c, &b), bad.is_empty(), "{bad}");
+            let mut s = super::tests::check();
+            s.project = "brados-live".into();
+            s.runs.get_mut(&2).unwrap().parent = Some(1);
+            assert!(!api.first_publication(&s, 2, &a, &c, &b));
+            s.feedback
+                .insert(1, format!("Private Code recovery on {c}\nreview"));
+            assert_eq!(api.first_publication(&s, 2, &a, &c, &b), bad.is_empty());
+            s.paused.insert(1);
+            assert!(!api.first_publication(&s, 2, &a, &c, &b));
+        }
+    }
+}
+
+pub(super) fn private_base(
+    issue: u64,
+    head: &str,
+    fetch: impl FnMut(&str) -> Option<Value>,
+) -> Option<String> {
+    let mut api = Api {
+        repo: BRADOS,
+        base: INTEGRATION,
+        fetch,
+    };
+    for name in [format!("issue-{issue}"), format!("task-{issue}-")] {
+        if !api
+            .read(&format!("git/matching-refs/heads/factory/{name}"))?
+            .as_array()?
+            .is_empty()
+        {
+            return None;
+        }
+    }
+    let tip = api.tip(INTEGRATION)?;
+    api.contains(&tip, head).then_some(tip)
+}
+
+impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
+    fn first_publication(
+        &mut self,
+        s: &Snapshot,
+        run: u64,
+        parent: &str,
+        actual: &str,
+        candidate: &str,
+    ) -> bool {
+        let r = &s.runs[&run];
+        let i = &s.issues[&r.issue];
+        s.project == "brados-live"
+            && i.phase == Phase::Active
+            && i.pr.is_none()
+            && !s.paused.contains(&r.issue)
+            && !s.recovering.contains(&run)
+            && r.quarantine.is_none()
+            && r.stopped.is_some()
+            && r.revision == i.revision
+            && i.head == parent
+            && i.tasks[&r.key].spec.kind == Kind::Code
+            && i.tasks[&r.key].spec.deps.is_empty()
+            && i.tasks
+                .values()
+                .filter(|t| t.spec.kind == Kind::Code)
+                .count()
+                == 1
+            && match super::service::backlog::base(s, r.parent) {
+                Some(expected) => expected == actual,
+                None => verified::Verified::read(&verified::path(run)).is_some_and(|v| {
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .is_ok_and(|now| v.admit(self, s, run, actual, candidate, now.as_secs()))
+                }),
+            }
+            && self.refreshed(r.issue, run, parent, actual, candidate)
+    }
+    // Both phases independently prove that the skipped interval is already
+    // protected history. Never absorb an arbitrary intermediate issue commit.
+    fn refreshed(
+        &mut self,
+        issue: u64,
+        run: u64,
+        head: &str,
+        actual: &str,
+        candidate: &str,
+    ) -> bool {
+        if self.repo != BRADOS
+            || self.base != INTEGRATION
+            || self.tip(&format!("factory/task-{issue}-{run}")).as_deref() != Some(candidate)
+            || self.tip(&format!("factory/issue-{issue}")).as_deref() != Some(candidate)
+            || !self.contains(actual, head)
+        {
+            return false;
+        }
+        let Some(tip) = self.tip(INTEGRATION) else {
+            return false;
+        };
+        self.contains(&tip, actual)
+            && self
+                .read(&format!("git/commits/{candidate}"))
+                .is_some_and(|v| v["sha"] == candidate && qa_record(&v).is_some())
+    }
+}
+
+#[test]
+fn repair_requires_open_pr_exact_tip_and_no_stopped_publication() {
+    let head = "a".repeat(40);
+    for bad in ["", "task", "unknown", "head", "pr"] {
+        assert_eq!(
+            repair_ready(1, 3, &head, "7", |p| {
+                if p.ends_with("/pulls/7") {
+                    return Some(
+                        serde_json::json!({"number":7,"state":if bad=="pr"{"closed"}else{"open"},"merged":false,"draft":false,
+                    "head":{"repo":{"full_name":BRADOS},"ref":"factory/issue-1","sha":head},
+                    "base":{"repo":{"full_name":BRADOS},"ref":INTEGRATION}}),
+                    );
+                }
+                if p.ends_with("/git/ref/heads/factory/issue-1") {
+                    return Some(
+                        serde_json::json!({"ref":"refs/heads/factory/issue-1","object":{"type":"commit","sha":if bad=="head"{"b".repeat(40)}else{head.clone()}}}),
+                    );
+                }
+                assert!(p.ends_with("git/matching-refs/heads/factory/task-1-3"));
+                match bad {
+                    "task" => Some(serde_json::json!([{}])),
+                    "unknown" => None,
+                    _ => Some(serde_json::json!([])),
+                }
+            }),
+            bad.is_empty()
+        );
+    }
+}
+
+pub(super) fn repair_ready(
+    issue: u64,
+    run: u64,
+    head: &str,
+    pr: &str,
+    fetch: impl FnMut(&str) -> Option<Value>,
+) -> bool {
+    let mut api = Api {
+        repo: BRADOS,
+        base: INTEGRATION,
+        fetch,
+    };
+    api.tip(&format!("factory/issue-{issue}")).as_deref() == Some(head)
+        && api
+            .pr(issue, head, Some(pr))
+            .is_some_and(|v| v["state"] == "open" && v["draft"] == false && v["merged"] == false)
+        && api
+            .read(&format!(
+                "git/matching-refs/heads/factory/task-{issue}-{run}"
+            ))
+            .is_some_and(|v| v.as_array().is_some_and(Vec::is_empty))
 }
