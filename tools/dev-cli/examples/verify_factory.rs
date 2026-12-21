@@ -57,7 +57,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("Wake", 46080),
         ("Foreman", 128),
         ("TaskRecovery", 3072),
-        ("Reconcile", 520),
+        ("Reconcile", 1552),
+        ("UnsafeRecheck", 0),
         ("Adoption", 353),
         ("Stranded", 0),
         ("FactoryService", 84),
@@ -98,7 +99,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             "Attention" => "Attention.tla",
             "Wake" => "Wake.tla",
             "Foreman" => "Foreman.tla",
-            "Reconcile" => "Reconcile.tla",
+            "Reconcile" | "UnsafeRecheck" => "Reconcile.tla",
             "Adoption" | "Stranded" => "Adoption.tla",
             "TaskRecovery" => "TaskRecovery.tla",
             "FactoryService" | "UnsafeService" => "FactoryService.tla",
@@ -163,6 +164,12 @@ fn main() -> Result<(), Box<dyn Error>> {
             !output.status.success()
                 && log.contains("Temporal properties were violated")
                 && log.contains("matchedQuietReads = 2")
+        } else if case == "UnsafeRecheck" {
+            output.status.code() == Some(12)
+                && log.contains("Invariant Safety is violated.")
+                && log.contains("State 2:")
+                && log.contains("mode = \"Unverified\"")
+                && log.contains("phase = \"Claimed\"")
         } else if case == "UnsafeService" {
             output.status.code() == Some(12)
                 && log.contains("Invariant Safety is violated.")

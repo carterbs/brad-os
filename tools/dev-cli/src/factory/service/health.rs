@@ -225,6 +225,13 @@ impl Monitor {
         } else {
             self.clear("executor", at)?;
         }
+        if backlog::starved(s) {
+            if !self.state.issues.contains_key("backlog") {
+                self.fail("backlog", Fault::NoCompletion, at)?;
+            }
+        } else {
+            self.clear("backlog", at)?;
+        }
         let completed = s.runs.values().filter_map(|r| r.stopped).max();
         let busy = s.runs.values().any(|r| r.stopped.is_none())
             || !s.pending.is_empty()

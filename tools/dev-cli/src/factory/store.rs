@@ -292,16 +292,16 @@ impl Store {
         let mut retired = None;
         if let Command::ReconcileIssueHead { request, .. } = &input.command {
             check_pin(&tx, &request.service_pin)?;
-            if let Some(a) = &request.adoption {
+            if let Some(run) = request.blocked_run() {
                 let saved: String = tx.query_row(
                     "SELECT b.session FROM service_bindings b JOIN outbox o ON b.operation=o.key
                      WHERE o.sent=1 AND o.retired=1 AND o.launch=?
                      AND NOT EXISTS(SELECT 1 FROM service_ingress WHERE consumed=0)",
-                    [a.run.to_string()], |r|r.get(0)
+                    [run.to_string()], |r|r.get(0)
                 ).map_err(|_|"missing retired binding or pending mailbox")?;
                 let binding = codex::Binding::restore(&saved)?;
-                require(binding.run() == a.run, "wrong retired launch")?;
-                retired = Some((a.run, binding));
+                require(binding.run() == run, "wrong retired launch")?;
+                retired = Some((run, binding));
             }
         }
         let body = serde_json::to_string(input).map_err(error)?;
