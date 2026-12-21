@@ -23,6 +23,7 @@ pub(super) const CHECKS: [&str; 5] = [
 ];
 
 pub(super) mod cutover;
+pub(super) mod verified;
 
 pub(super) fn supported_checks(checks: &BTreeSet<String>) -> bool {
     !checks.is_empty() && checks.iter().all(|name| CHECKS.contains(&name.as_str()))
@@ -693,7 +694,15 @@ pub(super) fn reconciliation_refs(
         ([], None) => {}
         ([row], Some(id)) if row["number"].as_u64()?.to_string() == id => {
             let pr = api.pr(r.issue, &head, Some(id))?;
-            if pr["state"] != "open" || pr["merged"] != false || pr["base"]["sha"] != base {
+            // A behind PR can report the base it was last compared against.
+            // Only the protected ref authorizes the refresh. The PR snapshot
+            // must still be on that ref's history. Gate checks stay strict.
+            let reported = oid(&pr["base"]["sha"])?;
+            if pr["state"] != "open"
+                || pr["merged"] != false
+                || (reported != base
+                    && (api.relation(reported, &base)? != "ahead" || api.tip(INTEGRATION)? != base))
+            {
                 return None;
             }
         }
@@ -1481,7 +1490,14 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
                 .filter(|t| t.spec.kind == Kind::Code)
                 .count()
                 == 1
-            && super::service::backlog::base(s, r.parent) == Some(actual)
+            && match super::service::backlog::base(s, r.parent) {
+                Some(expected) => expected == actual,
+                None => verified::Verified::read(&verified::path(run)).is_some_and(|v| {
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .is_ok_and(|now| v.admit(self, s, run, actual, candidate, now.as_secs()))
+                }),
+            }
             && self.refreshed(r.issue, run, parent, actual, candidate)
     }
     // Both phases independently prove that the skipped interval is already
