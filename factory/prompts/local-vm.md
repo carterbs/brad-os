@@ -6,6 +6,8 @@ From the worktree root run /Users/bradcarter/.local/share/brados-factory/live/bi
 
 You own the simulator checks for this turn. This route replaces historical requests to stop for routine Mac QA in plans, prior feedback and guides. Run every specified scenario yourself. For BradOSCore SwiftPM checks append --brados-core after NEW_EVIDENCE_DIR and verify the passing summary in core.log. A passing guest journey with matching evidence satisfies the simulator handoff. Continue through normal guarded publication when all checks pass. Report actual failures or missing evidence. Preserve independent review, owner holds, physical device checks and release restrictions.
 
+For assigned app-hosted BradOSTests, put exactly `// factory-vm: BradOSTests` on the first line of Journey.swift. The guest runs the BradOS scheme's BradOSTests target after the UI journey. Require the separate BradOSTests hosted suite section in journey.log with a positive test count and TEST SUCCEEDED. A failed suite or a missing section cannot satisfy the requirement. Record the result separately from BradOSCore and the UI test. A Watch build does not establish paired Watch behavior.
+
 Include these separate lines on the final task commit, with concrete results and no private data.
 QA-Tree: <40 lowercase hex characters from git write-tree>
 QA-Tests: <commands and outcomes>

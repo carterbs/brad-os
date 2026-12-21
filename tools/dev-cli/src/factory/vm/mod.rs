@@ -107,6 +107,37 @@ fn request(url: &str, body: &Path) -> io::Result<Vec<u8>> {
     )?;
     Ok(bytes)
 }
+const HOSTED: &str = "// factory-vm: BradOSTests";
+fn hosted_requested(swift: &[u8]) -> bool {
+    std::str::from_utf8(swift)
+        .ok()
+        .and_then(|s| s.lines().next())
+        == Some(HOSTED)
+}
+fn check_hosted(swift: &[u8], log: &str) -> io::Result<()> {
+    if hosted_requested(swift) {
+        let (_, section) = log
+            .rsplit_once("\nBradOSTests hosted suite\n")
+            .ok_or(Error::other("missing hosted test evidence"))?;
+        require(
+            section.contains("** TEST SUCCEEDED **"),
+            "missing hosted success",
+        )?;
+    }
+    Ok(())
+}
+#[test]
+fn older_guest_cannot_satisfy_hosted_request() {
+    let swift = format!("{HOSTED}\r\nimport XCTest");
+    assert!(check_hosted(swift.as_bytes(), "** TEST SUCCEEDED **").is_err());
+    assert!(check_hosted(swift.as_bytes(), "\nBradOSTests hosted suite\nfailed").is_err());
+    assert!(check_hosted(
+        swift.as_bytes(),
+        "\nBradOSTests hosted suite\n** TEST SUCCEEDED **"
+    )
+    .is_ok());
+    assert!(check_hosted(b"import XCTest", "").is_ok());
+}
 fn save(dir: &Path, reply: &[u8], source: &str, core: bool) -> io::Result<()> {
     let evidence: Evidence = serde_json::from_slice(reply)?;
     fs::create_dir(dir)?;
@@ -192,6 +223,10 @@ pub fn client(args: Vec<String>) -> io::Result<()> {
         &format!("{tree}\n{}\n{}\n", hex(&swift), hex(&archive)),
         core,
     );
+    if result.is_ok() && hosted_requested(&swift) {
+        let evidence: Evidence = serde_json::from_slice(&reply).map_err(Error::other)?;
+        check_hosted(&swift, &evidence.log)?;
+    }
     require(
         output(git().arg("write-tree"))? == format!("{tree}\n").as_bytes(),
         "index changed during QA",
