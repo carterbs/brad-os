@@ -1,7 +1,7 @@
 import '../__tests__/supertest-loopback.setup.js';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
-import type { CyclingActivity } from '../shared.js';
+import type { CyclingActivity, StravaActivity } from '../shared.js';
 
 const mockCyclingService = vi.hoisted(() => ({
   getCyclingActivities: vi.fn(),
@@ -17,6 +17,22 @@ const mockCyclingService = vi.hoisted(() => ({
   setWeightGoal: vi.fn(),
   getStravaTokens: vi.fn(),
   setStravaTokens: vi.fn(),
+  getStravaSyncStatus: vi.fn(),
+  recordStravaSyncCompletion: vi.fn(),
+  getStravaSyncErrorMessage: vi.fn(
+    (code: string) =>
+      ({
+        not_connected: 'Strava not connected. Please connect Strava first.',
+        credentials_missing:
+          'Strava sync is unavailable because server credentials are missing.',
+        authorization_failed:
+          'Strava authorization failed. Reconnect Strava and try again.',
+        rate_limited:
+          'Strava is temporarily limiting syncs. Please try again later.',
+        unavailable: 'Strava is temporarily unavailable. Please try again.',
+        failed: 'Strava sync failed. Please try again.',
+      })[code] ?? 'Strava sync failed. Please try again.'
+  ),
   getLatestVO2Max: vi.fn(),
   getVO2MaxHistory: vi.fn(),
   saveVO2MaxEstimate: vi.fn(),
@@ -51,7 +67,8 @@ vi.mock('../firebase.js', () => ({
   getCollectionName: vi.fn((name: string) => name),
 }));
 vi.mock('../middleware/app-check.js', () => ({
-  requireAppCheck: (_req: unknown, _res: unknown, next: () => void): void => next(),
+  requireAppCheck: (_req: unknown, _res: unknown, next: () => void): void =>
+    next(),
 }));
 
 import { cyclingApp } from './cycling.js';
@@ -77,6 +94,10 @@ function activity(): CyclingActivity {
 }
 
 describe('Cycling data handler', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockCyclingService.recordStravaSyncCompletion.mockResolvedValue(undefined);
+  });
 
   it('returns stored Strava activities', async () => {
     mockCyclingService.getCyclingActivities.mockResolvedValue([activity()]);
@@ -85,7 +106,10 @@ describe('Cycling data handler', () => {
 
     expect(response.status).toBe(200);
     expect(response.body).toEqual({ success: true, data: [activity()] });
-    expect(mockCyclingService.getCyclingActivities).toHaveBeenCalledWith('default-user', 7);
+    expect(mockCyclingService.getCyclingActivities).toHaveBeenCalledWith(
+      'default-user',
+      7
+    );
   });
 
   it('returns recent workload derived from stored activities', async () => {
@@ -114,13 +138,280 @@ describe('Cycling data handler', () => {
     });
   });
 
+  it('returns sync status from the user-scoped status store', async () => {
+    const status = {
+      lastAttemptAt: '2026-12-01T10:00:00.000Z',
+      lastOutcome: 'failure',
+      lastError: 'Strava sync failed. Please try again.',
+      lastSuccessfulImportAt: '2026-11-30T10:00:00.000Z',
+      historyState: 'available',
+    };
+    mockCyclingService.getStravaSyncStatus.mockResolvedValue(status);
+
+    const response = await request(cyclingApp)
+      .get('/sync')
+      .set('x-user-id', 'user-7');
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ success: true, data: status });
+    expect(mockCyclingService.getStravaSyncStatus).toHaveBeenCalledWith(
+      'user-7'
+    );
+  });
+
+  it('records an empty successful sync without claiming a successful import', async () => {
+    mockCyclingService.getStravaTokens.mockResolvedValue({
+      accessToken: 'fixture-access',
+      refreshToken: 'fixture-refresh',
+      expiresAt: 2_000_000_000,
+      athleteId: 101,
+    });
+    mockCyclingService.getCurrentFTP.mockResolvedValue(null);
+    mockStravaService.areTokensExpired.mockReturnValue(false);
+    mockStravaService.fetchStravaActivities.mockResolvedValueOnce([]);
+    mockStravaService.filterCyclingActivities.mockReturnValue([]);
+    mockCyclingService.getCyclingActivities.mockResolvedValue([]);
+
+    const response = await request(cyclingApp).post('/sync');
+
+    expect(response.status).toBe(200);
+    expect(response.body.data).toMatchObject({
+      total: 0,
+      imported: 0,
+      skipped: 0,
+    });
+    expect(mockCyclingService.recordStravaSyncCompletion).toHaveBeenCalledWith(
+      'default-user',
+      expect.objectContaining({
+        outcome: 'success',
+        imported: false,
+        historyState: 'empty',
+      })
+    );
+  });
+
+  it('maps upstream failures to a safe status and response message', async () => {
+    const sensitiveValue = 'fixture-secret-upstream-body';
+    mockCyclingService.getStravaTokens.mockResolvedValue({
+      accessToken: 'fixture-access',
+      refreshToken: 'fixture-refresh',
+      expiresAt: 2_000_000_000,
+      athleteId: 101,
+    });
+    mockCyclingService.getCurrentFTP.mockResolvedValue(null);
+    mockStravaService.areTokensExpired.mockReturnValue(false);
+    mockStravaService.fetchStravaActivities.mockRejectedValue(
+      new Error(`Upstream response ${sensitiveValue}`)
+    );
+
+    const response = await request(cyclingApp).post('/sync');
+    const serializedResponse = JSON.stringify(response.body);
+
+    expect(response.status).toBe(502);
+    expect(response.body).toEqual({
+      success: false,
+      error: 'Strava sync failed. Please try again.',
+    });
+    expect(serializedResponse).not.toContain(sensitiveValue);
+    expect(mockCyclingService.recordStravaSyncCompletion).toHaveBeenCalledWith(
+      'default-user',
+      expect.objectContaining({ outcome: 'failure', errorCode: 'failed' })
+    );
+    expect(
+      JSON.stringify(mockCyclingService.recordStravaSyncCompletion.mock.calls)
+    ).not.toContain(sensitiveValue);
+  });
+
+  it('preserves existing rides through a failed attempt and imports a new ride on retry', async () => {
+    const rides: CyclingActivity[] = [];
+    const firstStravaActivity: StravaActivity = {
+      id: 701,
+      type: 'Ride',
+      moving_time: 3600,
+      elapsed_time: 3700,
+      average_watts: 200,
+      start_date: '2026-12-19T10:00:00.000Z',
+    };
+    const retryStravaActivity: StravaActivity = {
+      id: 702,
+      type: 'Ride',
+      moving_time: 3900,
+      elapsed_time: 4000,
+      average_watts: 210,
+      start_date: '2026-12-20T10:00:00.000Z',
+    };
+    mockCyclingService.getStravaTokens.mockResolvedValue({
+      accessToken: 'fixture-access',
+      refreshToken: 'fixture-refresh',
+      expiresAt: 2_000_000_000,
+      athleteId: 101,
+    });
+    mockCyclingService.getCurrentFTP.mockResolvedValue(null);
+    mockStravaService.areTokensExpired.mockReturnValue(false);
+    mockStravaService.fetchStravaActivities
+      .mockResolvedValueOnce([firstStravaActivity])
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(new Error('upstream says fixture-secret-value'))
+      .mockResolvedValueOnce([retryStravaActivity])
+      .mockResolvedValueOnce([]);
+    mockStravaService.filterCyclingActivities.mockImplementation(
+      (activities: StravaActivity[]) =>
+        activities.filter((item) => item.type === 'Ride')
+    );
+    mockCyclingService.getCyclingActivities.mockImplementation(async () => [
+      ...rides,
+    ]);
+    mockStravaService.processStravaActivity.mockImplementation(
+      (stravaActivity: StravaActivity, _ftp: number, userId: string) => ({
+        stravaId: stravaActivity.id,
+        userId,
+        date: stravaActivity.start_date,
+        durationMinutes: Math.round(stravaActivity.moving_time / 60),
+        avgPower: stravaActivity.average_watts ?? 0,
+        normalizedPower: stravaActivity.average_watts ?? 0,
+        maxPower: 0,
+        avgHeartRate: 0,
+        maxHeartRate: 0,
+        tss: 60,
+        intensityFactor: 0.8,
+        type: 'fun' as const,
+        source: 'strava' as const,
+        createdAt: '2026-12-21T10:00:00.000Z',
+      })
+    );
+    mockCyclingService.createCyclingActivity.mockImplementation(
+      async (_userId: string, data: Omit<CyclingActivity, 'id'>) => {
+        const saved = { id: `ride-${data.stravaId}`, ...data };
+        rides.push(saved);
+        return saved;
+      }
+    );
+
+    const firstResponse = await request(cyclingApp).post('/sync');
+    expect(firstResponse.status).toBe(200);
+    expect(rides).toHaveLength(1);
+    expect(rides[0]?.stravaId).toBe(701);
+
+    const failedResponse = await request(cyclingApp).post('/sync');
+    expect(failedResponse.status).toBe(502);
+    expect(JSON.stringify(failedResponse.body)).not.toContain(
+      'fixture-secret-value'
+    );
+    expect(rides).toHaveLength(1);
+    expect(rides[0]?.stravaId).toBe(701);
+    expect(
+      mockCyclingService.recordStravaSyncCompletion
+    ).toHaveBeenLastCalledWith(
+      'default-user',
+      expect.objectContaining({ outcome: 'failure', errorCode: 'failed' })
+    );
+
+    const retryResponse = await request(cyclingApp).post('/sync');
+    expect(retryResponse.status).toBe(200);
+    expect(rides.map((ride) => ride.stravaId)).toEqual([701, 702]);
+    expect(
+      mockCyclingService.recordStravaSyncCompletion
+    ).toHaveBeenLastCalledWith(
+      'default-user',
+      expect.objectContaining({
+        outcome: 'success',
+        imported: true,
+        historyState: 'available',
+      })
+    );
+  });
+
+  it('preserves the successful-import timestamp semantics across a no-op retry', async () => {
+    mockCyclingService.getStravaTokens.mockResolvedValue({
+      accessToken: 'fixture-access',
+      refreshToken: 'fixture-refresh',
+      expiresAt: 2_000_000_000,
+      athleteId: 101,
+    });
+    mockCyclingService.getCurrentFTP.mockResolvedValue(null);
+    mockStravaService.areTokensExpired.mockReturnValue(false);
+    mockStravaService.fetchStravaActivities
+      .mockResolvedValueOnce([
+        {
+          id: 1,
+          type: 'Ride',
+          moving_time: 3600,
+          elapsed_time: 3600,
+          start_date: '2026-12-01T10:00:00Z',
+          average_watts: 200,
+        },
+      ])
+      .mockResolvedValueOnce([]);
+    mockStravaService.filterCyclingActivities.mockReturnValue([
+      {
+        id: 1,
+        type: 'Ride',
+        moving_time: 3600,
+        elapsed_time: 3600,
+        start_date: '2026-12-01T10:00:00Z',
+        average_watts: 200,
+      },
+    ]);
+    mockCyclingService.getCyclingActivities.mockResolvedValue([]);
+    mockStravaService.processStravaActivity.mockReturnValue({
+      stravaId: 1,
+      userId: 'default-user',
+      date: '2026-12-01T10:00:00Z',
+      durationMinutes: 60,
+      avgPower: 200,
+      normalizedPower: 200,
+      maxPower: 0,
+      avgHeartRate: 0,
+      maxHeartRate: 0,
+      tss: 60,
+      intensityFactor: 0.8,
+      type: 'fun',
+      source: 'strava',
+      createdAt: '2026-12-01T11:00:00Z',
+    });
+    mockCyclingService.createCyclingActivity.mockResolvedValue(activity());
+
+    const firstResponse = await request(cyclingApp).post('/sync');
+    expect(firstResponse.status).toBe(200);
+    expect(
+      mockCyclingService.recordStravaSyncCompletion
+    ).toHaveBeenLastCalledWith(
+      'default-user',
+      expect.objectContaining({
+        outcome: 'success',
+        imported: true,
+        historyState: 'available',
+      })
+    );
+
+    mockCyclingService.getCyclingActivities.mockResolvedValue([activity()]);
+    mockStravaService.fetchStravaActivities.mockResolvedValueOnce([]);
+    mockStravaService.filterCyclingActivities.mockReturnValue([]);
+    const noOpResponse = await request(cyclingApp).post('/sync');
+
+    expect(noOpResponse.status).toBe(200);
+    expect(
+      mockCyclingService.recordStravaSyncCompletion
+    ).toHaveBeenLastCalledWith(
+      'default-user',
+      expect.objectContaining({
+        outcome: 'success',
+        imported: false,
+        historyState: 'available',
+      })
+    );
+  });
+
   it.each([
     ['get', '/blocks'],
     ['get', '/block'],
     ['post', '/block'],
     ['put', '/block/example/complete'],
-  ] as const)('does not expose retired planning operation %s %s', async (method, path) => {
-    const response = await request(cyclingApp)[method](path).send({});
-    expect(response.status).toBe(404);
-  });
+  ] as const)(
+    'does not expose retired planning operation %s %s',
+    async (method, path) => {
+      const response = await request(cyclingApp)[method](path).send({});
+      expect(response.status).toBe(404);
+    }
+  );
 });

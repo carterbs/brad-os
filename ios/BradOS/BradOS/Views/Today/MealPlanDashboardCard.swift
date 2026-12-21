@@ -8,6 +8,7 @@ struct MealDayContent: View {
     let meals: [MealPlanEntry]
     var changedSlots: Set<String> = []
     var prepAheadMealIds: Set<String> = []
+    var onMealTap: ((MealPlanEntry) -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space3) {
@@ -35,6 +36,24 @@ struct MealDayContent: View {
     private func mealRow(entry: MealPlanEntry) -> some View {
         let isChanged = changedSlots.contains(entry.id)
 
+        if let onMealTap, entry.mealId != nil {
+            Button {
+                onMealTap(entry)
+            } label: {
+                mealRowContent(entry: entry, isChanged: isChanged, canPreviewRecipe: true)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Preview ingredients for \(entry.mealName ?? entry.displayLabel)")
+        } else {
+            mealRowContent(entry: entry, isChanged: isChanged, canPreviewRecipe: false)
+        }
+    }
+
+    private func mealRowContent(
+        entry: MealPlanEntry,
+        isChanged: Bool,
+        canPreviewRecipe: Bool
+    ) -> some View {
         HStack(spacing: Theme.Spacing.space3) {
             Image(systemName: mealTypeIcon(entry.mealType))
                 .font(.body)
@@ -52,6 +71,12 @@ struct MealDayContent: View {
             }
 
             Spacer()
+
+            if canPreviewRecipe {
+                Text("Ingredients")
+                    .font(.caption2.weight(.medium))
+                    .foregroundColor(Theme.interactivePrimary)
+            }
 
             if let mealId = entry.mealId, prepAheadMealIds.contains(mealId) {
                 Text("prep")

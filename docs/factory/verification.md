@@ -339,12 +339,50 @@ and ForgetRefill must fail the gap bound during refresh and readback.
 A transient failure, an observed worker, a warning or a successful CI check
 cannot reset the gap.
 
-The Rust regression a_slow_peer_cannot_consume_both_guests tests selection
+The Rust regression workers_share_guest_capacity_only_during_qa tests selection
 with an active peer, unrelated gate, same-issue effect, reduced capacity,
-handoff reservation and exclusive resource. The model abstracts successful
+a stopped handoff and exclusive resources. The model abstracts successful
 work and transport, not a measured service-level target. No minutes-per-PR
 claim follows from these intervals. Real wall-clock bounds need measured
 worker, VM, provider and CI response limits and traces against the service.
 Permanent outage, conflicting edits and decisions outside approved scope
 require separate escalation. Live acceptance still requires five observed
 protected merges without manual selection.
+
+## Executor progress and its limits
+
+ExecutorProgress checks a finite cohort of two approved independent items. One
+guest may be occupied indefinitely. After restart at least one abandoned slot
+must eventually be confirmed stopped and disposable, with at most one failed
+cleanup. The model permits a competing merge per item after validation.
+The external QA and protected publication steps abstract successful responses
+for viable work. A fair clock cannot force either remote service to succeed.
+Orphan and Stale must fail with temporal counterexamples. The verifier checks
+the compare outcomes against the Rust selector using simulated GitHub replies.
+
+The service permits at most three automatic read-only preflights per task and
+revision. A changed base requires fresh validation. Ownership changes,
+uncertain writes and holds remain fenced. The health journal tracks unmerged
+age for each active issue independently. Thirty minutes without a merge
+raises a delivery warning, even if runs stop and restart. This is an
+investigation threshold, not a delivery deadline.
+
+For a no-write journal replay set FACTORY_REPLAY_DB to the journal path and
+FACTORY_EXPECT_ISSUE to the expected assignment. FACTORY_REPLAY_SEQ optionally
+selects an accepted inbox checkpoint. FACTORY_REPLAY_QUESTION optionally
+isolates one stopped question for a fault reproduction. GitHub observations
+are current. A filtered replay cannot establish global scheduling order.
+
+```sh
+cargo test --locked -p dev-cli --lib replay_journal_without_writes -- --ignored --nocapture
+```
+
+## Worker admission and VM capacity
+
+WorkerPool starts five independent eligible jobs under a fair scheduling
+clock. Each tick represents a successful admission opportunity while worker
+capacity remains. At most two tests may be active. CoupledPool restores the
+old two-worker limit and must violate eventual full admission. This property
+covers dispatch only. It makes no claim about completion when a guest stays
+busy forever. The Rust test drives the selector through all five worker
+occupancies, plus reduced capacity and resource conflicts.

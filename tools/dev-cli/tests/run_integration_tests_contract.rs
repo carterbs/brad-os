@@ -32,7 +32,8 @@ struct Fixture {
     health_file: PathBuf,
     test_descendant_pid_file: PathBuf,
     api_descendant_pid_file: PathBuf,
-    firestore_listener: TcpListener,
+    firestore_addr: std::net::SocketAddr,
+    api_port: u16,
 }
 
 fn create_fixtures() -> Fixture {
@@ -46,13 +47,18 @@ fn create_fixtures() -> Fixture {
     let firestore_listener =
         TcpListener::bind("127.0.0.1:0").expect("failed to bind Firestore readiness socket");
 
+    let api_port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
     let npm = r#"#!/bin/sh
 echo "npm $@" >> "$BRAD_IT_STATE_FILE"
 if [ "$1" = "run" ] && [ "$2" = "build" ]; then
   exit "${BRAD_IT_BUILD_EXIT:-0}"
 fi
 if [ "$1" = "run" ] && [ "$2" = "test:integration" ]; then
-  echo "test api=$BRAD_IT_API_URL" >> "$BRAD_IT_STATE_FILE"
+  echo "test api=$BRAD_IT_API_URL firestore=$FIRESTORE_EMULATOR_HOST project=$BRAD_IT_EMULATOR_PROJECT" >> "$BRAD_IT_STATE_FILE"
   if [ "${BRAD_IT_TEST_SLEEP:-0}" = "1" ]; then
     (
       trap 'exit 0' INT TERM HUP
@@ -75,6 +81,7 @@ if [ "${BRAD_IT_EMULATOR_EXIT:-0}" != "0" ]; then
   exit "${BRAD_IT_EMULATOR_EXIT}"
 fi
 trap 'echo "emulator stopped" >> "$BRAD_IT_STATE_FILE"; exit 0' INT TERM
+"$FIXTURE_SERVER" --exact fake_firestore_listener &
 echo "emulator ready" >> "$BRAD_IT_STATE_FILE"
 while true; do
   sleep 1
@@ -140,7 +147,8 @@ exit 1\n",
         health_file,
         test_descendant_pid_file,
         api_descendant_pid_file,
-        firestore_listener,
+        firestore_addr: firestore_listener.local_addr().unwrap(),
+        api_port,
     }
 }
 
@@ -187,15 +195,13 @@ fn configured_runner_command(fixture: &Fixture) -> Command {
             .expect("api descendant pid file"),
     );
     cmd.env("BRAD_IT_HEALTH_CHECK_COMMAND", "curl");
-    cmd.env("BRAD_IT_API_URL", "http://127.0.0.1:5001/api/dev");
     cmd.env(
-        "BRAD_IT_FIRESTORE_HOST",
-        fixture
-            .firestore_listener
-            .local_addr()
-            .expect("listener address")
-            .to_string(),
+        "BRAD_IT_API_URL",
+        format!("http://127.0.0.1:{}/api/dev", fixture.api_port),
     );
+    cmd.env("BRAD_IT_FIRESTORE_HOST", fixture.firestore_addr.to_string());
+    cmd.env("FIXTURE_SERVER", env::current_exe().unwrap());
+    cmd.env("FIXTURE_BIND", fixture.firestore_addr.to_string());
     cmd.env(
         "BRAD_IT_EMULATOR_COMMAND",
         shims.join("firebase").to_str().expect("path"),
@@ -304,13 +310,15 @@ fn health_fixture_waits_for_both_service_startup_markers() {
     assert!(!health.status().expect("probe before startup").success());
 
     fs::write(&fixture.state_file, "api ready\n").expect("API startup marker");
-    assert!(!health.status().expect("probe before emulator startup").success());
+    assert!(!health
+        .status()
+        .expect("probe before emulator startup")
+        .success());
 
     fs::write(&fixture.state_file, "emulator ready\n").expect("emulator startup marker");
     assert!(!health.status().expect("probe before API startup").success());
 
-    fs::write(&fixture.state_file, "api ready\nemulator ready\n")
-        .expect("both startup markers");
+    fs::write(&fixture.state_file, "api ready\nemulator ready\n").expect("both startup markers");
     assert!(health.status().expect("probe after startup").success());
 }
 
@@ -321,10 +329,16 @@ fn health_fixture_waits_for_descendant_pid_and_signal_handler() {
     health.env("BRAD_IT_API_SPAWN_DESCENDANT", "1");
     let service_markers = "api ready\nemulator ready\n";
     fs::write(&fixture.state_file, service_markers).expect("service startup markers");
-    assert!(!health.status().expect("probe before descendant startup").success());
+    assert!(!health
+        .status()
+        .expect("probe before descendant startup")
+        .success());
 
     fs::write(&fixture.api_descendant_pid_file, "123\n").expect("descendant PID");
-    assert!(!health.status().expect("probe before signal handler").success());
+    assert!(!health
+        .status()
+        .expect("probe before signal handler")
+        .success());
 
     fs::write(
         &fixture.state_file,
@@ -336,7 +350,10 @@ fn health_fixture_waits_for_descendant_pid_and_signal_handler() {
     fs::write(&fixture.api_descendant_pid_file, "").expect("empty descendant PID");
     assert!(!health.status().expect("probe with empty PID").success());
     fs::write(&fixture.api_descendant_pid_file, "123\n").expect("descendant PID");
-    assert!(health.status().expect("probe after descendant startup").success());
+    assert!(health
+        .status()
+        .expect("probe after descendant startup")
+        .success());
 }
 
 #[test]
@@ -349,13 +366,13 @@ fn integration_runner_success_path_is_zero() {
     let state = fs::read_to_string(&fixture.state_file).expect("failed to read state file");
     assert!(state.contains("firebase emulators:start --only firestore --project brad-os"));
     assert!(state.contains(&format!(
-        "api packages/functions/lib/server.js port=5001 project=brad-os firestore={} bypass=true dev_only=true openai=[]",
-        fixture
-            .firestore_listener
-            .local_addr()
-            .expect("listener address")
+        "api packages/functions/lib/server.js port={} project=brad-os firestore={} bypass=true dev_only=true openai=[]",
+        fixture.api_port,fixture.firestore_addr
     )));
-    assert!(state.contains("test api=http://127.0.0.1:5001/api/dev"));
+    assert!(state.contains(&format!(
+        "test api=http://127.0.0.1:{}/api/dev firestore={} project=brad-os",
+        fixture.api_port, fixture.firestore_addr
+    )));
     assert!(state.contains("credentials=unset task=unset tts=unset metadata=none"));
     assert!(!state.contains("home=/sensitive/real-home"));
     assert!(state.contains("api stopped"));
@@ -542,4 +559,74 @@ fn integration_runner_force_kills_stubborn_service_descendants() {
 
     let descendant_pid = read_pid(&fixture.api_descendant_pid_file);
     wait_for_process_exit(descendant_pid);
+}
+
+#[test]
+fn fake_firestore_listener() {
+    if let Ok(addr) = env::var("FIXTURE_BIND") {
+        let _listener = TcpListener::bind(addr).unwrap();
+        thread::sleep(Duration::from_secs(20));
+    }
+}
+
+#[test]
+fn refuses_existing_services_before_launch() {
+    let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = occupied.local_addr().unwrap();
+    for (name, value) in [
+        ("BRAD_IT_FIRESTORE_HOST", addr.to_string()),
+        ("BRAD_IT_API_URL", format!("http://{addr}/api/dev")),
+    ] {
+        let f = create_fixtures();
+        let (_, stderr, code) = run_integration_binary(&f, vec![(name, value)]);
+        assert_eq!(code, 1);
+        assert!(
+            stderr.contains("unavailable integration endpoint"),
+            "{stderr}"
+        );
+        assert_eq!(
+            fs::read_to_string(&f.state_file).unwrap().trim(),
+            "npm run build"
+        );
+    }
+}
+
+#[test]
+fn rejects_invalid_or_misdirected_endpoints() {
+    for (name, value) in [
+        ("BRAD_IT_FIRESTORE_HOST", "bad"),
+        ("BRAD_IT_FIRESTORE_HOST", "0.0.0.0:8080"),
+        ("BRAD_IT_FIRESTORE_HOST", "127.0.0.1:0"),
+        ("BRAD_IT_API_URL", "http://127.0.0.1:0/api/dev"),
+        ("BRAD_IT_API_URL", "http://other.invalid:5001/api/dev"),
+        ("BRAD_IT_HEALTH_URL", "http://other.invalid:5001/health"),
+    ] {
+        let fixture = create_fixtures();
+        let (_, stderr, status) = run_integration_binary(&fixture, vec![(name, value.to_string())]);
+        assert_eq!(status, 1, "{name}");
+        assert!(
+            stderr.contains("unavailable integration endpoint"),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
+fn refuses_a_concurrent_runner_before_either_service_binds() {
+    let f = create_fixtures();
+    let path = env::temp_dir().join(format!("brad-it-{}.lock", f.firestore_addr.port()));
+    let guard = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .unwrap();
+    guard.try_lock().unwrap();
+    let (_, stderr, code) = run_integration_binary(&f, vec![]);
+    assert_eq!(code, 1);
+    assert!(stderr.contains("unavailable integration endpoint"));
+    assert_eq!(
+        fs::read_to_string(&f.state_file).unwrap().trim(),
+        "npm run build"
+    );
 }

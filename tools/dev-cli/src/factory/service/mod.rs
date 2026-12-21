@@ -20,7 +20,10 @@ pub(super) mod backlog;
 mod merge;
 mod observe;
 mod planner;
+mod qa_route;
 pub(super) mod refill;
+#[doc(hidden)]
+pub use refill::replay_refresh;
 
 // The private manifest remains pinned, including its deployment-specific
 // clone, branch and credential restrictions. Version these assignment updates
@@ -53,6 +56,69 @@ fn live_roles_and_refresh_keep_the_seed_read_only() {
     assert!(refresh.contains("DOT: BASE_REFRESH"));
 }
 
+// A refresh and the subsequent Code run have different authority. Build the
+// read-only assignment from scratch, including for legacy Integration nodes.
+fn refresh_assignment(source: &Value) -> Value {
+    let mut assignment = json!({
+        "role": "Worker",
+        "allowed_paths": [],
+        "task": {
+            "key": source["task"]["key"],
+            "kind": "Check",
+            "paths": [],
+            "objective": "Read-only integration refresh. Never publish or modify the seed.",
+            "evidence": "Validate the exact merged tree with scripts/factory-worker-test npm run validate. Return DOT: BASE_REFRESH per instructions or report the blocker. Do not run SwiftPM, Xcode or simulator checks here. A separate Code worker owns fresh VM QA."
+        }
+    });
+    for key in [
+        "repo",
+        "base",
+        "head",
+        "project",
+        "issue",
+        "run",
+        "operation",
+    ] {
+        assignment[key] = source[key].clone();
+    }
+    assignment
+}
+
+#[test]
+fn refresh_cannot_inherit_code_or_delivery_instructions() {
+    for kind in ["Code", "Integration"] {
+        let original = json!({
+            "role":"Integrator", "base":"integration", "head":"exact", "repo":"r",
+            "project":"brados-live", "issue":7, "run":42, "operation":"op",
+            "task":{"kind":kind, "key":"lifting", "evidence":"swift test",
+                    "objective":"publish", "paths":["ios"], "criteria":["old"]},
+            "intent":"old", "mac_qa":"old", "feedback":"old", "allowed_paths":["ios"],
+            "recheck":"old", "local_vm":"old", "future_field":"old"
+        });
+        let check = refresh_assignment(&original);
+        assert_eq!(check["task"]["kind"], "Check");
+        assert_eq!(check["task"]["key"], "lifting");
+        assert_eq!(check["role"], "Worker");
+        assert_eq!(check["allowed_paths"], json!([]));
+        assert_eq!(check["task"]["paths"], json!([]));
+        for key in [
+            "repo",
+            "base",
+            "head",
+            "project",
+            "issue",
+            "run",
+            "operation",
+        ] {
+            assert_eq!(check[key], original[key]);
+        }
+        let body = check.to_string();
+        assert!(!body.contains("old") && !body.contains("swift test"));
+        assert!(body.contains("npm run validate") && body.contains("DOT: BASE_REFRESH"));
+        assert_eq!(original["task"]["evidence"], "swift test");
+    }
+}
+
 // App Server can retain the previous shell environment on thread/resume.
 // A lease belongs only to the new turn and dies when that turn stops.
 fn worker_thread<'a>(
@@ -61,9 +127,15 @@ fn worker_thread<'a>(
     reserved: bool,
     refresh: bool,
 ) -> Option<&'a str> {
+    if reserved {
+        qa_route::apply(prompt);
+        // The project-wide planner allowlist can include files the current
+        // task cannot publish. Reconciliation uses the narrower task scope.
+        prompt["allowed_paths"] = prompt["task"]["paths"].clone();
+        prompt["scope"] = json!(qa_repair::GUIDANCE);
+    }
     if reserved && prior.is_some() {
-        prompt["repair"]=json!("This turn has a new isolated VM. Use the assigned head and feedback. Inspect the existing candidate independently. The supplied local_vm replaces old MAC_QA handoff wording. Repeat all scenarios with synthetic data and named screenshots, including adverse and nearby cases. Append --brados-core to factory-vm for SwiftPM. Record Worker QA v1 trailers for the exact staged tree. Publish only a single-parent child of the assigned head. Host handles base refresh.");
-        prompt["task"]["rationale"] = json!(github::WORKER_QA);
+        prompt["repair"]=json!("This turn has a new isolated VM. Use the assigned head and feedback. Inspect the existing candidate independently. Repeat all scenarios with synthetic data and named screenshots, including adverse and nearby cases. Append --brados-core to factory-vm for SwiftPM. Record Worker QA v1 trailers for the exact staged tree. Publish only a single-parent child of the assigned head. Host handles base refresh.");
     }
     if refresh || reserved {
         None
@@ -75,13 +147,16 @@ fn worker_thread<'a>(
 #[test]
 fn vm_repairs_never_reuse_a_dead_channel() {
     let old = Binding::new(1, "old".into(), "turn".into()).unwrap();
-    let mut prompt = json!({});
+    let mut prompt = json!({"allowed_paths":["ios"], "task":{"paths":["ios/App.swift"]}});
     assert_eq!(
         worker_thread(&mut prompt, Some(&old), false, false),
         Some("old")
     );
     assert_eq!(worker_thread(&mut prompt, Some(&old), false, true), None);
+    assert_eq!(prompt["allowed_paths"], json!(["ios"]));
     assert_eq!(worker_thread(&mut prompt, None, true, false), None);
+    assert_eq!(prompt["allowed_paths"], json!(["ios/App.swift"]));
+    assert!(prompt["scope"].as_str().unwrap().contains("--no-renames"));
     assert!(prompt["repair"].is_null());
     assert_eq!(worker_thread(&mut prompt, Some(&old), true, false), None);
     assert_eq!(prompt["task"]["rationale"], github::WORKER_QA);
@@ -381,7 +456,9 @@ impl Service {
         }
         let artifact = state.issues[&issue].intent.artifact;
         if artifact.is_none() && state.project == "brados-live" {
-            prompt["mac_qa"] = json!(include_str!("../../../../../factory/prompts/mac-qa.md"));
+            if spec.kind == Kind::Code {
+                prompt["mac_qa"] = json!(include_str!("../../../../../factory/prompts/mac-qa.md"));
+            }
             prompt["delivery_target"]=json!("Use the configured base for every PR. Prior turns naming a different base are obsolete.");
         }
         use codex::socket::ArtifactAccess;
@@ -459,6 +536,15 @@ impl Service {
             && spec.kind == Kind::Code
             && vm_root.join("enabled").is_file()
         {
+            if !vm::qualified(&vm_root) {
+                return self.report(
+                    run,
+                    Report::Blocked(
+                        "VM pool changed. Run the offline qualification journey before worker QA."
+                            .into(),
+                    ),
+                );
+            }
             match vm::Lease::reserve() {
                 Ok(pair) => {
                     prompt["local_vm"] =
@@ -486,10 +572,8 @@ impl Service {
             prompt["task"]["rationale"] = json!(github::WORKER_QA);
             prompt["recheck"]=json!("Follow the private recovery feedback for this new first publication. The refreshed head supersedes historical base references. Never overwrite an existing issue branch.");
         }
-        if preflight {
-            prompt["feedback"]=json!("Read-only refresh only. Ignore historical implementation and publication instructions. Return the validated BASE_REFRESH handoff or a blocker. The host dispatches a new isolated Code worker after reconciliation.");
-            prompt["task"]["kind"] = json!("Check");
-        } else if spec.kind == Kind::Code
+        if !preflight
+            && spec.kind == Kind::Code
             && !refill::configure(&state, attempt.parent, &mut prompt, reserved.is_some())
         {
             return self.report(
@@ -498,7 +582,9 @@ impl Service {
             );
         }
         let resume_thread = worker_thread(&mut prompt, prior.as_ref(), reserved.is_some(), refresh);
-        if state.recheck_parent(attempt.parent) {
+        if refresh {
+            prompt = refresh_assignment(&prompt);
+        } else if state.recheck_parent(attempt.parent) {
             if let Err(reason) = recheck_prompt(&mut prompt, reserved.is_some(), prior.is_some()) {
                 return self.report(run, Report::Blocked(reason));
             }
@@ -1059,3 +1145,56 @@ pub(super) mod tests {
 
 #[cfg(test)]
 mod artifact_tests;
+
+#[test]
+fn refresh_ownership_survives_crash_but_yields_to_owner() {
+    let (source, _) = include_str!("refresh.py")
+        .split_once("for n, q in conn.execute(")
+        .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(tmp.path().join("state")).unwrap();
+    std::fs::create_dir(tmp.path().join("private")).unwrap();
+    File::create(tmp.path().join("state/project.db")).unwrap();
+    let test = r#"
+conn=sqlite3.connect(":memory:")
+conn.execute("create table inbox(seq integer primary key,source,id,observed,response)")
+def hold(source, tag, issue, result):
+    conn.execute("insert into inbox values(null,?,?,?,?)",
+        (source,tag,json.dumps({"command":{"Hold":{"issue":issue}}}),result))
+assert not owns_hold(9,4)
+hold("base-refresh","refresh-4-hold-10",9,'{"Ok":{}}')
+assert owns_hold(9,4) and not owns_hold(9,5)
+hold("owner","hold",9,'{"Err":1}')
+hold("owner","hold",8,'{"Ok":{}}')
+assert owns_hold(9,4)
+hold("owner","hold",9,'{"Ok":{}}')
+assert not owns_hold(9,4)
+"#;
+    assert!(std::process::Command::new("python3")
+        .args(["-I", "-c", &format!("{source}\n{test}")])
+        .current_dir(tmp.path())
+        .status()
+        .unwrap()
+        .success());
+}
+
+#[test]
+fn fresh_vm_replaces_stored_handoff_without_losing_the_journey() {
+    let mut prompt = json!({"mac_qa":"Run npm run qa:start", "task":{"paths":["App.swift"],"rationale":"Configured Worker","evidence":"Before publication, retain the exact candidate privately and return DOT: MAC_QA with its commit or tree, issue 72446, task recipe-preview, retained reference, completed non-simulator checks, and the remaining scenarios. Ask the foreman to open the preview from a finalized meal using synthetic data, exercise 4 → 6 → 4, check fraction and unmeasured-ingredient display, dismiss and reopen at the original amounts, and confirm the recipe response is identical before and after with no recipe write requests. Resume publication only with passing QA evidence for the identical content."}});
+    let old = prompt.clone();
+    worker_thread(&mut prompt, None, false, false);
+    assert_eq!(prompt, old);
+    worker_thread(&mut prompt, None, true, false);
+    let body = prompt.to_string();
+    for stale in ["qa:start", "MAC_QA", "Ask the foreman", "mac_qa"] {
+        assert!(!body.contains(stale), "{stale}");
+    }
+    for keep in [
+        "4 → 6 → 4",
+        "no recipe write requests",
+        "identical content",
+        "Worker QA v1",
+    ] {
+        assert!(body.contains(keep), "{keep}");
+    }
+}

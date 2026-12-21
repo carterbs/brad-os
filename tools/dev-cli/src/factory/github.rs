@@ -23,6 +23,7 @@ pub(super) const CHECKS: [&str; 5] = [
 ];
 
 pub(super) mod cutover;
+mod repair;
 pub(super) mod verified;
 
 pub(super) fn supported_checks(checks: &BTreeSet<String>) -> bool {
@@ -533,6 +534,7 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
                                 .then_some(original)
                         })?;
                         if (task.spec.rationale == WORKER_QA
+                            || task.spec.evidence.contains("DOT: MAC_QA")
                             || super::service::refill::required(state, r.parent)
                             || state.recheck_parent(r.parent)
                             || r.parent
@@ -611,7 +613,7 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
                 }
                 match self.relation(candidate, &tip)? {
                     "ahead" | "identical" if &issue.head == parent => {
-                        Some(Receipt::Published(candidate.clone()))
+                        self.publication(policy, state, *run, candidate)
                     }
                     "diverged" if self.contains(&tip, parent) => Some(Receipt::LostRace),
                     _ => None,
@@ -832,6 +834,23 @@ pub(super) mod tests {
     }
     fn observe(s: &Snapshot, f: impl FnMut(&str) -> Option<Value>) -> Option<Receipt> {
         inspect("org/name", "main", &policy(), s, only(s), f).unwrap()
+    }
+    #[test]
+    fn historical_handoff_needs_real_tree_evidence_at_publication() {
+        let mut s = check();
+        s.project = "brados-live".into();
+        let key = s.runs[&2].key.clone();
+        s.issues
+            .get_mut(&1)
+            .unwrap()
+            .tasks
+            .get_mut(&key)
+            .unwrap()
+            .spec
+            .evidence = "return DOT: MAC_QA with the exact tree".into();
+        assert!(
+            matches!(observe(&s,api),Some(Receipt::Failed(reason)) if reason.contains("worker QA"))
+        );
     }
     #[test]
     fn live_code_checks_task_tree_before_accepting_candidate() {

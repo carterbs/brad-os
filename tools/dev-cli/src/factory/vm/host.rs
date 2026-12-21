@@ -54,18 +54,87 @@ impl Drop for Guest<'_> {
         }
     }
 }
+// Only called with the slot's exclusive lock. A surviving Tart process,
+// an unknown state or a failed delete must never authorize reuse.
+fn reclaim(root: &Path, name: &str, permit: &Permit) -> io::Result<()> {
+    let disk = root.join("vms/vms").join(name);
+    require(disk.symlink_metadata()?.is_dir(), "unexpected VM entry")?;
+    let mut child = tart(root, &["get", name, "--format", "json"])
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let stdout = child.stdout.take().unwrap();
+    wait(child, 5, permit)?;
+    let info: serde_json::Value = serde_json::from_reader(stdout.take(4096))?;
+    require(
+        info["State"] == "stopped" && info["Running"] == false && permit.active(),
+        "unconfirmed VM stop",
+    )?;
+    wait(tart(root, &["delete", name]).spawn()?, 30, permit)?;
+    require(!disk.try_exists()?, "VM deletion not confirmed")
+}
+// One live executor owns the brokers. Serialize just admission for each
+// pool. File locks still enforce exclusive guests across processes.
+use std::sync::{Arc, Mutex};
+static WAITING: Mutex<Vec<(PathBuf, Arc<()>)>> = Mutex::new(Vec::new());
+struct Ticket(Arc<()>);
+impl Ticket {
+    fn enter(root: &Path) -> Self {
+        let id = Arc::new(());
+        WAITING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((root.to_owned(), id.clone()));
+        Self(id)
+    }
+    fn first(&self, root: &Path) -> bool {
+        WAITING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|(pool, _)| pool == root)
+            .is_some_and(|(_, id)| Arc::ptr_eq(id, &self.0))
+    }
+}
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        WAITING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(_, id)| !Arc::ptr_eq(id, &self.0));
+    }
+}
 fn claim<'a>(root: &'a Path, permit: &Permit) -> io::Result<Guest<'a>> {
     let start = Instant::now();
+    let ticket = Ticket::enter(root);
+    let mut retry = std::collections::BTreeMap::new();
     while start.elapsed().as_secs() < 1200 && permit.active() {
+        if !ticket.first(root) {
+            thread::sleep(Duration::from_millis(100));
+            continue;
+        }
         for name in ["factory-qa-1", "factory-qa-2"] {
             let lock = File::options()
                 .create(true)
                 .truncate(false)
                 .write(true)
                 .open(root.join(format!("{name}.lock")))?;
-            if lock.try_lock().is_err() || root.join("vms/vms").join(name).try_exists()? {
+            if lock.try_lock().is_err() {
                 continue;
             }
+            if root.join("vms/vms").join(name).try_exists()? {
+                if retry
+                    .get(name)
+                    .is_some_and(|t: &Instant| t.elapsed().as_secs() < 30)
+                {
+                    continue;
+                }
+                if let Err(err) = reclaim(root, name, permit) {
+                    eprintln!("QA slot {name} unavailable: {}", err.kind());
+                    retry.insert(name, Instant::now());
+                    continue;
+                }
+            }
+            require(permit.active(), "cancelled VM claim")?;
             return Ok(Guest {
                 root,
                 name,
@@ -212,4 +281,86 @@ mod tests {
         let child = Command::new("sleep").arg("30").spawn().unwrap();
         assert!(wait(child, 60, &cancel).is_err());
     }
+}
+
+#[test]
+fn restart_reclaims_only_confirmed_stopped_disks() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let bin = root.join("tart.app/Contents/MacOS/tart");
+    fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    fs::write(
+        &bin,
+        r#"#!/bin/sh
+case "$1:$2" in
+get:factory-qa-1) echo '{"State":"running","Running":true}' ;;
+get:factory-qa-2) echo '{"State":"stopped","Running":false}' ;;
+delete:factory-qa-2) rmdir vms/vms/factory-qa-2 ;;
+*) touch unexpected; exit 1 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
+    for name in ["factory-qa-1", "factory-qa-2"] {
+        fs::create_dir_all(root.join("vms/vms").join(name)).unwrap();
+    }
+    let permit = Permit::new();
+    let cancel = permit.clone();
+    let guest = thread::scope(|s| {
+        s.spawn(move || {
+            thread::sleep(Duration::from_secs(2));
+            cancel.0.store(false, std::sync::atomic::Ordering::Release);
+        });
+        claim(root, &permit)
+    })
+    .unwrap();
+    assert_eq!(guest.name, "factory-qa-2");
+    assert!(!root.join("unexpected").exists());
+    assert!(!root.join("vms/vms/factory-qa-2").exists());
+    assert!(root.join("vms/vms/factory-qa-1").exists());
+}
+
+#[test]
+fn newer_requests_cannot_race_the_oldest_waiter() {
+    use std::sync::atomic::Ordering;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let oldest = Ticket::enter(path);
+    let cancelled = Ticket::enter(path);
+    let second = Ticket::enter(path);
+    let other = Ticket::enter(&path.join("other"));
+    assert!(other.first(&path.join("other")));
+    assert!(!second.first(path));
+    drop(cancelled);
+    let permit = Permit::new();
+    thread::scope(|scope| {
+        let newer = scope.spawn(|| claim(path, &permit));
+        let start = Instant::now();
+        while WAITING
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(pool, _)| pool == path)
+            .count()
+            != 3
+        {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            thread::yield_now();
+        }
+        drop(oldest);
+        assert!(second.first(path));
+        assert!(!newer.is_finished());
+        drop(second);
+        let guest = newer.join().unwrap().unwrap();
+        let other_guest = claim(path, &permit).unwrap();
+        assert_ne!(guest.name, other_guest.name);
+    });
+    permit.0.store(false, Ordering::Release);
+    assert!(claim(path, &permit).is_err());
+    let invalid = path.join("absent");
+    assert!(claim(&invalid, &Permit::new()).is_err());
+    assert!(Ticket::enter(&invalid).first(&invalid));
+    assert!(Ticket::enter(path).first(path));
 }

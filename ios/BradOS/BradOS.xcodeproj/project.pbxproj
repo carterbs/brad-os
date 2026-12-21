@@ -93,6 +93,7 @@
 		7E823C5A6C6C7363BD80288B /* DefaultServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AFB7304A05DDE2F27CB8EE8 /* DefaultServices.swift */; };
 		81D9012E4C17A37A13242656 /* RestTimerManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAEBDA3BC95C3B29BEE3EFB7 /* RestTimerManager.swift */; };
 		8385E116770F8D25309EF643 /* MealPlanView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5ED2476A259A66F0FE6C7082 /* MealPlanView.swift */; };
+		D7A2B4C8E3164F1BA9D0C205 /* RecipeServingPreviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9C4B6D2A8174F0CB3E50126 /* RecipeServingPreviewView.swift */; };
 		86360C6CAB6A97BB187A4F57 /* APIClient+Workouts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E659BC5DB8B1F0295CC1460 /* APIClient+Workouts.swift */; };
 		867384E4C4F940594740E290 /* WeightModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8090949DCAEDF346741B4D5E /* WeightModels.swift */; };
 		8712E5B4CE8F878A87F4EFD9 /* StretchDashboardCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 97E88619DBC43B75F597D422 /* StretchDashboardCard.swift */; };
@@ -288,6 +289,7 @@
 		5A12DE5733AC6D6A7EBC02A8 /* WorkoutView+UI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkoutView+UI.swift"; sourceTree = "<group>"; };
 		5B37E86AF5C7D66DFC52BB9D /* MeditationCategoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeditationCategoryView.swift; sourceTree = "<group>"; };
 		5ED2476A259A66F0FE6C7082 /* MealPlanView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MealPlanView.swift; sourceTree = "<group>"; };
+		E9C4B6D2A8174F0CB3E50126 /* RecipeServingPreviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecipeServingPreviewView.swift; sourceTree = "<group>"; };
 		5F3D18814CDDE99C1B9E404F /* MeditationAPIService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeditationAPIService.swift; sourceTree = "<group>"; };
 		60811224B9F92689C02CFB3D /* WorkoutDashboardCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkoutDashboardCard.swift; sourceTree = "<group>"; };
 		61C6634C0A76C0DD68C01A0E /* MesoView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MesoView.swift; sourceTree = "<group>"; };
@@ -772,6 +774,7 @@
 				A797E97052E245F39E1948F9 /* MealPlanEditingView.swift */,
 				511B89B20EB43811B7882699 /* MealPlanGridView.swift */,
 				5ED2476A259A66F0FE6C7082 /* MealPlanView.swift */,
+				E9C4B6D2A8174F0CB3E50126 /* RecipeServingPreviewView.swift */,
 				16E883DB1640507676F4611E /* MealTypeCardsView.swift */,
 				A6AD230687CA2537122F156C /* QueuedActionsButton.swift */,
 				91979ABDCADC3D6A75458062 /* ShoppingListView.swift */,
@@ -1114,6 +1117,7 @@
 				8E87E5CF4DE20231944CFC7F /* MealPlanEditingView.swift in Sources */,
 				18709989938802F8B0B43D0C /* MealPlanGridView.swift in Sources */,
 				8385E116770F8D25309EF643 /* MealPlanView.swift in Sources */,
+				D7A2B4C8E3164F1BA9D0C205 /* RecipeServingPreviewView.swift in Sources */,
 				18E106E25E357B27F73E53B1 /* MealTypeCardsView.swift in Sources */,
 				08557693D39217D58F0AAB7C /* MeditationAPIService.swift in Sources */,
 				6D2BF99C81D7B1DBE00941A0 /* MeditationActiveView+Session.swift in Sources */,

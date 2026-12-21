@@ -118,8 +118,12 @@ through the normal repair budget. Published heads behind integration first
 receive a read-only refresh using the existing validated two-parent protocol.
 Only then does the worker get a fresh guest. A failed refresh cannot count as QA.
 
-The run lineage records one automatic admission per Code task per revision,
-including after restart. Existing CI repair budgets still apply. A blocked
+The run lineage normally permits one automatic admission per Code task per
+revision. A lost VM on a private first publication can retry once from the
+original MAC_QA locator after verifying absent task and issue refs. A silent
+read-only preflight may retry once after a later sibling Code submission is
+satisfied, only when fresh validation remains necessary. Neither exception
+changes the approval or CI repair budget. A blocked
 successor does not consume the next issue's turn. A scope change, safety stop,
 unknown publication, unresolved conflict or missing evidence remains blocked.
 Inspect the qa-refill inbox records, service questions and reconciliation
@@ -129,11 +133,11 @@ Run `factory-scheduler backlog DB POLICY.json` for local task categories,
 retry counts and recommended follow-up. Worker text stays private. These
 diagnostic hints do not verify remote ownership or authorize a retry.
 
-Independent recoveries may overlap within the two-guest budget. The
-selector checks actual runner limits, outstanding work on the same issue
-and exclusive resources. It reserves capacity for a stopped refresh
-handoff for up to five minutes. This reservation cannot terminate a
-worker. Existing ownership and VM leases remain authoritative.
+Independent recoveries share the five worker slots with ordinary assignments.
+The existing runner, model, issue, resource and ownership checks still apply.
+A stopped preflight consumes no slot. Each active worker can request a guest
+when needed. The host serializes use of each disposable clone under its own
+lock. Two simultaneous guest journeys do not prevent another worker starting.
 
 ### Guest Keychain regression
 
@@ -147,7 +151,7 @@ to the test VM pool and VM_WORK to the disposable checkout without prior proof.
 ```sh
 cp -n tools/dev-cli/tests/fixtures/KeychainJourney.swift "$VM_WORK/Journey.swift"
 cmp tools/dev-cli/tests/fixtures/KeychainJourney.swift "$VM_WORK/Journey.swift" &&
-cargo test --locked -p dev-cli --lib factory::vm::tests::sandbox_canary -- --ignored --nocapture
+VM_QUALIFY=1 cargo test --locked -p dev-cli --lib factory::vm::tests::sandbox_canary -- --ignored --nocapture
 ```
 
 Require a passing testSyntheticConnectionSurvivesRelaunch in proof/journey.log
@@ -155,3 +159,11 @@ and inspect the connection-after-relaunch attachment. The fixture uses synthetic
 values in the offline simulator. The first connected screen exercises a write.
 The second requires recovery after process death. Keep this qualification
 separate from issue QA. A missing UI control invalidates the probe.
+
+The trusted operator test records a pool receipt after the exact fixture passes.
+The service checks it at admission and before and after a broker request. An
+image, kit, Tart, host broker or fixture change requires requalification.
+Large immutable files are identified by filesystem identity, size and
+modification time. This detects operational drift and assumes trusted host
+storage. It does not authenticate a hostile replacement. Keep VM_ROOT private
+and run qualification from a trusted checkout with the approved client.

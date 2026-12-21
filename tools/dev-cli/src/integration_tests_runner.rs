@@ -5,7 +5,7 @@ use crate::runner::{
 use std::collections::HashMap;
 use std::env;
 use std::io::{self, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{
@@ -140,9 +140,60 @@ impl IntegrationTestConfig {
 
     fn test_environment(&self, isolated_home: &Path) -> HashMap<String, String> {
         let mut environment = isolated_child_environment(isolated_home);
+        environment.extend([
+            (
+                "BRAD_IT_FIRESTORE_HOST".to_string(),
+                self.firestore_host.clone(),
+            ),
+            (
+                "FIRESTORE_EMULATOR_HOST".to_string(),
+                self.firestore_host.clone(),
+            ),
+            ("BRAD_IT_EMULATOR_PROJECT".to_string(), self.project.clone()),
+            ("GOOGLE_CLOUD_PROJECT".to_string(), self.project.clone()),
+        ]);
         environment.insert("BRAD_IT_API_URL".to_string(), self.api_url.clone());
         environment.insert("NODE_ENV".to_string(), "test".to_string());
         environment
+    }
+
+    // Probe both endpoints before starting either child. Never reuse an existing emulator.
+    fn reserve_endpoints(&self) -> io::Result<[std::fs::File; 2]> {
+        let invalid = || {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected distinct loopback endpoints and matching API and health ports",
+            )
+        };
+        let firestore = self
+            .firestore_host
+            .parse::<SocketAddr>()
+            .map_err(|_| invalid())?;
+        if !firestore.ip().is_loopback() || firestore.port() == 0 || self.api_port == 0 {
+            return Err(invalid());
+        }
+        let origin = format!("http://127.0.0.1:{}/", self.api_port);
+        let local = format!("http://localhost:{}/", self.api_port);
+        for url in [&self.api_url, &self.health_check_url] {
+            if !url.starts_with(&origin) && !url.starts_with(&local) {
+                return Err(invalid());
+            }
+        }
+        // Hold advisory locks through cleanup so two runners cannot both pass the bind probe.
+        let lock = |port: u16| -> io::Result<std::fs::File> {
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(env::temp_dir().join(format!("brad-it-{port}.lock")))?;
+            file.try_lock()?;
+            Ok(file)
+        };
+        let guards = [lock(self.api_port)?, lock(firestore.port())?];
+        let _api = TcpListener::bind(("127.0.0.1", self.api_port))?;
+        let _firestore = TcpListener::bind(firestore)?;
+        Ok(guards)
     }
 
     fn stop_grace(&self) -> Duration {
@@ -271,7 +322,6 @@ pub fn run_integration_tests() -> i32 {
 }
 
 pub(crate) fn run_with_config(config: IntegrationTestConfig) -> i32 {
-    let mut session = ProcessSession::default();
     let interrupted = Arc::new(AtomicBool::new(false));
     let interrupted_for_signal = Arc::clone(&interrupted);
     if let Err(error) = ctrlc::set_handler(move || {
@@ -297,6 +347,17 @@ pub(crate) fn run_with_config(config: IntegrationTestConfig) -> i32 {
         return build_status;
     }
 
+    let _guards = match config.reserve_endpoints() {
+        Ok(guards) => guards,
+        Err(error) => {
+            eprintln!(
+                "unavailable integration endpoint (API {}, Firestore {}): {error}",
+                config.api_port, config.firestore_host
+            );
+            return 1;
+        }
+    };
+
     let isolated_home = match tempfile::tempdir() {
         Ok(directory) => directory,
         Err(error) => {
@@ -305,6 +366,8 @@ pub(crate) fn run_with_config(config: IntegrationTestConfig) -> i32 {
         }
     };
 
+    // Drop the child processes before their isolated home and port locks.
+    let mut session = ProcessSession::default();
     println!("🚀 Starting Firestore emulator (fresh database)...");
     let firestore = match ManagedProcess::start(
         "Firestore emulator",
@@ -486,7 +549,7 @@ fn wait_for_health(
         if !services_are_running(state) {
             return Readiness::ProcessExited;
         }
-        if health_check(config) {
+        if health_check(config) && services_are_running(state) {
             return Readiness::Ready(start.elapsed().as_secs());
         }
         let elapsed = start.elapsed().as_secs();
