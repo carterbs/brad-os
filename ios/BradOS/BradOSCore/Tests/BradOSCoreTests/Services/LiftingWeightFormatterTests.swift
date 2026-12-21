@@ -7,6 +7,7 @@ struct LiftingWeightFormatterTests {
     func preservesFractionalPounds() {
         #expect(LiftingWeightFormatter.format(47.5) == "47.5")
         #expect(LiftingWeightFormatter.format(47.25) == "47.25")
+        #expect(LiftingWeightFormatter.format(47.125) == "47.125")
     }
 
     @Test("Omits decimal suffix for whole pounds")
