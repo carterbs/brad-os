@@ -32,7 +32,7 @@ TLC 2.19 (5a47802), OpenJDK 21.0.13, breadth-first exploration with one worker, 
 | Attention | 80 | 40 | 1 | Wait, clear, recovery and claim ownership matched |
 | TaskRecovery | 5,120 | 2,560 | 1 | Rejection, same-task recovery and fresh planning matched |
 | Adoption | 705 | 353 | 5 | Held publication safety and conditional progress |
-| Reconcile | 1,042 | 520 | 5 | Held issue publication and confirmation safety |
+| Reconcile | 3,108 | 1,552 | 5 | Ordinary and retained issue publication and confirmation safety |
 | Foreman | 256 | 128 | 1 | Dot admission matched the Rust reducer |
 | Wake | 92,160 | 46,080 | 1 | Every modeled wake decision matched the scheduler |
 | FactoryService | 168 | 84 | 12 | SQLite trace replay and restart matched |
@@ -51,6 +51,8 @@ TLC 2.19 (5a47802), OpenJDK 21.0.13, breadth-first exploration with one worker, 
 [Delivery](../../formal/factory/Delivery.tla) permits two patch revisions on each of two issue branches and a batch threshold of two. A branch position represents a commit. The model retains parent witnesses, stale head and base evidence, first-parent order, frozen and tested revisions, uploads and tester access. Demand and quiet expiry share one early trigger. This model retains more history than the Rust abstraction, so their state counts differ.
 
 ## Foreman escalation
+
+[Reconcile](../../formal/factory/Reconcile.tla) distinguishes ordinary publication, verified recovery of an earlier worker tip and an unverified divergence. Each mode has 512 initial or moved-base states. Only the two authorized modes add eight claim and confirmation states each. [UnsafeRecheck](../../formal/factory/UnsafeRecheck.cfg) bypasses the extra proof and must fail Safety on the second state. The Rust fixture checks the blocked ancestry, identical scoped merge trees, ambiguous publication, preserved hold and fresh Code assignment. Set both `FACTORY_MCP_BIN` and `BRAD_TEST_RECONCILER` to the corresponding debug binaries when running `cargo test --locked -p dev-cli --lib factory::reconcile` to exercise the stdio resolution and receipt against a disposable database.
 
 [Adoption](../../formal/factory/Adoption.tla) covers a gap in the earlier safety models. Delivery combines publication and recording the head in one action. Reconcile begins with equal tips and assumes a host claim before publication. Neither safety invariant requires recovery after an unrecorded worker push. Adoption separately advances the task ref, issue ref and stored head. A stopped blocker can retain two child refs without a receipt. Five stable predicates abstract the exact assignment, ownership, protection, ancestry and checked evidence. Under weak fairness of the authorized host action, a continuously verified held publication eventually gets a receipt. Ref drift can disable that obligation. There is no guarantee of operator availability, evidence creation, atomic GitHub and SQLite reads, general scheduler liveness or eventual merge.
 
@@ -259,3 +261,128 @@ pins 112 reachable abstract states; `UnsafePromptRotation` must exhibit a
 counterexample if the post-CAS protection check is made advisory. This model
 does not prove private host access, process ownership or GitHub assertions;
 the operator must supply those observations at rollout.
+
+### Bounded ownership uncertainty
+
+[OwnershipDeadline](../../formal/factory/OwnershipDeadline.tla) models a supervisor check with elapsed time. At the first check at or after 120 seconds of continuous uncertainty, an Unknown assignment becomes Escalated and retains its slot. The timeline starts with the first ownership loss after the last confirmed start. Repeated unknown reads and restarts cannot postpone the deadline. A confirmed running observation clears the escalation. A confirmed stop allows reuse of the slot. The clock requires a functioning supervisor. A suspended Mac or blocked provider read can delay the next check. MissedDeadline removes escalation and must fail the deadline invariant.
+
+[StopRecovery](../../formal/factory/StopRecovery.tla) tests the step after independent confirmation. Two matching quiet reads and a missing or unusable answer yield a bounded retry for read-only work and a blocker for possible writers. A provider safety failure on a bound verification requires two matching full failed observations, no outstanding tools, and an idle or unloaded thread. It becomes a blocker without automatic retry. Generic errors, incomplete snapshots and live operations cannot establish that proof. LegacyStop uses the original signal mapping and must fail the progress property. These bounded checks assume a fair supervisor and do not prove that an external provider always becomes reachable.
+
+### Executor progress and failure evidence
+
+The five-slot ObserverProgress model checks peer progress after reconnection.
+FloorProgress composes a three-slot cohort with an outage and watchdog.
+NoDeadlock requires an enabled internal step even if the provider never
+returns. Temporal checks additionally require that recovery runs, readable
+peers get observed after the provider recovers, and outstanding work eventually
+advances or triggers an alarm. The model assumes a functioning clock, a fair
+supervisor, and opportunities for the executor to complete passes. A permanent
+outage can prevent a delivery. No timeout proves a worker has stopped.
+
+FaultRecovery covers local and shared faults, cooldown, probes and recovery.
+The verifier compares all 24 decision inputs with the Rust executor policy.
+FailureJournal checks two committed faults, recovery, repeated restarts,
+disconnects and one-record pages. The invariant compares the readable history
+with an independent sequence of observed faults. Catch-up assumes a reader
+that continues polling after reconnect. The negative cases remove the
+watchdog, suppress visibility, allow unsafe admission, freeze retry, drop a
+failure or erase it on recovery. Each must fail for its specified reason.
+
+The executor writes operational events to project.health.sqlite beside
+project.db. Preserve both files when moving a deployment. The operational
+journal never authorizes a mutation. An incident and its active state commit
+together. Recovery appends a separate record. The scheduler's existing inbox
+retains rejected inputs and worker or receipt failures. The foreman can call
+live_list_failures with after and scheduler_after set to zero and advance each
+cursor independently. Missing telemetry raises attention. Storage loss or
+a process failure before detection or commit can leave only the missing
+heartbeat as evidence. Raw payloads and credentials stay out of the projection.
+
+An exhausted size budget goes directly to isolation. Three consecutive
+transient failures trigger a 30-second probe interval. A shared failure
+gates launches while an affected worker retains its claim. Read-only checks
+continue. Watchdog deadlines are independent of worker run time. A completed
+executor pass updates the heartbeat at five-second intervals. At 120 seconds
+without a heartbeat the dashboard and MCP report a stall. At 300 seconds
+without a completed pass the live executor exits so launchd can reopen and
+reconcile the existing journal. Thirty minutes of pending work without a
+worker stopping raises a throughput warning. It never kills a worker.
+
+## Worker QA
+
+[WorkerQA](../../formal/factory/WorkerQA.tla) explores two simultaneous leases, testing, integration progression, freeze, evidence and promotion. The positive configuration reaches 111 distinct states from 423 generated states. StaleQA removes the freshness guard and must violate Safety with tip 2 promoted using evidence frozen at 1. The model specifies the promotion obligation. Local verification alone cannot enforce a remote merge. See the [deployment limits](worker-qa.md).
+
+## Progress with a slow peer
+
+RefillProgress checks an ongoing stream of approved, independent, compatible
+work. With two guests, one peer can run forever. An unrelated disputed
+publication is excluded from the available stream. The current item is
+replaceable only after authoritative confirmation. A parity bit toggles
+only on confirmation. TLC must visit both values repeatedly forever and
+the gap between confirmations must stay below the failure threshold.
+
+The environment may delay each response independently for up to two
+abstract intervals, fail one worker attempt and advance integration once
+per item, even immediately before merge. A remote write requires readback.
+Assume one accessible guest, stable authority, clean reconciliation and a
+viable candidate whose QA and protected CI can pass. One tick represents
+a control pass or a waiting interval for the current dependency. Elapsed
+time advances even if the controller spins. The only fairness assumption
+is that ticks continue. There is no fairness assumption on selecting an
+issue, refreshing it, sending a merge or recording its receipt.
+
+For delay D the budget is 5 internal ticks plus 12 responses of at most
+D + 1 ticks each. With D = 2 the next confirmed merge must occur within
+41 ticks. The positive run explores 7,296 distinct states. SerialRefill
+must fail recurring delivery while the heartbeat continues. StrandRefill
+and ForgetRefill must fail the gap bound during refresh and readback.
+A transient failure, an observed worker, a warning or a successful CI check
+cannot reset the gap.
+
+The Rust regression workers_share_guest_capacity_only_during_qa tests selection
+with an active peer, unrelated gate, same-issue effect, reduced capacity,
+a stopped handoff and exclusive resources. The model abstracts successful
+work and transport, not a measured service-level target. No minutes-per-PR
+claim follows from these intervals. Real wall-clock bounds need measured
+worker, VM, provider and CI response limits and traces against the service.
+Permanent outage, conflicting edits and decisions outside approved scope
+require separate escalation. Live acceptance still requires five observed
+protected merges without manual selection.
+
+## Executor progress and its limits
+
+ExecutorProgress checks a finite cohort of two approved independent items. One
+guest may be occupied indefinitely. After restart at least one abandoned slot
+must eventually be confirmed stopped and disposable, with at most one failed
+cleanup. The model permits a competing merge per item after validation.
+The external QA and protected publication steps abstract successful responses
+for viable work. A fair clock cannot force either remote service to succeed.
+Orphan and Stale must fail with temporal counterexamples. The verifier checks
+the compare outcomes against the Rust selector using simulated GitHub replies.
+
+The service permits at most three automatic read-only preflights per task and
+revision. A changed base requires fresh validation. Ownership changes,
+uncertain writes and holds remain fenced. The health journal tracks unmerged
+age for each active issue independently. Thirty minutes without a merge
+raises a delivery warning, even if runs stop and restart. This is an
+investigation threshold, not a delivery deadline.
+
+For a no-write journal replay set FACTORY_REPLAY_DB to the journal path and
+FACTORY_EXPECT_ISSUE to the expected assignment. FACTORY_REPLAY_SEQ optionally
+selects an accepted inbox checkpoint. FACTORY_REPLAY_QUESTION optionally
+isolates one stopped question for a fault reproduction. GitHub observations
+are current. A filtered replay cannot establish global scheduling order.
+
+```sh
+cargo test --locked -p dev-cli --lib replay_journal_without_writes -- --ignored --nocapture
+```
+
+## Worker admission and VM capacity
+
+WorkerPool starts five independent eligible jobs under a fair scheduling
+clock. Each tick represents a successful admission opportunity while worker
+capacity remains. At most two tests may be active. CoupledPool restores the
+old two-worker limit and must violate eventual full admission. This property
+covers dispatch only. It makes no claim about completion when a guest stays
+busy forever. The Rust test drives the selector through all five worker
+occupancies, plus reduced capacity and resource conflicts.

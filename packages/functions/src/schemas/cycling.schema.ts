@@ -144,6 +144,7 @@ export const createCyclingActivitySchema = z.object({
   userId: z.string().min(1).optional(),
   date: z.string().min(1),
   durationMinutes: z.number().positive(),
+  distanceMeters: z.number().nonnegative().optional(),
   avgPower: z.number().min(0),
   normalizedPower: z.number().min(0),
   maxPower: z.number().min(0),

@@ -63,6 +63,7 @@ pub(super) fn verify(path: &Path) -> Result<(), Box<dyn Error>> {
             "Launching" => RunPhase::Launching,
             "Running" => RunPhase::Running,
             "Unknown" => RunPhase::Unknown,
+            "Escalated" => RunPhase::Escalated,
             "Draining" => RunPhase::Draining,
             "Stopped" => RunPhase::Stopped("blocked".into()),
             _ => return Err(p.into()),
@@ -140,7 +141,7 @@ pub(super) fn verify(path: &Path) -> Result<(), Box<dyn Error>> {
             return Err(format!("recovery mismatch {row}").into());
         }
     }
-    if seen.len() != 2560 {
+    if seen.len() != 3072 {
         return Err("incomplete recovery exploration".into());
     }
     println!(

@@ -27,6 +27,7 @@ export interface CyclingActivity {
   userId: string;
   date: string; // ISO 8601 date
   durationMinutes: number;
+  distanceMeters?: number;
   avgPower: number;
   normalizedPower: number;
   maxPower: number;

@@ -6,6 +6,7 @@
  */
 
 import { describe, it, expect, beforeAll } from 'vitest';
+import { randomUUID } from 'node:crypto';
 import { type ApiResponse } from '../utils/index.js';
 import { HEALTH_URL, integrationApiUrl } from './api-config.js';
 
@@ -76,6 +77,52 @@ describe('Meditation Sessions API (Integration)', () => {
     expect(result.data.plannedDurationSeconds).toBe(600);
     expect(result.data.actualDurationSeconds).toBe(600);
     expect(result.data.completedFully).toBe(true);
+  });
+
+  it('should replay a create with its request identifier without duplicating the session', async () => {
+    const requestId = randomUUID();
+    const firstPayload = {
+      requestId,
+      completedAt: '2026-02-25T12:34:56.789Z',
+      sessionType: 'basic-breathing',
+      plannedDurationSeconds: 300,
+      actualDurationSeconds: 285,
+      completedFully: false,
+    };
+
+    const firstResponse = await fetch(MEDITATION_SESSIONS_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(firstPayload),
+    });
+    const firstResult =
+      (await firstResponse.json()) as ApiResponse<MeditationSession>;
+
+    const replayResponse = await fetch(MEDITATION_SESSIONS_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...firstPayload,
+        sessionType: 'different-retry-payload',
+        actualDurationSeconds: 300,
+        completedFully: true,
+      }),
+    });
+    const replayResult =
+      (await replayResponse.json()) as ApiResponse<MeditationSession>;
+
+    expect(firstResponse.status).toBe(201);
+    expect(replayResponse.status).toBe(201);
+    expect(firstResult.success).toBe(true);
+    expect(replayResult.success).toBe(true);
+    expect(replayResult.data).toEqual(firstResult.data);
+
+    const listResponse = await fetch(MEDITATION_SESSIONS_URL);
+    const listResult =
+      (await listResponse.json()) as ApiResponse<MeditationSession[]>;
+    expect(
+      listResult.data.filter((session) => session.id === requestId)
+    ).toHaveLength(1);
   });
 
   it('should create a partially completed meditation session', async () => {

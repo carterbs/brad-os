@@ -43,6 +43,30 @@ impl Ports {
     }
 }
 
+/// Serialize only a collision on an individual port triple. The OS drops the
+/// startup lock on crash. Once ready, the listeners protect their own ports.
+pub fn reserve(root: &Path, id: &str) -> io::Result<(Ports, std::fs::File)> {
+    let dir = root.join("port-locks");
+    std::fs::create_dir_all(&dir)?;
+    let start = pick_ports_from_hash(id)?;
+    for offset in 0..200 {
+        let api = 15000 + (start - 15000 + offset * 20) % 4000;
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(dir.join(api.to_string()))?;
+        if file.try_lock().is_err() {
+            continue;
+        }
+        if (api..=api + 2).all(|port| std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()) {
+            return Ok((Ports { api, otel: api + 1 }, file));
+        }
+    }
+    Err(io::Error::other("no free factory port triple"))
+}
+
 pub fn default_session_id(root_dir: &Path) -> io::Result<String> {
     let worktree = root_dir
         .file_name()
@@ -67,6 +91,15 @@ mod tests {
     fn ports_are_offset_from_base() {
         let ports = Ports::derive("demo").expect("derive ports");
         assert_eq!(ports.otel, ports.api + 1);
+    }
+
+    #[test]
+    fn concurrent_hash_collisions_get_separate_triples() {
+        let dir = tempdir().unwrap();
+        let (first, _guard) = reserve(dir.path(), "factory-1").unwrap();
+        let (second, _other) = reserve(dir.path(), "factory-1").unwrap();
+        assert!(first.api.abs_diff(second.api) >= 20);
+        assert_eq!(second.otel, second.api + 1);
     }
 
     #[test]
