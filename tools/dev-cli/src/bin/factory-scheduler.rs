@@ -11,7 +11,7 @@ use std::{
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const USAGE: &str = "factory-scheduler OP DB POLICY.json [ARGS]
-  metrics | freeze-qa | verify-qa MANIFEST EVIDENCE LOG | init | apply (one trusted JSON envelope on stdin) | snapshot | incident
+  metrics | backlog | freeze-qa | verify-qa MANIFEST EVIDENCE LOG | init | apply (one trusted JSON envelope on stdin) | snapshot | incident
   events AFTER LIMIT | recover UTC_SECONDS | backup NEW_DB | export-task-routing NEW_DB | verify-replay";
 
 fn create(path: &Path) -> Result<()> {
@@ -51,6 +51,10 @@ fn main() -> Result<()> {
     let mut store = Store::open_existing(path, policy.clone())?;
     match (op.as_str(), args) {
         ("metrics", []) => output(release_qa::metrics(&store.snapshot()?)),
+        ("backlog", []) => output(dev_cli::factory::backlog_report::report(
+            &store.snapshot()?,
+            |n| store.question(n),
+        )?),
         ("freeze-qa", []) | ("verify-qa", [_, _, _]) => {
             store.verify_replay()?;
             let git = |args: &[&str]| -> Result<String> {

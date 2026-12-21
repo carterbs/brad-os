@@ -20,6 +20,7 @@ pub(super) mod backlog;
 mod merge;
 mod observe;
 mod planner;
+pub(super) mod refill;
 
 // The private manifest remains pinned, including its deployment-specific
 // clone, branch and credential restrictions. Version these assignment updates
@@ -331,8 +332,12 @@ impl Service {
         }
         // Keep the durable DAG node and launch claim, including legacy plans.
         // A fresh claim allows one PR request or a read-only refresh check.
-        let refresh = spec.kind == Kind::Integration && state.project == "brados-live";
-        if refresh {
+        let preflight = spec.kind == Kind::Code
+            && state.project == "brados-live"
+            && refill::refresh(&state, attempt.parent);
+        let refresh =
+            preflight || (spec.kind == Kind::Integration && state.project == "brados-live");
+        if refresh && !preflight {
             let current = &state.issues[&issue];
             let deadline = Instant::now() + Duration::from_secs(45);
             if let Some(report) = merge::prepare(
@@ -480,6 +485,17 @@ impl Service {
             prompt["head"] = json!(base);
             prompt["task"]["rationale"] = json!(github::WORKER_QA);
             prompt["recheck"]=json!("Follow the private recovery feedback for this new first publication. The refreshed head supersedes historical base references. Never overwrite an existing issue branch.");
+        }
+        if preflight {
+            prompt["feedback"]=json!("Read-only refresh only. Ignore historical implementation and publication instructions. Return the validated BASE_REFRESH handoff or a blocker. The host dispatches a new isolated Code worker after reconciliation.");
+            prompt["task"]["kind"] = json!("Check");
+        } else if spec.kind == Kind::Code
+            && !refill::configure(&state, attempt.parent, &mut prompt, reserved.is_some())
+        {
+            return self.report(
+                run,
+                Report::Blocked("automatic recovery requires fresh VM".into()),
+            );
         }
         let resume_thread = worker_thread(&mut prompt, prior.as_ref(), reserved.is_some(), refresh);
         if state.recheck_parent(attempt.parent) {
