@@ -52,6 +52,19 @@ def control(s, kind, i, key, n, stage):
     raise ValueError("pending control")
 
 
+def owns_hold(i, n):
+    # The journal survives a crash before the local marker. An intervening
+    # operator Hold always wins, including when the old marker still exists.
+    row = conn.execute(
+        """select source,id from inbox
+           where json_extract(observed,'$.command.Hold.issue')=?
+             and substr(response,1,6)='{"Ok":'
+           order by seq desc limit 1""", (i,)
+    ).fetchone()
+    return bool(row and row[0] == "base-refresh"
+                and re.fullmatch(rf"refresh-{n}-hold-[0-9]+", row[1]))
+
+
 def refresh(i, k, n, base, tree, log):
     s = state()
     issue = s["issues"][str(i)]
@@ -62,8 +75,10 @@ def refresh(i, k, n, base, tree, log):
         return
     job = work / str(n)
     marker = job / "held"
-    if i in s["paused"] and not marker.exists():
-        return
+    if i in s["paused"]:
+        if not owns_hold(i, n):
+            return
+        marker.touch()
     job.mkdir(exist_ok=True)
     rid = f"clean-refresh-{i}-{n}"
     receipt = s["reconciliations"].get(rid)
@@ -85,8 +100,13 @@ def refresh(i, k, n, base, tree, log):
             f"+refs/heads/factory/issue-{i}:refs/heads/topic",
             "+refs/heads/integration:refs/heads/base",
         )
-        if git("rev-parse", "topic") != head or git("rev-parse", "base") != base:
-            raise ValueError("refs moved")
+        if git("rev-parse", "topic") != head:
+            raise ValueError("topic moved")
+        if git("rev-parse", "base") != base:
+            if i not in s["paused"] and task["spec"]["kind"] == "Code":
+                # The Rust selector checks remote ownership before fresh QA.
+                (job / "stopped").touch()
+            raise ValueError("base moved")
         if git("merge-tree", "--write-tree", head, base) != tree:
             raise ValueError("merge differs")
         candidate = git(
@@ -147,12 +167,14 @@ def refresh(i, k, n, base, tree, log):
             job / "evidence",
         )
     s = state()
-    if not s["reconciliations"][rid]["observed_base"] or not marker.exists():
+    if not s["reconciliations"][rid]["observed_base"] or not marker.exists() or not owns_hold(i, n):
         return
     if "Blocked" in s["issues"][str(i)]["tasks"][k]["status"]:
         control(s, "Resolve", i, k, n, "recheck")
     s = state()
     if i in s["paused"]:
+        if not owns_hold(i, n):
+            return
         control(s, "Resolve", i, None, n, "release")
     (job / "done").touch()
 
