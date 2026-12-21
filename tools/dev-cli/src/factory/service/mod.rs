@@ -24,6 +24,7 @@ mod observe;
 mod planner;
 mod qa_route;
 pub(super) mod refill;
+mod reports;
 #[doc(hidden)]
 pub use refill::replay_refresh;
 
@@ -290,6 +291,7 @@ pub struct Service {
     socket: Option<Socket>,
     wake: bool,
     next_read: Instant,
+    report_cursor: u64,
     next_batch: Instant,
     health: Monitor,
     retry_protection: Instant,
@@ -384,6 +386,7 @@ impl Service {
             socket: None,
             wake: true,
             next_read: Instant::now(),
+            report_cursor: 0,
             next_batch: Instant::now(),
             health: Monitor::open(&path)?,
             retry_protection: Instant::now(),
@@ -685,7 +688,9 @@ impl Service {
         if review {
             let problem = self
                 .db
-                .question(attempt.parent.ok_or("missing stopped assignment")?)?
+                .question(
+                    continuation::original(&state, attempt).ok_or("missing stopped assignment")?,
+                )?
                 .unwrap_or_else(|| continuation::NO_DETAIL.into());
             prompt = continuation::assignment(&state, attempt, &problem);
         } else if refresh {
@@ -705,6 +710,13 @@ impl Service {
             conflict::configure(&state, attempt, &mut prompt, &x);
             instructions.push_str("\n\n");
             instructions.push_str(include_str!("../../../../../factory/prompts/conflict.md"));
+        }
+        if state.project == "brados-live"
+            && (review || matches!(spec.kind, Kind::Code | Kind::Check | Kind::Review))
+        {
+            reports::attach(&state, attempt, &mut prompt, |n| {
+                self.db.report_for(n).ok()?.map(|(h, v, _)| (h, v))
+            });
         }
         let result = self.socket.as_mut().ok_or("disconnected")?.launch(
             profile,

@@ -230,7 +230,7 @@ impl Service {
                     let outcome = if review {
                         let deadline = Instant::now() + Duration::from_secs(20);
                         continuation::finish(&mut self.db, run, text, kind, || {
-                            attempt.parent.is_some_and(|n| {
+                            continuation::original(&state, attempt).is_some_and(|n| {
                                 github::recovery_refs(attempt.issue, issue, n, true, |path| {
                                     github::get(path, deadline)
                                 })
@@ -245,6 +245,13 @@ impl Service {
                         } else {
                             planner::evidence(text, &assigned).report(Ownership::Stopped)
                         };
+                        if result == Report::Submitted
+                            && assigned == issue.head
+                            && issue.intent.artifact.is_none()
+                            && state.project == "brados-live"
+                        {
+                            reports::capture(&self.db, run, text, &assigned)?;
+                        }
                         if result == Report::Submitted && assigned != issue.head {
                             Report::Transient
                         } else {
@@ -417,7 +424,7 @@ fn failed_read_only_requires_full_bound_terminal_failure() {
         assert!(!failed_review(&copy, &b));
     }
 }
-fn stopped(snapshot: &Value, binding: &Binding) -> bool {
+pub(super) fn stopped(snapshot: &Value, binding: &Binding) -> bool {
     let Some((turn, prior)) = snapshot["turns"]
         .as_array()
         .and_then(|turns| turns.split_last())
