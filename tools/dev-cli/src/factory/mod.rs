@@ -23,9 +23,15 @@ pub mod release_qa;
 pub use delivery::*;
 #[cfg(test)]
 mod fixtures;
+#[cfg(test)]
+mod simulation;
 pub mod store;
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
+    /// Persist the scheduler semantics at a journaled restart boundary.
+    /// Historical events must replay using the old aging rule.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strict_priority: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub qa_repairs: BTreeMap<u64, QaRepair>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -493,6 +499,12 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
     }
     let mut s = state.clone();
     s.project = p.project.clone();
+    if matches!(input.command, Restart { .. } | Recover)
+        && input.source == "runtime"
+        && input.id.starts_with("priority-recover/")
+    {
+        s.strict_priority = true;
+    }
     s.version = s.version.checked_add(1).ok_or("version overflow")?;
     s.ordinal = 0;
     s.now = s.now.max(input.at);
