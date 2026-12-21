@@ -119,6 +119,71 @@ fn refresh_cannot_inherit_code_or_delivery_instructions() {
     }
 }
 
+// Only a narrow set of build and verification inputs is UI-independent.
+// Any explicit native acceptance step or mixed scope keeps the VM route.
+pub(super) fn tooling(spec: &Spec) -> bool {
+    spec.kind == Kind::Code
+        && spec.resources.is_empty()
+        && !spec.paths.is_empty()
+        && spec.paths.iter().all(|p| {
+            !p.contains("..")
+                && (p.starts_with("tools/dev-cli/examples/")
+                    || p.starts_with("docs/factory/")
+                    || p.starts_with("formal/factory/")
+                    || matches!(
+                        p.as_str(),
+                        "scripts/run-integration-tests.sh"
+                            | "scripts/run-integration-tests.test.ts"
+                            | "tools/dev-cli/factory-mutations.md"
+                            | "tools/dev-cli/src/integration_tests_runner.rs"
+                    ))
+        })
+        && ![&spec.objective, &spec.evidence, &spec.rationale]
+            .into_iter()
+            .chain(&spec.criteria)
+            .any(|line| native_requirement(line))
+}
+fn native_requirement(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| matches!(word, "ios" | "ui" | "app"))
+        || [
+            "simulator",
+            "physical device",
+            "swift",
+            "xctest",
+            "mac_qa",
+            "screenshot",
+            "factory-vm",
+            "iphone",
+            "healthkit",
+            "xcode",
+        ]
+        .iter()
+        .any(|w| lower.contains(w))
+}
+pub(super) fn tooling_checks(i: &Issue, r: &Run) -> bool {
+    let spec = &i.tasks[&r.key].spec;
+    tooling(spec)
+        && i.pr.is_none()
+        && ![&i.intent.outcome, &i.intent.constraints]
+            .into_iter()
+            .chain(&i.intent.criteria)
+            .any(|line| native_requirement(line))
+        && spec.deps.iter().all(|k| {
+            i.tasks.get(k).is_some_and(|t| {
+                t.spec.kind == Kind::Check
+                    && matches!(t.status,Status::Satisfied(n) if r.deps.get(k)==Some(&n))
+            })
+        })
+}
+fn route_tools(prompt: &mut Value) {
+    prompt.as_object_mut().unwrap().remove("mac_qa");
+    prompt["allowed_paths"] = prompt["task"]["paths"].clone();
+    prompt["verification"]=json!("Build tooling only. Run all approved tooling checks, preserve baseline evidence, npm run validate, normal hooks and protected CI. Record QA-Tree, QA-Tests, QA-Review and QA-UI with an explanation of why no UI is affected. Do not launch the app or request screenshots. If any approved requirement needs native QA, stop and report it.");
+}
+
 // App Server can retain the previous shell environment on thread/resume.
 // A lease belongs only to the new turn and dies when that turn stops.
 fn worker_thread<'a>(
@@ -532,7 +597,17 @@ impl Service {
         // Only a privileged operator can enable the local kit. No assignment
         // fields or repository files select the host, VM or capability.
         let vm_root = Path::new(identity::ROOT).join("private/vm");
-        let reserved = if profile == Some("code")
+        let tools_only = profile == Some("code")
+            && state.project == "brados-live"
+            && !refresh
+            && tooling_checks(&state.issues[&issue], attempt)
+            && !state.recheck_parent(attempt.parent)
+            && !refill::required(&state, attempt.parent);
+        if tools_only {
+            route_tools(&mut prompt);
+        }
+        let reserved = if !tools_only
+            && profile == Some("code")
             && spec.kind == Kind::Code
             && vm_root.join("enabled").is_file()
         {
@@ -562,7 +637,7 @@ impl Service {
             None
         };
         if let Some(base) = private {
-            if reserved.is_none() {
+            if reserved.is_none() && !tools_only {
                 return self.report(
                     run,
                     Report::Blocked("private recovery requires fresh VM".into()),
@@ -581,7 +656,12 @@ impl Service {
                 Report::Blocked("automatic recovery requires fresh VM".into()),
             );
         }
-        let resume_thread = worker_thread(&mut prompt, prior.as_ref(), reserved.is_some(), refresh);
+        let resume_thread = worker_thread(
+            &mut prompt,
+            prior.as_ref(),
+            reserved.is_some(),
+            refresh || tools_only,
+        );
         if refresh {
             prompt = refresh_assignment(&prompt);
         } else if state.recheck_parent(attempt.parent) {
