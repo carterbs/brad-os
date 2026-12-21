@@ -134,3 +134,24 @@ selector checks actual runner limits, outstanding work on the same issue
 and exclusive resources. It reserves capacity for a stopped refresh
 handoff for up to five minutes. This reservation cannot terminate a
 worker. Existing ownership and VM leases remain authoritative.
+
+### Guest Keychain regression
+
+Before promoting a guest image, Xcode update or simulator signing change, run the
+sandbox canary with a disposable checkout whose index is the candidate app tree.
+Place the matching factory-vm client at its root and install the candidate guest
+binary in the isolated test kit. Set VM_LAB to the lab containing the pinned
+codex-aarch64-apple-darwin, VM_PROFILE to the sandbox profile directory, VM_ROOT
+to the test VM pool and VM_WORK to the disposable checkout without prior proof.
+
+```sh
+cp -n tools/dev-cli/tests/fixtures/KeychainJourney.swift "$VM_WORK/Journey.swift"
+cmp tools/dev-cli/tests/fixtures/KeychainJourney.swift "$VM_WORK/Journey.swift" &&
+cargo test --locked -p dev-cli --lib factory::vm::tests::sandbox_canary -- --ignored --nocapture
+```
+
+Require a passing testSyntheticConnectionSurvivesRelaunch in proof/journey.log
+and inspect the connection-after-relaunch attachment. The fixture uses synthetic
+values in the offline simulator. The first connected screen exercises a write.
+The second requires recovery after process death. Keep this qualification
+separate from issue QA. A missing UI control invalidates the probe.
