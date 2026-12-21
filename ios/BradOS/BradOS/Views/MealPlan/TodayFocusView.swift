@@ -7,7 +7,9 @@ struct TodayFocusView: View {
     let plan: [MealPlanEntry]
     let changedSlots: Set<String>
     var prepAheadMealIds: Set<String> = []
+    let recipeCache: RecipeCacheService
 
+    @State private var selectedMeal: MealPlanEntry?
     @State private var selection: TodayFocusSelectionState
 
     private let dateContext: MealPlanDateContext
@@ -19,6 +21,7 @@ struct TodayFocusView: View {
         plan: [MealPlanEntry],
         changedSlots: Set<String>,
         prepAheadMealIds: Set<String> = [],
+        recipeCache: RecipeCacheService = .shared,
         now: Date = Date(),
         calendar: Calendar = .current,
         locale: Locale = .current
@@ -26,6 +29,7 @@ struct TodayFocusView: View {
         self.plan = plan
         self.changedSlots = changedSlots
         self.prepAheadMealIds = prepAheadMealIds
+        self.recipeCache = recipeCache
         let dateContext = MealPlanDateContext(instant: now, calendar: calendar, locale: locale)
         self.dateContext = dateContext
         self.todayDayIndex = dateContext.dayIndex
@@ -44,6 +48,9 @@ struct TodayFocusView: View {
 
             dayChipScroller
         }
+        .sheet(item: $selectedMeal) { entry in
+            recipePreview(for: entry)
+        }
     }
 
     // MARK: - Focus Card
@@ -56,7 +63,8 @@ struct TodayFocusView: View {
             dayName: fullDayNames[selectedDayIndex],
             meals: entries,
             changedSlots: changedSlots,
-            prepAheadMealIds: prepAheadMealIds
+            prepAheadMealIds: prepAheadMealIds,
+            onMealTap: { selectedMeal = $0 }
         )
         .frame(maxWidth: .infinity, alignment: .leading)
         .daymarkSection()
@@ -142,6 +150,16 @@ struct TodayFocusView: View {
 
     func isToday(_ dayIndex: Int) -> Bool {
         selection.isToday(dayIndex)
+    }
+    @ViewBuilder
+    private func recipePreview(for entry: MealPlanEntry) -> some View {
+        if let mealId = entry.mealId {
+            RecipeServingPreviewView(
+                mealId: mealId,
+                mealName: entry.mealName ?? "Recipe",
+                recipeCache: recipeCache
+            )
+        }
     }
 }
 
