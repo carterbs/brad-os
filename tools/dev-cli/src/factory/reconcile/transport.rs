@@ -279,6 +279,7 @@ pub fn host(
             .values()
             .filter(|t| t.spec.kind == Kind::Code)
             .flat_map(|t| t.spec.paths.iter().cloned())
+            .chain(s.repair_paths(r.issue,None))
             .collect()
     };
     execute(

@@ -11,6 +11,8 @@ pub mod service;
 pub mod wake;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+mod qa_repair;
+pub use qa_repair::{repair_budget, QaRepair};
 mod routing;
 pub use routing::*;
 mod plan;
@@ -24,6 +26,8 @@ mod fixtures;
 pub mod store;
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub qa_repairs: BTreeMap<u64, QaRepair>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub reconciliations: BTreeMap<String, reconcile::Claim>,
     pub capacity: Option<(u32, BTreeMap<String, u32>)>,
@@ -314,6 +318,7 @@ pub enum Receipt {
         candidate: Option<String>,
     },
     Published(String),
+    PublishedRepair(String, QaRepair),
     LostRace,
     PullRequest(String),
     Evidence {
