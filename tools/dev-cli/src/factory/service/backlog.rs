@@ -121,6 +121,22 @@ mod tests {
         };
         assert!(eligible(&s, &item));
         assert!(starved(&s));
+        let mut partial = s.clone();
+        partial.capacity = Some((5, Default::default()));
+        for n in 3..=7 {
+            let mut r = s.runs[&2].clone();
+            r.slot = (n - 3) as u32;
+            r.phase = if n == 4 {
+                RunPhase::Escalated
+            } else {
+                RunPhase::Running
+            };
+            r.stopped = None;
+            partial.runs.insert(n, r);
+            assert_eq!(starved(&partial), n < 7);
+        }
+        partial.capacity = Some((0, Default::default()));
+        assert!(!starved(&partial));
         s.paused.insert(1);
         assert!(!eligible(&s, &item));
         assert!(!starved(&s));
@@ -210,7 +226,10 @@ struct RetainedRepair {
 }
 
 pub(super) fn starved(s: &Snapshot) -> bool {
-    !s.runs.values().any(|r| r.stopped.is_none())
+    // A reserved slot still consumes capacity. One occupied slot must
+    // not suppress the stall signal for the rest of the pool.
+    let limit = s.capacity.as_ref().map_or(1, |(limit, _)| *limit as usize);
+    s.runs.values().filter(|r| r.stopped.is_none()).count() < limit
         && !s.issues.iter().any(|(id, i)| {
             !s.paused.contains(id)
                 && i.tasks
@@ -346,10 +365,11 @@ impl Service {
                     self.health
                         .fail("vm-qualification", Fault::Unconfirmed, at)?;
                 }
-                return Ok(());
+                // A failed simulator qualification blocks native work only.
+                return refill::refill(&self.policy, &mut self.db, s, at, false);
             }
             self.health.clear("vm-qualification", at)?;
-            return refill::refill(&self.policy, &mut self.db, s, at);
+            return refill::refill(&self.policy, &mut self.db, s, at, true);
         }
         let path = Path::new(identity::ROOT).join("private/recovery-batch.json");
         enqueue(&mut self.db, s, at, &path, |issue, head| {
