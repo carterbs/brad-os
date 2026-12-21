@@ -1,120 +1,170 @@
 import Foundation
 import BradOSCore
 
+protocol MeditationSessionAPIClient: Sendable {
+    func createMeditationSession(_ session: MeditationSession) async throws -> MeditationSession
+    func getLatestMeditationSession() async throws -> MeditationSession?
+}
+
+extension APIClient: MeditationSessionAPIClient {}
+
 /// Service for meditation-related API operations
 /// Wraps APIClient for meditation-specific functionality
+@MainActor
 final class MeditationAPIService: ObservableObject {
     static let shared = MeditationAPIService()
 
     // MARK: - Dependencies
 
-    private let apiClient: APIClientProtocol
+    private let apiClient: any MeditationSessionAPIClient
+    private let userDefaults: UserDefaults
 
     // MARK: - Offline Queue
 
     /// Sessions waiting to be uploaded when network becomes available
     private var pendingUploads: [MeditationSession] = []
-    private let pendingUploadsKey = "meditation-pending-uploads"
+    static let pendingUploadsKey = "meditation-pending-uploads"
+    private var uploadsInFlight: [String: Task<MeditationSession, Error>] = [:]
 
     // MARK: - Initialization
 
-    init(apiClient: APIClientProtocol = APIClient.shared) {
+    init(
+        apiClient: any MeditationSessionAPIClient = APIClient.shared,
+        userDefaults: UserDefaults = .standard
+    ) {
         self.apiClient = apiClient
+        self.userDefaults = userDefaults
         loadPendingUploads()
     }
 
     // MARK: - Session Creation
 
+    /// Persist a completed session before clearing active recovery state or starting its upload.
+    func persistPendingSession(_ session: MeditationSession) throws {
+        guard !pendingUploads.contains(where: { $0.id == session.id }) else { return }
+
+        let updatedUploads = pendingUploads + [session]
+        try persistPendingUploads(updatedUploads)
+        pendingUploads = updatedUploads
+    }
+
+    /// Persist completion before clearing only its matching active recovery state.
+    func persistCompletedSession(_ session: MeditationSession, storage: MeditationStorage) throws {
+        try persistPendingSession(session)
+
+        guard let recoveryState = storage.loadMeditationState(),
+              matches(recoveryState, completedSession: session) else {
+            return
+        }
+
+        storage.clearMeditationState()
+    }
+
     /// Save a completed meditation session to the server
     /// - Parameter session: The session to save
     /// - Returns: The saved session with server-assigned ID
     func saveSession(_ session: MeditationSession) async throws -> MeditationSession {
-        do {
-            let savedSession = try await apiClient.createMeditationSession(session)
+        try persistPendingSession(session)
+        let savedSession = try await upload(session)
 
-            // Try to upload any pending sessions
-            await uploadPendingSessions()
+        // Try to upload any older pending sessions after this save is confirmed.
+        await uploadPendingSessions()
 
-            return savedSession
-        } catch {
-            // Queue for later upload if network fails
-            await queueForLaterUpload(session)
-
-            throw error
-        }
+        return savedSession
     }
 
     // MARK: - Session Fetching
 
     /// Fetch the latest meditation session from the server
     func fetchLatestSession() async throws -> MeditationSession? {
-        do {
-            let session = try await apiClient.getLatestMeditationSession()
-            return session
-        } catch {
-            throw error
-        }
+        try await apiClient.getLatestMeditationSession()
     }
 
     // MARK: - Offline Queue Management
 
-    /// Queue a session for later upload when network is unavailable
-    private func queueForLaterUpload(_ session: MeditationSession) async {
-        await MainActor.run {
-            // Avoid duplicates
-            if !pendingUploads.contains(where: { $0.id == session.id }) {
-                pendingUploads.append(session)
-                savePendingUploads()
+    /// Attempt to upload any pending sessions
+    func uploadPendingSessions() async {
+        let sessions = pendingUploads
+        for session in sessions {
+            // A foreground retry can suspend on an earlier session while a manual retry
+            // confirms a later one. Recheck the live queue before dispatching this snapshot.
+            guard pendingUploads.contains(where: { $0.id == session.id }) else { continue }
+
+            do {
+                _ = try await upload(session)
+            } catch {
+                // Keep unconfirmed sessions queued and continue with the rest.
             }
         }
     }
 
-    /// Attempt to upload any pending sessions
-    func uploadPendingSessions() async {
-        guard !pendingUploads.isEmpty else { return }
-
-        var successfullyUploaded: [String] = []
-
-        for session in pendingUploads {
-            do {
-                _ = try await apiClient.createMeditationSession(session)
-                successfullyUploaded.append(session.id)
-            } catch let apiError as APIError {
-                // Stop trying if we hit a network error
-                if apiError.code == .networkError {
-                    break
-                }
-                // For other errors (like duplicate), mark as uploaded anyway
-                successfullyUploaded.append(session.id)
-            } catch {
-                // Non-API error, stop trying
-                break
-            }
+    private func upload(_ session: MeditationSession) async throws -> MeditationSession {
+        if let uploadTask = uploadsInFlight[session.id] {
+            let savedSession = try await uploadTask.value
+            return try confirmed(savedSession, matches: session)
         }
 
-        // Remove successfully uploaded sessions
-        if !successfullyUploaded.isEmpty {
-            let idsToRemove = successfullyUploaded
-            await MainActor.run {
-                pendingUploads.removeAll { idsToRemove.contains($0.id) }
-                savePendingUploads()
-            }
+        let uploadTask = Task { try await apiClient.createMeditationSession(session) }
+        uploadsInFlight[session.id] = uploadTask
+
+        do {
+            let response = try await uploadTask.value
+            let savedSession = try confirmed(response, matches: session)
+            uploadsInFlight.removeValue(forKey: session.id)
+            try removePendingSession(id: session.id)
+            return savedSession
+        } catch {
+            uploadsInFlight.removeValue(forKey: session.id)
+            throw error
         }
+    }
+
+    private func confirmed(
+        _ savedSession: MeditationSession,
+        matches pendingSession: MeditationSession
+    ) throws -> MeditationSession {
+        guard savedSession.id == pendingSession.id else {
+            throw APIError.unknown("The server returned a different meditation session identifier.")
+        }
+        return savedSession
+    }
+
+    private func matches(
+        _ recoveryState: MeditationSessionPersisted,
+        completedSession: MeditationSession
+    ) -> Bool {
+        guard recoveryState.status == .active || recoveryState.status == .paused,
+              recoveryState.durationMinutes == completedSession.plannedDurationSeconds / 60 else {
+            return false
+        }
+
+        if completedSession.sessionType == "basic-breathing" {
+            return recoveryState.guidedScriptId == nil
+        }
+
+        let guidedPrefix = "reactivity-"
+        guard completedSession.sessionType.hasPrefix(guidedPrefix) else { return false }
+        let scriptId = String(completedSession.sessionType.dropFirst(guidedPrefix.count))
+        return !scriptId.isEmpty && recoveryState.guidedScriptId == scriptId
     }
 
     // MARK: - Persistence for Pending Uploads
 
-    private func savePendingUploads() {
-        do {
-            let data = try JSONEncoder().encode(pendingUploads)
-            UserDefaults.standard.set(data, forKey: pendingUploadsKey)
-        } catch {
-            DebugLogger.error("Failed to save pending uploads: \(error)", attributes: ["source": "MeditationAPIService"])
-        }
+    private func removePendingSession(id: String) throws {
+        let updatedUploads = pendingUploads.filter { $0.id != id }
+        guard updatedUploads.count != pendingUploads.count else { return }
+
+        try persistPendingUploads(updatedUploads)
+        pendingUploads = updatedUploads
+    }
+
+    private func persistPendingUploads(_ sessions: [MeditationSession]) throws {
+        let data = try JSONEncoder().encode(sessions)
+        userDefaults.set(data, forKey: Self.pendingUploadsKey)
     }
 
     private func loadPendingUploads() {
-        guard let data = UserDefaults.standard.data(forKey: pendingUploadsKey) else {
+        guard let data = userDefaults.data(forKey: Self.pendingUploadsKey) else {
             return
         }
 

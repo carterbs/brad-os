@@ -2,7 +2,6 @@
  * Lifting Context Service
  *
  * Shared helpers for building lifting workout context.
- * Used by both the cycling coach and today coach.
  *
  * Shared by the unified Today Coach.
  */

@@ -61,7 +61,7 @@ export class MeditationSessionRepository {
   async create(
     data: CreateMeditationSessionRequest
   ): Promise<MeditationSessionRecord> {
-    const id = randomUUID();
+    const id = data.requestId ?? randomUUID();
 
     const sessionData = {
       completedAt: data.completedAt,
@@ -71,7 +71,21 @@ export class MeditationSessionRepository {
       completedFully: data.completedFully,
     };
 
-    await this.collection.doc(id).set(sessionData);
+    const sessionDocument = this.collection.doc(id);
+    if (data.requestId !== undefined) {
+      const existing = await sessionDocument.get();
+      if (existing.exists) {
+        const existingData = existing.data();
+        if (isRecord(existingData)) {
+          const existingSession = this.parseEntity(existing.id, existingData);
+          if (existingSession !== null) {
+            return existingSession;
+          }
+        }
+      }
+    }
+
+    await sessionDocument.set(sessionData);
 
     const record: MeditationSessionRecord = {
       id,

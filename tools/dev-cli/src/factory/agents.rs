@@ -131,6 +131,23 @@ impl Agent {
 }
 
 impl Agents {
+    // Use the original role's configured ID for its own tier. For cross-tier
+    // requests the canonical worker/planner ID wins over incidental roles.
+    pub fn model_id(&self, role: Role, tier: Model) -> Option<&str> {
+        [
+            role,
+            Role::Worker,
+            Role::Planner,
+            Role::Inspector,
+            Role::Integrator,
+        ]
+        .into_iter()
+        .filter_map(|r| self.roles.get(&r))
+        .find(|a| a.tier == tier)
+        .map(|a| a.model.as_str())
+        .or_else(|| (tier == Model::Astra).then_some("gpt-6.3-astra"))
+    }
+
     pub fn load(path: &Path) -> Result<Self, String> {
         let manifest = path
             .canonicalize()

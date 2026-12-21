@@ -1,5 +1,5 @@
 //! Local, privileged operator entry point. Never forward unauthenticated JSON here.
-use dev_cli::factory::{runtime, store::Store, Envelope, Policy};
+use dev_cli::factory::{hash, release_qa, runtime, store::Store, Envelope, Policy};
 use std::{
     env,
     error::Error,
@@ -11,8 +11,8 @@ use std::{
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const USAGE: &str = "factory-scheduler OP DB POLICY.json [ARGS]
-  init | apply (one trusted JSON envelope on stdin) | snapshot | incident
-  events AFTER LIMIT | recover UTC_SECONDS | backup NEW_DB | verify-replay";
+  metrics | freeze-qa | verify-qa MANIFEST EVIDENCE LOG | init | apply (one trusted JSON envelope on stdin) | snapshot | incident
+  events AFTER LIMIT | recover UTC_SECONDS | backup NEW_DB | export-task-routing NEW_DB | verify-replay";
 
 fn create(path: &Path) -> Result<()> {
     let mut options = OpenOptions::new();
@@ -50,6 +50,51 @@ fn main() -> Result<()> {
     }
     let mut store = Store::open_existing(path, policy.clone())?;
     match (op.as_str(), args) {
+        ("metrics", []) => output(release_qa::metrics(&store.snapshot()?)),
+        ("freeze-qa", []) | ("verify-qa", [_, _, _]) => {
+            store.verify_replay()?;
+            let git = |args: &[&str]| -> Result<String> {
+                let out = std::process::Command::new("git").args(args).output()?;
+                if !out.status.success() {
+                    return Err("cannot verify candidate history".into());
+                }
+                Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+            };
+            let main = git(&["rev-parse", "refs/remotes/origin/main"])?;
+            let integration = git(&["rev-parse", "refs/remotes/origin/integration"])?;
+            git(&["merge-base", "--is-ancestor", &main, &integration])?;
+            let history = git(&[
+                "rev-list",
+                "--reverse",
+                "--first-parent",
+                &format!("{main}..{integration}"),
+            ])?;
+            let frozen = release_qa::Candidate::freeze(
+                &store.snapshot()?,
+                &main,
+                &integration,
+                history.lines().map(String::from).collect(),
+            )?;
+            if let [manifest, evidence, log] = args {
+                let original: release_qa::Candidate =
+                    serde_json::from_reader(File::open(manifest)?)?;
+                if frozen != original {
+                    return Err("candidate changed".into());
+                }
+                use sha2::{Digest, Sha256};
+                let proof: release_qa::Evidence = serde_json::from_reader(File::open(evidence)?)?;
+                if proof.integration_tests.log_sha256
+                    != format!("{:x}", Sha256::digest(std::fs::read(log)?))
+                {
+                    return Err("integration log digest mismatch".into());
+                }
+                frozen.verify(&proof)?;
+                output(serde_json::json!({"verified":hash(&frozen),"integration":integration}))
+            } else {
+                eprintln!("candidate {}", hash(&frozen));
+                output(frozen)
+            }
+        }
         ("snapshot", []) => output(store.snapshot()?),
         ("incident", []) => output(store.incident()?),
         ("apply", []) => {
@@ -58,6 +103,11 @@ fn main() -> Result<()> {
         }
         ("events", [after, limit]) => output(store.events(after.parse()?, limit.parse()?)?),
         ("recover", [at]) => output(runtime::recover(&mut store, at.parse()?)?),
+        ("export-task-routing", [destination]) => {
+            let path = &std::path::absolute(destination)?;
+            create(path)?;
+            output(store.export_task_routing(path)?)
+        }
         ("backup", [destination]) => {
             let path = &std::path::absolute(destination)?;
             create(path)?;

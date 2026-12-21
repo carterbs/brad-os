@@ -63,6 +63,9 @@ struct BradOSApp: App {
                     if !isSkippingSystemPrompts {
                         RestTimerManager.requestNotificationPermission()
                     }
+                    Task {
+                        await ServiceFactory.meditationAPIService.uploadPendingSessions()
+                    }
                 }
                 .onOpenURL { url in
                     handleDeepLink(url)
@@ -112,6 +115,9 @@ struct BradOSApp: App {
         switch newPhase {
         case .active:
             // App came to foreground - sync if needed
+            Task {
+                await ServiceFactory.meditationAPIService.uploadPendingSessions()
+            }
             Task {
                 await healthKitSyncService.syncIfNeeded()
             }

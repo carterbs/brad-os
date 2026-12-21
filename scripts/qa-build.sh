@@ -6,7 +6,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 QA_STATE_ROOT="${QA_STATE_ROOT:-/tmp/brad-os-qa}"
 
 SESSION_ID="${SESSION_ID:-}"
-DERIVED_DATA_PATH="${DERIVED_DATA_PATH:-$HOME/.cache/brad-os-derived-data}"
+DERIVED_DATA_PATH="${DERIVED_DATA_PATH:-}"
 SKIP_XCODEGEN=false
 
 usage() {
@@ -17,7 +17,7 @@ Usage:
 Options:
   --id <id>             Optional QA session identifier.
   --agent <id>          Backward-compatible alias for --id.
-  --derived-data <path> Derived data path (default: ~/.cache/brad-os-derived-data).
+  --derived-data <path> Derived data path (default: session DerivedData).
   --skip-xcodegen       Skip project generation step.
   -h, --help            Show this help.
 USAGE
@@ -66,6 +66,7 @@ if [[ -z "$SESSION_ID" ]]; then
 fi
 
 SANITIZED_SESSION="$(sanitize_id "$SESSION_ID")"
+DERIVED_DATA_PATH="${DERIVED_DATA_PATH:-$QA_STATE_ROOT/sessions/$SANITIZED_SESSION/DerivedData}"
 STATE_FILE="$QA_STATE_ROOT/sessions/$SANITIZED_SESSION/state.env"
 
 if [[ ! -f "$STATE_FILE" ]]; then
@@ -91,5 +92,4 @@ xcodebuild -project "$WORKTREE_ROOT/ios/BradOS/BradOS.xcodeproj" \
   -scheme BradOS \
   -destination "id=${SIMULATOR_UDID}" \
   -derivedDataPath "$DERIVED_DATA_PATH" \
-  -skipPackagePluginValidation \
   build

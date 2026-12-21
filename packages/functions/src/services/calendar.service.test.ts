@@ -133,7 +133,6 @@ describe('CalendarService', () => {
   });
 
   beforeEach(() => {
-    vi.clearAllMocks();
 
     mockWorkoutRepo = createMockWorkoutRepository();
     mockWorkoutSetRepo = createMockWorkoutSetRepository();

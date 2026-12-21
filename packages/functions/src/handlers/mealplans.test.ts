@@ -1,3 +1,4 @@
+import '../__tests__/supertest-loopback.setup.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import request from 'supertest';
 import type {
@@ -230,7 +231,6 @@ describe('Mealplans Handler', () => {
   });
   beforeEach(() => {
     vi.stubEnv('ADULT_BREAKFAST_ENABLED', 'true');
-    vi.clearAllMocks();
     mockSessionRepo.applyCritiqueUpdates.mockResolvedValue(true);
     mockSessionRepo.finalize.mockResolvedValue(null);
   });

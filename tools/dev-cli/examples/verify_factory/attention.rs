@@ -139,6 +139,7 @@ pub fn verify(path: &Path) -> Result<(), Box<dyn Error>> {
         let actual = match next.runs[&run].phase {
             RunPhase::Running => "Running",
             RunPhase::Unknown => "Unknown",
+            RunPhase::Escalated => "Escalated",
             RunPhase::Draining => "Draining",
             RunPhase::Stopped(_) => "Stopped",
             RunPhase::Launching => "Launching",

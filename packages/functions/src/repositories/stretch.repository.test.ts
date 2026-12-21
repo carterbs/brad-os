@@ -12,15 +12,16 @@ import {
 } from '../test-utils/index.js';
 import type { StretchRegion } from '../types/stretch.js';
 
+const firebaseTestDoubles = createFirestoreMocks();
+setupFirebaseMock(firebaseTestDoubles);
+const { StretchRepository } = await import('./stretch.repository.js');
+
 describe('StretchRepository', () => {
   let mockDb: Partial<Firestore>;
   let mockCollection: Partial<CollectionReference>;
   let mockDocRef: Partial<DocumentReference>;
-  let StretchRepository: typeof import('./stretch.repository.js').StretchRepository;
 
-  beforeEach(async () => {
-    vi.resetModules();
-
+  beforeEach(() => {
     const mocks = createFirestoreMocks();
     mockDocRef = mocks.mockDocRef;
     mockCollection = mocks.mockCollection;
@@ -34,10 +35,6 @@ describe('StretchRepository', () => {
     };
     mocks.mockDb = mockDb;
 
-    setupFirebaseMock(mocks);
-
-    const module = await import('./stretch.repository.js');
-    StretchRepository = module.StretchRepository;
   });
 
   describe('findAll', () => {

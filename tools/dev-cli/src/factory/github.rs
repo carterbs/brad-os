@@ -12,6 +12,53 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(super) const BRADOS: &str = "carterbs/brad-os";
+pub(super) const INTEGRATION: &str = "integration";
+pub(super) const CHECKS: [&str; 5] = [
+    "Factory safety (TLC and Rust)",
+    "Validate (typecheck + lint + test + architecture)",
+    "Cloud Run tooling contracts",
+    "Production Cloud Run container",
+    "Credential-free Firestore integration",
+];
+
+pub(super) mod cutover;
+
+pub(super) fn supported_checks(checks: &BTreeSet<String>) -> bool {
+    !checks.is_empty() && checks.iter().all(|name| CHECKS.contains(&name.as_str()))
+}
+
+fn baseline(p: &Value) -> bool {
+    let required = &p["required_status_checks"];
+    required["strict"] == true
+        && p["enforce_admins"]["enabled"] == true
+        && p["allow_force_pushes"]["enabled"] == false
+        && p["allow_deletions"]["enabled"] == false
+        && required["checks"].as_array().is_some_and(|rows| {
+            rows.len() == CHECKS.len()
+                && CHECKS.iter().all(|name| {
+                    let mut matching = rows.iter().filter(|row| row["context"] == *name);
+                    matching.next().is_some_and(|row| row["app_id"] == 15368)
+                        && matching.next().is_none()
+                })
+        })
+}
+pub(super) mod protection;
+#[cfg(test)]
+mod protection_fixture;
+#[cfg(test)]
+pub(super) fn fixture_protection(path: &str) -> Option<Value> {
+    protection_fixture::response(
+        path,
+        &CHECKS.map(|name| serde_json::json!({"context":name,"app_id":15368})),
+    )
+}
+
+pub(super) fn integration_ready(policy: &Policy) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    supported_checks(&policy.checks) && protection::pair(|path| get(path, deadline)).is_some()
+}
+
 /// A poll has one wall-clock budget across all requests. API failures, missing
 /// refs, partial pages and timeouts leave the operation pending. Never persist
 /// raw responses or stderr (which can contain private repository data).
@@ -23,14 +70,30 @@ pub fn poll(
     effect: &Effect,
 ) -> Result<Option<Receipt>, String> {
     let deadline = Instant::now() + Duration::from_secs(45);
-    inspect(repo, base, policy, state, effect, |path| {
-        get(path, deadline)
-    })
+    let mut fault = None;
+    let receipt = inspect(repo, base, policy, state, effect, |path| match checked_get(
+        path, deadline,
+    ) {
+        Ok(v) => Some(v),
+        Err(e) => {
+            fault = Some(e);
+            None
+        }
+    })?;
+    match (receipt, fault) {
+        (None, Some(e)) => Err(e.into()),
+        (value, _) => Ok(value),
+    }
 }
 
 pub(super) fn get(path: &str, deadline: Instant) -> Option<Value> {
+    checked_get(path, deadline).ok()
+}
+pub(super) const GH_TIMEOUT: &str = "GitHub read timeout";
+pub(super) const GH_LIMIT: &str = "GitHub response exceeds 4 MiB";
+fn checked_get(path: &str, deadline: Instant) -> Result<Value, &'static str> {
     if Instant::now() >= deadline {
-        return None;
+        return Err(GH_TIMEOUT);
     }
     const MAX: u64 = 4 * 1024 * 1024;
     let mut child = Command::new("gh")
@@ -40,14 +103,17 @@ pub(super) fn get(path: &str, deadline: Instant) -> Option<Value> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .ok()?;
-    let stdout = child.stdout.take()?;
+        .map_err(|_| "GitHub CLI unavailable")?;
+    let stdout = child.stdout.take().ok_or("GitHub pipe unavailable")?;
     let (tx, rx) = mpsc::sync_channel(1);
     thread::spawn(move || {
         let mut bytes = Vec::new();
-        if stdout.take(MAX + 1).read_to_end(&mut bytes).is_ok() && bytes.len() as u64 <= MAX {
-            let _ = tx.send(bytes);
-        }
+        let read = stdout.take(MAX + 1).read_to_end(&mut bytes);
+        let _ = tx.send(if bytes.len() as u64 > MAX {
+            Err(GH_LIMIT)
+        } else {
+            read.map(|_| bytes).map_err(|_| "GitHub pipe read failed")
+        });
     });
     let result = loop {
         match child.try_wait() {
@@ -56,17 +122,17 @@ pub(super) fn get(path: &str, deadline: Instant) -> Option<Value> {
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                break false;
+                return Err(GH_TIMEOUT);
             }
         }
     };
-    if !result {
-        return None;
-    }
     let bytes = rx
         .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        .ok()?;
-    serde_json::from_slice(&bytes).ok()
+        .map_err(|_| GH_TIMEOUT)??;
+    if !result {
+        return Err("GitHub request failed");
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "invalid GitHub response")
 }
 
 fn valid_component(s: &str) -> bool {
@@ -86,6 +152,9 @@ fn oid(v: &Value) -> Option<&str> {
 }
 
 fn target(repo: &str, base: &str) -> Result<(), String> {
+    if repo.eq_ignore_ascii_case(BRADOS) && (repo != BRADOS || base != INTEGRATION) {
+        return Err("BradOS issue base must be integration".into());
+    }
     if repo.split('/').count() != 2
         || !repo.split('/').all(valid_component)
         || !base.split('/').all(valid_component)
@@ -156,6 +225,71 @@ fn inspect(
         return Ok(None);
     }
     Ok(Api { repo, base, fetch }.observe(policy, state, effect))
+}
+
+pub(super) const WORKER_QA: &str = "Worker QA v1";
+
+fn qa_record(commit: &Value) -> Option<()> {
+    let tree = oid(&commit["tree"]["sha"])?;
+    let message = commit["message"].as_str()?;
+    for key in ["QA-Tree: ", "QA-Tests: ", "QA-Review: ", "QA-UI: "] {
+        let mut values = message.lines().filter_map(|line| line.strip_prefix(key));
+        let value = values.next()?.trim();
+        if values.next().is_some()
+            || value.is_empty()
+            || (key == "QA-Tree: " && value != tree)
+            || value == "N/A"
+        {
+            return None;
+        }
+    }
+    Some(())
+}
+
+pub(super) fn current_base(head: &str, fetch: impl FnMut(&str) -> Option<Value>) -> Option<bool> {
+    let mut api = Api {
+        repo: BRADOS,
+        base: INTEGRATION,
+        fetch,
+    };
+    let tip = api.tip(INTEGRATION)?;
+    match api.relation(&tip, head)? {
+        "ahead" => Some(true),
+        "diverged" => Some(false),
+        _ => None,
+    }
+}
+
+/// Some(true) permits a single create. Any ambiguous history fences the claim.
+pub(super) fn pr_needed(
+    issue: u64,
+    head: &str,
+    known: Option<&str>,
+    fetch: impl FnMut(&str) -> Option<Value>,
+) -> Option<bool> {
+    let mut api = Api {
+        repo: BRADOS,
+        base: INTEGRATION,
+        fetch,
+    };
+    if api.tip(&format!("factory/issue-{issue}"))? != head {
+        return None;
+    }
+    let list = api.read(&format!(
+        "pulls?state=all&head=carterbs%3Afactory%2Fissue-{issue}&per_page=2"
+    ))?;
+    match list.as_array()?.as_slice() {
+        [] if known.is_none() => Some(true),
+        [row] => {
+            let id = row["number"].as_u64()?.to_string();
+            if known.is_some_and(|k| k != id) {
+                return None;
+            }
+            let pr = api.pr(issue, head, Some(&id))?;
+            (pr["state"] == "open" && pr["merged"] == false).then_some(false)
+        }
+        _ => None,
+    }
 }
 
 struct Api<'a, F> {
@@ -241,7 +375,14 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
     // stand in for the protected context. Ambiguous pagination fails closed.
     fn checks(&mut self, head: &str, policy: &Policy) -> Option<Result<BTreeSet<String>, String>> {
         let branch = self.base.replace('/', "%2F");
-        let protection = self.read(&format!("branches/{branch}/protection"))?;
+        let protection = if self.repo == BRADOS {
+            if self.base != INTEGRATION {
+                return None;
+            }
+            protection::pair(&mut self.fetch)?.0
+        } else {
+            self.read(&format!("branches/{branch}/protection"))?
+        };
         let required = &protection["required_status_checks"];
         if required["strict"] != true || protection["enforce_admins"]["enabled"] != true {
             return None;
@@ -361,7 +502,41 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
                 }
                 let candidate = match task.spec.kind {
                     Kind::Code => {
-                        let sha = self.tip(&format!("factory/task-{}-{run}", r.issue))?;
+                        let branch = format!("factory/task-{}-{run}", r.issue);
+                        let sha = self.tip(&branch).or_else(|| {
+                            // A resumed worker can verify a commit already published by its
+                            // stopped predecessor. Require explicit absence and matching refs.
+                            let prior = r.parent?;
+                            let old = state.runs.get(&prior)?;
+                            if old.issue != r.issue
+                                || old.key != r.key
+                                || old.revision != r.revision
+                                || old.stopped.is_none()
+                                || old.quarantine.is_some()
+                                || self
+                                    .read(&format!("git/matching-refs/heads/{branch}"))?
+                                    .as_array()?
+                                    .iter()
+                                    .any(|v| v["ref"] == format!("refs/heads/{branch}"))
+                            {
+                                return None;
+                            }
+                            let original =
+                                self.tip(&format!("factory/task-{}-{prior}", r.issue))?;
+                            (self.tip(&format!("factory/issue-{}", r.issue))? == original)
+                                .then_some(original)
+                        })?;
+                        if task.spec.rationale == WORKER_QA && state.project == "brados-live" {
+                            let commit = self.read(&format!("git/commits/{sha}"))?;
+                            if commit["sha"] != sha {
+                                return None;
+                            }
+                            if qa_record(&commit).is_none() {
+                                return Some(Receipt::Failed(
+                                    "missing worker QA evidence for published tree".into(),
+                                ));
+                            }
+                        }
                         let parents = self.parents(&sha)?;
                         let [actual] = parents.as_slice() else {
                             return None;
@@ -463,6 +638,71 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
     }
 }
 
+pub(super) fn reconciliation_refs(
+    r: &super::reconcile::Request,
+    checks: &BTreeSet<String>,
+    fetch: impl FnMut(&str) -> Option<Value>,
+) -> Option<(String, String)> {
+    let mut api = Api {
+        repo: BRADOS,
+        base: INTEGRATION,
+        fetch,
+    };
+    let protection = protection::pair(&mut api.fetch)?.0;
+    let required = &protection["required_status_checks"];
+    let contexts = required["checks"]
+        .as_array()?
+        .iter()
+        .map(|v| (v["app_id"].as_u64()? > 0).then_some(v["context"].as_str()?.to_owned()))
+        .collect::<Option<BTreeSet<_>>>()?;
+    if r.delivery_ref != super::reconcile::DELIVERY_REF
+        || checks.is_empty()
+        || !checks.is_subset(&contexts)
+    {
+        return None;
+    }
+    let head = api.tip(&format!("factory/issue-{}", r.issue))?;
+    let base = api.tip(INTEGRATION)?;
+    let list = api.read(&format!(
+        "pulls?state=all&head=carterbs%3Afactory%2Fissue-{}&per_page=2",
+        r.issue
+    ))?;
+    match (list.as_array()?.as_slice(), r.pr.as_deref()) {
+        ([], None) => {}
+        ([row], Some(id)) if row["number"].as_u64()?.to_string() == id => {
+            let pr = api.pr(r.issue, &head, Some(id))?;
+            if pr["state"] != "open" || pr["merged"] != false || pr["base"]["sha"] != base {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    if let Some(a) = &r.adoption {
+        if r.pr.is_some()
+            || head != r.candidate
+            || base != r.base
+            || api.tip(&format!("factory/task-{}-{}", r.issue, a.run))? != head
+        {
+            return None;
+        }
+    }
+    if head == r.candidate {
+        let commit = api.read(&format!("git/commits/{head}"))?;
+        if commit["sha"] != head
+            || commit["tree"]["sha"] != r.tree
+            || api.parents(&head)?
+                != if r.adoption.is_some() {
+                    vec![r.head.as_str()]
+                } else {
+                    vec![r.head.as_str(), r.base.as_str()]
+                }
+        {
+            return None;
+        }
+    }
+    Some((head, base))
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
@@ -547,6 +787,79 @@ pub(super) mod tests {
     }
     fn observe(s: &Snapshot, f: impl FnMut(&str) -> Option<Value>) -> Option<Receipt> {
         inspect("org/name", "main", &policy(), s, only(s), f).unwrap()
+    }
+    #[test]
+    fn live_code_checks_task_tree_before_accepting_candidate() {
+        let mut s = check();
+        s.project = "brados-live".into();
+        let key = s.runs[&2].key.clone();
+        s.issues
+            .get_mut(&1)
+            .unwrap()
+            .tasks
+            .get_mut(&key)
+            .unwrap()
+            .spec
+            .rationale = WORKER_QA.into();
+        for (actual, tree) in [('b', 'c'), ('a', 'c'), ('b', 'd')] {
+            let receipt = observe(&s, |path| {
+                let mut v = api(path)?;
+                if path.contains("git/commits/") {
+                    v["sha"] = json!(sha(actual));
+                    v["tree"] = json!({"sha":sha(tree)});
+                    v["message"] = json!(format!(
+                        "QA-Tree: {}\nQA-Tests: passed\nQA-Review: reviewed\nQA-UI: observed",
+                        sha('c')
+                    ));
+                }
+                Some(v)
+            });
+            if actual != 'b' {
+                assert_eq!(receipt, None);
+            } else if tree != 'c' {
+                assert!(matches!(receipt, Some(Receipt::Failed(_))));
+            } else {
+                assert_eq!(
+                    receipt,
+                    Some(Receipt::Verified {
+                        candidate: Some(sha('b'))
+                    })
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn resumed_submission_requires_matching_prior_and_issue_refs() {
+        let mut s = check();
+        let mut old = s.runs[&2].clone();
+        old.phase = super::super::RunPhase::Stopped("blocked".into());
+        s.runs.insert(1, old);
+        s.runs.get_mut(&2).unwrap().parent = Some(1);
+        let fixture = |path: &str| match path {
+            "repos/org/name/git/ref/heads/factory/task-1-2" => None,
+            "repos/org/name/git/matching-refs/heads/factory/task-1-2" => Some(json!([])),
+            "repos/org/name/git/ref/heads/factory/task-1-1" => Some(
+                json!({"ref":"refs/heads/factory/task-1-1","object":{"type":"commit","sha":sha('b')}}),
+            ),
+            _ => api(path),
+        };
+        assert_eq!(
+            observe(&s, fixture),
+            Some(Receipt::Verified {
+                candidate: Some(sha('b'))
+            })
+        );
+        assert_eq!(
+            observe(&s, |p| if p.contains("issue-1") {
+                None
+            } else {
+                fixture(p)
+            }),
+            None
+        );
+        s.runs.get_mut(&1).unwrap().revision += 1;
+        assert_eq!(observe(&s, fixture), None);
     }
     fn advance(s: &Snapshot, result: Receipt) -> Snapshot {
         step(
@@ -685,10 +998,7 @@ pub(super) mod tests {
             }
             Some(v)
         };
-        assert_eq!(
-            observe(&s, closed),
-            Some(Receipt::PrClosed)
-        );
+        assert_eq!(observe(&s, closed), Some(Receipt::PrClosed));
         let failure = |p: &str| {
             let mut v = api(p)?;
             if p.ends_with("pulls/7") {
@@ -715,10 +1025,7 @@ pub(super) mod tests {
             api(p)
         }),Some(Receipt::Failed(reason)) if reason.contains("base")));
         let merging = advance(&s, observe(&s, api).unwrap());
-        assert_eq!(
-            observe(&merging, closed),
-            Some(Receipt::PrClosed)
-        );
+        assert_eq!(observe(&merging, closed), Some(Receipt::PrClosed));
         assert_eq!(
             observe(&merging, |p| {
                 let mut v = api(p)?;
@@ -792,5 +1099,215 @@ pub(super) mod tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn brados_delivery_requires_integration_even_for_matching_tips() {
+    assert!(target(BRADOS, "main").is_err());
+    assert!(target("CarterBS/brad-os", "main").is_err());
+    assert!(target(BRADOS, "integration").is_ok());
+}
+
+#[cfg(test)]
+mod integration_delivery {
+    use super::tests::{api, sha};
+    use super::*;
+    use crate::factory::{fixtures::*, *};
+    use serde_json::json;
+
+    #[test]
+    fn evidence_and_refresh_are_bound_to_git_objects() {
+        let mut commit = json!({"tree":{"sha":sha('b')},"message":format!("QA-Tree: {}\nQA-Tests: 4 passed\nQA-Review: fixed race\nQA-UI: observed save",sha('b'))});
+        assert!(qa_record(&commit).is_some());
+        commit["tree"]["sha"] = json!(sha('a'));
+        assert!(qa_record(&commit).is_none());
+        commit["message"] = json!(format!(
+            "QA-Tree: {}\nQA-Tests: passed\nQA-Tests: failed",
+            sha('a')
+        ));
+        assert!(qa_record(&commit).is_none());
+        for (relation, expected) in [
+            ("ahead", Some(true)),
+            ("diverged", Some(false)),
+            ("behind", None),
+        ] {
+            assert_eq!(
+                current_base(&sha('b'), |p| if p.contains("compare/") {
+                    Some(json!({"status":relation,"merge_base_commit":{"sha":sha('a')}}))
+                } else {
+                    fixture(p, INTEGRATION, false)
+                }),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn pr_creation_requires_unique_history_and_current_branch() {
+        let read = |p: &str| fixture(p, INTEGRATION, false);
+        let empty = |p: &str| {
+            if p.contains("pulls?") {
+                Some(json!([]))
+            } else {
+                read(p)
+            }
+        };
+        assert_eq!(pr_needed(1, &sha('b'), None, empty), Some(true));
+        assert_eq!(pr_needed(1, &sha('b'), Some("7"), empty), None);
+        assert_eq!(pr_needed(1, &sha('b'), Some("7"), read), Some(false));
+        assert_eq!(pr_needed(1, &sha('b'), Some("8"), read), None);
+        assert_eq!(pr_needed(1, &sha('a'), None, read), None);
+        assert_eq!(
+            pr_needed(1, &sha('b'), None, |p| fixture(p, "main", false)),
+            None
+        );
+        assert_eq!(
+            pr_needed(1, &sha('b'), None, |p| fixture(p, INTEGRATION, true)),
+            None
+        );
+        assert_eq!(
+            pr_needed(1, &sha('b'), None, |p| if p.contains("pulls?") {
+                Some(json!([{}, {}]))
+            } else {
+                read(p)
+            }),
+            None
+        );
+    }
+    fn fixture(path: &str, base_name: &str, delivered: bool) -> Option<Value> {
+        let p = path.strip_prefix("repos/carterbs/brad-os/")?;
+        let tip = if delivered { sha('c') } else { sha('a') };
+        Some(match p {
+            "git/ref/heads/main" => panic!("ordinary delivery queried main"),
+            "git/ref/heads/integration" => {
+                json!({"ref":"refs/heads/integration","object":{"type":"commit","sha":tip}})
+            }
+            "pulls/7" => {
+                json!({"number":7,"state":if delivered{"closed"}else{"open"},"draft":false,"merged":delivered,"merge_commit_sha":sha('c'),"mergeable_state":"clean",
+                "head":{"ref":"factory/issue-1","sha":sha('b'),"repo":{"full_name":BRADOS}},
+                "base":{"ref":base_name,"sha":sha('a'),"repo":{"full_name":BRADOS}}})
+            }
+            p if p.starts_with("branches/") => fixture_protection(path)?,
+            p if p.ends_with("check-runs?filter=latest&per_page=100") => {
+                json!({"total_count":5,"check_runs":CHECKS.map(|name|json!({"name":name,"head_sha":sha('b'),"status":"completed","conclusion":"success","app":{"id":15368}}))})
+            }
+            p if p == format!("git/commits/{}", sha('c')) => {
+                json!({"sha":sha('c'),"parents":[{"sha":sha('a')},{"sha":sha('b')}]})
+            }
+            _ => api(&format!("repos/org/name/{p}"))?,
+        })
+    }
+
+    #[test]
+    fn divergent_integration_pr_and_merge_leave_main_and_testflight_untouched() {
+        let p = Policy {
+            checks: CHECKS.map(str::to_owned).into_iter().collect(),
+            release_count: 1,
+            ..policy()
+        };
+        let mut agreement = agree(1);
+        if let crate::factory::Command::Agree { head, .. } = &mut agreement.command {
+            *head = sha('a')
+        }
+        let mut s = decide(&Snapshot::default(), &agreement, &p).unwrap().state;
+        let provider = |s: &Snapshot, command| {
+            decide(
+                s,
+                &Envelope {
+                    actor: Actor::Provider,
+                    command,
+                    ..agree(1)
+                },
+                &p,
+            )
+            .unwrap()
+        };
+        use crate::factory::Command::{Observe, Receipt as Apply, Release, Tick};
+        s = provider(&s, Release(ReleaseInput::Baseline(sha('f')))).state;
+        s = provider(
+            &s,
+            Observe {
+                run: 1,
+                report: Report::Plan(plan()),
+            },
+        )
+        .state;
+        assert!(s
+            .pending
+            .values()
+            .any(|e| matches!(e,Effect::Launch{head,..} if *head==sha('a'))));
+        s = provider(
+            &s,
+            Observe {
+                run: 2,
+                report: Report::Submitted,
+            },
+        )
+        .state;
+        for n in 0..5 {
+            assert_eq!(s.pending.len(), 1);
+            let (key, effect) = s.pending.first_key_value().unwrap();
+            if n >= 2 {
+                assert_eq!(
+                    inspect(BRADOS, INTEGRATION, &p, &s, effect, |path| fixture(
+                        path,
+                        "main",
+                        n == 4
+                    ))
+                    .unwrap(),
+                    None
+                );
+            }
+            if n == 4 {
+                revalidate(BRADOS, INTEGRATION, &p, &s, effect, |path| {
+                    fixture(path, INTEGRATION, false)
+                })
+                .unwrap();
+                assert!(
+                    revalidate(BRADOS, INTEGRATION, &p, &s, effect, |path| fixture(
+                        path, "main", false
+                    ))
+                    .is_err()
+                );
+            }
+            let result = inspect(BRADOS, INTEGRATION, &p, &s, effect, |path| {
+                fixture(path, INTEGRATION, n == 4)
+            })
+            .unwrap()
+            .unwrap();
+            let t = provider(
+                &s,
+                Apply {
+                    key: key.clone(),
+                    result,
+                },
+            );
+            if n == 4 {
+                assert_eq!(t.events, ["issue 1 merged"]);
+            }
+            s = t.state;
+        }
+        assert_eq!(s.issues[&1].phase, Phase::Merged(sha('c')));
+        assert_eq!(s.issues[&1].pr.as_deref(), Some("7"));
+        let after = decide(
+            &s,
+            &Envelope {
+                at: p.idle + 1,
+                actor: Actor::Provider,
+                command: Tick,
+                ..agree(1)
+            },
+            &p,
+        )
+        .unwrap();
+        assert!(after.events.is_empty() && after.state.pending.is_empty());
+        let ledger = json!(after.state.ledger);
+        assert_eq!(ledger["tip"], sha('f'));
+        assert_eq!(ledger["boundary"], sha('f'));
+        assert_eq!(ledger["outstanding"], json!([]));
+        assert_eq!(ledger["active"], Value::Null);
+        assert_eq!(ledger["merged"]["1"], sha('c'));
     }
 }

@@ -267,7 +267,18 @@ impl Snapshot {
         }
         let draining = r.phase == RunPhase::Draining;
         match report {
+            Report::Escalate => {
+                if r.phase == RunPhase::Unknown {
+                    r.phase = RunPhase::Escalated;
+                    self.events
+                        .push(format!("Dot: run {run} ownership escalated"));
+                }
+                Ok(())
+            }
             Report::Unknown => {
+                if r.phase == RunPhase::Escalated {
+                    return Ok(());
+                }
                 if !draining {
                     r.phase = RunPhase::Unknown;
                 }
@@ -625,6 +636,19 @@ mod tests {
         assert!(s.claims().is_empty());
     }
 
+    #[test]
+    fn escalation_survives_unknown_reads_and_holds_capacity_until_stop() {
+        let (mut s, p) = queue(6);
+        for report in [Report::Unknown, Report::Escalate, Report::Unknown] {
+            s.observe(&p, 1, report).unwrap();
+        }
+        assert_eq!(s.runs[&1].phase, RunPhase::Escalated);
+        s.refill(&p).unwrap();
+        assert_eq!(s.runs.len(), 5);
+        s.observe(&p, 1, Report::Blocked("Stopped".into())).unwrap();
+        s.refill(&p).unwrap();
+        assert_eq!(s.runs[&6].slot, s.runs[&1].slot);
+    }
     #[test]
     fn unknown_occupies_one_of_five_until_final_receipt() {
         let (mut s, p) = queue(6);

@@ -14,32 +14,29 @@ import type {
   Meal,
 } from '../shared.js';
 
+const firebaseTestDoubles = createFirestoreMocks();
+setupFirebaseMock(firebaseTestDoubles);
+const { MealPlanSessionRepository } = await import('./mealplan-session.repository.js');
+
 describe('MealPlanSessionRepository', () => {
   let mockDb: Partial<Firestore>;
   let mockCollection: Partial<CollectionReference>;
   let mockDocRef: Partial<DocumentReference>;
-  let MealPlanSessionRepository: typeof import('./mealplan-session.repository.js').MealPlanSessionRepository;
   let transactionGet: ReturnType<typeof vi.fn>;
   let transactionUpdate: ReturnType<typeof vi.fn>;
 
-  beforeEach(async () => {
-    vi.resetModules();
-
+  beforeEach(() => {
     const mocks = createFirestoreMocks();
     mockDb = mocks.mockDb;
     mockCollection = mocks.mockCollection;
-    mockDocRef = mocks.mockDocRef;
 
-    setupFirebaseMock(mocks);
+    mockDocRef = mocks.mockDocRef;
 
     transactionGet = vi.fn();
     transactionUpdate = vi.fn();
     mockDb.runTransaction = vi.fn(async (callback: (transaction: Transaction) => Promise<unknown>): Promise<unknown> =>
       callback({ get: transactionGet, update: transactionUpdate } as unknown as Transaction)
     ) as unknown as Firestore['runTransaction'];
-
-    const module = await import('./mealplan-session.repository.js');
-    MealPlanSessionRepository = module.MealPlanSessionRepository;
   });
 
   describe('create', () => {
