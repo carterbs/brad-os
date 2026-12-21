@@ -8,6 +8,7 @@ mod batch;
 pub mod cli;
 pub mod git;
 pub mod github;
+mod locked_mac;
 pub mod qa;
 pub mod simulation;
 pub mod state;
