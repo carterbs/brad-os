@@ -60,8 +60,14 @@ export interface MeditationActivitySummary {
 export interface CyclingActivitySummary {
   /** Duration of the ride in minutes */
   durationMinutes: number;
-  /** Training stress score */
-  tss: number;
+  /** Distance of the ride in meters, when Strava supplied it */
+  distanceMeters?: number;
+  /** Average power in watts, when available */
+  avgPower?: number;
+  /** Average heart rate in beats per minute, when available */
+  avgHeartRate?: number;
+  /** Training stress score when power data is available */
+  tss?: number;
   /** Cycling workout type */
   cyclingType: CyclingActivityType;
 }
