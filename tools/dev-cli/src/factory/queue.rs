@@ -89,6 +89,15 @@ impl Snapshot {
         Ok(live)
     }
 
+    // Use the ordinary slot, runner, model and resource checks before
+    // reopening a stopped task. The reducer repeats admission on commit.
+    pub(super) fn fits_recovery(&self, policy: &Policy, id: u64, spec: &Spec) -> bool {
+        let (Ok(p), Ok(live)) = (self.effective_policy(policy), self.occupied()) else {
+            return false;
+        };
+        live.fit(id, spec, &p, p.limit).is_ok()
+    }
+
     /// Diagnose a skipped ready task using the same admission checks as refill.
     pub fn wait_reason(&self, p: &Policy, id: u64, key: &str) -> Option<&'static str> {
         let task = self.issues.get(&id)?.tasks.get(key)?;

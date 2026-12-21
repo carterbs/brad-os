@@ -341,7 +341,7 @@ impl Service {
             .join("private/automatic-recovery")
             .is_file()
         {
-            return refill::refill(&mut self.db, s, at);
+            return refill::refill(&self.policy, &mut self.db, s, at);
         }
         let path = Path::new(identity::ROOT).join("private/recovery-batch.json");
         enqueue(&mut self.db, s, at, &path, |issue, head| {

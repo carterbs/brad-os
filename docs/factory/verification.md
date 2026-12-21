@@ -311,3 +311,40 @@ worker stopping raises a throughput warning. It never kills a worker.
 ## Worker QA
 
 [WorkerQA](../../formal/factory/WorkerQA.tla) explores two simultaneous leases, testing, integration progression, freeze, evidence and promotion. The positive configuration reaches 111 distinct states from 423 generated states. StaleQA removes the freshness guard and must violate Safety with tip 2 promoted using evidence frozen at 1. The model specifies the promotion obligation. Local verification alone cannot enforce a remote merge. See the [deployment limits](worker-qa.md).
+
+## Progress with a slow peer
+
+RefillProgress checks an ongoing stream of approved, independent, compatible
+work. With two guests, one peer can run forever. An unrelated disputed
+publication is excluded from the available stream. The current item is
+replaceable only after authoritative confirmation. A parity bit toggles
+only on confirmation. TLC must visit both values repeatedly forever and
+the gap between confirmations must stay below the failure threshold.
+
+The environment may delay each response independently for up to two
+abstract intervals, fail one worker attempt and advance integration once
+per item, even immediately before merge. A remote write requires readback.
+Assume one accessible guest, stable authority, clean reconciliation and a
+viable candidate whose QA and protected CI can pass. One tick represents
+a control pass or a waiting interval for the current dependency. Elapsed
+time advances even if the controller spins. The only fairness assumption
+is that ticks continue. There is no fairness assumption on selecting an
+issue, refreshing it, sending a merge or recording its receipt.
+
+For delay D the budget is 5 internal ticks plus 12 responses of at most
+D + 1 ticks each. With D = 2 the next confirmed merge must occur within
+41 ticks. The positive run explores 7,296 distinct states. SerialRefill
+must fail recurring delivery while the heartbeat continues. StrandRefill
+and ForgetRefill must fail the gap bound during refresh and readback.
+A transient failure, an observed worker, a warning or a successful CI check
+cannot reset the gap.
+
+The Rust regression a_slow_peer_cannot_consume_both_guests tests selection
+with an active peer, unrelated gate, same-issue effect, reduced capacity,
+handoff reservation and exclusive resource. The model abstracts successful
+work and transport, not a measured service-level target. No minutes-per-PR
+claim follows from these intervals. Real wall-clock bounds need measured
+worker, VM, provider and CI response limits and traces against the service.
+Permanent outage, conflicting edits and decisions outside approved scope
+require separate escalation. Live acceptance still requires five observed
+protected merges without manual selection.
