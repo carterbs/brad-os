@@ -8,28 +8,26 @@ import {
   setupFirebaseMock,
 } from '../test-utils/index.js';
 
+vi.mock('node:crypto', () => ({
+  randomUUID: vi.fn().mockReturnValue('mock-uuid-1234'),
+}));
+
+const firebaseTestDoubles = createFirestoreMocks();
+setupFirebaseMock(firebaseTestDoubles);
+const { StretchSessionRepository } = await import('./stretchSession.repository.js');
+
 describe('StretchSessionRepository', () => {
   let mockDb: Partial<Firestore>;
   let mockCollection: Partial<CollectionReference>;
   let mockDocRef: Partial<DocumentReference>;
-  let StretchSessionRepository: typeof import('./stretchSession.repository.js').StretchSessionRepository;
 
-  beforeEach(async () => {
-    vi.resetModules();
-
+  beforeEach(() => {
     const mocks = createFirestoreMocks();
     mockDb = mocks.mockDb;
     mockCollection = mocks.mockCollection;
+
     mockDocRef = mocks.mockDocRef;
 
-    setupFirebaseMock(mocks);
-
-    vi.doMock('node:crypto', () => ({
-      randomUUID: vi.fn().mockReturnValue('mock-uuid-1234'),
-    }));
-
-    const module = await import('./stretchSession.repository.js');
-    StretchSessionRepository = module.StretchSessionRepository;
   });
 
   describe('create', () => {

@@ -18,7 +18,13 @@ struct TodayDashboardView: View {
 
                 ScrollView {
                     VStack(spacing: 0) {
-                        TodayCoachCard()
+                        ReadinessCard()
+
+                        TodayActivitiesCard(
+                            activities: viewModel.todayActivities.filter { $0.type != .workout },
+                            isLoading: viewModel.isLoadingActivities,
+                            hasError: viewModel.activitiesError != nil
+                        )
 
                         MealPlanDashboardCard(
                             todayMeals: viewModel.todayMeals,
@@ -32,7 +38,10 @@ struct TodayDashboardView: View {
                                 }
                             },
                             prepAheadMealIds: viewModel.prepAheadMealIds,
-                            prepAheadMeals: viewModel.prepAheadMeals
+                            prepAheadMeals: viewModel.prepAheadMeals,
+                            date: viewModel.todayDate,
+                            calendar: viewModel.calendar,
+                            locale: viewModel.locale
                         )
 
                         WorkoutDashboardCard(
@@ -79,7 +88,13 @@ struct TodayDashboardView: View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space1) {
             Text("Today")
                 .font(.system(size: 34, weight: .bold))
-            Text(Date.now.formatted(.dateTime.weekday(.wide).month(.wide).day()))
+            Text(
+                MealPlanDateContext(
+                    instant: viewModel.todayDate,
+                    calendar: viewModel.calendar,
+                    locale: viewModel.locale
+                ).formattedDate(template: "EEEE MMMM d")
+            )
                 .font(.subheadline.weight(.semibold))
                 .textCase(.uppercase)
                 .tracking(0.8)
@@ -121,6 +136,7 @@ struct TodayDashboardView: View {
     TodayDashboardView()
         .environmentObject(AppState())
         .environmentObject(HealthKitManager())
+        .environmentObject(HealthKitSyncService(healthKitManager: HealthKitManager()))
         .preferredColorScheme(.light)
 }
 
@@ -128,6 +144,7 @@ struct TodayDashboardView: View {
     TodayDashboardView()
         .environmentObject(AppState())
         .environmentObject(HealthKitManager())
+        .environmentObject(HealthKitSyncService(healthKitManager: HealthKitManager()))
         .preferredColorScheme(.light)
 }
 
@@ -135,5 +152,46 @@ struct TodayDashboardView: View {
     TodayDashboardView()
         .environmentObject(AppState())
         .environmentObject(HealthKitManager())
+        .environmentObject(HealthKitSyncService(healthKitManager: HealthKitManager()))
         .preferredColorScheme(.light)
+}
+
+/// Calendar records for today, with completion shown exactly as recorded.
+private struct TodayActivitiesCard: View {
+    let activities: [CalendarActivity]
+    let isLoading: Bool
+    let hasError: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.space3) {
+            Text("Activities")
+                .font(.title3)
+                .foregroundStyle(Theme.textPrimary)
+            if isLoading && activities.isEmpty {
+                ProgressView()
+            } else if hasError && activities.isEmpty {
+                Text("Activities unavailable")
+                    .foregroundStyle(Theme.textSecondary)
+            } else if activities.isEmpty {
+                Text("No other activities recorded today")
+                    .foregroundStyle(Theme.textSecondary)
+            } else {
+                ForEach(activities) { activity in
+                    HStack {
+                        Image(systemName: activity.type.iconName)
+                        Text(activity.summary.dayName ?? activity.type.displayName)
+                        Spacer()
+                        if activity.completedAt != nil {
+                            Label("Completed", systemImage: "checkmark.circle")
+                                .font(.caption)
+                                .foregroundStyle(Theme.success)
+                        }
+                    }
+                    .foregroundStyle(Theme.textPrimary)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .daymarkSection()
+    }
 }

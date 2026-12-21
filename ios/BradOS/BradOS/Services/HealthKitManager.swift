@@ -12,7 +12,7 @@ extension HKHealthStore: HealthKitObserverExecuting {}
 
 enum HealthKitError: Error, LocalizedError {
     case notAvailable
-    case notAuthorized
+    case backgroundDeliveryUnavailable
     case noData
     case queryFailed(Error)
 
@@ -20,8 +20,8 @@ enum HealthKitError: Error, LocalizedError {
         switch self {
         case .notAvailable:
             return "HealthKit is not available on this device"
-        case .notAuthorized:
-            return "HealthKit authorization was denied"
+        case .backgroundDeliveryUnavailable:
+            return "HealthKit background delivery could not be enabled"
         case .noData:
             return "No data available"
         case .queryFailed(let error):
@@ -38,7 +38,8 @@ class HealthKitManager: ObservableObject {
 
     // MARK: - Published Properties
 
-    @Published var isAuthorized: Bool
+    @Published private(set) var hasCompletedAuthorizationRequest: Bool
+    @Published private(set) var setupStatus: HealthDataSetupStatus = .unknown
     @Published var isLoading = false
 
     // MARK: - Private Properties
@@ -81,7 +82,10 @@ class HealthKitManager: ObservableObject {
         self.observerExecutor = observerExecutor ?? healthStore
 
         let defaults = UserDefaults.standard
-        isAuthorized = defaults.bool(forKey: Self.authorizationRequestedKey)
+        hasCompletedAuthorizationRequest = defaults.bool(forKey: Self.authorizationRequestedKey)
+        if hasCompletedAuthorizationRequest {
+            setupStatus = .requestCompleted
+        }
         baselineLastUpdated = defaults.object(forKey: Self.baselineUpdatedKey) as? Date
 
         if let data = defaults.data(forKey: Self.cachedBaselineKey) {
@@ -111,12 +115,13 @@ class HealthKitManager: ObservableObject {
     /// Request authorization to read health data
     func requestAuthorization() async throws {
         guard isHealthDataAvailable else {
+            setupStatus = .unavailable
             throw HealthKitError.notAvailable
         }
 
         do {
             try await healthStore.requestAuthorization(toShare: [], read: readTypes)
-            markAuthorizationRequested()
+            markAuthorizationRequestCompleted()
             await enableBackgroundDelivery()
         } catch {
             throw HealthKitError.queryFailed(error)
@@ -149,8 +154,35 @@ class HealthKitManager: ObservableObject {
     func prepareBackgroundDelivery() async {
         guard isHealthDataAvailable else { return }
 
-        await refreshAuthorizationState()
+        _ = await refreshAuthorizationSetupStatus()
         await enableBackgroundDelivery()
+    }
+
+    /// Reports only whether HealthKit setup may still be needed, never read permission.
+    func refreshAuthorizationSetupStatus() async -> HealthDataSetupStatus {
+        guard isHealthDataAvailable else {
+            setupStatus = .unavailable
+            return .unavailable
+        }
+
+        do {
+            switch try await authorizationRequestStatus() {
+            case .shouldRequest:
+                setupStatus = .setupNeeded
+            case .unnecessary:
+                markAuthorizationRequestCompleted()
+            case .unknown:
+                setupStatus = .unknown
+            @unknown default:
+                setupStatus = .unknown
+            }
+        } catch {
+            HealthKitBackgroundLogger.error(
+                "Authorization setup status failed: \(error.localizedDescription)"
+            )
+            setupStatus = .unknown
+        }
+        return setupStatus
     }
 
     var registeredBackgroundObserverCount: Int {
@@ -171,24 +203,6 @@ class HealthKitManager: ObservableObject {
 
     // MARK: - Background Delivery
 
-    private func refreshAuthorizationState() async {
-        do {
-            let status = try await authorizationRequestStatus()
-            if status == .unnecessary {
-                markAuthorizationRequested()
-                HealthKitBackgroundLogger.info("HealthKit authorization state restored")
-            } else {
-                HealthKitBackgroundLogger.warning(
-                    "HealthKit reports that authorization may still be required"
-                )
-            }
-        } catch {
-            HealthKitBackgroundLogger.error(
-                "Authorization-state refresh failed: \(error.localizedDescription)"
-            )
-        }
-    }
-
     private func authorizationRequestStatus() async throws -> HKAuthorizationRequestStatus {
         try await withCheckedThrowingContinuation { continuation in
             healthStore.getRequestStatusForAuthorization(toShare: [], read: readTypes) { status, error in
@@ -201,8 +215,9 @@ class HealthKitManager: ObservableObject {
         }
     }
 
-    private func markAuthorizationRequested() {
-        isAuthorized = true
+    private func markAuthorizationRequestCompleted() {
+        hasCompletedAuthorizationRequest = true
+        setupStatus = .requestCompleted
         UserDefaults.standard.set(true, forKey: Self.authorizationRequestedKey)
     }
 
@@ -255,7 +270,7 @@ class HealthKitManager: ObservableObject {
                 } else if success {
                     continuation.resume()
                 } else {
-                    continuation.resume(throwing: HealthKitError.notAuthorized)
+                    continuation.resume(throwing: HealthKitError.backgroundDeliveryUnavailable)
                 }
             }
         }

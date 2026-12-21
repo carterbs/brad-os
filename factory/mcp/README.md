@@ -32,8 +32,19 @@ For [single-step approval](../../docs/factory/scheduler.md#foreman-agreement), s
 The project must match the pinned policy. An absolute local Git path also works for fixtures. The retired list names superseded proposal keys. They cannot be submitted by this port, including through legacy decisions, and do not wake Dot. Their issue numbers remain reserved. Restart the connector after changing the port configuration.
 
 1. Create an inert proposal using `live_propose_issue`. Prefer text containing a JSON object with `outcome`, `constraints`, a nonempty `criteria` array and optionally `artifact` of `html` or `pdf`. Plain text is preserved as one outcome. Text beginning with a brace must be a valid intent.
-2. After adoption read `live_list_issues.reviewable`. Show the owner the intent. On agreement call `live_accept_proposal` with `proposal`, its `digest`, a unique stable `decision` reference, `request_id` and `expected_version`. No registry write is needed. The host resolves refs/heads/main with Git, uses priority 1 and selects the next issue number above the registry and scheduler high-water marks.
+2. After adoption read `live_list_issues.reviewable`. Show the owner the intent. On agreement call `live_accept_proposal` with `proposal`, its `digest`, a unique stable `decision` reference, `request_id` and `expected_version`. No registry write is needed. The host resolves refs/heads/integration with Git, uses priority 1 and selects the next issue number above the registry and scheduler high-water marks.
 3. Reconcile through `live_get_request` and `live_list_issues.links`. The returned issue number is provisional until applied. Replaying identical inputs resolves the prior receipt even if Git is offline. Concurrent commands can race on a version. After rejection refresh state, check the link and digest, then resubmit only if still needed with a fresh request ID.
+
+## Stopped-task recovery
+
+Add `--recovery` after `--dot APPROVALS.json --accept PORT.json` only on the trusted foreman launcher. Use matching scheduler, service and MCP builds before enabling it. All callers of that launcher have these powers. A decision reference records the foreman's attestation of a separate owner agreement. The server does not read chat or verify a human signature. Keep this port inaccessible to workers. No control changes project policy, Git credentials, capacity or merge checks.
+
+Read `live_get_blockers` first and match a Blocked task to the current issue. Both calls require `issue`, `task`, `run`, `expected_version` and a stable unique `request_id`. A stopped, bound provider blocker is required. AwaitingInput, unknown ownership, a hold, a paused or quarantined project, and pending cancellation require their existing operator paths. Never guess the latest attempt.
+
+- `live_resolve_stopped_task` takes a nonempty `rationale` and optionally `options` containing two different suggestions. Keep the combined feedback under 4096 UTF-8 bytes. The worker retains discretion. The next attempt names the blocked parent and resumes its thread when the pinned runner supports it.
+- `live_revise_blocked_issue` requires a new owner agreement. Record the revised structured intent as an inert proposal. Use its key as `proposal`, its reviewed `digest`, the current issue's `current_digest` from `live_get_issue.digest`, and a new `owner_decision` reference. Do not call `live_accept_proposal` on the replacement. The scheduler requires no active sibling or existing PR. It consumes this proposal on the same issue, preserves decision history, invalidates the old graph and starts a fresh planner. Changed scope cannot override the project path allowlist.
+
+Use `live_get_request` and a fresh issue read to confirm adoption. A queued receipt only confirms durable submission. Retry an uncertain request with identical inputs. After a stale rejection reconcile before using a new request ID. Do not resubmit if the attempt changed.
 
 ## Legacy registration
 
@@ -107,3 +118,31 @@ cargo test --locked -p dev-cli --lib factory
 ```
 
 The subprocess tests exercise real stdio, SQLite, idempotent intake, live notifications, reconnection, read-only isolation and resolution. See the [formal verification guide](../../docs/factory/verification.md) for the attention model and contract checks. The trusted manifest now pins shared unattended instructions, so review the deployment digest before upgrading a running project.
+
+### Foreman recovery and simulator QA
+
+The recovery-enabled Dot port exposes three additional tools. See the [foreman instructions](../prompts/foreman-recovery.md) for recovery of retained work. Routine simulator QA belongs to the worker.
+
+- `live_list_qa_requests` reads stopped simulator requests with their evidence requirements. A listing does not launch a QA agent.
+- `live_report_qa` returns a pass or failure with the tested commit or tree to the same stopped assignment. The foreman checks that the reported evidence covers the candidate. The worker verifies applicable evidence before submission.
+- `live_request_repair` routes a stopped downstream finding to a satisfied upstream code task and invalidates dependents. The issue must have no active workers.
+
+Both writes require a version, idempotency key, issue, task, run, assigned head and evidence. Check the receipt with `live_get_request`. Escalated assignments still own a slot. They are not stopped blockers.
+
+## Foreman model selection
+
+Both `live_accept_proposal` and `live_approve_issue` accept an optional `routing` object. The equivalent scheduler input is `Agree.routing`. For example, include this field alongside the normal approval arguments.
+
+```json
+{"routing":{"by_kind":{"Code":{"model":"Astra","effort":"high"}},"by_task":{"docs":{"model":"Luna","effort":"medium"}}}}
+```
+
+The role manifest supplies defaults. Kind overrides apply to Planning, Code, Check, Review and Integration. Exact planned keys take precedence. Omitting effort inherits the previous value. The planner receives required task keys. Missing keys block the plan so a typo cannot silently launch default work. Use Planning for the bootstrap task. A new intent clears prior routing.
+
+Read `live_get_issue` for task keys, effective models and efforts. A foreman can change a waiting, ready, backed-off or blocked task using `live_set_task_model`.
+
+```json
+{"request_id":"route-42-check-1","expected_version":17,"issue":42,"task":"check","model":"Astra","effort":"high"}
+```
+
+Use Luna, Sol or Astra and a permitted effort. Read the receipt with `live_get_request` and refresh the issue. A queued receipt is provisional. Reuse an ID only with identical arguments. A change preserves the role, retry budget, dependencies and existing blocker. Resolve a stopped task separately. A tier change starts a fresh thread on its next attempt. Live ownership, checks in progress and completed work reject edits. Never start a parallel worker. Private foreman mode uses the same names without `live_`. Read-only clients cannot submit assignments.

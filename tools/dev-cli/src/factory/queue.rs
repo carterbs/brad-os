@@ -89,6 +89,15 @@ impl Snapshot {
         Ok(live)
     }
 
+    // Use the ordinary slot, runner, model and resource checks before
+    // reopening a stopped task. The reducer repeats admission on commit.
+    pub(super) fn fits_recovery(&self, policy: &Policy, id: u64, spec: &Spec) -> bool {
+        let (Ok(p), Ok(live)) = (self.effective_policy(policy), self.occupied()) else {
+            return false;
+        };
+        live.fit(id, spec, &p, p.limit).is_ok()
+    }
+
     /// Diagnose a skipped ready task using the same admission checks as refill.
     pub fn wait_reason(&self, p: &Policy, id: u64, key: &str) -> Option<&'static str> {
         let task = self.issues.get(&id)?.tasks.get(key)?;
@@ -155,6 +164,7 @@ impl Snapshot {
         }
         ready.sort_unstable();
         for (_, _, id, key, since) in ready {
+            let fresh = self.recheck_parent(self.issues[&id].tasks[&key].last);
             let issue = self.issues.get_mut(&id).ok_or("missing issue")?;
             let task = &issue.tasks[&key];
             let Ok((slot, runner)) = live.fit(id, &task.spec, p, p.limit) else {
@@ -166,7 +176,8 @@ impl Snapshot {
             let resume = parent
                 .and_then(|prior| self.runs.get(&prior))
                 .filter(|r| {
-                    r.runner == runner
+                    !fresh
+                        && r.runner == runner
                         && r.model == spec.model
                         && r.revision == issue.revision
                         && r.quarantine.is_none()
@@ -267,7 +278,18 @@ impl Snapshot {
         }
         let draining = r.phase == RunPhase::Draining;
         match report {
+            Report::Escalate => {
+                if r.phase == RunPhase::Unknown {
+                    r.phase = RunPhase::Escalated;
+                    self.events
+                        .push(format!("Dot: run {run} ownership escalated"));
+                }
+                Ok(())
+            }
             Report::Unknown => {
+                if r.phase == RunPhase::Escalated {
+                    return Ok(());
+                }
                 if !draining {
                     r.phase = RunPhase::Unknown;
                 }
@@ -625,6 +647,19 @@ mod tests {
         assert!(s.claims().is_empty());
     }
 
+    #[test]
+    fn escalation_survives_unknown_reads_and_holds_capacity_until_stop() {
+        let (mut s, p) = queue(6);
+        for report in [Report::Unknown, Report::Escalate, Report::Unknown] {
+            s.observe(&p, 1, report).unwrap();
+        }
+        assert_eq!(s.runs[&1].phase, RunPhase::Escalated);
+        s.refill(&p).unwrap();
+        assert_eq!(s.runs.len(), 5);
+        s.observe(&p, 1, Report::Blocked("Stopped".into())).unwrap();
+        s.refill(&p).unwrap();
+        assert_eq!(s.runs[&6].slot, s.runs[&1].slot);
+    }
     #[test]
     fn unknown_occupies_one_of_five_until_final_receipt() {
         let (mut s, p) = queue(6);

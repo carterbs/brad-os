@@ -7,22 +7,19 @@ import {
   setupFirebaseMock,
 } from '../test-utils/index.js';
 
+const firebaseTestDoubles = createFirestoreMocks();
+setupFirebaseMock(firebaseTestDoubles);
+const { IngredientRepository } = await import('./ingredient.repository.js');
+
 describe('IngredientRepository', () => {
   let mockDb: Partial<Firestore>;
   let mockCollection: Partial<CollectionReference>;
-  let IngredientRepository: typeof import('./ingredient.repository.js').IngredientRepository;
 
-  beforeEach(async () => {
-    vi.resetModules();
-
+  beforeEach(() => {
     const mocks = createFirestoreMocks();
     mockDb = mocks.mockDb;
     mockCollection = mocks.mockCollection;
 
-    setupFirebaseMock(mocks);
-
-    const module = await import('./ingredient.repository.js');
-    IngredientRepository = module.IngredientRepository;
   });
 
   describe('findAll', () => {

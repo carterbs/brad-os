@@ -61,7 +61,6 @@ async function expectFailure(code: string, statusCode: number, signal?: AbortSig
 
 describe('mealplan Jev HTTP adapter', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
     mockFetch.mockReset();
     vi.stubGlobal('fetch', mockFetch);
     vi.stubEnv('JEV_MODEL', 'jev-1.13.0');

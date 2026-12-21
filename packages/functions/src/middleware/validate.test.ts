@@ -1,3 +1,4 @@
+import '../__tests__/supertest-loopback.setup.js';
 import { describe, it, expect, vi } from 'vitest';
 import express from 'express';
 import request from 'supertest';

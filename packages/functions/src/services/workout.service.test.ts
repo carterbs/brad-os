@@ -90,7 +90,6 @@ describe('WorkoutService', () => {
   });
 
   beforeEach(() => {
-    vi.clearAllMocks();
 
     mockWorkoutRepo = createMockWorkoutRepository();
     mockWorkoutSetRepo = createMockWorkoutSetRepository();

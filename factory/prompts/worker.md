@@ -14,3 +14,7 @@ For Code work follow these steps.
 Return only the required structured result. Use `submitted` with an empty reason for verifiable work, or `blocked` with a concise safe reason when progress or verification requires intervention.
 
 For Check results also copy the assigned head into `head` and include a concrete result in `evidence` (at most 4096 bytes, empty if blocked). Keep raw output in the dedicated worktree.
+
+## Local factory update
+
+For new Code turns with local_vm use Node 22 and scripts/factory-worker-test for tests and commits. Stage the intended tree; from its worktree root run the supplied factory-vm command with temporary Journey.swift and a new private evidence directory. Inspect screenshots and journey.log; require source.txt to match git write-tree. Exercise the changed flow, a failure case and nearby behavior. Repair, restage, and repeat. Record QA-Tree, QA-Tests, QA-Review and QA-UI in the commit. Use synthetic data and loopback only, no physical devices, signing or production. Never print a lease or credentials. Missing access or failed QA means preserving and reporting the candidate, with no host-simulator fallback or widened access. Only the executor allocates exclusive guests. No retroactive VM lease.

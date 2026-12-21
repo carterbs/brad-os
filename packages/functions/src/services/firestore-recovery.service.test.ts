@@ -134,7 +134,6 @@ function queryResult(
 
 describe('firestore-recovery.service', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
 
     mockUsersCollection.doc.mockReturnValue(mockUserDoc);
     mockUserDoc.collection.mockReturnValue(mockCollection);

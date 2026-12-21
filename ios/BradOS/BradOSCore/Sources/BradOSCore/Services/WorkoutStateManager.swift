@@ -9,19 +9,22 @@ public struct StoredWorkoutState: Codable, Sendable {
     public var pendingEdits: [String: PendingEdit]  // setId -> uncommitted edits
     public var lastUpdated: Date
     public var activeTimer: StoredTimerState?
+    public var currentExerciseId: String?
 
     public init(
         workoutId: String,
         sets: [String: StoredSetState] = [:],
         pendingEdits: [String: PendingEdit] = [:],
         lastUpdated: Date = Date(),
-        activeTimer: StoredTimerState? = nil
+        activeTimer: StoredTimerState? = nil,
+        currentExerciseId: String? = nil
     ) {
         self.workoutId = workoutId
         self.sets = sets
         self.pendingEdits = pendingEdits
         self.lastUpdated = lastUpdated
         self.activeTimer = activeTimer
+        self.currentExerciseId = currentExerciseId
     }
 }
 
@@ -76,6 +79,7 @@ public final class WorkoutStateManager: ObservableObject {
     // MARK: - Constants
 
     private let storageKey = "brad_os_workout_state"
+    private let activeWorkoutIdKey = "brad_os_active_workout_id"
     private let userDefaults: UserDefaultsProtocol
 
     // MARK: - Initialization
@@ -89,34 +93,65 @@ public final class WorkoutStateManager: ObservableObject {
 
     /// Save the entire workout state
     public func saveState(_ state: StoredWorkoutState) {
+        guard persistState(state) else { return }
         currentState = state
-        persistState(state)
+        userDefaults.set(state.workoutId, forKey: activeWorkoutIdKey)
+        removeLegacyState(for: state.workoutId)
     }
 
     /// Load the stored workout state (nil if none exists)
     public func loadState() -> StoredWorkoutState? {
-        guard let data = userDefaults.data(forKey: storageKey) else {
+        if let workoutId = userDefaults.string(forKey: activeWorkoutIdKey) {
+            if let state = loadPersistedState(for: workoutId) {
+                currentState = state
+                return state
+            }
+            userDefaults.removeObject(forKey: activeWorkoutIdKey)
+        }
+
+        guard let state = decodeState(forKey: storageKey) else {
+            currentState = nil
+            userDefaults.removeObject(forKey: storageKey)
             return nil
         }
 
-        do {
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .iso8601
-            return try decoder.decode(StoredWorkoutState.self, from: data)
-        } catch {
-            #if DEBUG
-            print("[WorkoutStateManager] Failed to decode state: \(error)")
-            #endif
-            // Clear corrupted state
-            clearState()
-            return nil
+        saveState(state)
+        return state
+    }
+
+    /// Load one workout's draft without exposing a draft belonging to another workout.
+    @discardableResult
+    public func loadState(for workoutId: String) -> StoredWorkoutState? {
+        let state = loadPersistedState(for: workoutId) ?? loadLegacyState(for: workoutId)
+        currentState = state
+        if let state {
+            userDefaults.set(state.workoutId, forKey: activeWorkoutIdKey)
+        }
+        return state
+    }
+
+    /// Clear the currently loaded workout state.
+    public func clearState() {
+        let workoutId = currentState?.workoutId ?? userDefaults.string(forKey: activeWorkoutIdKey)
+        if let workoutId {
+            clearState(for: workoutId)
+        } else {
+            currentState = nil
+            userDefaults.removeObject(forKey: storageKey)
+            userDefaults.removeObject(forKey: activeWorkoutIdKey)
         }
     }
 
-    /// Clear all stored state
-    public func clearState() {
-        currentState = nil
-        userDefaults.removeObject(forKey: storageKey)
+    /// Clear only the draft for a workout that the server confirmed has ended.
+    public func clearState(for workoutId: String) {
+        userDefaults.removeObject(forKey: stateStorageKey(for: workoutId))
+        removeLegacyState(for: workoutId)
+        if userDefaults.string(forKey: activeWorkoutIdKey) == workoutId {
+            userDefaults.removeObject(forKey: activeWorkoutIdKey)
+        }
+        if currentState?.workoutId == workoutId {
+            currentState = nil
+        }
     }
 
     // MARK: - Set State Updates
@@ -185,6 +220,14 @@ public final class WorkoutStateManager: ObservableObject {
         currentState?.activeTimer
     }
 
+    /// Remember which exercise the lifter was using most recently.
+    public func updateCurrentExercise(exerciseId: String) {
+        guard var state = currentState else { return }
+        state.currentExerciseId = exerciseId
+        state.lastUpdated = Date()
+        saveState(state)
+    }
+
     // MARK: - Initialization for New Workout
 
     /// Initialize state for a new workout
@@ -201,21 +244,72 @@ public final class WorkoutStateManager: ObservableObject {
 
     /// Check if stored state matches a workout ID
     public func hasStateForWorkout(workoutId: String) -> Bool {
-        currentState?.workoutId == workoutId
+        if currentState?.workoutId == workoutId {
+            return true
+        }
+        return loadPersistedState(for: workoutId) != nil
+            || decodeState(forKey: storageKey)?.workoutId == workoutId
     }
 
     // MARK: - Private Helpers
 
-    private func persistState(_ state: StoredWorkoutState) {
+    private func persistState(_ state: StoredWorkoutState) -> Bool {
         do {
             let encoder = JSONEncoder()
             encoder.dateEncodingStrategy = .iso8601
             let data = try encoder.encode(state)
-            userDefaults.set(data, forKey: storageKey)
+            userDefaults.set(data, forKey: stateStorageKey(for: state.workoutId))
+            return true
         } catch {
             #if DEBUG
             print("[WorkoutStateManager] Failed to encode state: \(error)")
             #endif
+            return false
+        }
+    }
+
+    private func stateStorageKey(for workoutId: String) -> String {
+        "\(storageKey).\(workoutId)"
+    }
+
+    private func loadPersistedState(for workoutId: String) -> StoredWorkoutState? {
+        guard let state = decodeState(forKey: stateStorageKey(for: workoutId)) else {
+            return nil
+        }
+        guard state.workoutId == workoutId else {
+            userDefaults.removeObject(forKey: stateStorageKey(for: workoutId))
+            return nil
+        }
+        return state
+    }
+
+    private func loadLegacyState(for workoutId: String) -> StoredWorkoutState? {
+        guard let state = decodeState(forKey: storageKey), state.workoutId == workoutId else {
+            return nil
+        }
+        saveState(state)
+        return state
+    }
+
+    private func removeLegacyState(for workoutId: String) {
+        guard let state = decodeState(forKey: storageKey), state.workoutId == workoutId else {
+            return
+        }
+        userDefaults.removeObject(forKey: storageKey)
+    }
+
+    private func decodeState(forKey key: String) -> StoredWorkoutState? {
+        guard let data = userDefaults.data(forKey: key) else { return nil }
+        do {
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            return try decoder.decode(StoredWorkoutState.self, from: data)
+        } catch {
+            #if DEBUG
+            print("[WorkoutStateManager] Failed to decode state: \(error)")
+            #endif
+            userDefaults.removeObject(forKey: key)
+            return nil
         }
     }
 }

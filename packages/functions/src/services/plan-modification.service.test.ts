@@ -80,7 +80,6 @@ describe('PlanModificationService', () => {
   });
 
   beforeEach(() => {
-    vi.clearAllMocks();
 
     mockRepos = {
       workout: {

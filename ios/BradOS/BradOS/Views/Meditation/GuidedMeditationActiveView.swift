@@ -15,6 +15,7 @@ struct GuidedMeditationActiveView: View {
 
     @State private var showEndConfirmation = false
     @State private var sessionStartTime = Date()
+    @State private var isSessionCompleted = false
 
     private let impactGenerator = UIImpactFeedbackGenerator(style: .medium)
     private let notificationGenerator = UINotificationFeedbackGenerator()
@@ -196,9 +197,11 @@ struct GuidedMeditationActiveView: View {
     }
 
     private func completeSession(fully: Bool) {
+        guard !isSessionCompleted else { return }
+        isSessionCompleted = true
+
         pipeline.stop()
         nowPlaying.clear()
-        storage.clearMeditationState()
 
         if fully {
             notificationGenerator.notificationOccurred(.success)
@@ -242,6 +245,8 @@ struct GuidedMeditationActiveView: View {
     // MARK: - State Persistence
 
     private func saveSessionState() {
+        guard !isSessionCompleted else { return }
+
         let state = MeditationSessionPersisted(
             status: pipeline.isPlaying ? .active : .paused,
             durationMinutes: script.durationSeconds / 60,

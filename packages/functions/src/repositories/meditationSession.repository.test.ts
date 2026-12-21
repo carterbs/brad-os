@@ -8,28 +8,26 @@ import {
   setupFirebaseMock,
 } from '../test-utils/index.js';
 
+vi.mock('node:crypto', () => ({
+  randomUUID: vi.fn().mockReturnValue('mock-uuid-5678'),
+}));
+
+const firebaseTestDoubles = createFirestoreMocks();
+setupFirebaseMock(firebaseTestDoubles);
+const { MeditationSessionRepository } = await import('./meditationSession.repository.js');
+
 describe('MeditationSessionRepository', () => {
   let mockDb: Partial<Firestore>;
   let mockCollection: Partial<CollectionReference>;
   let mockDocRef: Partial<DocumentReference>;
-  let MeditationSessionRepository: typeof import('./meditationSession.repository.js').MeditationSessionRepository;
 
-  beforeEach(async () => {
-    vi.resetModules();
-
+  beforeEach(() => {
     const mocks = createFirestoreMocks();
     mockDb = mocks.mockDb;
     mockCollection = mocks.mockCollection;
+
     mockDocRef = mocks.mockDocRef;
 
-    setupFirebaseMock(mocks);
-
-    vi.doMock('node:crypto', () => ({
-      randomUUID: vi.fn().mockReturnValue('mock-uuid-5678'),
-    }));
-
-    const module = await import('./meditationSession.repository.js');
-    MeditationSessionRepository = module.MeditationSessionRepository;
   });
 
   describe('create', () => {
@@ -54,6 +52,38 @@ describe('MeditationSessionRepository', () => {
         completedFully: true,
       });
       expect(result.id).toBe('mock-uuid-5678');
+    });
+
+    it('should return the original record when a request identifier is replayed', async () => {
+      const repository = new MeditationSessionRepository(mockDb as Firestore);
+      const requestId = '87f2f0bf-4b0d-4db2-bcc5-c3a929dd8a50';
+      const originalData = {
+        completedAt: '2024-01-15T08:00:00Z',
+        sessionType: 'breathing',
+        plannedDurationSeconds: 300,
+        actualDurationSeconds: 290,
+        completedFully: false,
+      };
+      const get = mockDocRef.get as ReturnType<typeof vi.fn>;
+      get
+        .mockResolvedValueOnce(createMockDoc(requestId, null))
+        .mockResolvedValueOnce(createMockDoc(requestId, originalData));
+      (mockDocRef.set as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
+
+      const created = await repository.create({
+        requestId,
+        ...originalData,
+      });
+      const replayed = await repository.create({
+        requestId,
+        ...originalData,
+        sessionType: 'a-changed-retry-payload',
+      });
+
+      expect(mockCollection.doc).toHaveBeenCalledWith(requestId);
+      expect(mockDocRef.set).toHaveBeenCalledTimes(1);
+      expect(created).toEqual({ id: requestId, ...originalData });
+      expect(replayed).toEqual(created);
     });
 
     it('should preserve all session data', async () => {

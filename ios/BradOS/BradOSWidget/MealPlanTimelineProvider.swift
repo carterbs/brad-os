@@ -10,50 +10,97 @@ struct MealPlanWidgetEntry: TimelineEntry {
 
 struct MealPlanTimelineProvider: TimelineProvider {
     func placeholder(in context: Context) -> MealPlanWidgetEntry {
-        MealPlanWidgetEntry(
-            date: Date(),
-            dayName: "Monday",
+        let now = Date()
+        let calendar = Calendar.current
+        let locale = Locale.current
+        let dateContext = MealPlanDateContext(instant: now, calendar: calendar, locale: locale)
+        let dayIndex = dateContext.dayIndex
+        return MealPlanWidgetEntry(
+            date: now,
+            dayName: dateContext.weekdayName,
             meals: MealPlanFeatureFlags.current.visibleEntries(in: [
-                MealPlanEntry(dayIndex: 0, mealType: .breakfast, mealId: "p1", mealName: "Scrambled Eggs"),
-                MealPlanEntry(dayIndex: 0, mealTrack: .adult, mealType: .breakfast, mealId: "p4", mealName: "Protein Oats"),
-                MealPlanEntry(dayIndex: 0, mealType: .lunch, mealId: "p2", mealName: "Chicken Caesar Salad"),
-                MealPlanEntry(dayIndex: 0, mealType: .dinner, mealId: "p3", mealName: "Salmon with Rice"),
+                MealPlanEntry(
+                    dayIndex: dayIndex,
+                    mealType: .breakfast,
+                    mealId: "p1",
+                    mealName: "Scrambled Eggs"
+                ),
+                MealPlanEntry(
+                    dayIndex: dayIndex,
+                    mealTrack: .adult,
+                    mealType: .breakfast,
+                    mealId: "p4",
+                    mealName: "Protein Oats"
+                ),
+                MealPlanEntry(
+                    dayIndex: dayIndex,
+                    mealType: .lunch,
+                    mealId: "p2",
+                    mealName: "Chicken Caesar Salad"
+                ),
+                MealPlanEntry(
+                    dayIndex: dayIndex,
+                    mealType: .dinner,
+                    mealId: "p3",
+                    mealName: "Salmon with Rice"
+                ),
             ]),
             isEmpty: false
         )
     }
 
     func getSnapshot(in context: Context, completion: @escaping (MealPlanWidgetEntry) -> Void) {
-        completion(makeEntry())
+        let now = Date()
+        let calendar = Calendar.current
+        let locale = Locale.current
+        let session = MealPlanCacheService.shared.getCachedSession()
+        completion(makeEntry(at: now, calendar: calendar, locale: locale, session: session))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<MealPlanWidgetEntry>) -> Void) {
-        let entry = makeEntry()
-        let midnight = Calendar.current.startOfDay(for: Date()).addingTimeInterval(86400)
-        let timeline = Timeline(entries: [entry], policy: .after(midnight))
-        completion(timeline)
+        let now = Date()
+        let calendar = Calendar.current
+        let locale = Locale.current
+        completion(makeTimeline(
+            at: now,
+            calendar: calendar,
+            locale: locale,
+            session: MealPlanCacheService.shared.getCachedSession()
+        ))
     }
 
-    private func makeEntry() -> MealPlanWidgetEntry {
-        let cacheService = MealPlanCacheService.shared
-        guard let session = cacheService.getCachedSession(), session.isFinalized else {
-            return MealPlanWidgetEntry(date: Date(), dayName: todayDayName(), meals: [], isEmpty: true)
+    func makeEntry(
+        at now: Date,
+        calendar: Calendar,
+        locale: Locale,
+        session: MealPlanSession?
+    ) -> MealPlanWidgetEntry {
+        let dateContext = MealPlanDateContext(instant: now, calendar: calendar, locale: locale)
+        guard let session, session.isFinalized else {
+            return MealPlanWidgetEntry(
+                date: now,
+                dayName: dateContext.weekdayName,
+                meals: [],
+                isEmpty: true
+            )
         }
-        let dayIndex = calendarWeekdayToDayIndex()
-        let todayMeals = MealPlanFeatureFlags.current.visibleEntries(in: session.plan)
-            .filter { $0.dayIndex == dayIndex }
-            .sorted { $0.slotSortOrder < $1.slotSortOrder }
-        return MealPlanWidgetEntry(date: Date(), dayName: todayDayName(), meals: todayMeals, isEmpty: false)
+        let todayMeals = dateContext.visibleEntries(on: dateContext.dayIndex, from: session.plan)
+        return MealPlanWidgetEntry(date: now, dayName: dateContext.weekdayName, meals: todayMeals, isEmpty: false)
     }
 
-    private func calendarWeekdayToDayIndex() -> Int {
-        let weekday = Calendar.current.component(.weekday, from: Date())
-        return weekday == 1 ? 6 : weekday - 2
+    func nextRefreshDate(after now: Date, calendar: Calendar, locale: Locale) -> Date? {
+        MealPlanDateContext(instant: now, calendar: calendar, locale: locale).nextStartOfDay
     }
 
-    private func todayDayName() -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "EEEE"
-        return formatter.string(from: Date())
+    func makeTimeline(
+        at now: Date,
+        calendar: Calendar,
+        locale: Locale,
+        session: MealPlanSession?
+    ) -> Timeline<MealPlanWidgetEntry> {
+        let entry = makeEntry(at: now, calendar: calendar, locale: locale, session: session)
+        let policy = nextRefreshDate(after: now, calendar: calendar, locale: locale)
+            .map { TimelineReloadPolicy.after($0) } ?? .atEnd
+        return Timeline(entries: [entry], policy: policy)
     }
 }
