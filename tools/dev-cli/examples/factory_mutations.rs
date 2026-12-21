@@ -23,6 +23,24 @@ struct Mutation {
 
 const MUTATIONS: &[Mutation] = &[
     Mutation {
+        name: "attempt to delete a running guest",
+        file: "vm/host.rs",
+        original: r#"info["State"] == "stopped" && info["Running"] == false && permit.active()"#,
+        replacement: "permit.active()",
+        test: "factory::vm::host::restart_reclaims_only_confirmed_stopped_disks",
+        test_file: "vm/host.rs",
+        assertion: r#"assert!(!root.join("unexpected").exists());"#,
+    },
+    Mutation {
+        name: "admit a changed pool with an obsolete guest receipt",
+        file: "vm/qualification.rs",
+        original: "is_ok_and(|r| r == v)",
+        replacement: "is_ok_and(|_| true)",
+        test: "factory::vm::qualification::changed_pool_or_unrelated_journey_cannot_qualify",
+        test_file: "vm/qualification.rs",
+        assertion: "assert!(!qualified(root));\n        assert!(record",
+    },
+    Mutation {
         name: "adopt after publication moved",
         file: "reconcile.rs",
         original: "remote.observe(r)? == (tip, base)",
@@ -133,6 +151,9 @@ fn copy_sources(from: &Path, to: &Path) -> Result<()> {
             copy_sources(&entry.path(), &dest)?;
         } else if kind.is_file()
             && (entry.file_name() == "CODEX_VERSION"
+                || entry.file_name() == "refresh.py"
+                || entry.file_name() == "synthetic.plist"
+                || entry.file_name() == "Journey.yml"
                 || entry.path().extension().is_some_and(|ext| ext == "rs"))
         {
             fs::copy(entry.path(), dest)?;
@@ -144,10 +165,13 @@ fn copy_sources(from: &Path, to: &Path) -> Result<()> {
 fn stage(workspace: &Path) -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     fs::create_dir_all(workspace.join("factory/prompts"))?;
+    fs::create_dir_all(workspace.join("tools/dev-cli/tests/fixtures"))?;
     for file in [
+        "tools/dev-cli/tests/fixtures/KeychainJourney.swift",
         "Cargo.toml", "Cargo.lock", "factory/agents.toml", "factory/prompts/artifact.md",
         "factory/prompts/unattended.md", "factory/prompts/foreman.md", "factory/prompts/planner.md",
         "factory/prompts/worker.md", "factory/prompts/inspector.md", "factory/prompts/integrator.md",
+        "factory/prompts/mac-qa.md", "factory/prompts/refresh.md", "factory/prompts/local-vm.md", "factory/prompts/delivery.md",
     ] {
         fs::copy(root.join(file), workspace.join(file))?;
     }

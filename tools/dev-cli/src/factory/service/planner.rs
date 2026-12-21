@@ -89,7 +89,11 @@ pub(super) fn resolve(text: &str, agents: &Agents, issue: &Issue, policy: &Polic
                 resources: BTreeSet::new(),
                 model: agent.tier,
                 effort: agent.effort.clone(),
-                rationale: format!("Configured {role:?}"),
+                rationale: if j.kind == Kind::Code && policy.project == "brados-live" {
+                    super::super::github::WORKER_QA.into()
+                } else {
+                    format!("Configured {role:?}")
+                },
                 runners: vec!["local".into()],
                 paths: j.paths,
                 criteria: j.criteria,

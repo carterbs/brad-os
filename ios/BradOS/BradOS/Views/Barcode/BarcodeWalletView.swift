@@ -20,6 +20,8 @@ struct BarcodeWalletView: View {
                         errorState(error)
                     } else if viewModel.barcodes.isEmpty {
                         emptyState
+                    } else if viewModel.filteredBarcodes.isEmpty {
+                        noResultsState
                     } else {
                         barcodeList
                     }
@@ -28,6 +30,7 @@ struct BarcodeWalletView: View {
             }
         }
         .navigationTitle("Barcode Wallet")
+        .searchable(text: $viewModel.searchText, prompt: "Search barcodes")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
         .toolbar {
@@ -56,13 +59,34 @@ struct BarcodeWalletView: View {
 
     @ViewBuilder
     private var barcodeList: some View {
-        ForEach(viewModel.barcodes) { barcode in
+        ForEach(viewModel.filteredBarcodes) { barcode in
             BarcodeCardRow(barcode: barcode) {
                 editingBarcode = barcode
             } onDelete: {
                 Task { await viewModel.deleteBarcode(id: barcode.id) }
             }
         }
+    }
+
+    // MARK: - Search State
+
+    @ViewBuilder
+    private var noResultsState: some View {
+        VStack(spacing: Theme.Spacing.space4) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 48))
+                .foregroundColor(Theme.textSecondary)
+
+            Text("No Matching Barcodes")
+                .font(.headline)
+                .foregroundColor(Theme.textPrimary)
+
+            Text("Try a different search term.")
+                .font(.subheadline)
+                .foregroundColor(Theme.textSecondary)
+                .multilineTextAlignment(.center)
+        }
+        .padding(Theme.Spacing.space7)
     }
 
     // MARK: - Empty State

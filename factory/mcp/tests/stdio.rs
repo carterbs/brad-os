@@ -211,6 +211,7 @@ fn attention_keeps_ownership_and_reconnect_replays_the_missed_stop() {
         &mut store,
         Actor::Dot,
         Command::Agree {
+            routing: Default::default(),
             issue: 1,
             digest: hash(&intent),
             intent,
@@ -339,7 +340,7 @@ fn scoped_artifact_reads_use_the_authenticated_tool_namespace() {
         let name = format!("{prefix}get_artifact");
         let entries = list["tools"].as_array().unwrap();
         if mode == "--dot" {
-            assert_eq!(entries.len(), 11);
+            assert_eq!(entries.len(), 12);
             assert_eq!(client.call(50, "live_needs_attention", json!({})), false);
             assert!(entries
                 .iter()
@@ -446,6 +447,7 @@ fn dot_sees_an_empty_artifact_list_while_planning_and_viewer_sees_no_metadata() 
             at: 1,
             expected: Some(0),
             command: Command::Agree {
+                routing: Default::default(),
                 issue: 1,
                 digest: hash(&intent),
                 intent,
@@ -630,7 +632,7 @@ fn dot_accepts_exact_proposal_once_with_no_operator_registration() {
     );
     assert!(view["reviewable"].get("obsolete").is_none());
     assert_eq!(dot.call(5, "live_needs_attention", json!({})), false);
-    let args = json!({"request_id":"accept","decision":"dot-123","proposal":"pilot","digest":view["reviewable"]["pilot"]["digest"],"expected_version":3});
+    let args = json!({"routing":{"by_kind":{"Code":{"model":"Astra","effort":"high"}}},"request_id":"accept","decision":"dot-123","proposal":"pilot","digest":view["reviewable"]["pilot"]["digest"],"expected_version":3});
     let reject = |dot: &mut Client, args: Value| {
         assert_eq!(
             dot.request(6, "tools/call", json!({"name":name,"arguments":args}))["isError"],
@@ -658,6 +660,9 @@ fn dot_accepts_exact_proposal_once_with_no_operator_registration() {
         json!({"request_id":"accept","status":"queued","issue":1})
     );
     assert_eq!(dot.call(8, name, args.clone()), queued);
+    let mut changed = args.clone();
+    changed["routing"]["by_kind"]["Code"]["model"] = json!("Sol");
+    reject(&mut dot, changed);
     let mut other = args.clone();
     other["request_id"] = json!("race");
     other["decision"] = json!("other");
@@ -705,6 +710,10 @@ fn dot_accepts_exact_proposal_once_with_no_operator_registration() {
     assert_eq!(s.issues.len(), 1);
     assert_eq!(s.issues[&1].head, head);
     assert_eq!(s.issues[&1].tasks.len(), 1);
+    assert_eq!(
+        json!(s.issues[&1].routing)["by_kind"]["Code"]["model"],
+        "Astra"
+    );
     assert_eq!(s.links["pilot"], 1);
     assert_eq!(dot.call(11, "live_needs_attention", json!({})), false);
     assert_eq!(
@@ -716,7 +725,7 @@ fn dot_accepts_exact_proposal_once_with_no_operator_registration() {
 #[test]
 fn recovery_is_explicit_scoped_and_replay_safe() {
     use dev_cli::factory::{hash, Actor, Command, Effect, Envelope, Intent, Model, Phase, Report};
-    for revise in [false, true] {
+    for (revise, reroute) in [(false, false), (true, false), (false, true)] {
         let (dir, mut db, _) = fixture();
         let root = dir.path();
         let policy = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -746,6 +755,16 @@ fn recovery_is_explicit_scoped_and_replay_safe() {
         legacy.send(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":name,"arguments":{}}}));
         assert_eq!(legacy.receive()["error"]["code"], -32602);
         let mut client = start(true);
+        let faults = client.call(
+            500,
+            "live_list_failures",
+            json!({"after":0,"scheduler_after":0}),
+        );
+        let blockers = client.call(501, "live_get_blockers", json!({}));
+        assert_eq!(blockers["executor"], faults["executor"]);
+        assert_eq!(blockers["scheduler"], faults["scheduler"]);
+        assert_eq!(faults["executor"]["kind"], "HealthJournalUnavailable");
+        assert!(faults["scheduler"]["records"].is_array());
         let send = |db: &mut Store, actor, command| {
             let v = db.snapshot().unwrap().version;
             db.apply(&Envelope {
@@ -773,6 +792,7 @@ fn recovery_is_explicit_scoped_and_replay_safe() {
             &mut db,
             Actor::Dot,
             Command::Agree {
+                routing: Default::default(),
                 issue: 9,
                 intent: intent.clone(),
                 digest: old.clone(),
@@ -849,6 +869,23 @@ fn recovery_is_explicit_scoped_and_replay_safe() {
             },
         );
         args["expected_version"] = json!(6);
+        if reroute {
+            let change = json!({"request_id":"reroute","expected_version":6,"issue":9,"task":"plan","model":"Astra","effort":"high"});
+            assert_eq!(
+                client.call(60, "live_set_task_model", change.clone())["status"],
+                "queued"
+            );
+            assert!(db.consume().unwrap());
+            assert_eq!(
+                client.call(61, "live_set_task_model", change)["status"],
+                "applied"
+            );
+            let view = client.call(62, "live_get_issue", json!({"issue":9}));
+            assert_eq!(view["tasks"]["plan"]["model"], "Astra");
+            assert_eq!(view["tasks"]["plan"]["effort"], "high");
+            assert!(db.snapshot().unwrap().claims().is_empty());
+            args["expected_version"] = json!(7);
+        }
         let mut wrong = vec![
             ("expected_version", json!(3)),
             ("issue", json!(10)),
@@ -914,6 +951,12 @@ fn recovery_is_explicit_scoped_and_replay_safe() {
                     ..
                 }
             )));
+        } else if reroute {
+            assert_eq!(s.runs[&1].model, Model::Sol);
+            assert_eq!(s.runs[&2].model, Model::Astra);
+            assert!(s.pending.values().any(
+                |e| matches!(e,Effect::Launch{run:2,resume:None,spec,..} if spec.effort=="high")
+            ));
         } else {
             assert_eq!(issue.revision, 0);
             assert_eq!(s.runs[&2].parent, Some(1));

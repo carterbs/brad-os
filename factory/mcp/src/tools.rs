@@ -57,10 +57,24 @@ pub fn recovery() -> [Value; 2] {
     ]
 }
 
+fn model() -> Value {
+    json!({"type":"string","enum":["Luna","Sol","Astra"]})
+}
+fn routing() -> Value {
+    let route = json!({"type":"object","additionalProperties":false,"required":["model"],
+        "properties":{"model":model(),"effort":identifier()}});
+    json!({"type":"object","additionalProperties":false,
+    "description":"Optional foreman assignments. Exact planned task keys override kind defaults. Omitted effort inherits the current value. Use Planning for the planner.",
+    "properties":{
+        "by_kind":{"type":"object","additionalProperties":false,"properties":{
+            "Planning":route,"Code":route,"Review":route,"Integration":route,"Check":route}},
+        "by_task":{"type":"object","maxProperties":128,"propertyNames":identifier(),"additionalProperties":route}
+    }})
+}
 pub fn accept_proposal() -> Value {
     command("accept_proposal",
         "Dot approves this exact reviewed proposal for factory planning. Use proposal and digest from list_issues.reviewable, and a stable unique decision reference. This starts work. Reconcile by request_id.",
-        json!({"proposal":identifier(),"digest":{"type":"string","pattern":"^[0-9a-f]{64}$"},"decision":identifier()}),
+        json!({"proposal":identifier(),"digest":{"type":"string","pattern":"^[0-9a-f]{64}$"},"decision":identifier(),"routing":routing()}),
         &["proposal","digest","decision"])
 }
 
@@ -122,9 +136,13 @@ pub fn tools(write: bool) -> Value {
             command(
                 "approve_issue",
                 "Create an issue from the exact owner-approved intent registered under this decision in the trusted deployment registry.",
-                json!({"decision":identifier()}),
+                json!({"decision":identifier(),"routing":routing()}),
                 &["decision"],
             ),
+            command("set_task_model",
+                "Change an unassigned or stopped task's next model and optional effort. Preserve role, dependencies and blocking state. Check get_issue and reconcile the receipt.",
+                json!({"issue":number(),"task":identifier(),"model":model(),"effort":identifier()}),
+                &["issue","task","model"]),
             command(
                 "hold_issue",
                 "Suspend dispatch for an issue and record the reason.",
@@ -158,7 +176,7 @@ mod tests {
         let all = tools(true);
         let published = all.as_array().unwrap();
         assert_eq!(read.as_array().unwrap(), &published[..7]);
-        assert_eq!(published.len(), 14);
+        assert_eq!(published.len(), 15);
         for (entry, (name, required, optional)) in published.iter().zip([
             ("get_issue", vec!["issue"], None),
             ("list_issues", vec![], None),
@@ -181,7 +199,12 @@ mod tests {
             (
                 "approve_issue",
                 vec!["request_id", "expected_version", "decision"],
-                None,
+                Some("routing"),
+            ),
+            (
+                "set_task_model",
+                vec!["request_id", "expected_version", "issue", "task", "model"],
+                Some("effort"),
             ),
             (
                 "hold_issue",
@@ -217,6 +240,8 @@ mod tests {
             for key in required.into_iter().chain(optional) {
                 let field = &fields[key];
                 match key {
+                    "model" => assert_eq!(field, &model()),
+                    "routing" => assert_eq!(field, &routing()),
                     "limit" => {
                         assert_eq!(field, &json!({"type":"integer","minimum":1,"maximum":100}))
                     }
@@ -237,5 +262,42 @@ mod tests {
                 }
             }
         }
+    }
+}
+pub fn qa() -> [Value; 3] {
+    let sha = json!({"type":"string","pattern":"^[0-9a-f]{40}$"});
+    let common = json!({"issue":number(),"task":identifier(),"run":number(),"assigned_head":sha,"evidence":text()});
+    let mut report = common.clone();
+    report["tested"] = sha;
+    report["verdict"] = json!({"type":"string","enum":["pass","fail"]});
+    let mut repair = common;
+    repair["target"] = identifier();
+    [tool("list_qa_requests","List stopped native work for recovery. Preserve candidates and holds. Workers own QA.",json!({}),&[]),
+ command("report_qa","Return existing exact-tree simulator evidence to a stopped worker. Supply tested commit or tree. Does not mark complete.",report,&["issue","task","run","assigned_head","tested","verdict","evidence"]),
+ command("request_repair","Route stopped downstream findings to a satisfied upstream code task and rerun dependents.",repair,&["issue","task","run","assigned_head","target","evidence"])]
+}
+
+pub fn failures() -> Value {
+    tool("list_failures","Read active executor alarms, heartbeat and durable failure / recovery history. Omit cursors for latest pages, use zero for full history. Advance after and scheduler_after independently using next_after. Timestamps are Unix seconds.",json!({
+        "after":{"type":"integer","minimum":0,"maximum":i64::MAX},
+        "scheduler_after":{"type":"integer","minimum":0,"maximum":i64::MAX},
+        "limit":{"type":"integer","minimum":1,"maximum":100}
+    }), &[])
+}
+
+#[test]
+fn recovery_preserves_legacy_tools_without_requiring_a_handoff() {
+    let tools = qa();
+    assert_eq!(tools[0]["name"], "list_qa_requests");
+    assert_eq!(tools[1]["name"], "report_qa");
+    assert_eq!(tools[2]["name"], "request_repair");
+    for text in [
+        include_str!("../../prompts/foreman-recovery.md"),
+        include_str!("../../prompts/foreman.md"),
+    ] {
+        assert!(text.contains("Workers own implementation"));
+        assert!(text.contains("live_report_qa"));
+        assert!(!text.contains("Serialize simulator use"));
+        assert!(!text.contains("Spawn one dedicated Mac QA agent"));
     }
 }

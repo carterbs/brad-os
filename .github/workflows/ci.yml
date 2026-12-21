@@ -24,6 +24,8 @@ jobs:
           java-version: '21'
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Check factory dashboard projections
+        run: python3 -B -m unittest discover -s factory/dashboard
       - name: Check specification and implementation bindings
         run: cargo test --locked -p dev-cli --test factory_contract
       - name: Verify queue, recovery, merge and release models

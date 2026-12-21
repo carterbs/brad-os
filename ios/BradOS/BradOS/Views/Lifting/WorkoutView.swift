@@ -28,6 +28,9 @@ struct WorkoutView: View {
     // Local edit state (set ID -> edited values)
     @State var localSetEdits: [String: SetEditState] = [:]
 
+    // Most recent completed set by exercise ID, loaded independently of logging
+    @State private var lastSetByExerciseID: [String: HistorySet] = [:]
+
     // Full-screen timer overlay
     @State var showingTimerOverlay = false
 
@@ -41,15 +44,23 @@ struct WorkoutView: View {
 
     var body: some View {
         ZStack {
-            ScrollView {
-                if isLoading {
-                    loadingContent
-                } else if let error = error {
-                    errorContent(error)
-                } else if let workout = workout {
-                    workoutContent(workout)
-                } else {
-                    emptyContent
+            ScrollViewReader { scrollProxy in
+                ScrollView {
+                    if isLoading {
+                        loadingContent
+                    } else if let error = error {
+                        errorContent(error)
+                    } else if let workout = workout {
+                        workoutContent(workout)
+                    } else {
+                        emptyContent
+                    }
+                }
+                .onChange(of: workout?.id) { _, _ in
+                    restoreExercisePosition(using: scrollProxy)
+                }
+                .onChange(of: workout?.exercises?.map(\.exerciseId) ?? []) { _, _ in
+                    restoreExercisePosition(using: scrollProxy)
                 }
             }
 
@@ -128,6 +139,15 @@ struct WorkoutView: View {
         }
         .task {
             await loadWorkout()
+        }
+        .task(id: workout?.id) {
+            guard let exercises = workout?.exercises else {
+                lastSetByExerciseID = [:]
+                return
+            }
+
+            lastSetByExerciseID = [:]
+            await loadLastSetReferences(for: exercises)
         }
         .refreshable {
             await loadWorkout()
@@ -312,6 +332,16 @@ struct WorkoutView: View {
         return formatter.string(from: date)
     }
 
+    private func restoreExercisePosition(using scrollProxy: ScrollViewProxy) {
+        guard let state = stateManager.currentState,
+              state.workoutId == workoutId,
+              let exerciseId = state.currentExerciseId,
+              workout?.exercises?.contains(where: { $0.exerciseId == exerciseId }) == true else {
+            return
+        }
+        scrollProxy.scrollTo(exerciseId, anchor: .top)
+    }
+
     // MARK: - Floating Action Buttons
 
     @ViewBuilder
@@ -338,6 +368,7 @@ struct WorkoutView: View {
             ForEach(exercises) { exercise in
                 ExerciseCard(
                     exercise: exercise,
+                    lastSet: lastSetByExerciseID[exercise.exerciseId],
                     isEditable: workoutStatus == .inProgress,
                     localEdits: localSetEditsForExercise(exercise.exerciseId),
                     onSetEdited: { setId, weight, reps, editedField in
@@ -360,6 +391,21 @@ struct WorkoutView: View {
                         Task { await removeSet(exerciseId: exercise.exerciseId) }
                     }
                 )
+                .id(exercise.exerciseId)
+            }
+        }
+    }
+
+    private func loadLastSetReferences(for exercises: [WorkoutExercise]) async {
+        for exerciseID in Set(exercises.map(\.exerciseId)) {
+            do {
+                let history = try await apiClient.getExerciseHistory(id: exerciseID)
+                guard !Task.isCancelled else { return }
+                if let lastSet = history.mostRecentSet {
+                    lastSetByExerciseID[exerciseID] = lastSet
+                }
+            } catch {
+                // History is a read-only reference; keep it absent when unavailable.
             }
         }
     }

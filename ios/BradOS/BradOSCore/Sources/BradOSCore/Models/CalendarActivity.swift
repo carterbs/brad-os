@@ -70,6 +70,9 @@ public struct ActivitySummary: Codable, Hashable, Sendable {
 
     // Cycling fields
     public var durationMinutes: Int?
+    public var distanceMeters: Double?
+    public var avgPower: Double?
+    public var avgHeartRate: Double?
     public var tss: Int?
     public var cyclingType: String?
 
@@ -86,6 +89,9 @@ public struct ActivitySummary: Codable, Hashable, Sendable {
         durationSeconds: Int? = nil,
         meditationType: String? = nil,
         durationMinutes: Int? = nil,
+        distanceMeters: Double? = nil,
+        avgPower: Double? = nil,
+        avgHeartRate: Double? = nil,
         tss: Int? = nil,
         cyclingType: String? = nil
     ) {
@@ -101,6 +107,9 @@ public struct ActivitySummary: Codable, Hashable, Sendable {
         self.durationSeconds = durationSeconds
         self.meditationType = meditationType
         self.durationMinutes = durationMinutes
+        self.distanceMeters = distanceMeters
+        self.avgPower = avgPower
+        self.avgHeartRate = avgHeartRate
         self.tss = tss
         self.cyclingType = cyclingType
     }
@@ -119,6 +128,9 @@ public struct ActivitySummary: Codable, Hashable, Sendable {
         durationSeconds = try container.decodeIfPresent(Int.self, forKey: .durationSeconds)
         meditationType = try container.decodeIfPresent(String.self, forKey: .meditationType)
         durationMinutes = try container.decodeIfPresent(Int.self, forKey: .durationMinutes)
+        distanceMeters = try container.decodeIfPresent(Double.self, forKey: .distanceMeters)
+        avgPower = try container.decodeIfPresent(Double.self, forKey: .avgPower)
+        avgHeartRate = try container.decodeIfPresent(Double.self, forKey: .avgHeartRate)
         tss = try container.decodeIfPresent(Int.self, forKey: .tss)
         cyclingType = try container.decodeIfPresent(String.self, forKey: .cyclingType)
     }

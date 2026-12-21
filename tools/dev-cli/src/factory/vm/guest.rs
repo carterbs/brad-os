@@ -1,0 +1,571 @@
+//! Runs only in the disposable guest. Everything the guest reports, including
+//! attachments, is worker evidence and has no authority over release gates.
+use super::*;
+use std::thread::sleep;
+
+const APP: &str = "com.bradcarter.brad-os";
+fn cmd(name: &str, args: &[&str]) -> Command {
+    let mut c = Command::new(name);
+    let work = std::env::current_dir().expect("guest work directory");
+    c.args(args).env(
+        "PATH",
+        format!(
+            "{}:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+            work.display()
+        ),
+    );
+    c
+}
+fn logged(mut c: Command, background: bool) -> io::Result<()> {
+    let log = File::options().create(true).append(true).open("qa.log")?;
+    let mut child = c
+        .stdin(Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log)
+        .spawn()?;
+    if !background {
+        require(child.wait()?.success(), "guest command failed")?;
+    }
+    Ok(())
+}
+fn prepare(share: &str) -> io::Result<()> {
+    logged(cmd("tar", &["xf", &format!("{share}/kit/kit.tar")]), false)?;
+    logged(
+        cmd("tar", &["xf", &format!("{share}/job/source.tar.gz")]),
+        false,
+    )?;
+    for file in ["package-lock.json", LOCK] {
+        require(
+            fs::read(file)?
+                == fs::read(
+                    Path::new(share)
+                        .join("kit")
+                        .join(Path::new(file).file_name().unwrap()),
+                )?,
+            "dependency pins changed, refresh offline kit",
+        )?;
+    }
+    require(
+        !Path::new("ios/BradOS/BradOS/GoogleService-Info.plist").exists(),
+        "unexpected Firebase plist",
+    )?;
+    fs::write(
+        "ios/BradOS/BradOS/GoogleService-Info.plist",
+        include_bytes!("../../qa_start/synthetic.plist"),
+    )?;
+    let pins = fs::read(LOCK)?;
+    let mut generate = cmd(
+        std::env::current_dir()?
+            .join("bin/xcodegen")
+            .to_str()
+            .ok_or(Error::other("guest path"))?,
+        &["generate"],
+    );
+    generate.current_dir("ios/BradOS");
+    logged(generate, false)?;
+    fs::create_dir_all(Path::new(LOCK).parent().unwrap())?;
+    fs::write(LOCK, pins)?;
+    let git = |args: &[&str]| {
+        output(cmd("git", &["-C", "SourcePackages/checkouts/SwiftLintPlugins"]).args(args))
+    };
+    let fingerprint = "ef7d692fc6706e8f5628e26bcafaefa445c58a97";
+    require(
+        git(&["rev-parse", "HEAD"])? == format!("{fingerprint}\n").as_bytes()
+            && git(&["status", "--porcelain"])?.is_empty(),
+        "unexpected lint plugin",
+    )?;
+    let trust = PathBuf::from(std::env::var_os("HOME").ok_or(Error::other("guest home missing"))?)
+        .join("Library/org.swift.swiftpm/security");
+    fs::create_dir_all(&trust)?;
+    fs::write(
+        trust.join("plugins.json"),
+        serde_json::to_vec(
+            &serde_json::json!([{"fingerprint":fingerprint,"packageIdentity":"swiftlintplugins","targetName":"SwiftLintBuildToolPlugin"}]),
+        )?,
+    )?;
+    fs::create_dir_all("Journey/Checks")?;
+    fs::write("Journey/project.yml", include_str!("Journey.yml"))?;
+    fs::copy(
+        format!("{share}/job/Journey.swift"),
+        "Journey/Checks/Journey.swift",
+    )?;
+    let mut generate = cmd(
+        std::env::current_dir()?
+            .join("bin/xcodegen")
+            .to_str()
+            .ok_or(Error::other("guest path"))?,
+        &["generate"],
+    );
+    generate.current_dir("Journey");
+    logged(generate, false)
+}
+fn services() -> io::Result<()> {
+    logged(
+        cmd(
+            "./node",
+            &[
+                "node_modules/typescript/bin/tsc",
+                "-p",
+                "packages/functions",
+            ],
+        ),
+        false,
+    )?;
+    logged(
+        cmd(
+            "jdk/bin/java",
+            &[
+                "-Xmx384m",
+                "-jar",
+                "firestore.jar",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "18223",
+                "--project_id",
+                "demo-brad-factory",
+            ],
+        ),
+        true,
+    )?;
+    fs::create_dir_all("otel")?;
+    let mut otel = cmd(
+        "./node",
+        &["--import", "tsx", "scripts/otel-collector/index.ts"],
+    );
+    otel.env("OTEL_OUTPUT_DIR", std::env::current_dir()?.join("otel"))
+        .env("OTEL_COLLECTOR_PORT", "18224");
+    logged(otel, true)?;
+    let mut api = cmd("./node", &["packages/functions/lib/server.js"]);
+    api.envs([
+        ("PORT", "18221"),
+        ("GOOGLE_CLOUD_PROJECT", "demo-brad-factory"),
+        ("GCLOUD_PROJECT", "demo-brad-factory"),
+        ("BRAD_LOCAL_DEV_ONLY", "true"),
+        ("NODE_ENV", "development"),
+        ("APP_CHECK_BYPASS", "true"),
+        ("FIRESTORE_EMULATOR_HOST", "127.0.0.1:18223"),
+    ]);
+    if Path::new("core.log").try_exists()? {
+        // Keep backend request counts independent of the truncated build log.
+        let log = File::create("api.log")?;
+        api.stdin(Stdio::null())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .spawn()?;
+    } else {
+        logged(api, true)?;
+    }
+    for _ in 0..120 {
+        if ["18223", "18224"]
+            .iter()
+            .all(|port| output(&mut cmd("nc", &["-z", "127.0.0.1", port])).is_ok())
+            && output(&mut cmd(
+                "curl",
+                &[
+                    "-fsS",
+                    "--max-time",
+                    "2",
+                    "http://127.0.0.1:18221/api/dev/health",
+                ],
+            ))
+            .is_ok()
+        {
+            return Ok(());
+        }
+        sleep(Duration::from_secs(1));
+    }
+    Err(Error::other("guest service readiness timeout"))
+}
+fn journey(share: &str) -> io::Result<()> {
+    prepare(share)?;
+    // Only the opt-in archive includes the wrapper. Run it inside this
+    // disposable guest, before starting any backend or simulator processes.
+    if Path::new(".nvmrc").try_exists()? {
+        let log = File::create("core.log")?;
+        let status = cmd(
+            "./scripts/factory-worker-test",
+            &[
+                "swift",
+                "test",
+                "--package-path",
+                "ios/BradOS/BradOSCore",
+                "--jobs",
+                "3",
+            ],
+        )
+        .stdin(Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log)
+        .status()?;
+        require(status.success(), "BradOSCore tests failed")?;
+    }
+    let device = String::from_utf8(output(&mut cmd(
+        "xcrun",
+        &[
+            "simctl",
+            "create",
+            "Factory",
+            "com.apple.CoreSimulator.SimDeviceType.iPhone-17",
+            "com.apple.CoreSimulator.SimRuntime.iOS-26-5",
+        ],
+    ))?)
+    .map_err(Error::other)?;
+    let id = device.trim();
+    let dest = format!("platform=iOS Simulator,id={id}");
+    logged(cmd("xcrun", &["simctl", "boot", id]), false)?;
+    services()?;
+    logged(
+        cmd(
+            "xcodebuild",
+            &[
+                "-project",
+                "ios/BradOS/BradOS.xcodeproj",
+                "-scheme",
+                "BradOS",
+                "-destination",
+                &dest,
+                "-derivedDataPath",
+                "dd",
+                "-clonedSourcePackagesDirPath",
+                "SourcePackages",
+                "-disableAutomaticPackageResolution",
+                "-skipPackageUpdates",
+                "-jobs",
+                "3",
+                // Simulator-only ad hoc signing preserves the application identifier
+                // required by SecItemAdd. No development certificate or profile.
+                "CODE_SIGN_IDENTITY=-",
+                "build",
+            ],
+        ),
+        false,
+    )?;
+    logged(cmd("xcrun", &["simctl", "bootstatus", id, "-b"]), false)?;
+    logged(
+        cmd(
+            "xcrun",
+            &[
+                "simctl",
+                "install",
+                id,
+                "dd/Build/Products/Debug-iphonesimulator/Brad OS.app",
+            ],
+        ),
+        false,
+    )?;
+    let mut launch = cmd("xcrun", &["simctl", "launch", id, APP]);
+    launch.envs([
+        (
+            "SIMCTL_CHILD_BRAD_OS_API_URL",
+            "http://127.0.0.1:18221/api/dev",
+        ),
+        (
+            "SIMCTL_CHILD_BRAD_OS_OTEL_BASE_URL",
+            "http://127.0.0.1:18224",
+        ),
+        ("SIMCTL_CHILD_BRAD_OS_SKIP_SYSTEM_PROMPTS", "1"),
+    ]);
+    logged(launch, false)?;
+    sleep(Duration::from_secs(8));
+    logged(
+        cmd("xcrun", &["simctl", "io", id, "screenshot", "initial.png"]),
+        false,
+    )?;
+    let result = logged(
+        cmd(
+            "xcodebuild",
+            &[
+                "test",
+                "-project",
+                "Journey/Journey.xcodeproj",
+                "-scheme",
+                "Journey",
+                "-destination",
+                &dest,
+                "-parallel-testing-enabled",
+                "NO",
+                "-derivedDataPath",
+                "JourneyDD",
+                "-resultBundlePath",
+                "journey.xcresult",
+                "-test-timeouts-enabled",
+                "YES",
+                "-default-test-execution-time-allowance",
+                "300",
+            ],
+        ),
+        false,
+    );
+    logged(
+        cmd(
+            "xcrun",
+            &[
+                "xcresulttool",
+                "export",
+                "attachments",
+                "--path",
+                "journey.xcresult",
+                "--output-path",
+                "images",
+            ],
+        ),
+        false,
+    )?;
+    result
+}
+// Only synthetic development requests. Never return request bodies, headers
+// or query strings. An incomplete log cannot establish exactly-once behavior.
+fn completion_counts(file: File) -> io::Result<String> {
+    use std::io::BufRead;
+    let mut counts = std::collections::BTreeMap::<String, (usize, usize)>::new();
+    let mut input = io::BufReader::new(file.take(8 << 20));
+    let mut line = String::new();
+    while input.read_line(&mut line)? != 0 {
+        if !line.ends_with('\n') {
+            return Ok("incomplete".into());
+        }
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
+            if v["message"] == "HTTP request completed"
+                && v["environment"] == "dev"
+                && v["method"] == "PUT"
+            {
+                if let Some(id) = v["path"].as_str().and_then(|p| {
+                    p.strip_prefix("/api/dev/workouts/")?
+                        .strip_suffix("/complete")
+                }) {
+                    require(
+                        !id.is_empty()
+                            && id.len() <= 128
+                            && id
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+                        "invalid synthetic id",
+                    )?;
+                    let (total, ok) = counts.entry(id.to_owned()).or_default();
+                    *total += 1;
+                    *ok += usize::from(matches!(v["status"].as_u64(), Some(200..=299)));
+                    require(counts.len() <= 128, "too many completions")?;
+                }
+            }
+        } else if line.contains("HTTP request completed") || line.contains("/complete") {
+            return Ok("incomplete".into());
+        }
+        line.clear();
+    }
+    if input.into_inner().limit() == 0 {
+        return Ok("incomplete".into());
+    }
+    Ok(serde_json::to_string(&counts)?)
+}
+
+fn image(path: &Path) -> io::Result<String> {
+    let mut c = cmd("sips", &["-s", "format", "png", "-Z", "1200"]);
+    c.arg(path).args(["--out", "scaled.png"]);
+    logged(c, false)?;
+    let bytes = fs::read("scaled.png")?;
+    require(bytes.len() < 1 << 20, "oversized image")?;
+    Ok(STANDARD.encode(bytes))
+}
+pub(super) fn main() -> io::Result<()> {
+    run("/Volumes/My Shared Files", "/private/tmp/qa", io::stdout())
+}
+fn run(share: &str, work: &str, writer: impl Write) -> io::Result<()> {
+    require(
+        Path::new(share).join("job/source.tar.gz").is_file(),
+        "not a QA guest",
+    )?;
+    fs::create_dir(work)?;
+    std::env::set_current_dir(work)?;
+    let result = journey(share);
+    let mut images = Vec::new();
+    if let Ok(first) = image(Path::new("initial.png")) {
+        images.push(first);
+    }
+    let before = images.len();
+    let mut files: Vec<_> = fs::read_dir("images")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| matches!(e, "png" | "jpg" | "jpeg" | "heic"))
+        })
+        .collect();
+    files.sort();
+    for path in files.iter().take(7) {
+        if let Ok(pic) = image(path) {
+            images.push(pic)
+        }
+    }
+    let mut log = format!("journey result {result:?}\n");
+    fn tail(mut file: File) -> io::Result<String> {
+        use std::io::{Seek, SeekFrom};
+        file.seek(SeekFrom::Start(
+            file.metadata()?.len().saturating_sub(32768),
+        ))?;
+        let mut bytes = Vec::new();
+        file.take(32768).read_to_end(&mut bytes)?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+    if let Ok(file) = File::open("qa.log") {
+        log.push_str(&tail(file)?);
+    }
+    if let Ok(api) = File::open("api.log") {
+        log.push_str(&format!(
+            "\nWorkout completion requests [total,successful]: {}\n",
+            completion_counts(api)?
+        ));
+    }
+    let evidence = Evidence {
+        core: File::open("core.log").ok().map(tail).transpose()?,
+        passed: result.is_ok() && images.len() > before,
+        log,
+        images,
+    };
+    serde_json::to_writer(writer, &evidence)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn counts_original_synthetic_workout_and_exposes_duplicates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("api");
+        let mut f = File::create(&path).unwrap();
+        for (id, status, method) in [
+            ("original", 200, "PUT"),
+            ("other", 200, "PUT"),
+            ("original", 200, "GET"),
+        ] {
+            writeln!(f,"{}",serde_json::json!({"environment":"dev","method":method,"path":format!("/api/dev/workouts/{id}/complete"),"message":"HTTP request completed","status":status})).unwrap();
+        }
+        let read = || completion_counts(File::open(&path).unwrap()).unwrap();
+        assert_eq!(read(), r#"{"original":[1,1],"other":[1,1]}"#);
+        writeln!(f,"{}",serde_json::json!({"environment":"dev","method":"PUT","path":"/api/dev/workouts/original/complete","message":"HTTP request completed","status":409})).unwrap();
+        assert_eq!(read(), r#"{"original":[2,1],"other":[1,1]}"#);
+        write!(f, "partial").unwrap();
+        assert_eq!(read(), "incomplete");
+    }
+
+    // Spawn a separate test process so the simulated guest never changes the
+    // test runner's working directory, HOME or tool lookup.
+    #[test]
+    fn synthetic_guest() {
+        if std::env::var_os("BRAD_TEST_GUEST_CHILD").is_some() {
+            let root = std::env::current_dir().unwrap();
+            let mut buffer = Vec::new();
+            run(root.join("share").to_str().unwrap(), "work", &mut buffer).unwrap();
+            let evidence: Evidence = serde_json::from_slice(&buffer).unwrap();
+            assert!(evidence.passed, "{}", evidence.log);
+            assert_eq!(evidence.images.len(), 2);
+            assert!(evidence
+                .core
+                .unwrap()
+                .contains("swift test --package-path ios/BradOS/BradOSCore --jobs 3"));
+            fs::remove_file("ios/BradOS/BradOS/GoogleService-Info.plist").unwrap();
+            // Prepare extracts the kit again, so use a persistent failure flag.
+            fs::write("reject-core", "").unwrap();
+            assert!(journey(root.join("share").to_str().unwrap())
+                .unwrap_err()
+                .to_string()
+                .contains("BradOSCore tests failed"));
+            assert!(evidence.log.contains("com.bradcarter.brad-os"));
+            assert!(evidence.log.contains("-disableAutomaticPackageResolution"));
+            assert!(evidence.log.contains("CODE_SIGN_IDENTITY=-"));
+            assert!(!evidence.log.contains("CODE_SIGNING_ALLOWED=NO"));
+            assert!(evidence.log.contains("-parallel-testing-enabled NO"));
+            assert!(!evidence.log.contains("skipPackagePluginValidation"));
+            assert!(
+                fs::read_to_string("ios/BradOS/BradOS/GoogleService-Info.plist")
+                    .unwrap()
+                    .contains("demo-brad-factory")
+            );
+            fs::remove_file("ios/BradOS/BradOS/GoogleService-Info.plist").unwrap();
+            fs::write("../share/kit/package-lock.json", "different").unwrap();
+            assert!(prepare(root.join("share").to_str().unwrap()).is_err());
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let fixture = root.join("fixture");
+        for dir in [
+            "share/job",
+            "share/kit",
+            "fixture/ios/BradOS/BradOS",
+            "fixture/images",
+            "fixture/scripts",
+            "fixture/jdk/bin",
+            "fixture/bin",
+        ] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        fs::create_dir_all(fixture.join(LOCK).parent().unwrap()).unwrap();
+        for file in [
+            "share/job/Journey.swift",
+            "share/kit/package-lock.json",
+            "share/kit/Package.resolved",
+            "fixture/package-lock.json",
+            "fixture/images/test.png",
+            "fixture/.nvmrc",
+        ] {
+            fs::write(root.join(file), "input").unwrap();
+        }
+        fs::write(fixture.join(LOCK), "input").unwrap();
+        for name in [
+            "scripts/factory-worker-test",
+            "bin/xcodegen",
+            "xcodebuild",
+            "xcrun",
+            "node",
+            "jdk/bin/java",
+            "curl",
+            "nc",
+            "git",
+            "sips",
+        ] {
+            let file = fixture.join(name);
+            let script = match name {
+                "git" => {
+                    "case \"$3\" in rev-parse) echo ef7d692fc6706e8f5628e26bcafaefa445c58a97;; esac"
+                }
+                "scripts/factory-worker-test" => "echo \"$@\"; test ! -e reject-core",
+                "sips" => "echo png > scaled.png",
+                _ => "echo \"$@\"",
+            };
+            fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
+            fs::set_permissions(file, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        for (path, member) in [
+            ("share/kit/kit.tar", "."),
+            ("share/job/source.tar.gz", "package-lock.json"),
+        ] {
+            assert!(Command::new("tar")
+                .current_dir(&fixture)
+                .arg("cf")
+                .arg(root.join(path))
+                .arg(member)
+                .status()
+                .unwrap()
+                .success());
+        }
+        let status = Command::new(std::env::current_exe().unwrap())
+            .env("HOME", &root)
+            .env("BRAD_TEST_GUEST_CHILD", "1")
+            .current_dir(root)
+            .args([
+                "--exact",
+                "factory::vm::guest::tests::synthetic_guest",
+                "--nocapture",
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+}

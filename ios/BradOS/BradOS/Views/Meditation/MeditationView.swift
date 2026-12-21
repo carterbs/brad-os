@@ -169,10 +169,7 @@ struct MeditationView: View {
                         duration: selectedDuration,
                         recoveredState: recoverableSession,
                         onComplete: { session in
-                            completedSession = session
-                            sessionState = .complete
-                            storage.clearMeditationState()
-                            saveSessionToServer(session)
+                            completeSession(session)
                         }
                     )
 
@@ -183,10 +180,7 @@ struct MeditationView: View {
                             preparedSegments: preparedSegments,
                             resolvedInterjections: resolvedInterjections,
                             onComplete: { session in
-                                completedSession = session
-                                sessionState = .complete
-                                storage.clearMeditationState()
-                                saveSessionToServer(session)
+                                completeSession(session)
                             }
                         )
                     }
@@ -320,6 +314,22 @@ struct MeditationView: View {
         storage.saveMeditationConfig(config)
         recoverableSession = nil
         sessionState = .active
+    }
+
+    private func completeSession(_ session: MeditationSession) {
+        completedSession = session
+        sessionState = .complete
+        saveError = nil
+
+        do {
+            try apiService.persistCompletedSession(session, storage: storage)
+        } catch {
+            isSavingSession = false
+            saveError = error
+            return
+        }
+
+        saveSessionToServer(session)
     }
 
     private func saveCategoryPreference(_ category: MeditationCategory) {

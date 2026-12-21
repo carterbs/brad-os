@@ -13,10 +13,125 @@ use std::{
     path::Path,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+pub mod health;
 pub(in crate::factory) mod identity;
+use health::{Fault, Monitor};
+pub(super) mod backlog;
 mod merge;
 mod observe;
 mod planner;
+pub(super) mod refill;
+#[doc(hidden)]
+pub use refill::replay_refresh;
+
+// The private manifest remains pinned, including its deployment-specific
+// clone, branch and credential restrictions. Version these assignment updates
+// with the executor, just like the existing Mac and artifact instructions.
+fn live_guidance(role: Role) -> &'static str {
+    let source = match role {
+        Role::Planner => include_str!("../../../../../factory/prompts/planner.md"),
+        Role::Worker => include_str!("../../../../../factory/prompts/worker.md"),
+        Role::Inspector => include_str!("../../../../../factory/prompts/inspector.md"),
+        Role::Integrator => return include_str!("../../../../../factory/prompts/delivery.md"),
+        Role::Foreman => return "",
+    };
+    source
+        .split_once("## Local factory update")
+        .expect("missing live role instructions")
+        .1
+        .trim()
+}
+
+#[test]
+fn live_roles_and_refresh_keep_the_seed_read_only() {
+    assert!(live_guidance(Role::Planner).contains("two exclusive"));
+    assert!(live_guidance(Role::Worker).contains("QA-Tree"));
+    assert!(live_guidance(Role::Inspector).contains("named concrete risk"));
+    assert!(live_guidance(Role::Integrator).contains("No routine Integrator"));
+    assert!(live_guidance(Role::Foreman).is_empty());
+    let refresh = include_str!("../../../../../factory/prompts/refresh.md");
+    assert!(refresh.contains("git clone --no-local --no-checkout"));
+    assert!(refresh.contains("Never fetch or create worktrees in the seed"));
+    assert!(refresh.contains("DOT: BASE_REFRESH"));
+}
+
+// App Server can retain the previous shell environment on thread/resume.
+// A lease belongs only to the new turn and dies when that turn stops.
+fn worker_thread<'a>(
+    prompt: &mut Value,
+    prior: Option<&'a Binding>,
+    reserved: bool,
+    refresh: bool,
+) -> Option<&'a str> {
+    if reserved && prior.is_some() {
+        prompt["repair"]=json!("This turn has a new isolated VM. Use the assigned head and feedback. Inspect the existing candidate independently. The supplied local_vm replaces old MAC_QA handoff wording. Repeat all scenarios with synthetic data and named screenshots, including adverse and nearby cases. Append --brados-core to factory-vm for SwiftPM. Record Worker QA v1 trailers for the exact staged tree. Publish only a single-parent child of the assigned head. Host handles base refresh.");
+        prompt["task"]["rationale"] = json!(github::WORKER_QA);
+    }
+    if refresh || reserved {
+        None
+    } else {
+        prior.map(Binding::thread)
+    }
+}
+
+#[test]
+fn vm_repairs_never_reuse_a_dead_channel() {
+    let old = Binding::new(1, "old".into(), "turn".into()).unwrap();
+    let mut prompt = json!({});
+    assert_eq!(
+        worker_thread(&mut prompt, Some(&old), false, false),
+        Some("old")
+    );
+    assert_eq!(worker_thread(&mut prompt, Some(&old), false, true), None);
+    assert_eq!(worker_thread(&mut prompt, None, true, false), None);
+    assert!(prompt["repair"].is_null());
+    assert_eq!(worker_thread(&mut prompt, Some(&old), true, false), None);
+    assert_eq!(prompt["task"]["rationale"], github::WORKER_QA);
+    assert!(prompt["repair"].as_str().unwrap().contains("--brados-core"));
+}
+
+fn recheck_prompt(prompt: &mut Value, reserved: bool, resume: bool) -> Result<(), String> {
+    require(
+        reserved && !resume && prompt["local_vm"].is_string(),
+        "retained Code recheck requires a fresh worker VM channel",
+    )?;
+    // Preserve the original plan digest. The receipt augments this assignment only.
+    prompt["task"]["rationale"] = json!(github::WORKER_QA);
+    prompt["recheck"] = json!(concat!(
+        "The assigned head contains the retained change merged with integration. ",
+        "Use a fresh private clone, Node 22 and scripts/factory-worker-test. ",
+        "For assigned BradOSCore SwiftPM tests append --brados-core after the evidence directory ",
+        "on the supplied factory-vm command. Check core.log for the passing guest test summary. ",
+        "Require a passing local_vm XCTest journey covering changed, adverse and nearby behavior, ",
+        "named interaction screenshots beyond pre-test capture and source.txt matching git write-tree. ",
+        "Record Worker QA v1 on a new single-parent task commit. If no repairs are needed, ",
+        "use --allow-empty with normal hooks. Never reuse prior evidence."
+    ));
+    Ok(())
+}
+
+#[test]
+fn recheck_needs_a_new_vm_channel_and_explicit_worker_qa() {
+    let mut prompt = json!({"task":{"rationale":"legacy"}});
+    assert!(recheck_prompt(&mut prompt, true, false).is_err());
+    prompt["local_vm"] = json!(include_str!("../../../../../factory/prompts/local-vm.md"));
+    assert!(recheck_prompt(&mut prompt, true, true).is_err());
+    assert!(recheck_prompt(&mut prompt, false, false).is_err());
+    recheck_prompt(&mut prompt, true, false).unwrap();
+    assert_eq!(prompt["task"]["rationale"], github::WORKER_QA);
+    let instructions = prompt["recheck"].as_str().unwrap();
+    for term in [
+        "Node 22",
+        "scripts/factory-worker-test",
+        "--brados-core",
+        "core.log",
+        "interaction screenshots",
+        "source.txt",
+        "git write-tree",
+    ] {
+        assert!(instructions.contains(term));
+    }
+}
 
 fn now() -> Result<u64, String> {
     SystemTime::now()
@@ -34,9 +149,12 @@ pub struct Service {
     socket: Option<Socket>,
     wake: bool,
     next_read: Instant,
+    next_batch: Instant,
+    health: Monitor,
     retry_protection: Instant,
     polls: BTreeMap<String, Instant>,
     merge_enabled: bool,
+    vm_leases: BTreeMap<u64, vm::Lease>,
     _lock: File,
 }
 
@@ -125,9 +243,12 @@ impl Service {
             socket: None,
             wake: true,
             next_read: Instant::now(),
+            next_batch: Instant::now(),
+            health: Monitor::open(&path)?,
             retry_protection: Instant::now(),
             polls: BTreeMap::new(),
             merge_enabled,
+            vm_leases: BTreeMap::new(),
             _lock: lock,
         };
         host.drain()?;
@@ -141,18 +262,28 @@ impl Service {
 
     fn drain(&mut self) -> Result<(), String> {
         let mut recovered = false;
-        loop {
+        // Drain through the current tail, including our own submitted input.
+        // New arrivals cannot extend this batch indefinitely.
+        let mut left = self.db.ingress_count()?;
+        while left > 0 {
             match self.db.consume() {
                 Ok(false) => return Ok(()),
-                Ok(true) => recovered = false,
+                Ok(true) => {
+                    recovered = false;
+                    left -= 1;
+                }
                 Err(e) if e == "clock jump requires Recover" && !recovered => {
                     runtime::recover(&mut self.db, now()?)?;
                     recovered = true;
                 }
-                Err(e) if e.starts_with("rejected input: ") => eprintln!("{e}"),
+                Err(e) if e.starts_with("rejected input: ") => {
+                    eprintln!("{e}");
+                    left -= 1;
+                }
                 Err(e) => return Err(e),
             }
         }
+        Ok(())
     }
     fn submit(&mut self, command: Command) -> Result<(), String> {
         let snapshot = self.db.snapshot()?;
@@ -191,9 +322,47 @@ impl Service {
         let attempt = &state.runs[&run];
         let role = Role::for_kind(spec.kind);
         let agent = &self.agents.roles[&role];
-        if runner != "local" || agent.tier != spec.model || agent.effort != spec.effort {
+        let mut authorized = (*spec).clone();
+        authorized.model = agent.tier;
+        authorized.effort.clone_from(&agent.effort);
+        state.issues[&issue].routing.apply(&mut authorized);
+        let Some(model) = self.agents.model_id(role, spec.model) else {
+            return self.report(run, Report::Blocked("no configured model for tier".into()));
+        };
+        if runner != "local" || authorized.model != spec.model || authorized.effort != spec.effort {
             return self.report(run, Report::Blocked("role policy mismatch".into()));
         }
+        // Keep the durable DAG node and launch claim, including legacy plans.
+        // A fresh claim allows one PR request or a read-only refresh check.
+        let preflight = spec.kind == Kind::Code
+            && state.project == "brados-live"
+            && refill::refresh(&state, attempt.parent);
+        let refresh =
+            preflight || (spec.kind == Kind::Integration && state.project == "brados-live");
+        if refresh && !preflight {
+            let current = &state.issues[&issue];
+            let deadline = Instant::now() + Duration::from_secs(45);
+            if let Some(report) = merge::prepare(
+                issue,
+                &head,
+                current.pr.as_deref(),
+                current.head == head
+                    && self.merge_enabled
+                    && self.agents.endpoint == identity::ENDPOINT,
+                |p| github::get(p, deadline),
+                || {
+                    identity::check_profiles(Path::new(identity::ROOT))
+                        .and_then(|_| identity::provision("integration"))
+                },
+                merge::execute,
+            ) {
+                return self.report(run, report);
+            }
+        }
+        let private = (spec.kind == Kind::Code && state.project == "brados-live")
+            .then(|| backlog::base(&state, attempt.parent))
+            .flatten();
+        let resume = if private.is_some() { None } else { resume };
         let prior = resume.as_deref().map(Binding::restore).transpose()?;
         if prior
             .as_ref()
@@ -205,7 +374,18 @@ impl Service {
       "project":state.project,"issue":issue,"run":run,"operation":key,"intent":state.issues[&issue].intent,
       "allowed_paths":self.policy.paths,"task":spec,"prerequisites":attempt.deps,
       "feedback":attempt.parent.and_then(|r|state.feedback.get(&r))});
+        if spec.kind == Kind::Planning && !state.issues[&issue].routing.by_task.is_empty() {
+            prompt["required_task_keys"] = json!(state.issues[&issue]
+                .routing
+                .by_task
+                .keys()
+                .collect::<Vec<_>>());
+        }
         let artifact = state.issues[&issue].intent.artifact;
+        if artifact.is_none() && state.project == "brados-live" {
+            prompt["mac_qa"] = json!(include_str!("../../../../../factory/prompts/mac-qa.md"));
+            prompt["delivery_target"]=json!("Use the configured base for every PR. Prior turns naming a different base are obsolete.");
+        }
         use codex::socket::ArtifactAccess;
         let mut access = None;
         if let Some(format) = artifact {
@@ -245,17 +425,26 @@ impl Service {
         } else {
             codex::output_schema()
         };
-        let instructions = if artifact.is_some() {
+        let instructions = if refresh {
+            prompt["role"] = json!("Worker");
+            format!(
+                "{}\n\n{}",
+                live_guidance(Role::Integrator),
+                include_str!("../../../../../factory/prompts/refresh.md")
+            )
+        } else if artifact.is_some() {
             format!(
                 "{}\n\n{}",
                 agent.prompt,
                 include_str!("../../../../../factory/prompts/artifact.md")
             )
+        } else if state.project == "brados-live" {
+            format!("{}\n\nCurrent deployment instructions supersede older delivery and QA wording. Integration is a host operation. Never launch an Integrator or request elevated access.\n{}", agent.prompt, live_guidance(role))
         } else {
             agent.prompt.clone()
         };
         let profile = if artifact.is_none() && self.agents.endpoint == identity::ENDPOINT {
-            let role = identity::profile(spec.kind);
+            let role = identity::profile(if refresh { Kind::Check } else { spec.kind });
             if let Err(error) = identity::check_profiles(Path::new(identity::ROOT))
                 .and_then(|_| identity::provision(role))
             {
@@ -265,32 +454,111 @@ impl Service {
         } else {
             None
         };
+        // Only a privileged operator can enable the local kit. No assignment
+        // fields or repository files select the host, VM or capability.
+        let vm_root = Path::new(identity::ROOT).join("private/vm");
+        let reserved = if profile == Some("code")
+            && spec.kind == Kind::Code
+            && vm_root.join("enabled").is_file()
+        {
+            if !vm::qualified(&vm_root) {
+                return self.report(
+                    run,
+                    Report::Blocked(
+                        "VM pool changed. Run the offline qualification journey before worker QA."
+                            .into(),
+                    ),
+                );
+            }
+            match vm::Lease::reserve() {
+                Ok(pair) => {
+                    prompt["local_vm"] =
+                        json!(include_str!("../../../../../factory/prompts/local-vm.md"));
+                    Some(pair)
+                }
+                Err(_) => {
+                    return self.report(
+                        run,
+                        Report::Blocked("cannot reserve local QA channel".into()),
+                    )
+                }
+            }
+        } else {
+            None
+        };
+        if let Some(base) = private {
+            if reserved.is_none() {
+                return self.report(
+                    run,
+                    Report::Blocked("private recovery requires fresh VM".into()),
+                );
+            }
+            prompt["head"] = json!(base);
+            prompt["task"]["rationale"] = json!(github::WORKER_QA);
+            prompt["recheck"]=json!("Follow the private recovery feedback for this new first publication. The refreshed head supersedes historical base references. Never overwrite an existing issue branch.");
+        }
+        if preflight {
+            prompt["feedback"]=json!("Read-only refresh only. Ignore historical implementation and publication instructions. Return the validated BASE_REFRESH handoff or a blocker. The host dispatches a new isolated Code worker after reconciliation.");
+            prompt["task"]["kind"] = json!("Check");
+        } else if spec.kind == Kind::Code
+            && !refill::configure(&state, attempt.parent, &mut prompt, reserved.is_some())
+        {
+            return self.report(
+                run,
+                Report::Blocked("automatic recovery requires fresh VM".into()),
+            );
+        }
+        let resume_thread = worker_thread(&mut prompt, prior.as_ref(), reserved.is_some(), refresh);
+        if state.recheck_parent(attempt.parent) {
+            if let Err(reason) = recheck_prompt(&mut prompt, reserved.is_some(), prior.is_some()) {
+                return self.report(run, Report::Blocked(reason));
+            }
+        }
         let result = self.socket.as_mut().ok_or("disconnected")?.launch(
             profile,
+            reserved.as_ref().map(|(lease, _)| lease.credential()),
             access.as_ref(),
-            &agent.model,
-            &agent.effort,
+            model,
+            &spec.effort,
             &self.cwd,
             &instructions,
             &prompt.to_string(),
             schema,
-            prior.as_ref().map(Binding::thread),
+            resume_thread,
         );
         let (thread, turn) = match result {
             Ok(ids) => ids,
             Err(e) => {
                 eprintln!("launch {run} unresolved: {e}");
+                let at = now()?;
+                self.health.fail("launch", Fault::classify(&e), at)?;
+                self.health
+                    .fail(&format!("run/{run}"), Fault::classify(&e), at)?;
                 self.socket = None;
                 return self.report(run, Report::Unknown);
             }
         };
+        self.health.clear("launch", now()?)?;
         let binding = Binding::new(run, thread, turn)?;
-        let report = binding.started(agent.tier);
+        let report = binding.started(spec.model);
         if let Report::Started { session, .. } = &report {
             self.db.bind(key, session)?;
         }
         self.wake = true;
-        self.report(run, report)
+        self.report(run, report)?;
+        if let Some((mut lease, socket)) = reserved {
+            let state = self.db.snapshot()?;
+            let attempt = &state.runs[&run];
+            if attempt.phase == RunPhase::Running && attempt.quarantine.is_none() {
+                if let Some(session) = &attempt.session {
+                    if Binding::restore(session)? == binding {
+                        lease.bind(socket, session.clone(), vm_root);
+                        self.vm_leases.insert(run, lease);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn dispatch(&mut self) -> Result<(), String> {
@@ -299,12 +567,17 @@ impl Service {
             if self.socket.is_none() {
                 break;
             }
-            let claim = if self.agents.repo == github::BRADOS {
+            let mut protection = None;
+            let claim = if !self.health.admit(now()?) {
+                self.db.guarded_claim(|| false)?
+            } else if self.agents.repo == github::BRADOS {
                 self.db.guarded_claim(|| {
                     if Instant::now() < self.retry_protection {
                         return false;
                     }
-                    if github::integration_ready(&self.policy) {
+                    let ok = github::integration_ready(&self.policy);
+                    protection = Some(ok);
+                    if ok {
                         return true;
                     }
                     eprintln!("launch held: integration protection unverified");
@@ -314,11 +587,19 @@ impl Service {
             } else {
                 self.db.service_claim()?
             };
+            match protection {
+                Some(true) => self.health.clear("protection", now()?)?,
+                Some(false) => self.health.fail("protection", Fault::Protection, now()?)?,
+                None => {}
+            }
             let Some((key, effect)) = claim else {
                 break;
             };
             match effect {
-                Effect::Launch { .. } => self.launch(&key, effect)?,
+                Effect::Launch { .. } => {
+                    self.launch(&key, effect)?;
+                    break;
+                }
                 Effect::Cancel { run } => {
                     if let Some(binding) = self.bound(run)? {
                         if let Err(e) = self
@@ -328,6 +609,8 @@ impl Service {
                             .interrupt(binding.thread(), binding.turn())
                         {
                             eprintln!("interrupt {run} unresolved: {e}");
+                            self.health
+                                .fail(&format!("run/{run}"), Fault::classify(&e), now()?)?;
                             self.socket = None;
                         }
                     }
@@ -341,8 +624,11 @@ impl Service {
                         &self.db.snapshot()?,
                         &effect,
                     ) {
+                        self.health
+                            .fail(&format!("github/{key}"), Fault::Merge, now()?)?;
                         eprintln!("guarded merge {key} requires reconciliation: {e}");
                     }
+                    break;
                 }
                 Effect::Observe { .. } => {}
                 // Read-only effects are reconciled by key on this and later passes.
@@ -371,7 +657,11 @@ impl Service {
     fn poll_github(&mut self) -> Result<(), String> {
         let state = self.db.snapshot()?;
         self.polls.retain(|k, _| state.pending.contains_key(k));
-        for (key, effect) in self.db.service_outstanding()? {
+        // Service the oldest due poll first. A slow remote cannot consume
+        // one full network timeout for every pending PR in a single pass.
+        let mut outstanding = self.db.service_outstanding()?;
+        outstanding.sort_by_key(|(key, _)| self.polls.get(key).copied());
+        for (key, effect) in outstanding {
             if matches!(
                 effect,
                 Effect::Launch { .. } | Effect::Cancel { .. } | Effect::Observe { .. }
@@ -409,7 +699,7 @@ impl Service {
                 &self.policy,
                 &state,
                 &effect,
-            )?;
+            );
             let wait = if matches!(effect, Effect::Merge { .. }) {
                 60
             } else {
@@ -417,17 +707,64 @@ impl Service {
             };
             self.polls
                 .insert(key.clone(), Instant::now() + Duration::from_secs(wait));
+            let receipt = match receipt {
+                Ok(v) => {
+                    self.health.clear(&format!("poll/{key}"), now()?)?;
+                    v
+                }
+                Err(e) => {
+                    let fault = match e.as_str() {
+                        github::GH_LIMIT => Fault::GithubLimit,
+                        github::GH_TIMEOUT => Fault::GithubTimeout,
+                        _ => Fault::Github,
+                    };
+                    self.health.fail(&format!("poll/{key}"), fault, now()?)?;
+                    break;
+                }
+            };
             if let Some(result) = receipt {
                 self.submit(Command::Receipt { key, result })?;
             }
+            break;
         }
         Ok(())
     }
 
     pub fn step(&mut self) -> Result<(), String> {
+        let result = self.cycle();
+        let at = now()?;
+        if result.is_err() {
+            self.health.fail("executor", Fault::ExecutorError, at)?;
+        } else {
+            self.health.beat(&self.db.snapshot()?, at)?;
+        }
+        result
+    }
+    fn cycle(&mut self) -> Result<(), String> {
         self.drain()?;
         let state = self.db.snapshot()?;
+        if Instant::now() >= self.next_batch {
+            self.next_batch = Instant::now() + Duration::from_secs(30);
+            self.recover_private(&state, now()?)?;
+        }
+        self.vm_leases.retain(|id, lease| {
+            state.runs.get(id).is_some_and(|run| {
+                lease.current(run)
+                    && !state.paused.contains(&run.issue)
+                    && !state.recovering.contains(id)
+            })
+        });
         let at = now()?;
+        for (&id, run) in &state.runs {
+            if run.phase == RunPhase::Unknown
+                && self
+                    .db
+                    .ownership_since(id)?
+                    .is_some_and(|t| at.saturating_sub(t) >= 120)
+            {
+                self.report(id, Report::Escalate)?;
+            }
+        }
         if at.saturating_sub(state.now) > 3600 {
             runtime::recover(&mut self.db, at)?;
             self.wake = true;
@@ -440,6 +777,9 @@ impl Service {
             self.submit(Command::Tick)?;
         }
         if self.socket.is_none() {
+            if !self.health.due("provider", at) {
+                return self.poll_github();
+            }
             let connection = if self.agents.endpoint == identity::ENDPOINT {
                 identity::check_profiles(Path::new(identity::ROOT))?;
                 Socket::connect_host()
@@ -448,32 +788,70 @@ impl Service {
             };
             match connection {
                 Ok(s) => {
+                    self.health.clear("provider", now()?)?;
                     self.socket = Some(s);
                     self.wake = true;
                 }
                 Err(e) => {
+                    self.health.fail("provider", Fault::classify(&e), now()?)?;
                     eprintln!("App Server unavailable: {e}");
                     return self.poll_github();
                 }
             }
         }
-        if self.socket.as_mut().unwrap().pump().is_err() {
-            self.socket = None;
-            return self.poll_github();
-        }
-        self.events();
-        self.dispatch()?;
-        self.events();
-        if self.socket.is_some() && (self.wake || Instant::now() >= self.next_read) {
+        // Observe first. A failing notification stream or new launch cannot
+        // repeatedly cut in front of reconciliation of existing claims.
+        if self.wake || Instant::now() >= self.next_read {
             self.wake = false;
             self.next_read = Instant::now() + Duration::from_secs(10);
             self.observe()?;
         }
+        if let Some(socket) = self.socket.as_mut() {
+            if !self.health.due("notifications", now()?) {
+                return self.poll_github();
+            }
+            if let Err(e) = socket.pump() {
+                self.health
+                    .fail("notifications", Fault::classify(&e), now()?)?;
+                self.socket = None;
+                self.wake = true;
+                return self.poll_github();
+            }
+            self.health.clear("notifications", now()?)?;
+            self.events();
+            self.dispatch()?;
+            self.events();
+            if self.socket.is_some() && self.wake {
+                self.wake = false;
+                self.observe()?;
+            }
+        }
         self.poll_github()
     }
     pub fn run(&mut self) -> Result<(), String> {
+        let live =
+            self.agents.endpoint == identity::ENDPOINT && self.policy.project == "brados-live";
+        let watchdog = live.then(health::watchdog);
+        if live {
+            std::thread::spawn(|| loop {
+                let result = std::process::Command::new("/usr/bin/python3")
+                    .args(["-I", "-c", include_str!("refresh.py")])
+                    .current_dir(identity::ROOT)
+                    .status();
+                if !matches!(result,Ok(s) if s.success()) {
+                    health::external("refresh", Fault::RefreshFailed);
+                    eprintln!("integration refresh needs attention");
+                }
+                std::thread::sleep(Duration::from_secs(30));
+            });
+        }
         loop {
             self.step()?;
+            if let Some(pulse) = &watchdog {
+                pulse
+                    .send(())
+                    .map_err(|_| "executor watchdog disconnected")?;
+            }
             std::thread::sleep(if self.socket.is_some() {
                 Duration::from_millis(250)
             } else {
@@ -491,7 +869,7 @@ fn fixture_agents(manifest: &Path) -> Agents {
     a
 }
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::factory::fixtures::{agree, policy};
 
@@ -535,7 +913,12 @@ mod tests {
         recovery_roundtrip(true);
     }
 
-    fn resolve_over_mcp(root: &Path, version: u64) {
+    pub(in crate::factory) fn resolve_over_mcp(
+        root: &Path,
+        version: u64,
+        run: u64,
+        read_back: bool,
+    ) {
         use std::{
             io::Write,
             process::{Command as Process, Stdio},
@@ -567,12 +950,17 @@ mod tests {
             .spawn()
             .unwrap();
         let mut stdin = child.stdin.take().unwrap();
+        let call = if read_back {
+            json!({"name":"live_get_request","arguments":{"request_id":format!("fixture-recovery-{run}")}})
+        } else {
+            json!({"name":"live_resolve_stopped_task","arguments":{
+                "request_id":format!("fixture-recovery-{run}"),"expected_version":version,"issue":1,"task":"a","run":run,
+                "rationale":"fixed","options":["Use local data","Try an empty fixture"]}})
+        };
         for message in [
             json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}}),
             json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
-            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"live_resolve_stopped_task","arguments":{
-                "request_id":"fixture-recovery","expected_version":version,"issue":1,"task":"a","run":2,
-                "rationale":"fixed","options":["Use local data","Try an empty fixture"]}}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":call}),
         ] {
             writeln!(stdin, "{message}").unwrap();
         }
@@ -590,7 +978,10 @@ mod tests {
         assert_eq!(frame["result"]["isError"], false, "{frame}");
         let receipt: Value =
             serde_json::from_str(frame["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(receipt["status"], "queued");
+        assert_eq!(
+            receipt["status"],
+            if read_back { "applied" } else { "queued" }
+        );
     }
 
     fn recovery_roundtrip(mcp: bool) {
@@ -626,7 +1017,7 @@ mod tests {
                 let s = db.snapshot().unwrap();
                 assert!(matches!(s.issues[&1].tasks["a"].status, Status::Blocked(_)));
                 if mcp {
-                    resolve_over_mcp(tmp.path(), s.version);
+                    resolve_over_mcp(tmp.path(), s.version, 2, false);
                 } else {
                     db.enqueue(&Envelope {
                         id: "resolve".into(),
@@ -666,7 +1057,7 @@ mod tests {
         if mcp {
             assert!(s.feedback[&2].contains("2. Try an empty fixture"));
             assert_eq!(
-                db.mailbox_status("foreman-mcp", "fixture-recovery")
+                db.mailbox_status("foreman-mcp", "fixture-recovery-2")
                     .unwrap()
                     .unwrap()
                     .1,
@@ -679,3 +1070,35 @@ mod tests {
 
 #[cfg(test)]
 mod artifact_tests;
+
+#[test]
+fn refresh_ownership_survives_crash_but_yields_to_owner() {
+    let (source, _) = include_str!("refresh.py")
+        .split_once("for n, q in conn.execute(")
+        .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(tmp.path().join("state")).unwrap();
+    std::fs::create_dir(tmp.path().join("private")).unwrap();
+    File::create(tmp.path().join("state/project.db")).unwrap();
+    let test = r#"
+conn=sqlite3.connect(":memory:")
+conn.execute("create table inbox(seq integer primary key,source,id,observed,response)")
+def hold(source, tag, issue, result):
+    conn.execute("insert into inbox values(null,?,?,?,?)",
+        (source,tag,json.dumps({"command":{"Hold":{"issue":issue}}}),result))
+assert not owns_hold(9,4)
+hold("base-refresh","refresh-4-hold-10",9,'{"Ok":{}}')
+assert owns_hold(9,4) and not owns_hold(9,5)
+hold("owner","hold",9,'{"Err":1}')
+hold("owner","hold",8,'{"Ok":{}}')
+assert owns_hold(9,4)
+hold("owner","hold",9,'{"Ok":{}}')
+assert not owns_hold(9,4)
+"#;
+    assert!(std::process::Command::new("python3")
+        .args(["-I", "-c", &format!("{source}\n{test}")])
+        .current_dir(tmp.path())
+        .status()
+        .unwrap()
+        .success());
+}
