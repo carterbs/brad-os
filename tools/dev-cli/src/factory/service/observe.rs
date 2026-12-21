@@ -329,6 +329,21 @@ fn quiet(turn: &Value) -> bool {
     turn.get("itemsView").is_none_or(|v| v == "full")
         && turn["items"].as_array().is_some_and(|items| {
             items.iter().all(|i| match i["type"].as_str() {
+                // Sleep is a display item in the pinned protocol. Some
+                // servers enrich it with millisecond timestamps. Reject a
+                // partial interval or active status, even on an idle turn.
+                Some("sleep") => {
+                    i["durationMs"].as_u64().is_some()
+                        && i["id"].as_str().is_some_and(|s| !s.trim().is_empty())
+                        && i.get("status").is_none()
+                        && match (i.get("startedAtMs"), i.get("completedAtMs")) {
+                            (None, None) => true,
+                            (Some(start), Some(end)) => {
+                                matches!((start.as_u64(),end.as_u64()),(Some(a),Some(b)) if a<=b)
+                            }
+                            _ => false,
+                        }
+                }
                 Some(
                     "userMessage" | "agentMessage" | "reasoning" | "plan" | "contextCompaction"
                     | "webSearch" | "imageView",
@@ -559,6 +574,79 @@ mod tests {
         };
         host.db.apply(&input).unwrap();
         host
+    }
+
+    #[test]
+    fn timer_does_not_hide_unsettled_work() {
+        let timer = json!({"type":"sleep","durationMs":10,"id":"timer"});
+        assert!(quiet(&json!({"items":[timer]})));
+        for fields in [
+            json!({"id":""}),
+            json!({"durationMs":-1}),
+            json!({"startedAtMs":1}),
+            json!({"completedAtMs":1}),
+            json!({"startedAtMs":2,"completedAtMs":1}),
+            json!({"startedAtMs":1,"completedAtMs":null}),
+            json!({"status":"inProgress"}),
+        ] {
+            let mut broken = timer.clone();
+            broken
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            assert!(!quiet(&json!({"items":[broken]})));
+        }
+        for neighbor in [
+            "collabAgentToolCall",
+            "subAgentActivity",
+            "futureTool",
+            "commandExecution",
+        ] {
+            assert!(!quiet(
+                &json!({"items":[timer,{"type":neighbor,"status":"inProgress"}]})
+            ));
+        }
+    }
+    #[test]
+    fn completed_timer_releases_escalated_writer_only_after_two_quiet_reads() {
+        for busy in [false, true] {
+            let dir = tempdir().unwrap();
+            let mut service = host(dir.path());
+            let (key, _) = service.db.service_claim().unwrap().unwrap();
+            let p = Binding::new(1, "planner".into(), "plan".into()).unwrap();
+            service.db.bind(&key, &json!(p).to_string()).unwrap();
+            service.report(1, p.started(Model::Sol)).unwrap();
+            service
+                .report(1, Report::Plan(crate::factory::fixtures::plan()))
+                .unwrap();
+            let (key, _) = service.db.service_claim().unwrap().unwrap();
+            let b = binding(2);
+            service.db.bind(&key, &json!(b).to_string()).unwrap();
+            for report in [b.started(Model::Luna), Report::Unknown, Report::Escalate] {
+                service.report(2, report).unwrap();
+            }
+            let before = service.db.snapshot().unwrap();
+            assert_eq!(before.runs[&2].phase, RunPhase::Escalated);
+            let first = json!({"id":"thread","status":{"type":"notLoaded"},"turns":[{"id":"turn","status":"completed","itemsView":"full","completedAt":40,"error":null,"items":[
+                {"type":"sleep","id":"timer","durationMs":30000,"startedAtMs":1000,"completedAtMs":31000},
+                {"type":"commandExecution","status":"completed"},
+                {"type":"agentMessage","phase":"final_answer","text":r#"{"outcome":"blocked","reason":"DOT: Published but checks are pending"}"#}
+            ]}]});
+            let mut second = first.clone();
+            if busy {
+                second["turns"][0]["items"][1]["status"] = json!("inProgress");
+            }
+            let (socket, server) = codex::socket::tests::terminal_reads(vec![first, second]);
+            service.socket = Some(socket);
+            service.observe().unwrap();
+            let after = service.db.snapshot().unwrap();
+            assert_eq!(after.runs[&2].stopped.is_some(), !busy);
+            assert_eq!(after.claims().len(), usize::from(busy));
+            assert_eq!(service.db.question(2).unwrap().is_some(), !busy);
+            assert_eq!(after.runs.len(), 2);
+            service.db.verify_replay().unwrap();
+            server.join().unwrap();
+        }
     }
 
     #[test]
