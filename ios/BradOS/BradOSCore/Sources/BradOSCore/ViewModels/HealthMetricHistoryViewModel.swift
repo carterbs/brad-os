@@ -102,6 +102,7 @@ public class HealthMetricHistoryViewModel {
     public var selectedRange: HealthChartRange = .sixMonths
     public var isLoading = false
     public var error: String?
+    public private(set) var loadStatus: HealthDataLoadStatus = .idle
     public var trendSlope: Double?
 
     private let apiClient: any APIClientProtocol
@@ -152,6 +153,7 @@ public class HealthMetricHistoryViewModel {
 
     public func loadData() async {
         isLoading = true
+        loadStatus = .loading
         error = nil
         defer { isLoading = false }
 
@@ -169,8 +171,10 @@ public class HealthMetricHistoryViewModel {
             allHistory = parseDatePoints(rawPoints)
             allSmoothedHistory = calculateSMA(points: allHistory, window: 7)
             updateTrend()
+            loadStatus = allHistory.isEmpty ? .empty : .loaded
         } catch {
             self.error = metric.errorMessage
+            loadStatus = .failed
             print("[\(metric.chartLabel)HistoryVM] Error: \(error)")
         }
     }
@@ -197,6 +201,7 @@ public class SleepHistoryViewModel {
     public var selectedRange: HealthChartRange = .sixMonths
     public var isLoading = false
     public var error: String?
+    public private(set) var loadStatus: HealthDataLoadStatus = .idle
 
     private let apiClient: any APIClientProtocol
 
@@ -248,6 +253,7 @@ public class SleepHistoryViewModel {
 
     public func loadData() async {
         isLoading = true
+        loadStatus = .loading
         error = nil
         defer { isLoading = false }
 
@@ -281,8 +287,10 @@ public class SleepHistoryViewModel {
                 }
             }
             allHistory = deduped.reversed()
+            loadStatus = allHistory.isEmpty ? .empty : .loaded
         } catch {
             self.error = "Failed to load sleep history"
+            loadStatus = .failed
             print("Error: \(error)")
         }
     }

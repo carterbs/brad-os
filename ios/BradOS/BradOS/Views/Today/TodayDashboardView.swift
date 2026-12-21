@@ -127,6 +127,7 @@ struct TodayDashboardView: View {
     TodayDashboardView()
         .environmentObject(AppState())
         .environmentObject(HealthKitManager())
+        .environmentObject(HealthKitSyncService(healthKitManager: HealthKitManager()))
         .preferredColorScheme(.light)
 }
 
@@ -134,6 +135,7 @@ struct TodayDashboardView: View {
     TodayDashboardView()
         .environmentObject(AppState())
         .environmentObject(HealthKitManager())
+        .environmentObject(HealthKitSyncService(healthKitManager: HealthKitManager()))
         .preferredColorScheme(.light)
 }
 
@@ -141,6 +143,7 @@ struct TodayDashboardView: View {
     TodayDashboardView()
         .environmentObject(AppState())
         .environmentObject(HealthKitManager())
+        .environmentObject(HealthKitSyncService(healthKitManager: HealthKitManager()))
         .preferredColorScheme(.light)
 }
 
