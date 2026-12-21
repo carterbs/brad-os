@@ -531,7 +531,13 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
                             (self.tip(&format!("factory/issue-{}", r.issue))? == original)
                                 .then_some(original)
                         })?;
-                        if (task.spec.rationale == WORKER_QA || state.recheck_parent(r.parent))
+                        if (task.spec.rationale == WORKER_QA
+                            || state.recheck_parent(r.parent)
+                            || r.parent
+                                .and_then(|n| state.feedback.get(&n))
+                                .is_some_and(|f| {
+                                    f.starts_with("Fresh VM retry of required check failed: ")
+                                }))
                             && state.project == "brados-live"
                         {
                             let commit = self.read(&format!("git/commits/{sha}"))?;
@@ -1504,4 +1510,57 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
                 .read(&format!("git/commits/{candidate}"))
                 .is_some_and(|v| v["sha"] == candidate && qa_record(&v).is_some())
     }
+}
+
+#[test]
+fn repair_requires_open_pr_exact_tip_and_no_stopped_publication() {
+    let head = "a".repeat(40);
+    for bad in ["", "task", "unknown", "head", "pr"] {
+        assert_eq!(
+            repair_ready(1, 3, &head, "7", |p| {
+                if p.ends_with("/pulls/7") {
+                    return Some(
+                        serde_json::json!({"number":7,"state":if bad=="pr"{"closed"}else{"open"},"merged":false,"draft":false,
+                    "head":{"repo":{"full_name":BRADOS},"ref":"factory/issue-1","sha":head},
+                    "base":{"repo":{"full_name":BRADOS},"ref":INTEGRATION}}),
+                    );
+                }
+                if p.ends_with("/git/ref/heads/factory/issue-1") {
+                    return Some(
+                        serde_json::json!({"ref":"refs/heads/factory/issue-1","object":{"type":"commit","sha":if bad=="head"{"b".repeat(40)}else{head.clone()}}}),
+                    );
+                }
+                assert!(p.ends_with("git/matching-refs/heads/factory/task-1-3"));
+                match bad {
+                    "task" => Some(serde_json::json!([{}])),
+                    "unknown" => None,
+                    _ => Some(serde_json::json!([])),
+                }
+            }),
+            bad.is_empty()
+        );
+    }
+}
+
+pub(super) fn repair_ready(
+    issue: u64,
+    run: u64,
+    head: &str,
+    pr: &str,
+    fetch: impl FnMut(&str) -> Option<Value>,
+) -> bool {
+    let mut api = Api {
+        repo: BRADOS,
+        base: INTEGRATION,
+        fetch,
+    };
+    api.tip(&format!("factory/issue-{issue}")).as_deref() == Some(head)
+        && api
+            .pr(issue, head, Some(pr))
+            .is_some_and(|v| v["state"] == "open" && v["draft"] == false && v["merged"] == false)
+        && api
+            .read(&format!(
+                "git/matching-refs/heads/factory/task-{issue}-{run}"
+            ))
+            .is_some_and(|v| v.as_array().is_some_and(Vec::is_empty))
 }

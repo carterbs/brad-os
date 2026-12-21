@@ -72,3 +72,13 @@ in integration history, and Worker QA v1 evidence for the published tree.
 A failed successor needs new authorization. Expiry does not terminate live work.
 The backlog health entry reports unheld blocked or checking Code with no live,
 ready or delayed work. It cannot release a claim or override a hold.
+
+Every VM-backed turn starts a new thread, including CI repairs. A resumed
+thread could inherit the previous turn's closed broker endpoint. Retry
+authorization for a stopped CI repair can be attached to the original batch
+item as `repair` with the exact stopped `run`, retained worktree `path` and
+staged Git `tree`. The host checks the original publication lineage, first
+repair, failed check, stopped binding, VM connection refusal, unchanged open
+PR and positive absence of the failed task ref. The next run must publish
+under its own identity and provide new QA. A new failure cannot reuse the
+same authorization.
