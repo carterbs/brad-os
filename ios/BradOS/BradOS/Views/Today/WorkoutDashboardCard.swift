@@ -1,28 +1,104 @@
 import SwiftUI
 import BradOSCore
 
+enum WorkoutDashboardCardState: Equatable {
+    case loading
+    case noWorkout
+    case pending
+    case inProgress
+    case completed
+    case skipped
+
+    init(workout: Workout?, isLoading: Bool) {
+        guard let workout else {
+            self = isLoading ? .loading : .noWorkout
+            return
+        }
+
+        self.init(status: workout.status)
+    }
+
+    init(status: WorkoutStatus) {
+        switch status {
+        case .pending:
+            self = .pending
+        case .inProgress:
+            self = .inProgress
+        case .completed:
+            self = .completed
+        case .skipped:
+            self = .skipped
+        }
+    }
+
+    var isReadyWorkout: Bool {
+        self == .pending
+    }
+
+    var badgeLabel: String? {
+        switch self {
+        case .pending: "Ready"
+        case .inProgress: "In Progress"
+        case .completed: "Completed"
+        case .skipped: "Skipped"
+        case .loading, .noWorkout: nil
+        }
+    }
+
+    var actionLabel: String? {
+        switch self {
+        case .pending: "Start Workout"
+        case .inProgress: "Continue"
+        case .completed, .skipped: "View"
+        case .loading, .noWorkout: nil
+        }
+    }
+
+    var accessibilityHint: String {
+        switch self {
+        case .pending: "Opens today's workout to start it."
+        case .inProgress: "Opens today's workout to continue."
+        case .completed, .skipped: "Opens today's workout details."
+        case .loading: "Workout details are loading."
+        case .noWorkout: "No workout is scheduled today."
+        }
+    }
+}
+
 /// Dashboard card displaying today's workout with proper states
 struct WorkoutDashboardCard: View {
     let workout: Workout?
     let isLoading: Bool
     let onTap: () -> Void
 
+    private var state: WorkoutDashboardCardState {
+        WorkoutDashboardCardState(workout: workout, isLoading: isLoading)
+    }
+
     var body: some View {
         Button(action: onTap) {
             cardContent
+                .contentShape(Rectangle())
         }
         .buttonStyle(PlainButtonStyle())
-        .disabled(isLoading && workout == nil)
+        .disabled(state == .loading)
+        .accessibilityIdentifier("today.workoutCard")
+        .accessibilityHint(state.accessibilityHint)
     }
 
     @ViewBuilder
     private var cardContent: some View {
-        if isLoading && workout == nil {
+        switch state {
+        case .loading:
             loadingState
-        } else if let workout = workout {
-            workoutContent(workout)
-        } else {
+        case .noWorkout:
             noWorkoutState
+        case .pending, .inProgress, .completed, .skipped:
+            if let workout {
+                workoutContent(workout)
+            } else {
+                noWorkoutState
+            }
         }
     }
 
@@ -90,10 +166,7 @@ struct WorkoutDashboardCard: View {
             }
 
             // Action link
-            HStack {
-                Spacer()
-                actionLink(for: workout.status)
-            }
+            actionLink(for: workout.status)
         }
         .daymarkSection()
         .auroraGlow(Theme.lifting)
@@ -125,48 +198,47 @@ struct WorkoutDashboardCard: View {
     @ViewBuilder
     private func statusBadge(for status: WorkoutStatus) -> some View {
         let config = badgeConfig(for: status)
-        Text(config.label)
-            .font(.caption)
-            .fontWeight(.medium)
-            .padding(.horizontal, Theme.Spacing.space2)
-            .padding(.vertical, Theme.Spacing.space1)
-            .background(config.color.opacity(0.2))
-            .foregroundColor(config.color)
-            .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
+        if let label = WorkoutDashboardCardState(status: status).badgeLabel {
+            Text(label)
+                .font(.caption)
+                .fontWeight(.medium)
+                .padding(.horizontal, Theme.Spacing.space2)
+                .padding(.vertical, Theme.Spacing.space1)
+                .background(config.color.opacity(0.2))
+                .foregroundColor(config.foregroundColor)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
+        }
     }
 
-    private func badgeConfig(for status: WorkoutStatus) -> (label: String, color: Color) {
+    private func badgeConfig(for status: WorkoutStatus) -> (color: Color, foregroundColor: Color) {
         switch status {
         case .pending:
-            return ("Ready", Theme.neutral)
+            return (Theme.neutral, Theme.textSecondary)
         case .inProgress:
-            return ("In Progress", Theme.warning)
+            return (Theme.warning, Theme.textSecondary)
         case .completed:
-            return ("Completed", Theme.success)
+            return (Theme.success, Theme.textSecondary)
         case .skipped:
-            return ("Skipped", Theme.neutral)
+            return (Theme.neutral, Theme.textSecondary)
         }
     }
 
     @ViewBuilder
     private func actionLink(for status: WorkoutStatus) -> some View {
-        HStack(spacing: Theme.Spacing.space1) {
-            Text(actionText(for: status))
-                .font(.callout.weight(.semibold))
-            Image(systemName: "chevron.right")
-                .font(.caption)
-        }
-        .foregroundColor(Theme.lifting)
-    }
-
-    private func actionText(for status: WorkoutStatus) -> String {
-        switch status {
-        case .pending:
-            return "Start Workout"
-        case .inProgress:
-            return "Continue"
-        case .completed, .skipped:
-            return "View"
+        if let actionLabel = WorkoutDashboardCardState(status: status).actionLabel {
+            HStack(spacing: Theme.Spacing.space2) {
+                Text(actionLabel)
+                    .font(.callout.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                Image(systemName: "arrow.right")
+                    .font(.caption.weight(.semibold))
+            }
+            .foregroundColor(Theme.interactivePrimary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Theme.Spacing.space3)
+            .padding(.vertical, Theme.Spacing.space2)
+            .background(Theme.interactivePrimary.opacity(status == .pending ? 0.14 : 0.08))
+            .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
         }
     }
 
@@ -192,7 +264,7 @@ struct WorkoutDashboardCard: View {
     )
     .padding()
     .background(AuroraBackground().ignoresSafeArea())
-    .preferredColorScheme(.dark)
+    .preferredColorScheme(.light)
 }
 
 #Preview("No Workout") {
@@ -203,7 +275,7 @@ struct WorkoutDashboardCard: View {
     )
     .padding()
     .background(AuroraBackground().ignoresSafeArea())
-    .preferredColorScheme(.dark)
+    .preferredColorScheme(.light)
 }
 
 #Preview("Pending") {
@@ -214,7 +286,7 @@ struct WorkoutDashboardCard: View {
     )
     .padding()
     .background(AuroraBackground().ignoresSafeArea())
-    .preferredColorScheme(.dark)
+    .preferredColorScheme(.light)
 }
 
 #Preview("In Progress") {
@@ -227,7 +299,7 @@ struct WorkoutDashboardCard: View {
     )
     .padding()
     .background(AuroraBackground().ignoresSafeArea())
-    .preferredColorScheme(.dark)
+    .preferredColorScheme(.light)
 }
 
 #Preview("Completed") {
@@ -240,5 +312,5 @@ struct WorkoutDashboardCard: View {
     )
     .padding()
     .background(AuroraBackground().ignoresSafeArea())
-    .preferredColorScheme(.dark)
+    .preferredColorScheme(.light)
 }

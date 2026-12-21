@@ -14,7 +14,7 @@ struct MealDayContent: View {
             Text(dayName)
                 .font(.headline)
                 .fontWeight(.bold)
-                .foregroundColor(Theme.mealPlan)
+                .foregroundColor(Theme.textPrimary)
 
             ForEach(sortedMeals) { entry in
                 mealRow(entry: entry)
@@ -100,13 +100,20 @@ struct MealPlanDashboardCard: View {
     var body: some View {
         Button(action: onTap) {
             cardContent
+                .contentShape(Rectangle())
         }
         .buttonStyle(PlainButtonStyle())
-        .onLongPressGesture {
-            let impact = UIImpactFeedbackGenerator(style: .medium)
-            impact.impactOccurred()
-            onLongPress?()
+        .accessibilityIdentifier("today.mealPlanCard")
+        .accessibilityHint("Opens the meal plan. Touch and hold to refresh it.")
+        .accessibilityAction(named: Text("Refresh meal plan")) {
+            refreshMealPlan()
         }
+        .highPriorityGesture(
+            LongPressGesture(minimumDuration: 0.5)
+                .onEnded { _ in
+                    refreshMealPlan()
+                }
+        )
     }
 
     @ViewBuilder
@@ -190,7 +197,7 @@ struct MealPlanDashboardCard: View {
                     Text(entry.mealName ?? "\u{2014}")
                         .font(.subheadline)
                         .foregroundColor(Theme.textPrimary)
-                        .lineLimit(1)
+                        .lineLimit(2)
 
                     Spacer()
 
@@ -204,6 +211,12 @@ struct MealPlanDashboardCard: View {
 
     private var todayDayName: String {
         dateContext.weekdayName
+    }
+
+    private func refreshMealPlan() {
+        let impact = UIImpactFeedbackGenerator(style: .medium)
+        impact.impactOccurred()
+        onLongPress?()
     }
 }
 
@@ -222,7 +235,7 @@ struct MealPlanDashboardCard: View {
     )
     .padding()
     .background(AuroraBackground().ignoresSafeArea())
-    .preferredColorScheme(.dark)
+    .preferredColorScheme(.light)
 }
 
 #Preview("Empty") {
@@ -233,7 +246,7 @@ struct MealPlanDashboardCard: View {
     )
     .padding()
     .background(AuroraBackground().ignoresSafeArea())
-    .preferredColorScheme(.dark)
+    .preferredColorScheme(.light)
 }
 
 #Preview("Loading") {
@@ -244,5 +257,5 @@ struct MealPlanDashboardCard: View {
     )
     .padding()
     .background(AuroraBackground().ignoresSafeArea())
-    .preferredColorScheme(.dark)
+    .preferredColorScheme(.light)
 }
