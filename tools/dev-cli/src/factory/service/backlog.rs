@@ -341,6 +341,14 @@ impl Service {
             .join("private/automatic-recovery")
             .is_file()
         {
+            if !vm::qualified(&Path::new(identity::ROOT).join("private/vm")) {
+                if self.health.due("vm-qualification", at) {
+                    self.health
+                        .fail("vm-qualification", Fault::Unconfirmed, at)?;
+                }
+                return Ok(());
+            }
+            self.health.clear("vm-qualification", at)?;
             return refill::refill(&self.policy, &mut self.db, s, at);
         }
         let path = Path::new(identity::ROOT).join("private/recovery-batch.json");

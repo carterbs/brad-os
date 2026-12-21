@@ -9,6 +9,8 @@ mod attention;
 mod codex;
 #[path = "verify_factory/delivery.rs"]
 mod delivery;
+#[path = "verify_factory/executor.rs"]
+mod executor;
 #[path = "verify_factory/foreman.rs"]
 mod foreman;
 #[path = "verify_factory/health.rs"]
@@ -75,6 +77,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("FailureJournal", 300),
         ("LostFailure", 0),
         ("ErasedFailure", 0),
+        ("ExecutorProgress", 246),
+        ("Orphan", 0),
+        ("Stale", 0),
         ("RefillProgress", 7296),
         ("StrandRefill", 0),
         ("ForgetRefill", 0),
@@ -117,6 +122,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             "FaultRecovery" | "SilentFault" | "UnsafeAdmission" | "FrozenProbe" => {
                 "FaultRecovery.tla"
             }
+            "ExecutorProgress" | "Stale" | "Orphan" => "ExecutorProgress.tla",
             "RefillProgress" | "SerialRefill" | "StrandRefill" | "ForgetRefill" => {
                 "RefillProgress.tla"
             }
@@ -148,6 +154,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         eprint!("{}", String::from_utf8_lossy(&output.stderr));
         let passed = if matches!(case, "LostFailure" | "ErasedFailure") {
             output.status.code() == Some(12) && log.contains("Invariant Inspectable is violated.")
+        } else if matches!(case, "Orphan" | "Stale") {
+            output.status.code() == Some(13)
+                && log.contains("Temporal properties were violated.")
+                && log.contains("Back to state")
+                && if case == "Orphan" {
+                    log.contains("dirty = {1}") && log.contains("step = \"scan\"")
+                } else {
+                    log.contains("decision = <<1, 0>>")
+                }
         } else if case == "SerialRefill" {
             output.status.code() == Some(13)
                 && log.contains("Temporal properties were violated.")
@@ -234,6 +249,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                     ", {distinct} distinct states found, 0 states left on queue."
                 ))
         };
+        if passed && case == "ExecutorProgress" {
+            executor::verify(&dir.join("vectors.dump"))?;
+        }
         if passed && case == "FaultRecovery" {
             health::verify(&dir.join("vectors.dump"))?;
         }
