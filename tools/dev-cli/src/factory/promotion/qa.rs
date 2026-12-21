@@ -311,7 +311,7 @@ impl LocalMacQa {
             ],
             &archive_log,
         )?;
-        let bundled = archive.join("Products/Applications/BradOS.app/GoogleService-Info.plist");
+        let bundled = archived_settings(&archive)?;
         if load_export_options(&bundled)? != firebase {
             return Err("archive Firebase settings differ from release settings".into());
         }
@@ -419,6 +419,40 @@ fn run_to_file(root: &Path, program: &str, args: &[&str], log: &Path) -> Result<
     }
 }
 
+#[cfg(any(test, target_os = "macos"))]
+fn archived_settings(archive: &Path) -> Result<PathBuf, String> {
+    let apps = fs::read_dir(archive.join("Products/Applications"))
+        .map_err(|_| "missing archived applications")?
+        .map(|item| item.map(|v| v.path()))
+        .collect::<std::io::Result<Vec<_>>>()
+        .map_err(|_| "cannot inspect archive")?
+        .into_iter()
+        .filter(|path| path.extension().is_some_and(|ext| ext == "app"))
+        .collect::<Vec<_>>();
+    let [app] = apps.as_slice() else {
+        return Err("expected only the BradOS app in archive".into());
+    };
+    if !app.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return Err("invalid archive app".into());
+    }
+    Ok(app.join("GoogleService-Info.plist"))
+}
+
+#[test]
+fn archive_uses_the_product_name_and_rejects_multiple_apps() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    assert!(archived_settings(root).is_err());
+    let apps = root.join("Products/Applications");
+    fs::create_dir_all(apps.join("Brad OS.app")).unwrap();
+    assert_eq!(
+        archived_settings(root).unwrap(),
+        apps.join("Brad OS.app/GoogleService-Info.plist")
+    );
+    fs::create_dir_all(apps.join("Other.app")).unwrap();
+    assert!(archived_settings(root).is_err());
+}
+
 fn exported_ipa(directory: &Path) -> Result<PathBuf, String> {
     let candidates = fs::read_dir(directory)
         .map_err(|_| "could not inspect private Xcode export output".to_owned())?
@@ -501,7 +535,7 @@ mod tests {
                 }
                 ("xcodebuild", Some("-project")) => {
                     let i = args.iter().position(|s| *s == "-archivePath").unwrap();
-                    let app = Path::new(args[i + 1]).join("Products/Applications/BradOS.app");
+                    let app = Path::new(args[i + 1]).join("Products/Applications/Brad OS.app");
                     fs::create_dir_all(&app).unwrap();
                     fs::copy(
                         root.join("ios/BradOS/BradOS/GoogleService-Info.plist"),
