@@ -51,6 +51,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("Admission", 1152),
         ("Artifacts", 4104),
         ("WorkerQA", 111),
+        ("WorkerPool", 16),
+        ("CoupledPool", 0),
         ("MacSlots", 608),
         ("DirtyMac", 0),
         ("StaleQA", 0),
@@ -102,6 +104,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let spec = match case {
             "Admission" => "Admission.tla",
             "WorkerQA" | "StaleQA" => "WorkerQA.tla",
+            "WorkerPool" | "CoupledPool" => "WorkerPool.tla",
             "MacSlots" | "DirtyMac" => "MacSlots.tla",
             "Artifacts" => "Artifacts.tla",
             "RoleDispatch" => "RoleDispatch.tla",
@@ -228,6 +231,11 @@ fn main() -> Result<(), Box<dyn Error>> {
                 && log.contains("issueTip = \"Child\"")
                 && log.contains("taskTip = \"Child\"")
                 && log.contains("head = \"Old\"")
+        } else if case == "CoupledPool" {
+            output.status.code() == Some(13)
+                && log.contains("Temporal properties were violated.")
+                && log.contains("started = 2")
+                && log.contains("Back to state")
         } else if case == "DirtyMac" {
             output.status.code() == Some(12)
                 && log.contains("Invariant Safety is violated.")
