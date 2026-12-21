@@ -82,3 +82,20 @@ repair, failed check, stopped binding, VM connection refusal, unchanged open
 PR and positive absence of the failed task ref. The next run must publish
 under its own identity and provide new QA. A new failure cannot reuse the
 same authorization.
+
+### Reviewed historical publications
+
+A stopped first Code run may have published on a newer protected parent
+before the host could observe its Check. Keep the pending effect. For a
+clean, independently tested projection, the trusted host may install
+`private/verified-publications/<run>.json` and its sibling `<run>.log`
+outside worker access. Record the numeric issue, run, predecessor
+(`after_issue`), expiry (`until`, Unix seconds), original head, actual parent,
+candidate, predecessor base_tree, projected tested_tree and SHA-256 log_digest.
+Use full Git object IDs. Retain both files through delivery.
+
+Check and Publish require the recorded predecessor merge at the protected
+tip, matching trees and evidence, both published refs and protected ancestry.
+A clean refresh checks the resulting tree against the record again. An expired
+admission, conflicting edit or changed tip needs fresh review. The record
+does not authorize clearing holds or bypassing protected CI.

@@ -357,7 +357,12 @@ fn protected_observation() {
     let mut db = Store::open(&dir.path().join("db"), policy()).unwrap();
     let mut r = seed(&mut db);
     r.pr = Some("7".into());
-    let check = |strict: bool, dup: bool, wrong: bool, base_name: &str| {
+    let verify = |strict: bool,
+                  dup: bool,
+                  wrong: bool,
+                  base_name: &str,
+                  prior: &str,
+                  relation: &str| {
         github::reconciliation_refs(
             &r,
             &github::CHECKS.map(str::to_string).into_iter().collect(),
@@ -379,7 +384,10 @@ fn protected_observation() {
                         json!({"ref":"refs/heads/factory/issue-1","object":{"type":"commit","sha":r.candidate}})
                     }
                     "pulls/7" => {
-                        json!({"number":7,"state":"open","merged":false,"head":{"sha":r.candidate,"ref":"factory/issue-1","repo":{"full_name":repo}},"base":{"sha":r.base,"ref":base_name,"repo":{"full_name":repo}}})
+                        json!({"number":7,"state":"open","merged":false,"head":{"sha":r.candidate,"ref":"factory/issue-1","repo":{"full_name":repo}},"base":{"sha":prior,"ref":base_name,"repo":{"full_name":repo}}})
+                    }
+                    p if p == format!("compare/{prior}...{}", r.base) && relation != "missing" => {
+                        json!({"status":relation,"merge_base_commit":{"sha":prior}})
                     }
                     p if p.starts_with("pulls?") => {
                         if dup {
@@ -396,6 +404,14 @@ fn protected_observation() {
             },
         )
     };
+    let prior = "f".repeat(40);
+    assert!(verify(true, false, false, "integration", &prior, "ahead").is_some());
+    for result in ["missing", "diverged", "behind"] {
+        assert!(verify(true, false, false, "integration", &prior, result).is_none());
+    }
+    assert!(verify(true, false, false, "main", &prior, "ahead").is_none());
+    let check =
+        |strict, dup, wrong, name: &str| verify(strict, dup, wrong, name, &r.base, "missing");
     assert!(check(true, false, false, "main").is_none());
     assert!(check(true, false, false, "integration").is_some());
     assert!(check(false, false, false, "integration").is_none());
