@@ -15,12 +15,14 @@ const FIRESTORE_HOST =
   process.env['FIRESTORE_EMULATOR_HOST'] ??
   process.env['BRAD_IT_FIRESTORE_HOST'] ??
   '127.0.0.1:8080';
-const FIRESTORE_PROJECT =
-  process.env['GOOGLE_CLOUD_PROJECT'] ??
-  process.env['BRAD_IT_EMULATOR_PROJECT'] ??
-  'brad-os';
-const FIRESTORE_REST_URL =
-  `http://${FIRESTORE_HOST}/v1/projects/${FIRESTORE_PROJECT}/databases/(default)/documents`;
+const FIRESTORE_PROJECT_CANDIDATES = [
+  process.env['GOOGLE_CLOUD_PROJECT'],
+  process.env['BRAD_IT_EMULATOR_PROJECT'],
+  'brad-os',
+  'demo-brad-os',
+].filter((project, index, projects): project is string =>
+  project !== undefined && projects.indexOf(project) === index
+);
 const createdRideIds: string[] = [];
 
 interface CalendarDay {
@@ -140,6 +142,7 @@ async function seedSyntheticStreams(
   ride: CyclingRide,
   streams: StreamFixture
 ): Promise<void> {
+  const projectAttempts: string[] = [];
   const fields: Record<string, unknown> = {
     activityId: { stringValue: ride.id },
     stravaActivityId: { integerValue: String(ride.stravaId) },
@@ -161,29 +164,49 @@ async function seedSyntheticStreams(
     };
   }
 
-  const response = await fetch(
-    `${FIRESTORE_REST_URL}/dev_users/default-user/cyclingActivities/${ride.id}/streams/data`,
-    {
+  for (const project of FIRESTORE_PROJECT_CANDIDATES) {
+    const firestoreRestUrl =
+      `http://${FIRESTORE_HOST}/v1/projects/${project}/databases/(default)/documents`;
+    const documentUrl =
+      `${firestoreRestUrl}/dev_users/default-user/cyclingActivities/${ride.id}/streams/data`;
+    const response = await fetch(documentUrl, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ fields }),
-    }
-  );
-  expect(response.status).toBe(200);
+    });
+    expect(response.status).toBe(200);
 
-  const persistedResponse = await fetch(
-    `${FIRESTORE_REST_URL}/dev_users/default-user/cyclingActivities/${ride.id}/streams/data`
-  );
-  expect(persistedResponse.status).toBe(200);
-  const persisted = (await persistedResponse.json()) as {
-    fields?: Record<string, unknown>;
-  };
-  expect(persisted.fields).toEqual(
-    expect.objectContaining({
-      activityId: { stringValue: ride.id },
-      sampleCount: { integerValue: String(streams.time.length) },
-      createdAt: { stringValue: expect.any(String) },
-    })
+    const persistedResponse = await fetch(documentUrl);
+    expect(persistedResponse.status).toBe(200);
+    const persisted = (await persistedResponse.json()) as {
+      fields?: Record<string, unknown>;
+    };
+    expect(persisted.fields).toEqual(
+      expect.objectContaining({
+        activityId: { stringValue: ride.id },
+        sampleCount: { integerValue: String(streams.time.length) },
+        createdAt: { stringValue: expect.any(String) },
+      })
+    );
+
+    const streamsResponse = await fetch(
+      `${CYCLING_URL}/activities/${ride.id}/streams`,
+      { headers: { 'x-user-id': 'default-user' } }
+    );
+    if (streamsResponse.status === 200) {
+      return;
+    }
+    projectAttempts.push(
+      `${project}: ${streamsResponse.status} ${await streamsResponse.text()}`
+    );
+    expect(streamsResponse.status).toBe(404);
+
+    const cleanupResponse = await fetch(documentUrl, { method: 'DELETE' });
+    expect([200, 404]).toContain(cleanupResponse.status);
+  }
+
+  throw new Error(
+    `Could not seed cycling streams in the API's Firestore project for ride ${ride.id}: ${projectAttempts.join('; ')}`
   );
 }
 
