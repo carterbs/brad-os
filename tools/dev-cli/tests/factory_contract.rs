@@ -78,6 +78,7 @@ fn protocol_alphabet_matches_specification() {
             Failed,
             Verified,
             Published,
+            PublishedRepair,
             LostRace,
             PullRequest,
             Evidence,

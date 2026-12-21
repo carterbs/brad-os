@@ -72,10 +72,46 @@ fn reclaim(root: &Path, name: &str, permit: &Permit) -> io::Result<()> {
     wait(tart(root, &["delete", name]).spawn()?, 30, permit)?;
     require(!disk.try_exists()?, "VM deletion not confirmed")
 }
+// One live executor owns the brokers. Serialize just admission for each
+// pool. File locks still enforce exclusive guests across processes.
+use std::sync::{Arc, Mutex};
+static WAITING: Mutex<Vec<(PathBuf, Arc<()>)>> = Mutex::new(Vec::new());
+struct Ticket(Arc<()>);
+impl Ticket {
+    fn enter(root: &Path) -> Self {
+        let id = Arc::new(());
+        WAITING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((root.to_owned(), id.clone()));
+        Self(id)
+    }
+    fn first(&self, root: &Path) -> bool {
+        WAITING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|(pool, _)| pool == root)
+            .is_some_and(|(_, id)| Arc::ptr_eq(id, &self.0))
+    }
+}
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        WAITING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(_, id)| !Arc::ptr_eq(id, &self.0));
+    }
+}
 fn claim<'a>(root: &'a Path, permit: &Permit) -> io::Result<Guest<'a>> {
     let start = Instant::now();
+    let ticket = Ticket::enter(root);
     let mut retry = std::collections::BTreeMap::new();
     while start.elapsed().as_secs() < 1200 && permit.active() {
+        if !ticket.first(root) {
+            thread::sleep(Duration::from_millis(100));
+            continue;
+        }
         for name in ["factory-qa-1", "factory-qa-2"] {
             let lock = File::options()
                 .create(true)
@@ -284,4 +320,47 @@ esac
     assert!(!root.join("unexpected").exists());
     assert!(!root.join("vms/vms/factory-qa-2").exists());
     assert!(root.join("vms/vms/factory-qa-1").exists());
+}
+
+#[test]
+fn newer_requests_cannot_race_the_oldest_waiter() {
+    use std::sync::atomic::Ordering;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let oldest = Ticket::enter(path);
+    let cancelled = Ticket::enter(path);
+    let second = Ticket::enter(path);
+    let other = Ticket::enter(&path.join("other"));
+    assert!(other.first(&path.join("other")));
+    assert!(!second.first(path));
+    drop(cancelled);
+    let permit = Permit::new();
+    thread::scope(|scope| {
+        let newer = scope.spawn(|| claim(path, &permit));
+        let start = Instant::now();
+        while WAITING
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(pool, _)| pool == path)
+            .count()
+            != 3
+        {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            thread::yield_now();
+        }
+        drop(oldest);
+        assert!(second.first(path));
+        assert!(!newer.is_finished());
+        drop(second);
+        let guest = newer.join().unwrap().unwrap();
+        let other_guest = claim(path, &permit).unwrap();
+        assert_ne!(guest.name, other_guest.name);
+    });
+    permit.0.store(false, Ordering::Release);
+    assert!(claim(path, &permit).is_err());
+    let invalid = path.join("absent");
+    assert!(claim(&invalid, &Permit::new()).is_err());
+    assert!(Ticket::enter(&invalid).first(&invalid));
+    assert!(Ticket::enter(path).first(path));
 }

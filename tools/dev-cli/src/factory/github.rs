@@ -23,6 +23,7 @@ pub(super) const CHECKS: [&str; 5] = [
 ];
 
 pub(super) mod cutover;
+mod repair;
 pub(super) mod verified;
 
 pub(super) fn supported_checks(checks: &BTreeSet<String>) -> bool {
@@ -611,7 +612,7 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
                 }
                 match self.relation(candidate, &tip)? {
                     "ahead" | "identical" if &issue.head == parent => {
-                        Some(Receipt::Published(candidate.clone()))
+                        self.publication(policy, state, *run, candidate)
                     }
                     "diverged" if self.contains(&tip, parent) => Some(Receipt::LostRace),
                     _ => None,

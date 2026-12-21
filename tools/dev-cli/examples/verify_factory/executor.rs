@@ -25,3 +25,40 @@ pub fn verify(path: &Path) -> Result<(), Box<dyn Error>> {
     }
     Ok(())
 }
+
+pub fn repair(path: &Path) -> Result<(), Box<dyn Error>> {
+    let mut seen = std::collections::BTreeSet::new();
+    for line in fs::read_to_string(path)?.lines() {
+        let Some(row) = line
+            .trim_start_matches("/\\ ")
+            .strip_prefix("decision = <<")
+        else {
+            continue;
+        };
+        if row == ">>" {
+            continue;
+        }
+        let v = row
+            .trim_end_matches(">>")
+            .split(", ")
+            .map(str::parse::<usize>)
+            .collect::<Result<Vec<_>, _>>()?;
+        let &[src, tests, regression, evidence, grant] = v.as_slice() else {
+            return Err("invalid repair vector".into());
+        };
+        if usize::from(dev_cli::factory::repair_budget(
+            src,
+            tests,
+            regression == 1,
+            evidence == 1,
+        )) != grant
+        {
+            return Err("repair admission differs from TLC".into());
+        }
+        seen.insert((src, tests, regression, evidence));
+    }
+    if seen.len() != 48 {
+        return Err("incomplete repair vectors".into());
+    }
+    Ok(())
+}
