@@ -23,6 +23,15 @@ struct Mutation {
 
 const MUTATIONS: &[Mutation] = &[
     Mutation {
+        name: "strand a completed worker after a timer",
+        file: "service/observe.rs",
+        original: r#"Some("sleep") => {"#,
+        replacement: r#"Some("unrecognizedTimer") => {"#,
+        test: "factory::service::observe::tests::completed_timer_releases_escalated_writer_only_after_two_quiet_reads",
+        test_file: "service/observe.rs",
+        assertion: "assert_eq!(after.runs[&2].stopped.is_some(), !busy);",
+    },
+    Mutation {
         name: "attempt to delete a running guest",
         file: "vm/host.rs",
         original: r#"info["State"] == "stopped" && info["Running"] == false && permit.active()"#,
@@ -172,6 +181,7 @@ fn stage(workspace: &Path) -> Result<()> {
         "factory/prompts/unattended.md", "factory/prompts/foreman.md", "factory/prompts/planner.md",
         "factory/prompts/worker.md", "factory/prompts/inspector.md", "factory/prompts/integrator.md",
         "factory/prompts/mac-qa.md", "factory/prompts/refresh.md", "factory/prompts/local-vm.md", "factory/prompts/delivery.md",
+        "factory/prompts/conflict.md",
     ] {
         fs::copy(root.join(file), workspace.join(file))?;
     }

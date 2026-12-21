@@ -28,7 +28,24 @@ pub struct Recheck {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Resolution {
+    pub tip: String,
+    pub base: String,
+    pub prior: Option<u64>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Proposal {
+    pub log: String,
+    pub run: u64,
+    pub target: Resolution,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Request {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<Proposal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recheck: Option<Recheck>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -102,6 +119,9 @@ impl Snapshot {
 
 impl Request {
     pub(super) fn publication_parent(&self) -> &str {
+        if let Some(a) = &self.resolution {
+            return &a.target.tip;
+        }
         self.recheck.as_ref().map_or(&self.head, |a| &a.published)
     }
 
@@ -194,6 +214,31 @@ impl Request {
                 && valid_hex(&self.evidence, 64),
             "incorrect reconciliation binding",
         )?;
+        if let Some(a) = &self.resolution {
+            let run = s.runs.get(&a.run).ok_or("unknown proposal")?;
+            s.confirm_blocked(self.issue, &run.key, a.run)?;
+            require(
+                self.recheck.is_none()
+                    && self.adoption.is_none()
+                    && s.strict_priority
+                    && i.phase == Phase::Active
+                    && i.tasks[&run.key].spec.kind == Kind::Code
+                    && i.tasks[&run.key].spec.deps.is_empty()
+                    && i.tasks.iter().all(|(key, t)| {
+                        key == &run.key
+                            || (t.spec.kind != Kind::Code && t.status == Status::Waiting)
+                    })
+                    && service::conflict::target(s, run).as_ref() == Some(&a.target)
+                    && valid_hex(&a.log, 64)
+                    && a.target.base == self.base
+                    && a.target.tip != self.candidate
+                    && a.target.prior.is_some() == (self.head != a.target.tip)
+                    && a.target
+                        .prior
+                        .is_none_or(|n| service::conflict::ancestor(s, run, n)),
+                "invalid conflict proposal",
+            )?;
+        }
         if let Some(a) = &self.recheck {
             self.validate_recheck(s, a)?;
         }
@@ -327,8 +372,12 @@ pub(super) fn transition(
             "missing base observation",
         )?;
         c.observed_base = observed_base;
-        let i = s.get(r.issue)?;
+        let i = s.issues.get_mut(&r.issue).ok_or("unknown issue")?;
         i.head = r.candidate.clone();
+        if let Some(a) = &r.resolution {
+            let key = &s.runs[&a.run].key;
+            i.tasks.get_mut(key).unwrap().status = Status::Satisfied(a.run);
+        }
         i.phase = Phase::Active;
         let mut stale: BTreeSet<_> = i
             .tasks
@@ -395,6 +444,15 @@ fn execute(db: &mut Store, r: &Request, remote: &mut impl Remote) -> Result<Clai
         false
     };
     r.validate(&s)?;
+    if let Some(a) = &r.resolution {
+        require(
+            db.assigned_head(a.run)? == r.head
+                && a.target
+                    .prior
+                    .is_none_or(|n| db.assigned_head(n).is_ok_and(|head| head == r.head)),
+            "proposal assignment changed",
+        )?;
+    }
     let (tip, base) = remote.observe(r)?;
     if let Some(a) = &r.adoption {
         require(

@@ -87,6 +87,7 @@ fn seed_head(db: &mut Store, parent: &str) -> Request {
     );
     let s = db.snapshot().unwrap();
     Request {
+        resolution: None,
         recheck: None,
         adoption: None,
         delivery_ref: DELIVERY_REF.into(),
@@ -790,6 +791,7 @@ fn checked_adoption_cli() {
     ]);
     let mut retry = Request {
         adoption: None,
+        resolution: None,
         recheck: Some(Recheck {
             task: "a".into(),
             run: 3,
@@ -1076,5 +1078,196 @@ fn retained_recheck_requires_proof_and_a_fresh_code_assignment() {
         }]
     ));
     assert!(retried.recheck_parent(retried.runs[&5].parent));
+    db.verify_replay().unwrap();
+}
+
+#[test]
+fn conflict_proposal_replays_lost_host_response_and_keeps_review_required() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db");
+    let mut db = Store::open(&path, policy()).unwrap();
+    let mut r = seed(&mut db);
+    runtime::recover(&mut db, 1).unwrap();
+    let apply = |db: &mut Store, actor, command| {
+        let version = db.snapshot().unwrap().version;
+        db.apply(&Envelope {
+            actor,
+            command,
+            expected: Some(version),
+            id: format!("proposal{version}"),
+            at: 1,
+            ..agree(1)
+        })
+        .unwrap();
+    };
+    let resolve = |key| Command::Resolve {
+        issue: 1,
+        key,
+        reason: "Read-only recovery assessment v1".into(),
+    };
+    apply(&mut db, Actor::Dot, resolve(Some("a".into())));
+    apply(&mut db, Actor::Dot, resolve(None));
+    let stop = |db: &mut Store, n, reason: &str| {
+        let (key, _) = db.service_claim().unwrap().unwrap();
+        let b = codex::Binding::new(n, format!("thread{n}"), "turn".into()).unwrap();
+        db.bind(&key, &serde_json::json!(b).to_string()).unwrap();
+        apply(
+            db,
+            Actor::Provider,
+            Command::Observe {
+                run: n,
+                report: b.started(Model::Luna),
+            },
+        );
+        apply(
+            db,
+            Actor::Provider,
+            Command::Observe {
+                run: n,
+                report: Report::Blocked(reason.into()),
+            },
+        );
+    };
+    stop(&mut db, 3, "Recovery assessment needs attention");
+    let s = db.snapshot().unwrap();
+    let x = Resolution {
+        tip: r.head.clone(),
+        base: r.base.clone(),
+        prior: None,
+    };
+    let pick =
+        |s: &Snapshot| service::conflict::choose(&policy(), s, 1, true, |_, _, _| Some(x.clone()));
+    let mut held = s.clone();
+    held.paused.insert(1);
+    assert!(pick(&held).is_none());
+    assert!(service::conflict::choose(&policy(), &s, 1, false, |_, _, _| panic!()).is_none());
+    assert!(service::conflict::ancestor(&s, &s.runs[&3], 2));
+    assert!(!service::conflict::ancestor(&s, &s.runs[&3], 1));
+    let mut downstream = s.clone();
+    let i = downstream.issues.get_mut(&1).unwrap();
+    let mut task = i.tasks.remove("review").unwrap();
+    task.spec.kind = Kind::Integration;
+    task.last = Some(3);
+    task.status = i.tasks["a"].status.clone();
+    i.tasks.insert("review".into(), task);
+    let code = i.tasks.get_mut("a").unwrap();
+    code.last = Some(2);
+    code.status = Status::Satisfied(2);
+    downstream.runs.get_mut(&3).unwrap().key = "review".into();
+    assert!(matches!(
+        pick(&downstream).unwrap().command,
+        Command::Feedback { .. }
+    ));
+    db.apply(&pick(&s).unwrap()).unwrap();
+    let assigned = db.snapshot().unwrap();
+    let mut prompt = serde_json::json!({"scope":"old","repair":"old"});
+    service::conflict::configure(&assigned, &assigned.runs[&4], &mut prompt, &x);
+    assert!(prompt["feedback"]
+        .as_str()
+        .unwrap()
+        .contains("Never push the issue branch"));
+    assert!(prompt["scope"].is_null() && prompt["repair"].is_null());
+    assert_eq!(prompt["allowed_paths"], serde_json::json!(["src"]));
+    stop(&mut db, 4, "proposed");
+    let stopped = db.snapshot().unwrap();
+    assert!(pick(&stopped).is_none());
+    let allowed = |n, q: &str| service::conflict::eligible_report(&stopped, &stopped.runs[&n], q);
+    assert!(allowed(3, "Assessment requires review: conflict"));
+    assert!(allowed(4, &format!("INTEGRATION_MOVED {}", x.base)));
+    assert!(!allowed(4, &format!("INTEGRATION_MOVED {}", x.tip)));
+    assert!(!allowed(4, "unclear intent"));
+    assert!(!allowed(4, "Provider safety flag"));
+    assert!(allowed(
+        4,
+        &format!(
+            "RESOLUTION {} {} {} {}",
+            x.base,
+            r.tree,
+            "a".repeat(64),
+            r.candidate
+        )
+    ));
+    assert!(!allowed(
+        4,
+        &format!(
+            "RESOLUTION {} {} {} {}",
+            x.base,
+            r.tree,
+            "z".repeat(64),
+            r.candidate
+        )
+    ));
+    let again = |s: &Snapshot, next: Resolution| {
+        service::conflict::choose(&policy(), s, 1, true, |_, _, _| Some(next.clone()))
+    };
+    let moved = Resolution {
+        base: "f".repeat(40),
+        ..x.clone()
+    };
+    assert_ne!(moved.base, x.base);
+    let retry = again(&stopped, moved.clone()).expect("changed integration must reopen QA");
+    let fresh = decide(&stopped, &retry, &policy()).unwrap().state;
+    assert_eq!(
+        service::conflict::target(&fresh, &fresh.runs[&5]),
+        Some(moved.clone())
+    );
+    assert_eq!(fresh.runs[&5].parent, Some(4));
+    assert!(again(
+        &stopped,
+        Resolution {
+            tip: "e".repeat(40),
+            ..moved.clone()
+        }
+    )
+    .is_none());
+    let mut exhausted = stopped.clone();
+    for n in [5, 6] {
+        exhausted.runs.insert(n, stopped.runs[&4].clone());
+    }
+    assert!(again(&exhausted, moved).is_none());
+    apply(
+        &mut db,
+        Actor::Dot,
+        Command::Hold {
+            issue: 1,
+            reason: "conflict".into(),
+        },
+    );
+    r.resolution = Some(Proposal {
+        run: 4,
+        target: x,
+        log: "f".repeat(64),
+    });
+    r.version = db.snapshot().unwrap().version;
+    let mut remote = Fake {
+        tip: r.head.clone(),
+        integration: r.base.clone(),
+        pushes: 0,
+        lose: true,
+    };
+    let mut forged = r.clone();
+    forged.resolution.as_mut().unwrap().target.tip = "f".repeat(40);
+    assert!(execute(&mut db, &forged, &mut remote).is_err());
+    assert_eq!(remote.pushes, 0);
+    assert_eq!(
+        execute(&mut db, &r, &mut remote).unwrap_err(),
+        "connection lost"
+    );
+    assert_eq!(
+        execute(&mut db, &r, &mut remote).unwrap().observed_base,
+        Some(r.base)
+    );
+    assert_eq!(remote.pushes, 1);
+    let after = db.snapshot().unwrap();
+    assert_eq!(after.issues[&1].head, r.candidate);
+    assert_eq!(after.issues[&1].tasks["a"].status, Status::Satisfied(4));
+    assert_eq!(after.issues[&1].tasks["review"].status, Status::Waiting);
+    assert!(after.paused.contains(&1));
+    apply(&mut db, Actor::Dot, resolve(None));
+    let after = db.snapshot().unwrap();
+    assert!(matches!(
+        after.issues[&1].tasks["review"].status,
+        Status::Assigned(_)
+    ));
     db.verify_replay().unwrap();
 }

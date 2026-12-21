@@ -130,10 +130,10 @@ mod tests {
         let mut db = Store::open(&dir.path().join("refill.db"), policy()).unwrap();
         db.service_init("test").unwrap();
         let s = blocked();
-        refill(&policy(), &mut db, &s, 5).unwrap();
+        refill(&policy(), &mut db, &s, 5, false).unwrap();
         assert_eq!(db.ingress_count().unwrap(), 0);
         db.enqueue(&agree(2)).unwrap();
-        refill(&policy(), &mut db, &s, 6).unwrap();
+        refill(&policy(), &mut db, &s, 6, true).unwrap();
         assert_eq!(db.ingress_count().unwrap(), 1);
         let q = format!(
             "MAC_QA {} /private/tmp/brados-job.ABC12345/worktree-170",
@@ -347,6 +347,155 @@ mod tests {
         s.runs.insert(3, s.runs[&2].clone());
         assert!(pick(&s, None, Target::Refresh).is_none());
     }
+    #[test]
+    fn automatic_continuation_requires_a_verified_sibling_and_current_remote() {
+        let mut s = blocked();
+        let q = format!(
+            "CONTINUE {} {} /private/tmp/brados-job.12345678/worktree",
+            "a".repeat(40),
+            "c".repeat(40)
+        );
+        let pick = |s: &Snapshot, text: &str, t: Target| {
+            select(
+                &policy(),
+                s,
+                1,
+                |_| Ok(Some(text.to_owned())),
+                |_, _, _, _| Some(t.clone()),
+            )
+            .unwrap()
+        };
+        assert!(pick(&s, &q, Target::Current).is_none());
+        let mut other = s.issues[&1].tasks["a"].clone();
+        other.status = Status::Satisfied(3);
+        s.issues
+            .get_mut(&1)
+            .unwrap()
+            .tasks
+            .insert("other".into(), other);
+        for bad in [
+            q.replace(&"a".repeat(40), &"b".repeat(40)),
+            format!("{q} force"),
+            q.replace("worktree", "../unsafe"),
+            q.replace(&"c".repeat(40), "oops"),
+        ] {
+            assert!(pick(&s, &bad, Target::Current).is_none());
+        }
+        assert!(pick(&s, &q, Target::Private("a".repeat(40))).is_none());
+        let e = pick(&s, &q, Target::Current).unwrap();
+        let next = decide(&s, &e, &policy()).unwrap().state;
+        assert!(next.feedback[&2].contains("preserved patch"));
+        assert!(pick(&s, &q, Target::Refresh).is_some());
+        s.feedback.insert(2, next.feedback[&2].clone());
+        assert!(pick(&s, &q, Target::Current).is_none());
+    }
+    #[test]
+    fn tooling_retries_only_unpublished_guest_failure_with_preserved_checks() {
+        let mut s = blocked();
+        let q = "The assigned isolated Mac QA run returned ENOENT twice before producing test results or screenshots. The staged source tree matched git write-tree, and the candidate remains unpublished. Please restore a working VM session and rerun the Journey; publish only after QA passes.";
+        let pick = |s: &Snapshot, reason: &str, t: Target| {
+            select(
+                &policy(),
+                s,
+                1,
+                |_| Ok(Some(reason.into())),
+                |_, _, _, _| Some(t.clone()),
+            )
+            .unwrap()
+        };
+        let private = Target::Private("b".repeat(40));
+        let mut spec = s.issues[&1].tasks["a"].spec.clone();
+        spec.paths = BTreeSet::from([
+            "tools/dev-cli/examples/verify_factory.rs".into(),
+            "formal/factory/Contract.tla".into(),
+        ]);
+        spec.objective = "Reduce CI runtime".into();
+        spec.evidence = "Measure tests".into();
+        spec.resources.clear();
+        assert!(tooling(&spec));
+        let mut payload = json!({"mac_qa":"old","task":spec});
+        route_tools(&mut payload);
+        assert!(payload["mac_qa"].is_null());
+        assert_eq!(payload["allowed_paths"], payload["task"]["paths"]);
+        assert!(payload["verification"]
+            .as_str()
+            .unwrap()
+            .contains("npm run validate"));
+        for word in [
+            "iOS",
+            "simulator",
+            "physical device",
+            "Swift",
+            "XCTest",
+            "MAC_QA",
+            "screenshot",
+        ] {
+            let mut app = spec.clone();
+            app.evidence = word.into();
+            assert!(!tooling(&app));
+        }
+        assert!(!native_requirement("check CI scenarios"));
+        assert!(native_requirement("test the app"));
+        let mut mixed = spec.clone();
+        mixed.paths.insert("ios/App.swift".into());
+        assert!(!tooling(&mixed));
+        let i = s.issues.get_mut(&1).unwrap();
+        i.tasks.get_mut("a").unwrap().spec = spec;
+        assert!(pick(&s, &format!("{q} safety flag"), private.clone()).is_none());
+        assert!(pick(&s, q, Target::Current).is_none());
+        let e = pick(&s, q, private.clone()).unwrap();
+        assert!(
+            matches!(e.command,Command::RecoverTask{action:Recovery::Guide{rationale,..},..} if rationale.contains("tooling checks"))
+        );
+        let i = s.issues.get_mut(&1).unwrap();
+        let mut check = i.tasks["a"].clone();
+        check.spec.kind = Kind::Check;
+        check.status = Status::Satisfied(1);
+        i.tasks.insert("baseline".into(), check);
+        i.tasks
+            .get_mut("a")
+            .unwrap()
+            .spec
+            .deps
+            .insert("baseline".into());
+        assert!(pick(&s, q, private.clone()).is_none());
+        s.runs
+            .get_mut(&2)
+            .unwrap()
+            .deps
+            .insert("baseline".into(), 1);
+        assert!(pick(&s, q, private.clone()).is_some());
+        s.feedback.insert(
+            1,
+            format!("Private Code recovery on {}\nretry", "b".repeat(40)),
+        );
+        s.runs.get_mut(&2).unwrap().parent = Some(1);
+        assert!(pick(&s, q, private.clone()).is_none());
+        let missing = "TLC jar unavailable before editing or publishing";
+        assert!(missing_tool("MISSING_TOOL TLC unpublished"));
+        assert!(pick(&s, missing, private.clone()).is_some());
+        assert!(pick(&s, "TLC jar unavailable after publishing", private.clone()).is_none());
+        s.runs.insert(3, s.runs[&2].clone());
+        assert!(pick(&s, missing, private).is_none());
+        assert!(payload["local_tools"]
+            .as_str()
+            .unwrap()
+            .contains("tla2tools.jar"));
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(
+            available_question(Some(missing.into()), d.path()),
+            Some(String::new())
+        );
+        assert_eq!(available_question(Some(q.into()), d.path()), Some(q.into()));
+        let file = d.path().join("tla2tools.jar");
+        assert!(!verified_file(&file, "bad"));
+        std::fs::write(&file, b"abc").unwrap();
+        assert!(!verified_file(&file, "bad"));
+        assert!(verified_file(
+            &file,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        ));
+    }
     fn blocked() -> Snapshot {
         let mut s = decide(&Snapshot::default(), &agree(1), &policy())
             .unwrap()
@@ -493,7 +642,9 @@ enum Reentry {
     Initial,
     Moved(String),
     Sibling,
+    Tooling,
     LostVm,
+    Continue,
 }
 
 fn select(
@@ -549,8 +700,14 @@ fn select(
             {
                 continue;
             }
-            let q = question(n)?;
             let run = &s.runs[&n];
+            if continuation::reviewing(s, run)
+                || continuation::repairing(s, run)
+                || conflict::target(s, run).is_some()
+            {
+                continue;
+            }
+            let q = question(n)?;
             let attempts = || {
                 s.runs
                     .values()
@@ -574,6 +731,40 @@ fn select(
                 choices.push((i.priority, n, id, k, n, String::new(), Reentry::Sibling));
             }
             let Some(q) = q else { continue };
+            // Legacy workers were sent through app QA even on tooling-only
+            // jobs. Treat the diagnostic as a hint, never as an instruction.
+            if tooling_checks(i, run)
+                && t.repairs == 0
+                && ((q.contains("ENOENT")
+                    && (q.contains("Mac QA") || q.contains("factory-vm"))
+                    && q.contains("unpublished")
+                    && !attempts().any(|r| backlog::base(s, r.parent).is_some()))
+                    || (missing_tool(&q)
+                        && attempts()
+                            .filter(|r| backlog::base(s, r.parent).is_some())
+                            .count()
+                            < 2))
+                && ![
+                    "safety",
+                    "conflict",
+                    "permission",
+                    "denied",
+                    "owner",
+                    "scope",
+                    "uncertain",
+                ]
+                .iter()
+                .any(|w| q.to_ascii_lowercase().contains(w))
+                && i.tasks
+                    .values()
+                    .filter(|t| t.spec.kind == Kind::Code)
+                    .count()
+                    == 1
+                && s.fits_recovery(policy, id, &t.spec)
+            {
+                choices.push((i.priority, n, id, k, n, String::new(), Reentry::Tooling));
+                continue;
+            }
             // Never execute worker text. Repeat a failed first publication
             // at most once and only on positive absence of all remote refs.
             if t.spec.kind == Kind::Code
@@ -635,6 +826,38 @@ fn select(
                 }
                 continue;
             }
+            // A worker can request one continuation after a sibling publishes.
+            // This is only a locator. Neither the worker nor its files authorize
+            // a push, a change of scope, or reuse of a previous test result.
+            if let ["CONTINUE", tip, tree, path] =
+                q.split_whitespace().collect::<Vec<_>>().as_slice()
+            {
+                if *tip == i.head
+                    && github::valid_sha(tree)
+                    && t.spec.kind == Kind::Code
+                    && t.repairs == 0
+                    && !t.spec.paths.is_empty()
+                    && s.fits_recovery(policy, id, &t.spec)
+                    && i.tasks.iter().any(|(name, other)| {
+                        name != k
+                            && other.spec.kind == Kind::Code
+                            && matches!(other.status, Status::Satisfied(_))
+                    })
+                    && !attempts()
+                        .any(|r| required(s, r.parent) || backlog::base(s, r.parent).is_some())
+                    && !s.runs.iter().any(|(num, r)| {
+                        r.issue == id
+                            && r.revision == i.revision
+                            && r.key == *k
+                            && required(s, Some(*num))
+                    })
+                {
+                    if let Some(locator) = hint(&format!("{tree} {path}")) {
+                        choices.push((i.priority,n,id,k,n,format!("{locator} Apply the preserved patch once in the fresh clone only if clean and within scope. Stop on conflict."),Reentry::Continue));
+                    }
+                }
+                continue;
+            }
             if !q.starts_with("MAC_QA ") {
                 continue;
             }
@@ -682,11 +905,19 @@ fn select(
         let Some(target) = lookup(id, &i.head, prior, old) else {
             continue;
         };
+        if stale == Reentry::Continue && matches!(target, Target::Private(_)) {
+            continue;
+        }
         if stale == Reentry::LostVm && !matches!(target, Target::Private(_)) {
             continue;
         }
         let note=format!("{locator} Work from a fresh private clone at the assigned head. Rebuild only the approved task, including any missing regression coverage. Verify all original scenarios in the supplied local_vm instead of historical MAC_QA. Use synthetic fixtures, named screenshots, adverse and adjacent cases and --brados-core. Require source.txt equal to git write-tree and all Worker QA v1 trailers. If already implemented, add only meaningful in-scope regression coverage. Never bypass required evidence, change release settings, or overwrite a branch. Publish only one new single-parent task commit on the assigned head. Stop on scope or ownership conflicts.");
-        let rationale = if matches!(stale, Reentry::Moved(_) | Reentry::Sibling) {
+        let rationale = if stale == Reentry::Tooling {
+            let Target::Private(tip) = target else {
+                continue;
+            };
+            format!("Private Code recovery on {tip}\nUse this protected base and a fresh private checkout. Verify the approved tooling checks and all Check prerequisites again before publication. Stop if an issue or task ref exists. Never change app code or test scope.")
+        } else if matches!(stale, Reentry::Moved(_) | Reentry::Sibling) {
             if !matches!(target, Target::Refresh) {
                 continue;
             }
@@ -784,7 +1015,39 @@ fn observe(
     })
 }
 
-pub(super) fn refill(policy: &Policy, db: &mut Store, s: &Snapshot, at: u64) -> Result<(), String> {
+fn missing_tool(q: &str) -> bool {
+    q == "MISSING_TOOL TLC unpublished"
+        || q.contains("TLC")
+            && q.contains("jar")
+            && q.contains("unavailable")
+            && q.contains("before editing or publishing")
+}
+fn verified_file(file: &Path, expected: &str) -> bool {
+    use sha2::{Digest, Sha256};
+    std::fs::read(file).is_ok_and(|data| format!("{:x}", Sha256::digest(data)) == expected)
+}
+fn available_question(q: Option<String>, root: &Path) -> Option<String> {
+    q.map(|reason| {
+        if missing_tool(&reason)
+            && !verified_file(
+                &root.join("bin/verification/tla2tools.jar"),
+                "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88",
+            )
+        {
+            // No question has different meaning for older preflight attempts.
+            String::new()
+        } else {
+            reason
+        }
+    })
+}
+pub(super) fn refill(
+    policy: &Policy,
+    db: &mut Store,
+    s: &Snapshot,
+    at: u64,
+    vm_ready: bool,
+) -> Result<(), String> {
     if db.ingress_count()? != 0 {
         return Ok(());
     }
@@ -793,10 +1056,71 @@ pub(super) fn refill(policy: &Policy, db: &mut Store, s: &Snapshot, at: u64) -> 
         policy,
         s,
         at,
-        |n| db.question(n),
+        |n| {
+            if !vm_ready
+                && !s
+                    .runs
+                    .get(&n)
+                    .is_some_and(|r| tooling_checks(&s.issues[&r.issue], r))
+            {
+                return Ok(Some(String::new()));
+            }
+            Ok(available_question(
+                db.question(n)?,
+                Path::new(identity::ROOT),
+            ))
+        },
         |id, h, n, old| observe_moved(id, h, n, old, |p| github::get(p, deadline)),
     )? {
         db.enqueue(&e)?;
+    } else if let Some(e) = continuation::choose(
+        policy,
+        s,
+        at,
+        vm_ready,
+        |n| {
+            // No diagnostic is normal, but a synthetic or stale snapshot
+            // must never stand in for a durable, dispatched assignment.
+            if db.assigned_head(n).is_err() {
+                return Ok(Some(String::new()));
+            }
+            db.question(n)
+        },
+        |n, r| reports::new_context(db, s, n, r),
+        |id, i, r| {
+            let n = i.tasks.get(&r.key)?.last?;
+            if db.assigned_head(n).ok()? != i.head {
+                return None;
+            }
+            github::resume_base(id, i, continuation::original(s, r)?, |path| {
+                github::get(path, deadline)
+            })
+        },
+    )? {
+        db.enqueue(&e)?;
+    }
+    if db.ingress_count()? == 0 {
+        if let Some(e) = conflict::choose(policy, s, at, vm_ready, |id, i, r| {
+            let n = i.tasks.get(&r.key)?.last?;
+            if db.assigned_head(n).ok()? != i.head {
+                return None;
+            }
+            let question = db.question(n).ok()??;
+            if !conflict::eligible_report(s, r, &question) {
+                conflict::retry_suite(
+                    vm_ready,
+                    conflict::target(s, r).is_some(),
+                    &i.tasks[&r.key].spec,
+                    &question,
+                    id,
+                    n,
+                    |path| github::get(path, deadline),
+                )?;
+            }
+            github::conflict_target(s, id, i, r, |path| github::get(path, deadline))
+        }) {
+            db.enqueue(&e)?;
+        }
     }
     Ok(())
 }

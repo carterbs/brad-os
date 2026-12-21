@@ -67,7 +67,7 @@ fn input(id: String, at: u64, command: Command) -> Envelope {
 pub fn recover(store: &mut Store, at: u64) -> Result<Transition, String> {
     let version = store.snapshot()?.version;
     store.apply(&input(
-        format!("recover/{version}/{at}"),
+        format!("priority-recover/{version}/{at}"),
         at,
         Command::Recover,
     ))

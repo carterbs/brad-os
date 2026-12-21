@@ -17,10 +17,14 @@ pub mod health;
 pub(in crate::factory) mod identity;
 use health::{Fault, Monitor};
 pub(super) mod backlog;
+pub(in crate::factory) mod conflict;
+mod continuation;
 mod merge;
 mod observe;
 mod planner;
+mod qa_route;
 pub(super) mod refill;
+mod reports;
 #[doc(hidden)]
 pub use refill::replay_refresh;
 
@@ -118,6 +122,72 @@ fn refresh_cannot_inherit_code_or_delivery_instructions() {
     }
 }
 
+// Only a narrow set of build and verification inputs is UI-independent.
+// Any explicit native acceptance step or mixed scope keeps the VM route.
+pub(super) fn tooling(spec: &Spec) -> bool {
+    spec.kind == Kind::Code
+        && spec.resources.is_empty()
+        && !spec.paths.is_empty()
+        && spec.paths.iter().all(|p| {
+            !p.contains("..")
+                && (p.starts_with("tools/dev-cli/examples/")
+                    || p.starts_with("docs/factory/")
+                    || p.starts_with("formal/factory/")
+                    || matches!(
+                        p.as_str(),
+                        "scripts/run-integration-tests.sh"
+                            | "scripts/run-integration-tests.test.ts"
+                            | "tools/dev-cli/factory-mutations.md"
+                            | "tools/dev-cli/src/integration_tests_runner.rs"
+                    ))
+        })
+        && ![&spec.objective, &spec.evidence, &spec.rationale]
+            .into_iter()
+            .chain(&spec.criteria)
+            .any(|line| native_requirement(line))
+}
+fn native_requirement(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| matches!(word, "ios" | "ui" | "app"))
+        || [
+            "simulator",
+            "physical device",
+            "swift",
+            "xctest",
+            "mac_qa",
+            "screenshot",
+            "factory-vm",
+            "iphone",
+            "healthkit",
+            "xcode",
+        ]
+        .iter()
+        .any(|w| lower.contains(w))
+}
+pub(super) fn tooling_checks(i: &Issue, r: &Run) -> bool {
+    let spec = &i.tasks[&r.key].spec;
+    tooling(spec)
+        && i.pr.is_none()
+        && ![&i.intent.outcome, &i.intent.constraints]
+            .into_iter()
+            .chain(&i.intent.criteria)
+            .any(|line| native_requirement(line))
+        && spec.deps.iter().all(|k| {
+            i.tasks.get(k).is_some_and(|t| {
+                t.spec.kind == Kind::Check
+                    && matches!(t.status,Status::Satisfied(n) if r.deps.get(k)==Some(&n))
+            })
+        })
+}
+fn route_tools(prompt: &mut Value) {
+    prompt.as_object_mut().unwrap().remove("mac_qa");
+    prompt["allowed_paths"] = prompt["task"]["paths"].clone();
+    prompt["local_tools"]=json!(format!("Use {}/bin/verification as V. Before testing create private writable temp and Codex directories in the job. Set TMPDIR and CODEX_HOME to their absolute paths, JAVA_TOOL_OPTIONS=-Djava.io.tmpdir=$TMPDIR and put /opt/homebrew/opt/openjdk@21/bin on PATH. For verify_factory use $V/tla2tools.jar after checking the expected SHA256 in the source. For pinned Codex and Kani use $V/npm/node_modules/.bin and $V/bin first on PATH. For Kani only, make a private copy of $V/home and set HOME to that copy and RUSTUP_HOME, CARGO_HOME and KANI_HOME to its .rustup, .cargo and .kani subdirectories. Check versions against the assigned workflow. No registry install needed. If TLC is missing before editing or publishing, return blocked with reason DOT: MISSING_TOOL TLC unpublished.",identity::ROOT));
+    prompt["verification"]=json!("Build tooling only. Run all approved tooling checks, preserve baseline evidence, npm run validate, normal hooks and protected CI. Record QA-Tree, QA-Tests, QA-Review and QA-UI with an explanation of why no UI is affected. Do not launch the app or request screenshots. If any approved requirement needs native QA, stop and report it.");
+}
+
 // App Server can retain the previous shell environment on thread/resume.
 // A lease belongs only to the new turn and dies when that turn stops.
 fn worker_thread<'a>(
@@ -127,14 +197,14 @@ fn worker_thread<'a>(
     refresh: bool,
 ) -> Option<&'a str> {
     if reserved {
+        qa_route::apply(prompt);
         // The project-wide planner allowlist can include files the current
         // task cannot publish. Reconciliation uses the narrower task scope.
         prompt["allowed_paths"] = prompt["task"]["paths"].clone();
         prompt["scope"] = json!(qa_repair::GUIDANCE);
     }
     if reserved && prior.is_some() {
-        prompt["repair"]=json!("This turn has a new isolated VM. Use the assigned head and feedback. Inspect the existing candidate independently. The supplied local_vm replaces old MAC_QA handoff wording. Repeat all scenarios with synthetic data and named screenshots, including adverse and nearby cases. Append --brados-core to factory-vm for SwiftPM. Record Worker QA v1 trailers for the exact staged tree. Publish only a single-parent child of the assigned head. Host handles base refresh.");
-        prompt["task"]["rationale"] = json!(github::WORKER_QA);
+        prompt["repair"]=json!("This turn has a new isolated VM. Use the assigned head and feedback. Inspect the existing candidate independently. Repeat all scenarios with synthetic data and named screenshots, including adverse and nearby cases. Append --brados-core to factory-vm for SwiftPM. Record Worker QA v1 trailers for the exact staged tree. Publish only a single-parent child of the assigned head. Host handles base refresh.");
     }
     if refresh || reserved {
         None
@@ -221,6 +291,7 @@ pub struct Service {
     socket: Option<Socket>,
     wake: bool,
     next_read: Instant,
+    report_cursor: u64,
     next_batch: Instant,
     health: Monitor,
     retry_protection: Instant,
@@ -315,6 +386,7 @@ impl Service {
             socket: None,
             wake: true,
             next_read: Instant::now(),
+            report_cursor: 0,
             next_batch: Instant::now(),
             health: Monitor::open(&path)?,
             retry_protection: Instant::now(),
@@ -409,9 +481,11 @@ impl Service {
         let preflight = spec.kind == Kind::Code
             && state.project == "brados-live"
             && refill::refresh(&state, attempt.parent);
-        let refresh =
-            preflight || (spec.kind == Kind::Integration && state.project == "brados-live");
-        if refresh && !preflight {
+        let review = state.project == "brados-live" && continuation::reviewing(&state, attempt);
+        let refresh = review
+            || preflight
+            || (spec.kind == Kind::Integration && state.project == "brados-live");
+        if refresh && !preflight && !review {
             let current = &state.issues[&issue];
             let deadline = Instant::now() + Duration::from_secs(45);
             if let Some(report) = merge::prepare(
@@ -434,7 +508,15 @@ impl Service {
         let private = (spec.kind == Kind::Code && state.project == "brados-live")
             .then(|| backlog::base(&state, attempt.parent))
             .flatten();
-        let resume = if private.is_some() { None } else { resume };
+        let proposal = conflict::target(&state, attempt);
+        let resume = if proposal.is_some()
+            || private.is_some()
+            || continuation::repairing(&state, attempt)
+        {
+            None
+        } else {
+            resume
+        };
         let prior = resume.as_deref().map(Binding::restore).transpose()?;
         if prior
             .as_ref()
@@ -455,7 +537,9 @@ impl Service {
         }
         let artifact = state.issues[&issue].intent.artifact;
         if artifact.is_none() && state.project == "brados-live" {
-            prompt["mac_qa"] = json!(include_str!("../../../../../factory/prompts/mac-qa.md"));
+            if spec.kind == Kind::Code {
+                prompt["mac_qa"] = json!(include_str!("../../../../../factory/prompts/mac-qa.md"));
+            }
             prompt["delivery_target"]=json!("Use the configured base for every PR. Prior turns naming a different base are obsolete.");
         }
         use codex::socket::ArtifactAccess;
@@ -497,7 +581,14 @@ impl Service {
         } else {
             codex::output_schema()
         };
-        let instructions = if refresh {
+        let schema = if review {
+            continuation::schema()
+        } else {
+            schema
+        };
+        let mut instructions = if review {
+            continuation::INSTRUCTIONS.to_owned()
+        } else if refresh {
             prompt["role"] = json!("Worker");
             format!(
                 "{}\n\n{}",
@@ -529,7 +620,17 @@ impl Service {
         // Only a privileged operator can enable the local kit. No assignment
         // fields or repository files select the host, VM or capability.
         let vm_root = Path::new(identity::ROOT).join("private/vm");
-        let reserved = if profile == Some("code")
+        let tools_only = profile == Some("code")
+            && state.project == "brados-live"
+            && !refresh
+            && tooling_checks(&state.issues[&issue], attempt)
+            && !state.recheck_parent(attempt.parent)
+            && !refill::required(&state, attempt.parent);
+        if tools_only {
+            route_tools(&mut prompt);
+        }
+        let reserved = if !tools_only
+            && profile == Some("code")
             && spec.kind == Kind::Code
             && vm_root.join("enabled").is_file()
         {
@@ -559,7 +660,7 @@ impl Service {
             None
         };
         if let Some(base) = private {
-            if reserved.is_none() {
+            if reserved.is_none() && !tools_only {
                 return self.report(
                     run,
                     Report::Blocked("private recovery requires fresh VM".into()),
@@ -578,13 +679,44 @@ impl Service {
                 Report::Blocked("automatic recovery requires fresh VM".into()),
             );
         }
-        let resume_thread = worker_thread(&mut prompt, prior.as_ref(), reserved.is_some(), refresh);
-        if refresh {
+        let resume_thread = worker_thread(
+            &mut prompt,
+            prior.as_ref(),
+            reserved.is_some(),
+            refresh || tools_only,
+        );
+        if review {
+            let problem = self
+                .db
+                .question(
+                    continuation::original(&state, attempt).ok_or("missing stopped assignment")?,
+                )?
+                .unwrap_or_else(|| continuation::NO_DETAIL.into());
+            prompt = continuation::assignment(&state, attempt, &problem);
+        } else if refresh {
             prompt = refresh_assignment(&prompt);
         } else if state.recheck_parent(attempt.parent) {
             if let Err(reason) = recheck_prompt(&mut prompt, reserved.is_some(), prior.is_some()) {
                 return self.report(run, Report::Blocked(reason));
             }
+        }
+        if let Some(x) = proposal {
+            if review || refresh || spec.kind != Kind::Code || (!tools_only && reserved.is_none()) {
+                return self.report(
+                    run,
+                    Report::Blocked("Conflict resolution requires an isolated Code worker".into()),
+                );
+            }
+            conflict::configure(&state, attempt, &mut prompt, &x);
+            instructions.push_str("\n\n");
+            instructions.push_str(include_str!("../../../../../factory/prompts/conflict.md"));
+        }
+        if state.project == "brados-live"
+            && (review || matches!(spec.kind, Kind::Code | Kind::Check | Kind::Review))
+        {
+            reports::attach(&state, attempt, &mut prompt, |n| {
+                self.db.report_for(n).ok()?.map(|(h, v, _)| (h, v))
+            });
         }
         let result = self.socket.as_mut().ok_or("disconnected")?.launch(
             profile,
@@ -1173,4 +1305,25 @@ assert not owns_hold(9,4)
         .status()
         .unwrap()
         .success());
+}
+
+#[test]
+fn fresh_vm_replaces_stored_handoff_without_losing_the_journey() {
+    let mut prompt = json!({"mac_qa":"Run npm run qa:start", "task":{"paths":["App.swift"],"rationale":"Configured Worker","evidence":"Before publication, retain the exact candidate privately and return DOT: MAC_QA with its commit or tree, issue 72446, task recipe-preview, retained reference, completed non-simulator checks, and the remaining scenarios. Ask the foreman to open the preview from a finalized meal using synthetic data, exercise 4 → 6 → 4, check fraction and unmeasured-ingredient display, dismiss and reopen at the original amounts, and confirm the recipe response is identical before and after with no recipe write requests. Resume publication only with passing QA evidence for the identical content."}});
+    let old = prompt.clone();
+    worker_thread(&mut prompt, None, false, false);
+    assert_eq!(prompt, old);
+    worker_thread(&mut prompt, None, true, false);
+    let body = prompt.to_string();
+    for stale in ["qa:start", "MAC_QA", "Ask the foreman", "mac_qa"] {
+        assert!(!body.contains(stale), "{stale}");
+    }
+    for keep in [
+        "4 → 6 → 4",
+        "no recipe write requests",
+        "identical content",
+        "Worker QA v1",
+    ] {
+        assert!(body.contains(keep), "{keep}");
+    }
 }

@@ -4,9 +4,9 @@ ASSUME /\ "Capacity" \in Command /\ "Launch" \in Effect
        /\ "Dot" \in Actor /\ "Planning" \in Kind /\ "Ready" \in Status
 
 \* Both issues waited with capacity held at zero. Issue 2 has the earlier
-\* ready sequence, so it wins an effective-rank tie despite its larger ID.
+\* ready sequence, so it wins an priority tie despite its larger ID.
 VARIABLE decision
-Rank(p, elapsed) == IF elapsed >= p THEN 0 ELSE p - elapsed
+Rank(p, elapsed) == p
 Choice(old, new, elapsed, global, local, exclusive) ==
     LET first == IF Rank(old,elapsed) <= new THEN 2 ELSE 1
     IN <<IF global = 0 \/ local = 0 THEN 0 ELSE first,
