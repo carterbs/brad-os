@@ -200,3 +200,81 @@ pub(in crate::factory) fn eligible_report(s: &Snapshot, r: &Run, q: &str) -> boo
         _ => false,
     }
 }
+
+// A newly supported guest suite can unblock a previously stopped proposal.
+// This hint never authorizes publication. A new worker must verify both sides
+// from scratch, and the old task branch must be independently absent.
+fn missing_suite(spec: &Spec, q: &str) -> bool {
+    let lower = q.to_ascii_lowercase();
+    spec.kind == Kind::Code
+        && spec.evidence.contains("BradOSTests")
+        && q.contains("BradOSTests")
+        && (lower.contains("unrun")
+            || lower.contains("unavailable")
+            || lower.contains("not supported"))
+        && (lower.contains("factory-vm") || lower.contains("supplied vm"))
+        && ![
+            "safety flag",
+            "unclear intent",
+            "owner decision",
+            "permission denied",
+            "test failed",
+            "tests failed",
+            "out of scope",
+        ]
+        .iter()
+        .any(|w| lower.contains(w))
+}
+
+pub(super) fn retry_suite(
+    vm_ready: bool,
+    proposal: bool,
+    spec: &Spec,
+    q: &str,
+    id: u64,
+    n: u64,
+    fetch: impl FnOnce(&str) -> Option<Value>,
+) -> Option<()> {
+    if !vm_ready || !proposal || !missing_suite(spec, q) {
+        return None;
+    }
+    let refs = fetch(&format!(
+        "repos/{}/git/matching-refs/heads/factory/task-{id}-{n}",
+        github::BRADOS
+    ))?;
+    refs.as_array()?.is_empty().then_some(())
+}
+
+#[test]
+fn guest_capability_does_not_retry_a_failed_suite_or_a_hold() {
+    let mut spec = fixtures::spec();
+    let hint = "The supplied VM has no BradOSTests invocation. Hosted tests remain unrun.";
+    assert!(!missing_suite(&spec, hint));
+    spec.evidence = "Run BradOSTests".into();
+    assert!(missing_suite(&spec, hint));
+    for (vm, proposal) in [(false, true), (true, false)] {
+        assert_eq!(
+            retry_suite(vm, proposal, &spec, hint, 1, 3, |_| panic!()),
+            None
+        );
+    }
+    for bad in [None, Some(json!({})), Some(json!([{"ref":"occupied"}]))] {
+        assert_eq!(retry_suite(true, true, &spec, hint, 1, 3, |_| bad), None);
+    }
+    assert_eq!(
+        retry_suite(true, true, &spec, hint, 1, 3, |p| {
+            assert!(p.ends_with("matching-refs/heads/factory/task-1-3"));
+            Some(json!([]))
+        }),
+        Some(())
+    );
+    assert!(!missing_suite(&spec, "BradOSTests failed in factory-vm"));
+    assert!(!missing_suite(
+        &spec,
+        &format!("{hint} Provider safety flag")
+    ));
+    assert!(!missing_suite(
+        &spec,
+        "BradOSTests unavailable for a product decision"
+    ));
+}
