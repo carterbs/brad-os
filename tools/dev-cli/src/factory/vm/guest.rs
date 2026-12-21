@@ -233,7 +233,9 @@ fn journey(share: &str) -> io::Result<()> {
                 "-skipPackageUpdates",
                 "-jobs",
                 "3",
-                "CODE_SIGNING_ALLOWED=NO",
+                // Simulator-only ad hoc signing preserves the application identifier
+                // required by SecItemAdd. No development certificate or profile.
+                "CODE_SIGN_IDENTITY=-",
                 "build",
             ],
         ),
@@ -476,6 +478,8 @@ mod tests {
                 .contains("BradOSCore tests failed"));
             assert!(evidence.log.contains("com.bradcarter.brad-os"));
             assert!(evidence.log.contains("-disableAutomaticPackageResolution"));
+            assert!(evidence.log.contains("CODE_SIGN_IDENTITY=-"));
+            assert!(!evidence.log.contains("CODE_SIGNING_ALLOWED=NO"));
             assert!(evidence.log.contains("-parallel-testing-enabled NO"));
             assert!(!evidence.log.contains("skipPackagePluginValidation"));
             assert!(
