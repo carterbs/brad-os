@@ -533,6 +533,7 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
                                 .then_some(original)
                         })?;
                         if (task.spec.rationale == WORKER_QA
+                            || super::service::refill::required(state, r.parent)
                             || state.recheck_parent(r.parent)
                             || r.parent
                                 .and_then(|n| state.feedback.get(&n))

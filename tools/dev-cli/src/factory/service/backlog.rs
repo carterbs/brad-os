@@ -337,6 +337,12 @@ impl Service {
         {
             return Ok(());
         }
+        if Path::new(identity::ROOT)
+            .join("private/automatic-recovery")
+            .is_file()
+        {
+            return refill::refill(&mut self.db, s, at);
+        }
         let path = Path::new(identity::ROOT).join("private/recovery-batch.json");
         enqueue(&mut self.db, s, at, &path, |issue, head| {
             let deadline = Instant::now() + Duration::from_secs(20);

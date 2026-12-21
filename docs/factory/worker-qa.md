@@ -99,3 +99,28 @@ tip, matching trees and evidence, both published refs and protected ancestry.
 A clean refresh checks the resulting tree against the record again. An expired
 admission, conflicting edit or changed tip needs fresh review. The record
 does not authorize clearing holds or bypassing protected CI.
+
+### Automatic recovery of stopped Mac QA work
+
+The live host can enable discovery with the private file
+`private/automatic-recovery`. This mode supersedes the batch file. It needs
+the normal live merge and VM settings. Removing the file stops new admissions.
+Do not interrupt a refresh in flight. No issue list or worker-supplied command
+is needed. The executor selects from existing approved tasks only, behind
+ordinary runnable work and durable mailbox commands.
+
+A confirmed stopped Mac QA handoff can supply an object ID and a strictly
+formatted private worktree locator. These are untrusted hints for the isolated
+worker. The executor never opens that path. It verifies remote ownership,
+checks for existing PRs on published issues and leaves ambiguous writes alone.
+A missing Integration QA result can reopen its sole satisfied Code dependency
+through the normal repair budget. Published heads behind integration first
+receive a read-only refresh using the existing validated two-parent protocol.
+Only then does the worker get a fresh guest. A failed refresh cannot count as QA.
+
+The run lineage records one automatic admission per Code task per revision,
+including after restart. Existing CI repair budgets still apply. A blocked
+successor does not consume the next issue's turn. A scope change, safety stop,
+unknown publication, unresolved conflict or missing evidence remains blocked.
+Inspect the qa-refill inbox records, service questions and reconciliation
+receipts before any exceptional recovery. Keep holds and release gates intact.
