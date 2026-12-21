@@ -1100,10 +1100,7 @@ pub(super) fn refill(
         if let Some(e) = conflict::choose(policy, s, at, vm_ready, |id, i, r| {
             let n = i.tasks.get(&r.key)?.last?;
             if db.assigned_head(n).ok()? != i.head
-                || !db
-                    .question(n)
-                    .ok()??
-                    .starts_with("Assessment requires review: ")
+                || !conflict::eligible_report(s, r, &db.question(n).ok()??)
             {
                 return None;
             }
