@@ -746,6 +746,9 @@ pub(super) fn reconciliation_refs(
     {
         return None;
     }
+    if let Some(a) = &r.resolution {
+        proposal_refs(r, a, &mut api)?;
+    }
     let head = api.tip(&format!("factory/issue-{}", r.issue))?;
     let base = api.tip(INTEGRATION)?;
     let list = api.read(&format!(
@@ -1660,4 +1663,251 @@ pub(super) fn repair_ready(
                 "git/matching-refs/heads/factory/task-{issue}-{run}"
             ))
             .is_some_and(|v| v.as_array().is_some_and(Vec::is_empty))
+}
+
+// Identify a diverged branch without granting permission to change it.
+// A tip ahead of the journal must be one stopped ancestor's single child.
+pub(super) fn conflict_target(
+    s: &Snapshot,
+    id: u64,
+    i: &super::Issue,
+    r: &super::Run,
+    mut fetch: impl FnMut(&str) -> Option<Value>,
+) -> Option<super::reconcile::Resolution> {
+    let mut api = Api {
+        repo: BRADOS,
+        base: INTEGRATION,
+        fetch: &mut fetch,
+    };
+    let tip = api.tip(&format!("factory/issue-{id}"))?;
+    let base = api.tip(INTEGRATION)?;
+    let history = api.read(&format!("compare/{base}...{tip}"))?;
+    let files = history["files"].as_array()?;
+    let scope = &i
+        .tasks
+        .values()
+        .find(|t| t.spec.kind == Kind::Code)?
+        .spec
+        .paths;
+    let in_scope = |name: &str| {
+        scope
+            .iter()
+            .any(|path| std::path::Path::new(name).starts_with(path))
+    };
+    if history["status"] != "diverged"
+        || oid(&history["merge_base_commit"]["sha"]).is_none()
+        || files.is_empty()
+        || files.len() >= 300
+        || files.iter().any(|f| {
+            !f["filename"].as_str().is_some_and(in_scope)
+                || (f["status"] == "renamed"
+                    && !f["previous_filename"].as_str().is_some_and(in_scope))
+        })
+    {
+        return None;
+    }
+    let prior = if tip == i.head {
+        None
+    } else {
+        if api.parents(&tip)? != [i.head.as_str()] {
+            return None;
+        }
+        let refs = api.read(&format!("git/matching-refs/heads/factory/task-{id}-"))?;
+        let prefix = format!("refs/heads/factory/task-{id}-");
+        let mut ids = refs
+            .as_array()?
+            .iter()
+            .filter(|row| row["object"]["sha"] == tip && row["object"]["type"] == "commit")
+            .filter_map(|row| {
+                row["ref"]
+                    .as_str()?
+                    .strip_prefix(&prefix)?
+                    .parse::<u64>()
+                    .ok()
+            })
+            .filter(|n| super::service::conflict::ancestor(s, r, *n));
+        let n = ids.next()?;
+        if ids.next().is_some() {
+            return None;
+        }
+        Some(n)
+    };
+    if pr_needed(id, &tip, i.pr.as_deref(), fetch)? != i.pr.is_none() {
+        return None;
+    }
+    Some(super::reconcile::Resolution { tip, base, prior })
+}
+
+fn proposal_refs(
+    r: &super::reconcile::Request,
+    a: &super::reconcile::Proposal,
+    api: &mut Api<'_, impl FnMut(&str) -> Option<Value>>,
+) -> Option<()> {
+    if let Some(n) = a.target.prior {
+        if api.tip(&format!("factory/task-{}-{n}", r.issue))? != a.target.tip
+            || api.parents(&a.target.tip)? != [r.head.as_str()]
+        {
+            return None;
+        }
+    }
+    if api.tip(&format!("factory/task-{}-{}", r.issue, a.run))? != r.candidate
+        || api.parents(&r.candidate)? != [a.target.tip.as_str(), r.base.as_str()]
+    {
+        return None;
+    }
+    let commit = api.read(&format!("git/commits/{}", r.candidate))?;
+    if commit["sha"] != r.candidate || commit["tree"]["sha"] != r.tree {
+        return None;
+    }
+    qa_record(&commit)?;
+    let mut logs = commit["message"]
+        .as_str()?
+        .lines()
+        .filter_map(|s| s.strip_prefix("QA-Log: "));
+    if logs.next() != Some(a.log.as_str()) || logs.next().is_some() {
+        return None;
+    }
+    let mut notes = commit["message"]
+        .as_str()?
+        .lines()
+        .filter_map(|s| s.strip_prefix("QA-Resolution: "));
+    let note = notes.next()?.trim();
+    (note.len() >= 24 && notes.next().is_none()).then_some(())
+}
+
+#[test]
+fn proposal_pins_the_reported_branch_tree_and_both_tests() {
+    use crate::factory::{fixtures::*, reconcile::*, *};
+    use serde_json::json;
+    let mut s = self::tests::check();
+    let id = s.runs[&2].issue;
+    let head = "a".repeat(40);
+    let base = "b".repeat(40);
+    let candidate = "c".repeat(40);
+    let tree = "d".repeat(40);
+    let original = "e".repeat(40);
+    let log = "f".repeat(64);
+    let old = s.runs.get_mut(&2).unwrap();
+    old.phase = RunPhase::Stopped("blocked".into());
+    let mut worker = old.clone();
+    worker.parent = Some(2);
+    for bad in [
+        "",
+        "same",
+        "outside",
+        "rename",
+        "unowned",
+        "unknown",
+        "wrong-tip",
+        "missing",
+        "parent",
+        "tree",
+        "qa",
+        "log",
+        "notes",
+        "dup",
+        "old",
+    ] {
+        let ahead = bad != "same";
+        s.issues.get_mut(&id).unwrap().head = if ahead {
+            original.clone()
+        } else {
+            head.clone()
+        };
+        let row = |branch: &str, sha: &str| json!({"ref":format!("refs/heads/{branch}"),"object":{"type":"commit","sha":sha}});
+        let read = |path: &str| -> Option<Value> {
+            if bad == "unknown" {
+                return None;
+            }
+            if path.contains("/compare/") {
+                return Some(
+                    json!({"status":"diverged","merge_base_commit":{"sha":original},"files":[{"filename":if bad=="outside"{"unsafe/foo"}else{"src/model.rs"},"status":if bad=="rename"{"renamed"}else{"modified"}}]}),
+                );
+            }
+            if path.contains("/matching-refs/") {
+                let r = row(&format!("factory/task-{id}-2"), &head);
+                return Some(match bad {
+                    "unowned" => json!([]),
+                    "dup" => json!([r, r]),
+                    _ => json!([r]),
+                });
+            }
+            if let Some((_, branch)) = path.split_once("git/ref/heads/") {
+                let val = if branch == INTEGRATION {
+                    &base
+                } else if branch.ends_with("-3") {
+                    if bad == "wrong-tip" {
+                        &head
+                    } else {
+                        &candidate
+                    }
+                } else if branch.ends_with("-2") && bad == "old" {
+                    &original
+                } else {
+                    &head
+                };
+                return Some(row(branch, val));
+            }
+            if path.contains("/pulls?") {
+                return Some(json!([]));
+            }
+            if path.ends_with(&format!("/git/commits/{head}")) {
+                return Some(json!({"sha":head,"parents":[{"sha":&original}]}));
+            }
+            if path.ends_with(&format!("/git/commits/{candidate}")) && bad != "missing" {
+                let mut message=format!("QA-Tree: {tree}\nQA-Tests: validate\nQA-Review: complete\nQA-UI: verified\nQA-Log: {log}\nQA-Resolution: both feature tests and existing behavior passed");
+                if bad == "qa" {
+                    message = message.replace("QA-Tests", "none")
+                }
+                if bad == "log" {
+                    message.push_str(&format!("\nQA-Log: {log}"))
+                }
+                if bad == "notes" {
+                    message.push_str("\nQA-Resolution: other")
+                }
+                return Some(
+                    json!({"sha":candidate,"tree":{"sha":if bad=="tree"{&base}else{&tree}},"parents":[{"sha":head},{"sha":if bad=="parent"{&head}else{&base}}],"message":message}),
+                );
+            }
+            None
+        };
+        let t = conflict_target(&s, id, &s.issues[&id], &worker, read);
+        if matches!(bad, "unknown" | "unowned" | "outside" | "dup" | "rename") {
+            assert!(t.is_none(), "{bad}");
+            continue;
+        }
+        let a = Proposal {
+            run: 3,
+            target: t.unwrap(),
+            log: log.clone(),
+        };
+        let r = Request {
+            resolution: Some(a.clone()),
+            recheck: None,
+            adoption: None,
+            issue: id,
+            head: s.issues[&id].head.clone(),
+            candidate: candidate.clone(),
+            tree: tree.clone(),
+            base: base.clone(),
+            id: "abc".into(),
+            service_pin: log.clone(),
+            intent: hash(&intent()),
+            pr: None,
+            evidence: log.clone(),
+            version: 1,
+            project: "demo".into(),
+            delivery_ref: DELIVERY_REF.into(),
+        };
+        let mut api = Api {
+            repo: BRADOS,
+            base: INTEGRATION,
+            fetch: read,
+        };
+        assert_eq!(
+            proposal_refs(&r, &a, &mut api).is_some(),
+            matches!(bad, "" | "same"),
+            "{bad}"
+        );
+    }
 }

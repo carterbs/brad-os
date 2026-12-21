@@ -17,6 +17,7 @@ pub mod health;
 pub(in crate::factory) mod identity;
 use health::{Fault, Monitor};
 pub(super) mod backlog;
+pub(in crate::factory) mod conflict;
 mod continuation;
 mod merge;
 mod observe;
@@ -504,7 +505,11 @@ impl Service {
         let private = (spec.kind == Kind::Code && state.project == "brados-live")
             .then(|| backlog::base(&state, attempt.parent))
             .flatten();
-        let resume = if private.is_some() || continuation::repairing(&state, attempt) {
+        let proposal = conflict::target(&state, attempt);
+        let resume = if proposal.is_some()
+            || private.is_some()
+            || continuation::repairing(&state, attempt)
+        {
             None
         } else {
             resume
@@ -578,7 +583,7 @@ impl Service {
         } else {
             schema
         };
-        let instructions = if review {
+        let mut instructions = if review {
             continuation::INSTRUCTIONS.to_owned()
         } else if refresh {
             prompt["role"] = json!("Worker");
@@ -689,6 +694,17 @@ impl Service {
             if let Err(reason) = recheck_prompt(&mut prompt, reserved.is_some(), prior.is_some()) {
                 return self.report(run, Report::Blocked(reason));
             }
+        }
+        if let Some(x) = proposal {
+            if review || refresh || spec.kind != Kind::Code || (!tools_only && reserved.is_none()) {
+                return self.report(
+                    run,
+                    Report::Blocked("Conflict resolution requires an isolated Code worker".into()),
+                );
+            }
+            conflict::configure(&state, attempt, &mut prompt, &x);
+            instructions.push_str("\n\n");
+            instructions.push_str(include_str!("../../../../../factory/prompts/conflict.md"));
         }
         let result = self.socket.as_mut().ok_or("disconnected")?.launch(
             profile,

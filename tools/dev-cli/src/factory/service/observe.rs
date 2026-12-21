@@ -253,6 +253,14 @@ impl Service {
                     } else {
                         codex::snapshot::answer(text).report(Ownership::Stopped)
                     };
+                    let outcome = if continuation::reviewing(&state, attempt)
+                        || conflict::target(&state, attempt).is_none()
+                        || matches!(outcome, Report::Blocked(_))
+                    {
+                        outcome
+                    } else {
+                        Report::Blocked("Conflict proposals require host verification".into())
+                    };
                     if !review && matches!(outcome, Report::Blocked(_)) {
                         if let Some(question) = foreman_question(text) {
                             // Usage ingestion may have drained a concurrent hold.
