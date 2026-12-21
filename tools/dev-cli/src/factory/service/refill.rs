@@ -1086,12 +1086,15 @@ pub(super) fn refill(
             }
             db.question(n)
         },
+        |n, r| reports::new_context(db, s, n, r),
         |id, i, r| {
             let n = i.tasks.get(&r.key)?.last?;
             if db.assigned_head(n).ok()? != i.head {
                 return None;
             }
-            github::resume_base(id, i, r.parent?, |path| github::get(path, deadline))
+            github::resume_base(id, i, continuation::original(s, r)?, |path| {
+                github::get(path, deadline)
+            })
         },
     )? {
         db.enqueue(&e)?;
