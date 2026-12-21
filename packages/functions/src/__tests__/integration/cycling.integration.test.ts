@@ -59,6 +59,14 @@ interface ApiError {
   };
 }
 
+interface CyclingSyncStatus {
+  lastAttemptAt: string | null;
+  lastOutcome: 'success' | 'failure' | null;
+  lastError: string | null;
+  lastSuccessfulImportAt: string | null;
+  historyState: 'unknown' | 'empty' | 'available';
+}
+
 // Helper functions
 
 /**
@@ -214,12 +222,14 @@ describe('Cycling API (Integration)', () => {
     const headers = buildJsonHeaders(makeUserId('history'));
     const date = new Date().toISOString().slice(0, 10);
     const ftp = await fetch(`${CYCLING_URL}/ftp`, {
-      method: 'POST', headers,
+      method: 'POST',
+      headers,
       body: JSON.stringify({ value: 265, date, source: 'manual' }),
     });
     expect(ftp.status).toBe(201);
     const ride = await fetch(`${CYCLING_URL}/activities`, {
-      method: 'POST', headers,
+      method: 'POST',
+      headers,
       body: JSON.stringify(createValidActivity({ date })),
     });
     expect(ride.status).toBe(201);
@@ -230,17 +240,69 @@ describe('Cycling API (Integration)', () => {
     const load = await fetch(`${CYCLING_URL}/training-load`, { headers });
     expect(load.status).toBe(200);
     const loadBody = (await load.json()) as ApiResponse<{
-      recentCyclingWorkouts: CyclingActivity[]; atl: number; ctl: number; tsb: number;
+      recentCyclingWorkouts: CyclingActivity[];
+      atl: number;
+      ctl: number;
+      tsb: number;
     }>;
     expect(loadBody.data.recentCyclingWorkouts[0]?.tss).toBe(88);
     expect(loadBody.data.atl).toBeGreaterThan(0);
     expect(loadBody.data.ctl).toBeGreaterThan(0);
     for (const [method, path] of [
-      ['POST', '/block'], ['PUT', '/block/example/complete'], ['GET', '/blocks'],
+      ['POST', '/block'],
+      ['PUT', '/block/example/complete'],
+      ['GET', '/blocks'],
     ]) {
-      const response = await fetch(`${CYCLING_URL}${path}`, { method, headers });
+      const response = await fetch(`${CYCLING_URL}${path}`, {
+        method,
+        headers,
+      });
       expect(response.status).toBe(404);
     }
+  });
+
+  describe('Strava sync status', () => {
+    it('returns explicit missing history and records a safe failed manual attempt', async () => {
+      const userId = makeUserId('sync-status');
+      const headers = buildJsonHeaders(userId);
+
+      const initialResponse = await fetch(`${CYCLING_URL}/sync`, { headers });
+      expect(initialResponse.status).toBe(200);
+      const initial =
+        (await initialResponse.json()) as ApiResponse<CyclingSyncStatus>;
+      expect(initial.data).toEqual({
+        lastAttemptAt: null,
+        lastOutcome: null,
+        lastError: null,
+        lastSuccessfulImportAt: null,
+        historyState: 'unknown',
+      });
+
+      const failureResponse = await fetch(`${CYCLING_URL}/sync`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({}),
+      });
+      expect(failureResponse.status).toBe(400);
+      const failureBody = (await failureResponse.json()) as {
+        success: false;
+        error: string;
+      };
+      expect(failureBody.error).toBe(
+        'Strava not connected. Please connect Strava first.'
+      );
+
+      const latestResponse = await fetch(`${CYCLING_URL}/sync`, { headers });
+      const latest =
+        (await latestResponse.json()) as ApiResponse<CyclingSyncStatus>;
+      expect(latest.data.lastAttemptAt).not.toBeNull();
+      expect(latest.data.lastOutcome).toBe('failure');
+      expect(latest.data.lastError).toBe(
+        'Strava not connected. Please connect Strava first.'
+      );
+      expect(latest.data.lastSuccessfulImportAt).toBeNull();
+      expect(latest.data.historyState).toBe('unknown');
+    });
   });
 
   describe('FTP Operations', () => {
