@@ -113,6 +113,11 @@ mod tests {
             head: "main".into(),
             candidate: "b".repeat(40),
             path: "/private/tmp/brados-job.abc/work".into(),
+            repair: Some(RetainedRepair {
+                run: 4,
+                path: "/private/tmp/brados-job.abc/work".into(),
+                tree: "d".repeat(40),
+            }),
         };
         assert!(eligible(&s, &item));
         assert!(starved(&s));
@@ -126,6 +131,40 @@ mod tests {
         assert!(!starved(&next));
         assert_eq!(base(&next, Some(2)), Some("a".repeat(40).as_str()));
         assert!(base(&next, None).is_none());
+        let mut stalled = s.clone();
+        let mut r = stalled.runs[&2].clone();
+        r.parent = Some(3);
+        r.session = Some(
+            serde_json::to_string(&Binding::new(4, "worker".into(), "repair".into()).unwrap())
+                .unwrap(),
+        );
+        stalled.runs.insert(4, r);
+        let mut published = stalled.runs[&2].clone();
+        published.parent = Some(2);
+        published.phase = RunPhase::Stopped("Submitted".into());
+        stalled.runs.insert(3, published);
+        let issue = stalled.issues.get_mut(&1).unwrap();
+        issue.pr = Some("7".into());
+        issue.head = "c".repeat(40);
+        let task = issue.tasks.get_mut("a").unwrap();
+        task.last = Some(4);
+        task.repairs = 1;
+        stalled.feedback = next.feedback.clone();
+        stalled.feedback.insert(
+            3,
+            format!("required check failed: test on {}", "c".repeat(40)),
+        );
+        assert!(repair(&stalled, &item, "genuine conflict", |_, _, _, _| true).is_none());
+        let reason = "factory-vm endpoint refused connections";
+        assert!(repair(&stalled, &item, reason, |_, _, _, _| false).is_none());
+        let retry = repair(&stalled, &item, reason, |i, n, _, p| {
+            i == 1 && n == 4 && p == "7"
+        })
+        .unwrap();
+        let launched = decide(&stalled, &retry, &policy()).unwrap().state;
+        assert!(repair(&launched, &item, reason, |_, _, _, _| true).is_none());
+        stalled.paused.insert(1);
+        assert!(repair(&stalled, &item, reason, |_, _, _, _| true).is_none());
         let batch = Batch {
             until: 10,
             limit: 1,
@@ -160,6 +199,14 @@ struct Item {
     head: String,
     candidate: String,
     path: String,
+    repair: Option<RetainedRepair>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetainedRepair {
+    run: u64,
+    path: String,
+    tree: String,
 }
 
 pub(super) fn starved(s: &Snapshot) -> bool {
@@ -205,10 +252,12 @@ fn eligible(s: &Snapshot, item: &Item) -> bool {
             .values()
             .any(|other| other.issue == item.issue && other.stopped.is_none())
         && github::valid_sha(&item.candidate)
-        && item.path.starts_with("/private/tmp/brados-job.")
-        && !item.path.contains("..")
-        && item
-            .path
+        && valid_path(&item.path)
+}
+fn valid_path(path: &str) -> bool {
+    path.starts_with("/private/tmp/brados-job.")
+        && !path.contains("..")
+        && path
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"/-._".contains(&b))
 }
@@ -314,6 +363,31 @@ fn enqueue(
     if !batch.available(s, at) || db.ingress_count()? > 0 {
         return Ok(());
     }
+    for item in &batch.items {
+        let Some(run) = s
+            .runs
+            .get(&item.run)
+            .and_then(|r| s.issues.get(&item.issue)?.tasks.get(&r.key)?.last)
+        else {
+            continue;
+        };
+        if run == item.run || base(s, Some(item.run)).is_none() {
+            continue;
+        }
+        let Some(reason) = db.question(run)? else {
+            continue;
+        };
+        if let Some(mut input) = repair(s, item, &reason, |i, n, h, p| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            github::repair_ready(i, n, h, p, |path| github::get(path, deadline))
+        }) {
+            input.at = now()?;
+            if input.at < batch.until {
+                db.enqueue(&input)?;
+            }
+            return Ok(());
+        }
+    }
     for item in batch.items.iter().filter(|i| eligible(s, i)) {
         if !db
             .question(item.run)?
@@ -330,4 +404,82 @@ fn enqueue(
         }
     }
     Ok(())
+}
+
+// At most one failed CI repair directly descending from an authorized
+// private recovery. Never infer publication failure from a worker message.
+fn repair(
+    s: &Snapshot,
+    item: &Item,
+    reason: &str,
+    ready: impl FnOnce(u64, u64, &str, &str) -> bool,
+) -> Option<Envelope> {
+    let id = item.issue;
+    let i = s.issues.get(&id)?;
+    let original = s.runs.get(&item.run)?;
+    let key = &original.key;
+    let t = i.tasks.get(key)?;
+    let run = t.last?;
+    let stopped = s.runs.get(&run)?;
+    let parent = stopped.parent?;
+    let published = s.runs.get(&parent)?;
+    let failure = s.feedback.get(&parent)?;
+    let pr = i.pr.as_deref()?;
+    let saved = item.repair.as_ref()?;
+    if run != saved.run
+        || !github::valid_sha(&saved.tree)
+        || !valid_path(&saved.path)
+        || !reason.contains("factory-vm")
+        || !reason.contains("refused connections")
+        || i.phase != Phase::Active
+        || s.paused.contains(&id)
+        || t.spec.kind != Kind::Code
+        || t.repairs != 1
+        || original.issue != id
+        || original.revision != i.revision
+        || published.issue != id
+        || published.key != *key
+        || published.revision != i.revision
+        || published.parent != Some(item.run)
+        || published.quarantine.is_some()
+        || published.stopped.is_none()
+        || base(s, published.parent).is_none()
+        || !failure.starts_with("required check failed: ")
+        || !failure.ends_with(&i.head)
+        || !s.feedback.get(&item.run)?.contains(&item.candidate)
+        || s.confirm_blocked(id, key, run).is_err()
+        || s.runs
+            .values()
+            .any(|r| r.issue == id && r.stopped.is_none())
+        || !ready(id, run, &i.head, pr)
+    {
+        return None;
+    }
+    let rationale = format!(
+        "Fresh VM retry of {failure}. The previous repair stopped before publication. \
+         Inspect the retained private worktree {} at index tree {} and its adjacent Journey.swift. \
+         Verify its HEAD matches the assigned head. Preserve it and reapply only the scoped repair \
+         in a fresh private clone. Reproduce CI with the workflow emulator configuration. \
+         Use only the new local_vm and fresh evidence. Retain the existing PR and use the exact \
+         assigned issue head as sole parent. If the base moved, also run guest QA against the exact \
+         clean integration merge before publication. Never publish a merge commit.",
+        saved.path,saved.tree
+    );
+    Some(Envelope {
+        at: s.now,
+        source: "private-recovery".into(),
+        id: format!("repair-{run}-{}", s.version),
+        actor: Actor::Dot,
+        expected: Some(s.version),
+        schema: 1,
+        command: Command::RecoverTask {
+            issue: id,
+            key: key.clone(),
+            run,
+            action: Recovery::Guide {
+                options: None,
+                rationale,
+            },
+        },
+    })
 }

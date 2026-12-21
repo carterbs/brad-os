@@ -52,6 +52,41 @@ fn live_roles_and_refresh_keep_the_seed_read_only() {
     assert!(refresh.contains("DOT: BASE_REFRESH"));
 }
 
+// App Server can retain the previous shell environment on thread/resume.
+// A lease belongs only to the new turn and dies when that turn stops.
+fn worker_thread<'a>(
+    prompt: &mut Value,
+    prior: Option<&'a Binding>,
+    reserved: bool,
+    refresh: bool,
+) -> Option<&'a str> {
+    if reserved && prior.is_some() {
+        prompt["repair"]=json!("This turn has a new isolated VM. Use the assigned head and feedback. Inspect the existing candidate independently. The supplied local_vm replaces old MAC_QA handoff wording. Repeat all scenarios with synthetic data and named screenshots, including adverse and nearby cases. Append --brados-core to factory-vm for SwiftPM. Record Worker QA v1 trailers for the exact staged tree. Publish only a single-parent child of the assigned head. Host handles base refresh.");
+        prompt["task"]["rationale"] = json!(github::WORKER_QA);
+    }
+    if refresh || reserved {
+        None
+    } else {
+        prior.map(Binding::thread)
+    }
+}
+
+#[test]
+fn vm_repairs_never_reuse_a_dead_channel() {
+    let old = Binding::new(1, "old".into(), "turn".into()).unwrap();
+    let mut prompt = json!({});
+    assert_eq!(
+        worker_thread(&mut prompt, Some(&old), false, false),
+        Some("old")
+    );
+    assert_eq!(worker_thread(&mut prompt, Some(&old), false, true), None);
+    assert_eq!(worker_thread(&mut prompt, None, true, false), None);
+    assert!(prompt["repair"].is_null());
+    assert_eq!(worker_thread(&mut prompt, Some(&old), true, false), None);
+    assert_eq!(prompt["task"]["rationale"], github::WORKER_QA);
+    assert!(prompt["repair"].as_str().unwrap().contains("--brados-core"));
+}
+
 fn recheck_prompt(prompt: &mut Value, reserved: bool, resume: bool) -> Result<(), String> {
     require(
         reserved && !resume && prompt["local_vm"].is_string(),
@@ -446,6 +481,7 @@ impl Service {
             prompt["task"]["rationale"] = json!(github::WORKER_QA);
             prompt["recheck"]=json!("Follow the private recovery feedback for this new first publication. The refreshed head supersedes historical base references. Never overwrite an existing issue branch.");
         }
+        let resume_thread = worker_thread(&mut prompt, prior.as_ref(), reserved.is_some(), refresh);
         if state.recheck_parent(attempt.parent) {
             if let Err(reason) = recheck_prompt(&mut prompt, reserved.is_some(), prior.is_some()) {
                 return self.report(run, Report::Blocked(reason));
@@ -461,11 +497,7 @@ impl Service {
             &instructions,
             &prompt.to_string(),
             schema,
-            if refresh {
-                None
-            } else {
-                prior.as_ref().map(Binding::thread)
-            },
+            resume_thread,
         );
         let (thread, turn) = match result {
             Ok(ids) => ids,
