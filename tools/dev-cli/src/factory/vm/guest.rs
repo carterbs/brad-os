@@ -312,7 +312,87 @@ fn journey(share: &str) -> io::Result<()> {
         ),
         false,
     )?;
-    result
+    result?;
+    if hosted_requested(&fs::read(format!("{share}/job/Journey.swift"))?) {
+        app_tests(&dest)?;
+    }
+    Ok(())
+}
+
+// Use the generated project with its test host. No arguments or test paths
+// come from worker text. Preserve the separate UI journey and its captures.
+fn app_tests(dest: &str) -> io::Result<()> {
+    let log = File::create("hosted.log")?;
+    let status = cmd(
+        "xcodebuild",
+        &[
+            "test",
+            "-project",
+            "ios/BradOS/BradOS.xcodeproj",
+            "-scheme",
+            "BradOS",
+            "-only-testing:BradOSTests",
+            "-destination",
+            dest,
+            "-derivedDataPath",
+            "dd",
+            "-clonedSourcePackagesDirPath",
+            "SourcePackages",
+            "-disableAutomaticPackageResolution",
+            "-skipPackageUpdates",
+            "-jobs",
+            "3",
+            "-parallel-testing-enabled",
+            "NO",
+            "CODE_SIGN_IDENTITY=-",
+        ],
+    )
+    .stdin(Stdio::null())
+    .stdout(log.try_clone()?)
+    .stderr(log)
+    .status()?;
+    require(status.success(), "BradOSTests command failed")?;
+    use std::io::BufRead;
+    let mut passed = false;
+    let mut executed = false;
+    for row in io::BufReader::new(File::open("hosted.log")?).lines() {
+        let row = row?;
+        passed |= row.contains("** TEST SUCCEEDED **");
+        executed |= positive_summary(&row);
+    }
+    require(passed && executed, "no successful BradOSTests execution")
+}
+fn positive_summary(row: &str) -> bool {
+    let row = row.trim();
+    let positive = |tail: &str| {
+        tail.split_whitespace()
+            .next()
+            .and_then(|n| n.parse::<u64>().ok())
+            .is_some_and(|n| n > 0)
+    };
+    if let Some(tail) = row.strip_prefix("Executed ") {
+        return positive(tail) && tail.contains("with 0 failures");
+    }
+    row.strip_prefix("✔ Test run with ")
+        .is_some_and(|tail| positive(tail) && tail.contains(" passed after "))
+}
+#[test]
+fn recognizes_xctest_and_swift_testing_counts() {
+    for line in [
+        "Executed 1 test, with 0 failures (0 unexpected)",
+        "✔ Test run with 67 tests in 11 suites passed after 2.212 seconds.",
+    ] {
+        assert!(positive_summary(line));
+    }
+    for line in [
+        "Executed 0 tests, with 0 failures",
+        "✔ Test run with 0 tests passed after 0.1 seconds.",
+        "✔ Test run with 3 tests failed after 2 seconds.",
+        "Executed 3 tests, with 1 failure",
+        "** TEST SUCCEEDED **",
+    ] {
+        assert!(!positive_summary(line));
+    }
 }
 // Only synthetic development requests. Never return request bodies, headers
 // or query strings. An incomplete log cannot establish exactly-once behavior.
@@ -413,6 +493,10 @@ fn run(share: &str, work: &str, writer: impl Write) -> io::Result<()> {
     if let Ok(file) = File::open("qa.log") {
         log.push_str(&tail(file)?);
     }
+    if let Ok(hosted) = File::open("hosted.log") {
+        log.push_str("\nBradOSTests hosted suite\n");
+        log.push_str(&tail(hosted)?);
+    }
     if let Ok(api) = File::open("api.log") {
         log.push_str(&format!(
             "\nWorkout completion requests [total,successful]: {}\n",
@@ -465,6 +549,17 @@ mod tests {
             let evidence: Evidence = serde_json::from_slice(&buffer).unwrap();
             assert!(evidence.passed, "{}", evidence.log);
             assert_eq!(evidence.images.len(), 2);
+            assert!(evidence.log.contains("-only-testing:BradOSTests"));
+            fs::write("empty-hosted", "").unwrap();
+            assert!(app_tests("dummy")
+                .unwrap_err()
+                .to_string()
+                .contains("no successful"));
+            fs::write("fail-hosted", "").unwrap();
+            assert!(app_tests("dummy")
+                .unwrap_err()
+                .to_string()
+                .contains("command failed"));
             assert!(evidence
                 .core
                 .unwrap()
@@ -517,6 +612,11 @@ mod tests {
         ] {
             fs::write(root.join(file), "input").unwrap();
         }
+        fs::write(
+            root.join("share/job/Journey.swift"),
+            "// factory-vm: BradOSTests\n",
+        )
+        .unwrap();
         fs::write(fixture.join(LOCK), "input").unwrap();
         for name in [
             "scripts/factory-worker-test",
@@ -536,6 +636,9 @@ mod tests {
                     "case \"$3\" in rev-parse) echo ef7d692fc6706e8f5628e26bcafaefa445c58a97;; esac"
                 }
                 "scripts/factory-worker-test" => "echo \"$@\"; test ! -e reject-core",
+                "xcodebuild" => {
+                    r#"echo "$@"; test ! -e fail-hosted || exit 1; test -e empty-hosted || echo "Executed 3 tests, with 0 failures"; echo "** TEST SUCCEEDED **""#
+                }
                 "sips" => "echo png > scaled.png",
                 _ => "echo \"$@\"",
             };

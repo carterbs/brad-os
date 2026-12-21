@@ -1102,10 +1102,20 @@ pub(super) fn refill(
     if db.ingress_count()? == 0 {
         if let Some(e) = conflict::choose(policy, s, at, vm_ready, |id, i, r| {
             let n = i.tasks.get(&r.key)?.last?;
-            if db.assigned_head(n).ok()? != i.head
-                || !conflict::eligible_report(s, r, &db.question(n).ok()??)
-            {
+            if db.assigned_head(n).ok()? != i.head {
                 return None;
+            }
+            let question = db.question(n).ok()??;
+            if !conflict::eligible_report(s, r, &question) {
+                conflict::retry_suite(
+                    vm_ready,
+                    conflict::target(s, r).is_some(),
+                    &i.tasks[&r.key].spec,
+                    &question,
+                    id,
+                    n,
+                    |path| github::get(path, deadline),
+                )?;
             }
             github::conflict_target(s, id, i, r, |path| github::get(path, deadline))
         }) {
