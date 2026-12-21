@@ -4,10 +4,19 @@ import BradOSCore
 
 /// Unified history view for HRV and RHR metrics (replaces HRVHistoryView & RHRHistoryView)
 struct HealthMetricHistoryView: View {
+    @EnvironmentObject private var healthKit: HealthKitService
+    @EnvironmentObject private var syncService: HealthSyncBridge
     @State private var viewModel: HealthMetricHistoryViewModel
     @State private var selectedDate: Date?
 
     private var metric: HealthMetric { viewModel.metric }
+
+    private var syncMetric: HealthSyncMetric {
+        switch metric {
+        case .hrv: .hrv
+        case .rhr: .rhr
+        }
+    }
 
     init(_ metric: HealthMetric) {
         _viewModel = State(initialValue: HealthMetricHistoryViewModel(metric))
@@ -20,6 +29,19 @@ struct HealthMetricHistoryView: View {
                     loadingState
                 } else {
                     currentValueSection
+
+                    if let error = viewModel.error {
+                        statusNotice(error)
+                    }
+                    if let localIssue = syncService.latestReport.localIssue(
+                        for: syncMetric,
+                        setupStatus: healthKit.setupStatus
+                    ) {
+                        let message = viewModel.allHistory.isEmpty
+                            ? localIssue
+                            : "\(localIssue). Saved history remains visible."
+                        statusNotice(message)
+                    }
 
                     if !viewModel.history.isEmpty {
                         trendChart
@@ -246,6 +268,20 @@ struct HealthMetricHistoryView: View {
             abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date))
         })
     }
+
+    private func statusNotice(_ message: String) -> some View {
+        HStack(alignment: .top, spacing: Theme.Spacing.space2) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(Theme.warning)
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Theme.Spacing.space1)
+    }
 }
 
 // MARK: - Previews
@@ -254,6 +290,8 @@ struct HealthMetricHistoryView: View {
     NavigationStack {
         HealthMetricHistoryView(.hrv)
     }
+    .environmentObject(HealthKitManager())
+    .environmentObject(HealthKitSyncService(healthKitManager: HealthKitManager()))
     .preferredColorScheme(.dark)
 }
 
@@ -261,5 +299,7 @@ struct HealthMetricHistoryView: View {
     NavigationStack {
         HealthMetricHistoryView(.rhr)
     }
+    .environmentObject(HealthKitManager())
+    .environmentObject(HealthKitSyncService(healthKitManager: HealthKitManager()))
     .preferredColorScheme(.dark)
 }

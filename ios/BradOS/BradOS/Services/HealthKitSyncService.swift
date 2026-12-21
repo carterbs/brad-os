@@ -1,14 +1,6 @@
 import Foundation
 import BradOSCore
 
-private enum HealthKitBackgroundSyncError: LocalizedError {
-    case recentDeltaUploadFailed
-
-    var errorDescription: String? {
-        "One or more recent HealthKit delta uploads failed"
-    }
-}
-
 // MARK: - HealthKitSyncService
 
 /// Service for syncing HealthKit data to Firebase.
@@ -23,7 +15,7 @@ class HealthKitSyncService: ObservableObject {
 
     @Published var lastSyncDate: Date?
     @Published var isSyncing = false
-    @Published var lastError: String?
+    @Published private(set) var latestReport = HealthSyncReport()
 
     // MARK: - Private Properties
 
@@ -94,87 +86,70 @@ class HealthKitSyncService: ObservableObject {
         }
 
         isSyncing = true
-        lastError = nil
         defer { isSyncing = false }
 
-        do {
-            if mode == .foreground && !healthKitManager.isAuthorized {
-                DebugLogger.info(
-                    "HealthKit not authorized",
-                    attributes: ["source": "HealthKitSyncService"]
-                )
-                lastError = "HealthKit not authorized"
-                return
-            }
+        if let setupIssue = await setupIssue(for: mode) {
+            latestReport = setupReport(for: setupIssue)
+            return
+        }
 
-            switch mode {
-            case .foreground:
-                try await syncRecovery(for: mode)
-                _ = await syncHistory(for: mode)
-            case .background:
-                if !healthKitManager.isAuthorized {
-                    HealthKitBackgroundLogger.info(
-                        "Continuing background sync without persisted authorization state"
-                    )
-                }
-                HealthKitBackgroundLogger.info("Background health sync started")
-                try await syncBackgroundData()
-            }
+        if mode == .background {
+            HealthKitBackgroundLogger.info("Background health sync started")
+        }
 
-            // Update last sync date
-            lastSyncDate = Date()
-            UserDefaults.standard.set(lastSyncDate, forKey: lastSyncKey)
+        let recoveryOutcome = await syncRecovery(for: mode)
+        let historyReport = await syncHistory(for: mode)
+        latestReport = HealthSyncReport(
+            recovery: recoveryOutcome,
+            weight: historyReport.weight,
+            hrv: historyReport.hrv,
+            rhr: historyReport.rhr,
+            sleep: historyReport.sleep
+        )
 
-            let label: String
-            switch mode {
-            case .foreground:
-                label = "Sync"
-            case .background:
-                label = "Background sync"
-            }
-            DebugLogger.info("\(label) completed successfully", attributes: ["source": "HealthKitSyncService"])
-            if mode == .background {
+        lastSyncDate = Date()
+        UserDefaults.standard.set(lastSyncDate, forKey: lastSyncKey)
+        DebugLogger.info(
+            "Sync completed: \(latestReport.summary)",
+            attributes: ["source": "HealthKitSyncService"]
+        )
+        if mode == .background {
+            if latestReport.hasProblems {
+                HealthKitBackgroundLogger.error("Background health sync completed with issues")
+            } else {
                 HealthKitBackgroundLogger.info("Background health sync completed")
             }
-        } catch {
-            DebugLogger.error("Sync failed: \(error)", attributes: ["source": "HealthKitSyncService"])
-            lastError = error.localizedDescription
-            if mode == .background {
-                HealthKitBackgroundLogger.error(
-                    "Background health sync failed: \(error.localizedDescription)"
-                )
-            }
         }
     }
 
-    private func syncRecovery(for mode: SyncMode) async throws {
-        let recoveryResult = try await recoveryData(for: mode)
-        try await sendSyncRequest(
-            recovery: recoveryResult.recovery,
-            baseline: recoveryResult.baseline
-        )
-    }
-
-    private func syncBackgroundData() async throws {
-        let recoveryError: Error?
+    private func syncRecovery(for mode: SyncMode) async -> HealthSyncOutcome {
+        let recoveryResult: (recovery: RecoveryData, baseline: RecoveryBaseline?)
         do {
-            try await syncRecovery(for: .background)
-            recoveryError = nil
+            recoveryResult = try await recoveryData(for: mode)
+        } catch HealthKitError.noData {
+            return .noVisibleSamples
+        } catch HealthKitError.notAvailable {
+            return .unavailable
         } catch {
-            recoveryError = error
-            HealthKitBackgroundLogger.error(
-                "Background recovery snapshot failed; continuing recent deltas: "
-                    + error.localizedDescription
+            DebugLogger.error(
+                "Recovery query failed: \(error)",
+                attributes: ["source": "HealthKitSyncService"]
             )
+            return .failed(.query)
         }
 
-        let historySucceeded = await syncHistory(for: .background)
-        guard historySucceeded else {
-            throw HealthKitBackgroundSyncError.recentDeltaUploadFailed
-        }
-
-        if let recoveryError {
-            throw recoveryError
+        do {
+            try await sendSyncRequest(
+                recovery: recoveryResult.recovery,
+                baseline: recoveryResult.baseline
+            )
+            return .synced(count: 1)
+        } catch {
+            DebugLogger.error(
+                "Recovery upload failed: \(error)",
+                attributes: ["source": "HealthKitSyncService"]
+            )
+            return .failed(.upload)
         }
     }
 
@@ -192,7 +167,7 @@ class HealthKitSyncService: ObservableObject {
         }
     }
 
-    private func syncHistory(for mode: SyncMode) async -> Bool {
+    private func syncHistory(for mode: SyncMode) async -> HealthSyncReport {
         switch mode {
         case .foreground:
             async let weightSync = syncWeightHistory()
@@ -200,7 +175,12 @@ class HealthKitSyncService: ObservableObject {
             async let rhrSync = syncRHRHistory()
             async let sleepSync = syncSleepHistory()
             let results = await (weightSync, hrvSync, rhrSync, sleepSync)
-            return results.0 && results.1 && results.2 && results.3
+            return HealthSyncReport(
+                weight: results.0,
+                hrv: results.1,
+                rhr: results.2,
+                sleep: results.3
+            )
         case .background:
             let recentDays = 7
             async let weightSync = syncWeightHistory(
@@ -211,7 +191,12 @@ class HealthKitSyncService: ObservableObject {
             async let rhrSync = syncRHRHistory(days: recentDays)
             async let sleepSync = syncSleepHistory(days: recentDays)
             let results = await (weightSync, hrvSync, rhrSync, sleepSync)
-            return results.0 && results.1 && results.2 && results.3
+            return HealthSyncReport(
+                weight: results.0,
+                hrv: results.1,
+                rhr: results.2,
+                sleep: results.3
+            )
         }
     }
 
@@ -219,53 +204,77 @@ class HealthKitSyncService: ObservableObject {
 
     /// Force sync only weight data from HealthKit to Firebase
     func forceSyncWeight() async {
-        isSyncing = true
-        lastError = nil
-        defer { isSyncing = false }
-        await syncWeightHistory()
+        await performSingleMetricSync(.weight) { await syncWeightHistory() }
     }
 
     /// Force sync only HRV data from HealthKit to Firebase
     func forceSyncHRV() async {
-        isSyncing = true
-        lastError = nil
-        defer { isSyncing = false }
-        await syncHRVHistory()
+        await performSingleMetricSync(.hrv) { await syncHRVHistory() }
     }
 
     /// Force sync only RHR data from HealthKit to Firebase
     func forceSyncRHR() async {
-        isSyncing = true
-        lastError = nil
-        defer { isSyncing = false }
-        await syncRHRHistory()
+        await performSingleMetricSync(.rhr) { await syncRHRHistory() }
     }
 
     /// Force sync only sleep data from HealthKit to Firebase
     func forceSyncSleep() async {
-        isSyncing = true
-        lastError = nil
-        defer { isSyncing = false }
-        await syncSleepHistory()
+        await performSingleMetricSync(.sleep) { await syncSleepHistory() }
     }
 
     /// Force sync recovery snapshot to Firebase
     func forceSyncRecovery() async {
+        await performSingleMetricSync(.recovery) {
+            await syncRecovery(for: .foreground)
+        }
+    }
+
+    private func setupIssue(for mode: SyncMode) async -> HealthSyncOutcome? {
+        guard healthKitManager.isHealthDataAvailable else { return .unavailable }
+        guard mode == .foreground else { return nil }
+        return await healthKitManager.refreshAuthorizationSetupStatus() == .setupNeeded
+            ? .setupNeeded
+            : nil
+    }
+
+    private func setupReport(
+        for outcome: HealthSyncOutcome,
+        metrics: [HealthSyncMetric] = HealthSyncMetric.allCases
+    ) -> HealthSyncReport {
+        HealthSyncReport(
+            recovery: metrics.contains(.recovery) ? outcome : nil,
+            weight: metrics.contains(.weight) ? outcome : nil,
+            hrv: metrics.contains(.hrv) ? outcome : nil,
+            rhr: metrics.contains(.rhr) ? outcome : nil,
+            sleep: metrics.contains(.sleep) ? outcome : nil
+        )
+    }
+
+    private func performSingleMetricSync(
+        _ metric: HealthSyncMetric,
+        operation: () async -> HealthSyncOutcome
+    ) async {
+        guard !isSyncing else { return }
         isSyncing = true
-        lastError = nil
         defer { isSyncing = false }
-        do {
-            guard healthKitManager.isAuthorized else {
-                lastError = "HealthKit not authorized"
-                return
-            }
-            let recovery = try await healthKitManager.calculateRecoveryScore()
-            let baseline = await healthKitManager.getCachedBaseline()
-            try await sendSyncRequest(recovery: recovery, baseline: baseline)
-            DebugLogger.info("Recovery sync completed", attributes: ["source": "HealthKitSyncService"])
-        } catch {
-            DebugLogger.error("Recovery sync failed: \(error)", attributes: ["source": "HealthKitSyncService"])
-            lastError = error.localizedDescription
+
+        if let setupIssue = await setupIssue(for: .foreground) {
+            latestReport = setupReport(for: setupIssue, metrics: [metric])
+            return
+        }
+
+        let outcome = await operation()
+        switch metric {
+        case .recovery:
+            latestReport = HealthSyncReport(recovery: outcome)
+        case .weight:
+            latestReport = HealthSyncReport(weight: outcome)
+        case .hrv:
+            latestReport = HealthSyncReport(hrv: outcome)
+        case .rhr:
+            latestReport = HealthSyncReport(rhr: outcome)
+        case .sleep:
+            latestReport = HealthSyncReport(sleep: outcome)
         }
     }
 
@@ -285,20 +294,25 @@ class HealthKitSyncService: ObservableObject {
     private func syncWeightHistory(
         days: Int = 90,
         uploadsExistingDates: Bool = false
-    ) async -> Bool {
+    ) async -> HealthSyncOutcome {
         do {
             let hkWeights = try await healthKitManager.fetchWeightHistory(days: days)
             guard !hkWeights.isEmpty else {
                 DebugLogger.info("No HealthKit weight data to sync", attributes: ["source": "HealthKitSyncService"])
-                return true
+                return .successfulRead(sampleCount: 0, newEntryCount: 0)
             }
 
             let existingDates: Set<String>
-            if uploadsExistingDates {
-                existingDates = []
-            } else {
-                let existingEntries = try await APIClient.shared.getWeightHistory(days: days)
-                existingDates = Set(existingEntries.map(\.date))
+            do {
+                if uploadsExistingDates {
+                    existingDates = []
+                } else {
+                    let existingEntries = try await APIClient.shared.getWeightHistory(days: days)
+                    existingDates = Set(existingEntries.map(\.date))
+                }
+            } catch {
+                DebugLogger.error("Weight history lookup failed: \(error)", attributes: ["source": "HealthKitSyncService"])
+                return .failed(.history)
             }
 
             // Find HealthKit entries not yet in Firebase
@@ -318,19 +332,28 @@ class HealthKitSyncService: ObservableObject {
 
             guard !newEntries.isEmpty else {
                 DebugLogger.info("Weight data already up to date", attributes: ["source": "HealthKitSyncService"])
-                return true
+                return .successfulRead(sampleCount: hkWeights.count, newEntryCount: 0)
             }
 
             let added = try await APIClient.shared.syncWeightBulk(weights: newEntries)
             DebugLogger.info("Synced \(added) new weight entries to Firebase", attributes: ["source": "HealthKitSyncService"])
-            return true
+            return .successfulRead(
+                sampleCount: hkWeights.count,
+                newEntryCount: newEntries.count,
+                uploadedCount: added
+            )
         } catch {
-            // Don't fail the overall sync if weight sync fails
             DebugLogger.error("Weight sync failed (non-fatal): \(error)", attributes: ["source": "HealthKitSyncService"])
             HealthKitBackgroundLogger.error(
                 "Weight delta sync failed: \(error.localizedDescription)"
             )
-            return false
+            if let healthKitError = error as? HealthKitError {
+                if case .notAvailable = healthKitError {
+                    return .unavailable
+                }
+                return .failed(.query)
+            }
+            return .failed(.upload)
         }
     }
 }

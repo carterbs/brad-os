@@ -20,6 +20,37 @@ mod merge;
 mod observe;
 mod planner;
 
+// The private manifest remains pinned, including its deployment-specific
+// clone, branch and credential restrictions. Version these assignment updates
+// with the executor, just like the existing Mac and artifact instructions.
+fn live_guidance(role: Role) -> &'static str {
+    let source = match role {
+        Role::Planner => include_str!("../../../../../factory/prompts/planner.md"),
+        Role::Worker => include_str!("../../../../../factory/prompts/worker.md"),
+        Role::Inspector => include_str!("../../../../../factory/prompts/inspector.md"),
+        Role::Integrator => return include_str!("../../../../../factory/prompts/delivery.md"),
+        Role::Foreman => return "",
+    };
+    source
+        .split_once("## Local factory update")
+        .expect("missing live role instructions")
+        .1
+        .trim()
+}
+
+#[test]
+fn live_roles_and_refresh_keep_the_seed_read_only() {
+    assert!(live_guidance(Role::Planner).contains("two exclusive"));
+    assert!(live_guidance(Role::Worker).contains("QA-Tree"));
+    assert!(live_guidance(Role::Inspector).contains("named concrete risk"));
+    assert!(live_guidance(Role::Integrator).contains("No routine Integrator"));
+    assert!(live_guidance(Role::Foreman).is_empty());
+    let refresh = include_str!("../../../../../factory/prompts/refresh.md");
+    assert!(refresh.contains("git clone --no-local --no-checkout"));
+    assert!(refresh.contains("Never fetch or create worktrees in the seed"));
+    assert!(refresh.contains("DOT: BASE_REFRESH"));
+}
+
 fn now() -> Result<u64, String> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -40,6 +71,7 @@ pub struct Service {
     retry_protection: Instant,
     polls: BTreeMap<String, Instant>,
     merge_enabled: bool,
+    vm_leases: BTreeMap<u64, vm::Lease>,
     _lock: File,
 }
 
@@ -132,6 +164,7 @@ impl Service {
             retry_protection: Instant::now(),
             polls: BTreeMap::new(),
             merge_enabled,
+            vm_leases: BTreeMap::new(),
             _lock: lock,
         };
         host.drain()?;
@@ -302,13 +335,19 @@ impl Service {
         };
         let instructions = if refresh {
             prompt["role"] = json!("Worker");
-            include_str!("../../../../../factory/prompts/refresh.md").to_string()
+            format!(
+                "{}\n\n{}",
+                live_guidance(Role::Integrator),
+                include_str!("../../../../../factory/prompts/refresh.md")
+            )
         } else if artifact.is_some() {
             format!(
                 "{}\n\n{}",
                 agent.prompt,
                 include_str!("../../../../../factory/prompts/artifact.md")
             )
+        } else if state.project == "brados-live" {
+            format!("{}\n\nCurrent deployment instructions supersede older delivery and QA wording. Integration is a host operation. Never launch an Integrator or request elevated access.\n{}", agent.prompt, live_guidance(role))
         } else {
             agent.prompt.clone()
         };
@@ -323,8 +362,32 @@ impl Service {
         } else {
             None
         };
+        // Only a privileged operator can enable the local kit. No assignment
+        // fields or repository files select the host, VM or capability.
+        let vm_root = Path::new(identity::ROOT).join("private/vm");
+        let reserved = if profile == Some("code")
+            && spec.kind == Kind::Code
+            && vm_root.join("enabled").is_file()
+        {
+            match vm::Lease::reserve() {
+                Ok(pair) => {
+                    prompt["local_vm"] =
+                        json!(include_str!("../../../../../factory/prompts/local-vm.md"));
+                    Some(pair)
+                }
+                Err(_) => {
+                    return self.report(
+                        run,
+                        Report::Blocked("cannot reserve local QA channel".into()),
+                    )
+                }
+            }
+        } else {
+            None
+        };
         let result = self.socket.as_mut().ok_or("disconnected")?.launch(
             profile,
+            reserved.as_ref().map(|(lease, _)| lease.credential()),
             access.as_ref(),
             model,
             &spec.effort,
@@ -357,7 +420,20 @@ impl Service {
             self.db.bind(key, session)?;
         }
         self.wake = true;
-        self.report(run, report)
+        self.report(run, report)?;
+        if let Some((mut lease, socket)) = reserved {
+            let state = self.db.snapshot()?;
+            let attempt = &state.runs[&run];
+            if attempt.phase == RunPhase::Running && attempt.quarantine.is_none() {
+                if let Some(session) = &attempt.session {
+                    if Binding::restore(session)? == binding {
+                        lease.bind(socket, session.clone(), vm_root);
+                        self.vm_leases.insert(run, lease);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn dispatch(&mut self) -> Result<(), String> {
@@ -542,6 +618,13 @@ impl Service {
     fn cycle(&mut self) -> Result<(), String> {
         self.drain()?;
         let state = self.db.snapshot()?;
+        self.vm_leases.retain(|id, lease| {
+            state.runs.get(id).is_some_and(|run| {
+                lease.current(run)
+                    && !state.paused.contains(&run.issue)
+                    && !state.recovering.contains(id)
+            })
+        });
         let at = now()?;
         for (&id, run) in &state.runs {
             if run.phase == RunPhase::Unknown

@@ -2,8 +2,7 @@ import SwiftUI
 
 /// View for manually triggering HealthKit to Firebase sync for individual data types
 struct HealthSyncView: View {
-    @EnvironmentObject var healthKit: HealthKitService
-    @State private var syncService: HealthSyncBridge?
+    @EnvironmentObject private var syncService: HealthSyncBridge
     @State private var syncingType: SyncType?
     @State private var lastResult: String?
     @State private var showResetConfirm = false
@@ -39,12 +38,9 @@ struct HealthSyncView: View {
         .navigationTitle("Health Sync")
         .navigationBarTitleDisplayMode(.large)
         .toolbarBackground(.hidden, for: .navigationBar)
-        .onAppear {
-            syncService = ServiceFactory.makeHealthSyncService(healthKit: healthKit)
-        }
         .alert("Reset Backfill?", isPresented: $showResetConfirm) {
             Button("Reset", role: .destructive) {
-                syncService?.resetBackfill()
+                syncService.resetBackfill()
                 lastResult = "Backfill flags reset. Next sync will re-sync all historical data."
             }
             Button("Cancel", role: .cancel) {}
@@ -88,7 +84,7 @@ struct HealthSyncView: View {
                 }
             }
 
-            if let lastSync = syncService?.lastSyncDate {
+            if let lastSync = syncService.lastSyncDate {
                 HStack(spacing: Theme.Spacing.space2) {
                     Image(systemName: "clock")
                         .font(.caption)
@@ -99,14 +95,18 @@ struct HealthSyncView: View {
                 }
             }
 
-            if let error = syncService?.lastError {
+            if syncService.latestReport.hasAnyOutcome {
                 HStack(alignment: .top, spacing: Theme.Spacing.space2) {
-                    Image(systemName: "exclamationmark.triangle.fill")
+                    Image(
+                        systemName: syncService.latestReport.hasProblems
+                            ? "exclamationmark.triangle.fill"
+                            : "checkmark.circle.fill"
+                    )
                         .font(.caption)
-                        .foregroundColor(Theme.destructive)
-                    Text(error)
+                        .foregroundColor(syncService.latestReport.hasProblems ? Theme.warning : Theme.success)
+                    Text(syncService.latestReport.summary)
                         .font(.caption)
-                        .foregroundColor(Theme.destructive)
+                        .foregroundColor(Theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -265,7 +265,6 @@ struct HealthSyncView: View {
     // MARK: - Sync Logic
 
     private func performSync(type: SyncType) async {
-        guard let service = syncService else { return }
         syncingType = type
         lastResult = nil
 
@@ -273,26 +272,22 @@ struct HealthSyncView: View {
 
         switch type {
         case .all:
-            await service.sync()
+            await syncService.sync()
         case .recovery:
-            await service.forceSyncRecovery()
+            await syncService.forceSyncRecovery()
         case .weight:
-            await service.forceSyncWeight()
+            await syncService.forceSyncWeight()
         case .hrv:
-            await service.forceSyncHRV()
+            await syncService.forceSyncHRV()
         case .rhr:
-            await service.forceSyncRHR()
+            await syncService.forceSyncRHR()
         case .sleep:
-            await service.forceSyncSleep()
+            await syncService.forceSyncSleep()
         }
 
         let duration = Date().timeIntervalSince(startTime)
         syncingType = nil
 
-        if let error = service.lastError {
-            lastResult = "\(type.rawValue) sync failed: \(error)"
-        } else {
-            lastResult = "\(type.rawValue) synced in \(String(format: "%.1f", duration))s"
-        }
+        lastResult = "Sync attempt finished in \(String(format: "%.1f", duration))s"
     }
 }
