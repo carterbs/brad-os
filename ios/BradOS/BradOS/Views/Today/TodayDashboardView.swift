@@ -38,7 +38,10 @@ struct TodayDashboardView: View {
                                 }
                             },
                             prepAheadMealIds: viewModel.prepAheadMealIds,
-                            prepAheadMeals: viewModel.prepAheadMeals
+                            prepAheadMeals: viewModel.prepAheadMeals,
+                            date: viewModel.todayDate,
+                            calendar: viewModel.calendar,
+                            locale: viewModel.locale
                         )
 
                         WorkoutDashboardCard(
@@ -85,7 +88,13 @@ struct TodayDashboardView: View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space1) {
             Text("Today")
                 .font(.system(size: 34, weight: .bold))
-            Text(Date.now.formatted(.dateTime.weekday(.wide).month(.wide).day()))
+            Text(
+                MealPlanDateContext(
+                    instant: viewModel.todayDate,
+                    calendar: viewModel.calendar,
+                    locale: viewModel.locale
+                ).formattedDate(template: "EEEE MMMM d")
+            )
                 .font(.subheadline.weight(.semibold))
                 .textCase(.uppercase)
                 .tracking(0.8)

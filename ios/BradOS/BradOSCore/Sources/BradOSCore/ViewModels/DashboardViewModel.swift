@@ -19,6 +19,7 @@ public class DashboardViewModel: ObservableObject {
     @Published public var todayMeals: [MealPlanEntry] = []
     @Published public var prepAheadMealIds: Set<String> = []
     @Published public var prepAheadMeals: [MealPlanEntry] = []
+    @Published public private(set) var todayDate: Date
 
     // Independent loading states for each card
     @Published public var isLoadingWorkout = false
@@ -43,6 +44,8 @@ public class DashboardViewModel: ObservableObject {
     private let apiClient: APIClientProtocol
     private let cacheService: MealPlanCacheServiceProtocol
     private let userDefaults: UserDefaultsProtocol
+    public let calendar: Calendar
+    public let locale: Locale
 
     // MARK: - Initialization
 
@@ -50,19 +53,26 @@ public class DashboardViewModel: ObservableObject {
         apiClient: APIClientProtocol,
         cacheService: MealPlanCacheServiceProtocol = MealPlanCacheService.shared,
         userDefaults: UserDefaultsProtocol = UserDefaults.standard,
-        featureFlags: MealPlanFeatureFlags = .current
+        featureFlags: MealPlanFeatureFlags = .current,
+        calendar: Calendar = .current,
+        locale: Locale = .current,
+        todayDate: Date = Date()
     ) {
         self.featureFlags = featureFlags
         self.apiClient = apiClient
         self.cacheService = cacheService
         self.userDefaults = userDefaults
+        self.calendar = calendar
+        self.locale = locale
+        self.todayDate = todayDate
     }
 
     // MARK: - Data Loading
 
-    /// Load all dashboard data in parallel
+    /// Load all dashboard data in parallel using one captured local date.
     /// Each card shows its own loading state independently
     public func loadDashboard(date: Date = Date()) async {
+        todayDate = date
         isLoading = true
         error = nil
         workoutError = nil
@@ -74,7 +84,7 @@ public class DashboardViewModel: ObservableObject {
         async let loadWorkout: Void = loadTodaysWorkout()
         async let loadStretch: Void = loadLatestStretch()
         async let loadMeditation: Void = loadLatestMeditation()
-        async let loadMeals: Void = loadMealPlan()
+        async let loadMeals: Void = loadMealPlan(at: date)
 
         // Await all tasks - errors are handled individually
         await loadActivities
@@ -102,12 +112,13 @@ public class DashboardViewModel: ObservableObject {
     }
 
     /// Refresh meal plan data, optionally bypassing cache
-    public func refreshMealPlan(forceRefresh: Bool = false) async {
+    public func refreshMealPlan(forceRefresh: Bool = false, date: Date = Date()) async {
+        todayDate = date
         if forceRefresh {
             cacheService.invalidate()
             userDefaults.removeObject(forKey: Self.mealPlanSessionIdKey)
         }
-        await loadMealPlan()
+        await loadMealPlan(at: date)
     }
 
     // MARK: - Private Loading Methods
@@ -119,7 +130,7 @@ public class DashboardViewModel: ObservableObject {
         defer {
             if requestID == activitiesRequestID { isLoadingActivities = false }
         }
-        let calendar = Calendar.current
+        let calendar = self.calendar
         if let previousDate = activitiesDate, !calendar.isDate(previousDate, inSameDayAs: now) {
             todayActivities = []
         }
@@ -127,11 +138,12 @@ public class DashboardViewModel: ObservableObject {
             let data = try await apiClient.getCalendarData(
                 year: calendar.component(.year, from: now),
                 month: calendar.component(.month, from: now),
-                timezoneOffset: TimeZone.current.secondsFromGMT() / 60
+                timezoneOffset: calendar.timeZone.secondsFromGMT(for: now) / 60
             )
             guard requestID == activitiesRequestID else { return }
             let formatter = DateFormatter()
-            formatter.calendar = Calendar(identifier: .gregorian)
+            formatter.calendar = calendar
+            formatter.timeZone = calendar.timeZone
             formatter.locale = Locale(identifier: "en_US_POSIX")
             formatter.dateFormat = "yyyy-MM-dd"
             todayActivities = (data.days[formatter.string(from: now)]?.activities ?? [])
@@ -194,13 +206,13 @@ public class DashboardViewModel: ObservableObject {
         }
     }
 
-    private func loadMealPlan() async {
+    private func loadMealPlan(at now: Date) async {
         isLoadingMealPlan = true
         defer { isLoadingMealPlan = false }
 
         // Check disk cache first
         if let cached = cacheService.getCachedSession(), cached.isFinalized {
-            populateMealPlan(from: cached)
+            populateMealPlan(from: cached, at: now)
             return
         }
 
@@ -208,7 +220,7 @@ public class DashboardViewModel: ObservableObject {
         do {
             let session = try await apiClient.getLatestMealPlanSession()
             if let session = session, session.isFinalized {
-                populateMealPlan(from: session)
+                populateMealPlan(from: session, at: now)
                 cacheService.cache(session)
             } else {
                 todayMeals = []
@@ -223,13 +235,16 @@ public class DashboardViewModel: ObservableObject {
         }
     }
 
-    private func populateMealPlan(from session: MealPlanSession) {
-        let todayDayIndex = Self.calendarWeekdayToDayIndex()
+    private func populateMealPlan(from session: MealPlanSession, at now: Date) {
+        let dateContext = MealPlanDateContext(instant: now, calendar: calendar, locale: locale)
+        let todayDayIndex = dateContext.dayIndex
         let ids = Self.extractPrepAheadIds(from: session)
         let plan = featureFlags.visibleEntries(in: session.plan)
-        todayMeals = plan
-            .filter { $0.dayIndex == todayDayIndex }
-            .sorted { $0.slotSortOrder < $1.slotSortOrder }
+        todayMeals = dateContext.visibleEntries(
+            on: todayDayIndex,
+            from: session.plan,
+            featureFlags: featureFlags
+        )
         prepAheadMealIds = ids
         prepAheadMeals = plan
             .filter { $0.dayIndex != todayDayIndex }
@@ -250,12 +265,9 @@ public class DashboardViewModel: ObservableObject {
         Set(session.mealsSnapshot.filter { $0.prepAhead }.map { $0.id })
     }
 
-    /// Convert Calendar weekday (1=Sun..7=Sat) to plan dayIndex (0=Mon..6=Sun)
-    static func calendarWeekdayToDayIndex(date: Date = Date()) -> Int {
-        let weekday = Calendar.current.component(.weekday, from: date)
-        // Calendar: 1=Sun, 2=Mon, 3=Tue, 4=Wed, 5=Thu, 6=Fri, 7=Sat
-        // DayIndex: 0=Mon, 1=Tue, 2=Wed, 3=Thu, 4=Fri, 5=Sat, 6=Sun
-        return weekday == 1 ? 6 : weekday - 2
+    /// Convert the calendar weekday to the Monday-first meal plan slot index.
+    static func calendarWeekdayToDayIndex(date: Date, calendar: Calendar = .current) -> Int {
+        MealPlanDateContext(instant: date, calendar: calendar).dayIndex
     }
 
     // MARK: - Workout Actions
