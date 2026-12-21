@@ -41,6 +41,7 @@ class WatchWorkoutController: NSObject, ObservableObject {
     // MARK: - WatchConnectivity Setup
 
     private func setupWatchConnectivity() {
+        guard !SyntheticQAConfiguration.isEnabled else { return }
         guard WCSession.isSupported() else {
             DebugLogger.info("WatchConnectivity not supported", attributes: ["source": "WatchWorkoutController"])
             return

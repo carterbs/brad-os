@@ -64,6 +64,9 @@ final class MeditationAPIService: ObservableObject {
     /// - Parameter session: The session to save
     /// - Returns: The saved session with server-assigned ID
     func saveSession(_ session: MeditationSession) async throws -> MeditationSession {
+        guard !SyntheticQAConfiguration.isEnabled else {
+            throw APIError.forbidden("Meditation uploads are disabled in synthetic QA mode")
+        }
         try persistPendingSession(session)
         let savedSession = try await upload(session)
 
@@ -84,6 +87,7 @@ final class MeditationAPIService: ObservableObject {
 
     /// Attempt to upload any pending sessions
     func uploadPendingSessions() async {
+        guard !SyntheticQAConfiguration.isEnabled else { return }
         let sessions = pendingUploads
         for session in sessions {
             // A foreground retry can suspend on an earlier session while a manual retry
@@ -164,6 +168,7 @@ final class MeditationAPIService: ObservableObject {
     }
 
     private func loadPendingUploads() {
+        guard !SyntheticQAConfiguration.isEnabled else { return }
         guard let data = userDefaults.data(forKey: Self.pendingUploadsKey) else {
             return
         }
