@@ -144,6 +144,10 @@ class AppState: ObservableObject {
     @Published var selectedWorkoutId: String?
 
     init() {
+        let savedWorkoutId = WorkoutStateManager().loadState()?.workoutId
+        selectedWorkoutId = savedWorkoutId
+        isShowingLiftingContext = savedWorkoutId != nil
+
         #if DEBUG
         switch ProcessInfo.processInfo.environment["BRAD_OS_INITIAL_TAB"] {
         case "health":

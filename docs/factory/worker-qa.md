@@ -50,3 +50,25 @@ On an isolated QA runner check out the manifest integration SHA detached. Run th
 Prepare a private evidence JSON object with the manifest digest in `candidate`, the entire receipt in `integration_tests`, an exploratory report reference in `exploratory_ui`, and `observations` keyed by issue ID then exact criterion text with observed results. List all defects under `failures`. Run `factory-scheduler verify-qa DB POLICY MANIFEST EVIDENCE LOG` on the trusted host. Missing evidence, failures, log mismatch or changed refs hold promotion. Recheck the remote, reviews and CI under the protected release process. The CLI validates supplied evidence and local refs. It does not approve, merge or distribute. Never substitute this check for an independently protected promotion gate.
 
 Use `factory-scheduler metrics DB POLICY` on successive snapshots to measure merged issues, runs, queue seconds, blocked runs, current graph repairs and retries, active work and archived batch failures. Calculate throughput from deltas over elapsed time. Graph counters can reset when a plan changes.
+
+## Recovering unpublished Code work
+
+A trusted operator may authorize a finite batch of retained private candidates in
+`private/recovery-batch.json` under the live host root. Keep this file private.
+Set `until` to the UTC epoch second when admission stops, `limit` to the maximum
+number of merged issues and `items` to an ordered array of at most 32 records.
+Each record binds the numeric `issue`, stopped `run`, scheduler `head`, retained
+commit `candidate` and private worktree `path`. Verify scope, task authorization,
+candidate identity and the simulator scenarios before inclusion. Omit scope
+changes, uncertain publications and work requiring a separate owner decision.
+
+The service selects one eligible issue at a time. It requires a confirmed blocked
+Code generation with a matching Mac QA question, no hold, a single independent
+Code task, no PR, positive absence of remote task and issue refs and a protected
+integration descendant. A versioned RecoverTask command records the chosen base.
+The worker gets a fresh VM session and repeats QA on that base. Check and Publish
+both require the new task and issue tips to agree, the recorded parent to remain
+in integration history, and Worker QA v1 evidence for the published tree.
+A failed successor needs new authorization. Expiry does not terminate live work.
+The backlog health entry reports unheld blocked or checking Code with no live,
+ready or delayed work. It cannot release a claim or override a hold.

@@ -16,6 +16,7 @@ use std::{
 pub mod health;
 pub(in crate::factory) mod identity;
 use health::{Fault, Monitor};
+pub(super) mod backlog;
 mod merge;
 mod observe;
 mod planner;
@@ -110,6 +111,7 @@ pub struct Service {
     socket: Option<Socket>,
     wake: bool,
     next_read: Instant,
+    next_batch: Instant,
     health: Monitor,
     retry_protection: Instant,
     polls: BTreeMap<String, Instant>,
@@ -203,6 +205,7 @@ impl Service {
             socket: None,
             wake: true,
             next_read: Instant::now(),
+            next_batch: Instant::now(),
             health: Monitor::open(&path)?,
             retry_protection: Instant::now(),
             polls: BTreeMap::new(),
@@ -314,6 +317,10 @@ impl Service {
                 return self.report(run, report);
             }
         }
+        let private = (spec.kind == Kind::Code && state.project == "brados-live")
+            .then(|| backlog::base(&state, attempt.parent))
+            .flatten();
+        let resume = if private.is_some() { None } else { resume };
         let prior = resume.as_deref().map(Binding::restore).transpose()?;
         if prior
             .as_ref()
@@ -428,6 +435,17 @@ impl Service {
         } else {
             None
         };
+        if let Some(base) = private {
+            if reserved.is_none() {
+                return self.report(
+                    run,
+                    Report::Blocked("private recovery requires fresh VM".into()),
+                );
+            }
+            prompt["head"] = json!(base);
+            prompt["task"]["rationale"] = json!(github::WORKER_QA);
+            prompt["recheck"]=json!("Follow the private recovery feedback for this new first publication. The refreshed head supersedes historical base references. Never overwrite an existing issue branch.");
+        }
         if state.recheck_parent(attempt.parent) {
             if let Err(reason) = recheck_prompt(&mut prompt, reserved.is_some(), prior.is_some()) {
                 return self.report(run, Report::Blocked(reason));
@@ -666,6 +684,10 @@ impl Service {
     fn cycle(&mut self) -> Result<(), String> {
         self.drain()?;
         let state = self.db.snapshot()?;
+        if Instant::now() >= self.next_batch {
+            self.next_batch = Instant::now() + Duration::from_secs(30);
+            self.recover_private(&state, now()?)?;
+        }
         self.vm_leases.retain(|id, lease| {
             state.runs.get(id).is_some_and(|run| {
                 lease.current(run)
