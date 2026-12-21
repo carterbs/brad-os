@@ -124,3 +124,7 @@ successor does not consume the next issue's turn. A scope change, safety stop,
 unknown publication, unresolved conflict or missing evidence remains blocked.
 Inspect the qa-refill inbox records, service questions and reconciliation
 receipts before any exceptional recovery. Keep holds and release gates intact.
+
+Run `factory-scheduler backlog DB POLICY.json` for local task categories,
+retry counts and recommended follow-up. Worker text stays private. These
+diagnostic hints do not verify remote ownership or authorize a retry.
