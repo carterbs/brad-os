@@ -281,7 +281,7 @@ fn valid_path(path: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"/-._".contains(&b))
 }
 
-const PREFIX: &str = "Private Code recovery on ";
+pub(super) const PREFIX: &str = "Private Code recovery on ";
 pub(in crate::factory) fn base(s: &Snapshot, parent: Option<u64>) -> Option<&str> {
     let value = s
         .feedback

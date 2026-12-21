@@ -294,6 +294,65 @@ pub(super) fn pr_needed(
     }
 }
 
+// A recovery reader cannot authorize a write. Re-read the original
+// task ref and registered issue/PR before allowing any continuation.
+pub(super) fn resume_base(
+    id: u64,
+    i: &super::Issue,
+    prior: u64,
+    mut fetch: impl FnMut(&str) -> Option<Value>,
+) -> Option<String> {
+    if recovery_refs(id, i, prior, false, &mut fetch) {
+        Some(i.head.clone())
+    } else if i.pr.is_none() {
+        private_base(id, &i.head, fetch)
+    } else {
+        None
+    }
+}
+
+pub(super) fn recovery_refs(
+    id: u64,
+    i: &super::Issue,
+    prior: u64,
+    published: bool,
+    mut fetch: impl FnMut(&str) -> Option<Value>,
+) -> bool {
+    let branch = format!("factory/task-{id}-{prior}");
+    let Some(refs) = fetch(&format!("repos/{BRADOS}/git/matching-refs/heads/{branch}")) else {
+        return false;
+    };
+    let Some(rows) = refs.as_array() else {
+        return false;
+    };
+    let matches = rows
+        .iter()
+        .filter(|row| row["ref"] == format!("refs/heads/{branch}"))
+        .collect::<Vec<_>>();
+    if published {
+        let [row] = matches.as_slice() else {
+            return false;
+        };
+        let Some(sha) = oid(&row["object"]["sha"]) else {
+            return false;
+        };
+        let mut api = Api {
+            repo: BRADOS,
+            base: INTEGRATION,
+            fetch: &mut fetch,
+        };
+        row["object"]["type"] == "commit"
+            && api.parents(sha) == Some(vec![i.head.clone()])
+            && api
+                .read(&format!("git/commits/{sha}"))
+                .is_some_and(|v| v["sha"] == sha && qa_record(&v).is_some())
+            && pr_needed(id, sha, i.pr.as_deref(), fetch) == Some(i.pr.is_none())
+    } else {
+        rows.is_empty()
+            && pr_needed(id, &i.head, i.pr.as_deref(), &mut fetch) == Some(i.pr.is_none())
+    }
+}
+
 struct Api<'a, F> {
     repo: &'a str,
     base: &'a str,
