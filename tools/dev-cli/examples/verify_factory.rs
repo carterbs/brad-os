@@ -54,6 +54,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("QaRepair", 144),
         ("UnsafeQaRepair", 0),
         ("WorkerPool", 16),
+        ("GuestQueue", 6),
+        ("GuestRace", 0),
         ("CoupledPool", 0),
         ("MacSlots", 608),
         ("DirtyMac", 0),
@@ -107,6 +109,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             "Admission" => "Admission.tla",
             "WorkerQA" | "StaleQA" => "WorkerQA.tla",
             "QaRepair" | "UnsafeQaRepair" => "QaRepair.tla",
+            "GuestQueue" | "GuestRace" => "GuestQueue.tla",
             "WorkerPool" | "CoupledPool" => "WorkerPool.tla",
             "MacSlots" | "DirtyMac" => "MacSlots.tla",
             "Artifacts" => "Artifacts.tla",
@@ -158,7 +161,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         let log = String::from_utf8(output.stdout)?;
         println!("--- {case} ---\n{log}");
         eprint!("{}", String::from_utf8_lossy(&output.stderr));
-        let passed = if case == "UnsafeQaRepair" {
+        let passed = if case == "GuestRace" {
+            output.status.code() == Some(12)
+                && log.contains("Invariant Ordered is violated.")
+                && log.contains("State 2: <Overtake")
+        } else if case == "UnsafeQaRepair" {
             output.status.code() == Some(12)
                 && log.contains("Invariant Safe is violated.")
                 && log.contains("State 2: <Observe")
