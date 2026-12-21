@@ -75,6 +75,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("FailureJournal", 300),
         ("LostFailure", 0),
         ("ErasedFailure", 0),
+        ("RefillProgress", 7296),
+        ("StrandRefill", 0),
+        ("ForgetRefill", 0),
+        ("SerialRefill", 0),
         ("FloorProgress", 632),
         ("NoWatchdog", 0),
         ("FalseGreen", 0),
@@ -113,6 +117,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             "FaultRecovery" | "SilentFault" | "UnsafeAdmission" | "FrozenProbe" => {
                 "FaultRecovery.tla"
             }
+            "RefillProgress" | "SerialRefill" | "StrandRefill" | "ForgetRefill" => {
+                "RefillProgress.tla"
+            }
             "FloorProgress" | "NoWatchdog" | "FalseGreen" => "FloorProgress.tla",
             "FailureJournal" | "LostFailure" | "ErasedFailure" => "FailureJournal.tla",
             "Delivery" => "Delivery.tla",
@@ -141,6 +148,22 @@ fn main() -> Result<(), Box<dyn Error>> {
         eprint!("{}", String::from_utf8_lossy(&output.stderr));
         let passed = if matches!(case, "LostFailure" | "ErasedFailure") {
             output.status.code() == Some(12) && log.contains("Invariant Inspectable is violated.")
+        } else if case == "SerialRefill" {
+            output.status.code() == Some(13)
+                && log.contains("Temporal properties were violated.")
+                && log.contains("peer = TRUE")
+                && log.contains("step = \"Scan\"")
+                && log.contains("Back to state")
+        } else if matches!(case, "ForgetRefill" | "StrandRefill") {
+            let stalled = if case == "ForgetRefill" {
+                "Confirm"
+            } else {
+                "Refresh"
+            };
+            output.status.code() == Some(12)
+                && log.contains("Invariant WithinBudget is violated.")
+                && log.contains(&format!("step = \"{stalled}\""))
+                && log.contains("gap = 41")
         } else if case == "NoWatchdog" {
             output.status.code() == Some(12) && log.contains("Invariant NoDeadlock is violated")
         } else if case == "FalseGreen" {
@@ -191,7 +214,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                 && log.contains("taskTip = \"Child\"")
                 && log.contains("head = \"Old\"")
         } else if case == "DirtyMac" {
-            output.status.code() == Some(12) && log.contains("Invariant Safety is violated.") && log.contains("State 4: <Acquire")
+            output.status.code() == Some(12)
+                && log.contains("Invariant Safety is violated.")
+                && log.contains("State 4: <Acquire")
         } else if case == "StaleQA" {
             output.status.code() == Some(12)
                 && log.contains("Invariant Safety is violated.")
