@@ -90,6 +90,15 @@ struct RecipeServingPreviewTests {
         #expect(preview.formattedAmount(quantity: 0.2, unit: "cup") == "0.2 cup")
     }
 
+    @Test("preserves large finite and very small ingredient amounts")
+    func preservesLargeAndSmallAmounts() {
+        var preview = RecipeServingPreview()
+        preview.servingCount = 6
+
+        #expect(preview.formattedAmount(quantity: 1e19, unit: "cup") == "15000000000000000000 cups")
+        #expect(preview.formattedAmount(quantity: 0.01, unit: "teaspoon") == "0.02 teaspoon")
+    }
+
     @Test("does not calculate amounts for invalid serving counts")
     func rejectsInvalidServingCounts() {
         let invalidSourceCount = RecipeServingPreview(sourceServingCount: 0)

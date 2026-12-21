@@ -28,7 +28,8 @@ public struct RecipeServingPreview: Equatable, Sendable {
             return nil
         }
 
-        return quantity * Double(servingCount) / Double(sourceServingCount)
+        let scaledQuantity = quantity / Double(sourceServingCount) * Double(servingCount)
+        return scaledQuantity.isFinite ? scaledQuantity : nil
     }
 
     /// Formats a scaled quantity and keeps its saved unit without converting it.
@@ -47,11 +48,11 @@ public struct RecipeServingPreview: Equatable, Sendable {
         let whole = floor(quantity)
         let fraction = quantity - whole
 
-        if fraction < 0.015 {
-            return String(Int(whole))
+        if fraction < 0.015 && (whole > 0 || quantity == 0) {
+            return formatWhole(whole)
         }
         if 1 - fraction < 0.015 {
-            return String(Int(whole + 1))
+            return formatWhole(whole + 1)
         }
 
         let commonFractions: [(numerator: Int, denominator: Int, text: String)] = [
@@ -75,18 +76,30 @@ public struct RecipeServingPreview: Equatable, Sendable {
             if whole == 0 {
                 return nearestFraction.text
             }
-            return "\(Int(whole)) \(nearestFraction.text)"
+            return "\(formatWhole(whole)) \(nearestFraction.text)"
         }
 
         return formatDecimal(quantity)
     }
 
     private static func formatDecimal(_ quantity: Double) -> String {
-        let rounded = (quantity * 100).rounded() / 100
+        let rounded: Double
+        if quantity <= Double.greatestFiniteMagnitude / 100 {
+            rounded = (quantity * 100).rounded() / 100
+        } else {
+            rounded = quantity
+        }
         let formatted = String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), rounded)
         return formatted
             .replacingOccurrences(of: #"0+$"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"\.$"#, with: "", options: .regularExpression)
+    }
+
+    private static func formatWhole(_ quantity: Double) -> String {
+        if let integer = Int(exactly: quantity) {
+            return String(integer)
+        }
+        return String(format: "%.0f", locale: Locale(identifier: "en_US_POSIX"), quantity)
     }
 
     private static func displayUnit(_ unit: String, quantity: Double) -> String {
