@@ -58,6 +58,7 @@ export class CyclingActivityRepository {
       userId: parsed.data.userId,
       date: parsed.data.date,
       durationMinutes: parsed.data.durationMinutes,
+      distanceMeters: parsed.data.distanceMeters,
       avgPower: parsed.data.avgPower,
       normalizedPower: parsed.data.normalizedPower,
       maxPower: parsed.data.maxPower,
@@ -186,6 +187,9 @@ export class CyclingActivityRepository {
       createdAt: activity.createdAt,
     };
 
+    if (activity.distanceMeters !== undefined) {
+      activityData['distanceMeters'] = activity.distanceMeters;
+    }
     if (activity.ef !== undefined) {
       activityData['ef'] = activity.ef;
     }
@@ -207,6 +211,7 @@ export class CyclingActivityRepository {
       userId: activity.userId,
       date: activity.date,
       durationMinutes: activity.durationMinutes,
+      distanceMeters: activity.distanceMeters,
       avgPower: activity.avgPower,
       normalizedPower: activity.normalizedPower,
       maxPower: activity.maxPower,
