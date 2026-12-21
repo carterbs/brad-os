@@ -84,6 +84,24 @@ fn run_internal<R: CommandRunner>(
             )
             .map_err(|error| error.to_string())?;
             messages.push(api_pid_file);
+            if session_id.starts_with("factory-") {
+                let seed = crate::qa_start::ports::checksum_seed(&session_id)
+                    .map_err(|e| e.to_string())?;
+                let identity = QaProcessIdentity::new(
+                    &context.worktree_root,
+                    &format!("--project_id demo-brad-{seed}"),
+                );
+                messages.push(
+                    stop_pid_file(
+                        &context.api_pid_file.with_file_name("firestore.pid"),
+                        "Firestore",
+                        &identity,
+                        command_runner,
+                        sleep,
+                    )
+                    .map_err(|e| e.to_string())?,
+                );
+            }
 
             if let Some(port) = context.ports[0].as_deref() {
                 messages.extend(
@@ -99,6 +117,18 @@ fn run_internal<R: CommandRunner>(
             }
 
             if let Some(simulator_udid) = context.simulator_udid.as_deref() {
+                if session_id.starts_with("factory-")
+                    && !is_owner_of_lock(
+                        &Path::new(qa_state_root)
+                            .join("device-locks")
+                            .join(format!("{simulator_udid}.lock"))
+                            .join("session"),
+                        &session_id,
+                    )
+                    .unwrap_or(false)
+                {
+                    return Err("refusing cleanup of a released or reassigned simulator".into());
+                }
                 cleanup_simulator(
                     command_runner,
                     simulator_udid,

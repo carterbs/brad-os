@@ -36,12 +36,18 @@ The required MCP operation is `live_accept_proposal`. One call submits the agree
 
 - Authenticate the foreman at the transport or exclusive launcher boundary. Bind the principal to a single project. Never accept the caller's role, project or an approval flag as authority. A shared connector available to other agents cannot grant this role merely by naming a tool.
 - Dot supplies an immutable proposal key, reviewed intent digest, decision reference, stable request ID and expected scheduler version. The reference is for audit and deduplication. Dot's authenticated action attests to agreement. The factory does not infer consent from the text of a message.
-- Store the structured intent before review. For existing plain text, preserve the complete proposal as the outcome and show the derived constraints and criterion before approval. Recompute its digest over the exact outcome, constraints, criteria and optional artifact type. Reject missing, changed, superseded or already linked proposals. The host resolves the protected main SHA, allocates a fresh issue ID and applies project priority policy. No caller-selected refs, replacement intent or executable instructions in the approval payload.
+- Store the structured intent before review. For existing plain text, preserve the complete proposal as the outcome and show the derived constraints and criterion before approval. Recompute its digest over the exact outcome, constraints, criteria and optional artifact type. Reject missing, changed, superseded or already linked proposals. The host resolves the protected integration SHA, allocates a fresh issue ID and applies project priority policy. No caller-selected refs, replacement intent or executable instructions in the approval payload.
 - Durably enqueue one existing Dot `Agree` command with those bindings. The scheduler transaction consumes the decision, links the proposal and creates one issue with one planning task. Admission can wait for capacity. Keep all worker limits, verification, CI and protected merge rules unchanged.
 - Return a durable receipt. After a timeout or restart, look up the same request before retrying. Identical retries return the original status. Reject reuse with different arguments. A concurrent loser must reconcile the existing link or refresh after a stale version. A queued receipt does not prove adoption. Surface a failed submission to Dot.
 - A rejection creates no work. A material change needs a fresh proposal and agreement. Legacy registered approvals remain valid only for their original scope.
 
 The [admission model](../../formal/factory/Foreman.tla) starts after authentication and intent binding. It checks the reducer. The [MCP adapter](../../factory/mcp/README.md#direct-foreman-approval) exposes this operation only on a dedicated trusted Dot launch. Authentication is a deployment assumption. Every caller of that port has foreman authority.
+
+### Scoped recovery
+
+The [trusted recovery port](../../factory/mcp/README.md#stopped-task-recovery) records the exact issue, task, provider run, scheduler version and action in the mailbox. Only Dot may submit. The reducer repeats the checks at consumption. Require a current blocked assignment with a matching stopped provider binding, no outstanding ownership question and no hold. Scope-preserving guidance uses the normal Resolve transition. It carries optional suggestions to the successor through parent feedback.
+
+Changing scope requires an unused owner decision, a reviewed and unlinked structured proposal, both digests, and a settled issue without a PR. The Amend transition and new proposal link commit together. The previous decision, history and stopped runs remain available. The replacement graph must pass every existing policy check. Prior results cannot satisfy the new revision.
 
 ### Intent and issue
 
@@ -57,17 +63,17 @@ Proposals are inert. An authorized approval command records the exact outcome, c
 | Active | Code integrated and required tasks satisfied | Candidate, reconcile the single issue PR |
 | Candidate | Changed base, review feedback or failed acceptance | Active, invalidate affected evidence and schedule repairs |
 | Candidate | Current merge policy satisfied | Merging, enqueue guarded merge |
-| Merging | Confirmed matching merge on main | Merged, store SHA and append one release input |
+| Merging | Confirmed matching merge on integration | Merged, store SHA and await independent release evidence |
 | Merging | Ambiguous provider result | Stay merging and reconcile before further writes |
 | Any open state | Blocker or changed intent | Suspend affected dispatch, record reason and inform Dot |
 | Blocked | Recorded resolution and valid revision | Re-evaluate from the last safe state |
 | Open | Cancellation | Stop new claims, reconcile outstanding effects, then mark cancelled if unmerged |
 
-A confirmed merge wins a cancellation race. Keep an audit record. Never silently revert main. Dot can revise a plan within intent. Product scope changes require a new agreed revision. Fence old runs, preserve historical results and invalidate dependent work before activating a replacement graph. A merged issue stays merged through release failures.
+A confirmed merge wins a cancellation race. Keep an audit record. Never silently revert integration or main. Dot can revise a plan within intent. Product scope changes require a new agreed revision. Fence old runs, preserve historical results and invalidate dependent work before activating a replacement graph. A merged issue stays merged through release failures.
 
 ### Plan validation
 
-The local Planner emits up to 128 tasks with stable keys, kind, objective, evidence, dependencies, approved paths, acceptance criteria and any review subject. Rust supplies project and intent identity, local routing, model tier, effort and assignment rationale. Code and Check use Worker, Review uses Inspector, and Integration uses Integrator. Foreman is outside dispatch. A code plan requires exactly one Integration task listing every other task as a direct prerequisite. Evidence-only plans omit Integration. An [artifact intent](artifacts.md) requires one Check with empty paths covering all criteria. A planning run is charged to its issue. Its graph excludes the bootstrap planning task. Require a nonempty delivery plan, unique keys, known references, no self edges, and a complete topological traversal. Require each acceptance criterion to map to a check or explicit evidence. Check positive limits, project identity, intent digest, allowed model/runner pairs, allowed paths and reserved resources. Review cannot depend on its own approval. Reject partial graphs as a unit.
+The local Planner emits up to 128 tasks with stable keys, kind, objective, evidence, dependencies, approved paths, acceptance criteria and any review subject. Rust supplies project and intent identity, local routing, model tier, effort and assignment rationale. Code and Check use Worker, Review uses Inspector, and Integration retains the Integrator routing identity. The private host executes current-base delivery without a model. New plans reserve no global simulator resource. Each Mac run leases a distinct device. Foreman is outside dispatch. A code plan requires exactly one Integration task listing every other task as a direct prerequisite. Evidence-only plans omit Integration. An [artifact intent](artifacts.md) requires one Check with empty paths covering all criteria. A planning run is charged to its issue. Its graph excludes the bootstrap planning task. Require a nonempty delivery plan, unique keys, known references, no self edges, and a complete topological traversal. Require each acceptance criterion to map to a check or explicit evidence. Check positive limits, project identity, intent digest, allowed model/runner pairs, allowed paths and reserved resources. Review cannot depend on its own approval. Reject partial graphs as a unit.
 
 Record the canonical graph hash and revision. Re-submission of the same graph is idempotent. A changed graph requires an explicit revision command. Validate structure and authority mechanically. The planner owns semantic adequacy. No additional model evaluates the plan.
 
@@ -113,3 +119,7 @@ Example with five slots. A and B run, C is launching, D has unknown status, E ha
 | Storage failure or invariant violation | Stop dispatch, preserve evidence and recover state before further effects. |
 
 Do not reset the failure counter on a new session ID. Reset after verified progress to a new stage or an explicit recorded resolution. A retry budget is distinct from a repair budget. No limit may cause unverified work to count as done.
+
+### Foreman routing
+
+A Dot agreement may supply kind and exact-key defaults. The reducer applies them before validating and hashing the graph. A versioned Dot SetTaskModel changes only future launches of an idle or blocked task. It revalidates the graph and preserves generation, historical runs, evidence, hold and retry state. The existing refill step still runs after a successful command. In the queue model this edit is a stuttering step before ordinary admission. No additional ownership transition is permitted. Service dispatch independently reconstructs the allowed assignment from role defaults and recorded overrides. See the [MCP examples](../../factory/mcp/README.md#foreman-model-selection).

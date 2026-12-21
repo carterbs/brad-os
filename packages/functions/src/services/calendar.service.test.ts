@@ -111,6 +111,7 @@ describe('CalendarService', () => {
     userId: 'default-user',
     date: '2024-01-15T12:00:00Z',
     durationMinutes: 52,
+    distanceMeters: 42_195.8,
     avgPower: 230,
     normalizedPower: 245,
     maxPower: 310,
@@ -133,7 +134,6 @@ describe('CalendarService', () => {
   });
 
   beforeEach(() => {
-    vi.clearAllMocks();
 
     mockWorkoutRepo = createMockWorkoutRepository();
     mockWorkoutSetRepo = createMockWorkoutSetRepository();
@@ -358,10 +358,41 @@ describe('CalendarService', () => {
       expect(cyclingActivityEntry?.summary).toEqual(
         expect.objectContaining({
           durationMinutes: 52,
+          distanceMeters: 42_195.8,
+          avgPower: 230,
+          avgHeartRate: 145,
           tss: 67,
           cyclingType: 'threshold',
         } as CyclingActivitySummary)
       );
+    });
+
+    it('should omit zero telemetry and power-derived stress for legacy rides', async () => {
+      const cyclingActivity: CyclingActivity = {
+        ...cyclingActivityDefaults,
+        id: 'legacy-ride',
+        distanceMeters: undefined,
+        avgPower: 0,
+        normalizedPower: 0,
+        maxPower: 0,
+        avgHeartRate: 0,
+        maxHeartRate: 0,
+        tss: 0,
+        intensityFactor: 0,
+      };
+
+      mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([]);
+      mockStretchSessionRepo.findInDateRange.mockResolvedValue([]);
+      mockMeditationSessionRepo.findInDateRange.mockResolvedValue([]);
+      mockCyclingRepo.getCyclingActivities.mockResolvedValue([cyclingActivity]);
+
+      const result = await service.getMonthData(2024, 1);
+      const summary = result.days['2024-01-15']?.activities[0]?.summary;
+
+      expect(summary).toEqual({
+        durationMinutes: 52,
+        cyclingType: 'threshold',
+      });
     });
 
     it('should set hasCycling flag and increment totals when cycling exists', async () => {

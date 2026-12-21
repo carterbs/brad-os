@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import '../__tests__/supertest-loopback.setup.js';
+import { describe, it, expect, vi } from 'vitest';
 import request from 'supertest';
 import type { Response } from 'supertest';
 import type { Ingredient } from '../shared.js';
@@ -37,9 +38,6 @@ vi.mock('../repositories/recipe.repository.js', () => ({
 import { ingredientsApp } from './ingredients.js';
 
 describe('Ingredients Handler', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
 
   describe('GET /ingredients', () => {
     it('should return all ingredients', async () => {

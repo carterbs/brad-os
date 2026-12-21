@@ -12,7 +12,7 @@ Init ==
                      Accept(actor,current,exists,intact,spent,linked)>>
 Next == UNCHANGED decision
 Safety ==
-    LET refused == decision[1] \in {"Worker","Provider"}
+    LET refused == decision[1] \in {"Worker","Provider","Reconciler"}
                    \/ ~decision[2] \/ ~decision[3] \/ ~decision[4]
                    \/ decision[5] \/ decision[6]
     IN decision[7] = ~refused

@@ -215,6 +215,7 @@ fn main() -> Result<()> {
         at: 1,
         schema: 1,
         command: Command::Agree {
+            routing: Default::default(),
             issue: 1,
             digest: hash(&intent),
             intent,

@@ -8,18 +8,34 @@ struct TodayFocusView: View {
     let changedSlots: Set<String>
     var prepAheadMealIds: Set<String> = []
 
-    @State private var selectedDayIndex: Int
+    @State private var selection: TodayFocusSelectionState
 
-    private let dayNames = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-    private let fullDayNames = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+    private let dateContext: MealPlanDateContext
+    let todayDayIndex: Int
+    let dayNames: [String]
+    let fullDayNames: [String]
 
-    init(plan: [MealPlanEntry], changedSlots: Set<String>, prepAheadMealIds: Set<String> = []) {
+    init(
+        plan: [MealPlanEntry],
+        changedSlots: Set<String>,
+        prepAheadMealIds: Set<String> = [],
+        now: Date = Date(),
+        calendar: Calendar = .current,
+        locale: Locale = .current
+    ) {
         self.plan = plan
         self.changedSlots = changedSlots
         self.prepAheadMealIds = prepAheadMealIds
-        // Default to today
-        let weekday = Calendar.current.component(.weekday, from: Date())
-        _selectedDayIndex = State(initialValue: (weekday + 5) % 7)
+        let dateContext = MealPlanDateContext(instant: now, calendar: calendar, locale: locale)
+        self.dateContext = dateContext
+        self.todayDayIndex = dateContext.dayIndex
+        self.dayNames = dateContext.weekdayNames(abbreviated: true)
+        self.fullDayNames = dateContext.weekdayNames()
+        _selection = State(initialValue: TodayFocusSelectionState(todayDayIndex: dateContext.dayIndex))
+    }
+
+    var selectedDayIndex: Int {
+        selection.selectedDayIndex
     }
 
     var body: some View {
@@ -60,7 +76,7 @@ struct TodayFocusView: View {
                             .id(dayIndex)
                             .onTapGesture {
                                 withAnimation(.easeInOut(duration: 0.25)) {
-                                    selectedDayIndex = dayIndex
+                                    selection.select(dayIndex: dayIndex)
                                 }
                             }
                     }
@@ -68,7 +84,7 @@ struct TodayFocusView: View {
                 .padding(.horizontal, 2)
             }
             .onAppear {
-                proxy.scrollTo(currentDayIndex, anchor: .center)
+                proxy.scrollTo(todayDayIndex, anchor: .center)
             }
         }
     }
@@ -77,7 +93,7 @@ struct TodayFocusView: View {
     private func dayChip(_ dayIndex: Int) -> some View {
         let entries = entriesForDay(dayIndex)
         let isSelected = dayIndex == selectedDayIndex
-        let isToday = dayIndex == currentDayIndex
+        let marksToday = isToday(dayIndex)
 
         VStack(alignment: .leading, spacing: 4) {
             HStack {
@@ -85,7 +101,7 @@ struct TodayFocusView: View {
                     .font(.caption)
                     .fontWeight(.semibold)
                     .foregroundColor(isSelected ? Theme.mealPlan : Theme.textPrimary)
-                if isToday {
+                if marksToday {
                     Circle()
                         .fill(Theme.mealPlan)
                         .frame(width: Theme.Dimensions.dotSM, height: Theme.Dimensions.dotSM)
@@ -120,14 +136,30 @@ struct TodayFocusView: View {
 
     // MARK: - Helpers
 
-    private func entriesForDay(_ dayIndex: Int) -> [MealPlanEntry] {
-        MealPlanFeatureFlags.current.visibleEntries(in: plan).filter { $0.dayIndex == dayIndex }
-            .sorted { $0.slotSortOrder < $1.slotSortOrder }
+    func entriesForDay(_ dayIndex: Int) -> [MealPlanEntry] {
+        dateContext.visibleEntries(on: dayIndex, from: plan)
     }
 
-    private var currentDayIndex: Int {
-        let weekday = Calendar.current.component(.weekday, from: Date())
-        return (weekday + 5) % 7
+    func isToday(_ dayIndex: Int) -> Bool {
+        selection.isToday(dayIndex)
+    }
+}
+
+struct TodayFocusSelectionState {
+    let todayDayIndex: Int
+    private(set) var selectedDayIndex: Int
+
+    init(todayDayIndex: Int) {
+        self.todayDayIndex = todayDayIndex
+        self.selectedDayIndex = todayDayIndex
+    }
+
+    mutating func select(dayIndex: Int) {
+        selectedDayIndex = dayIndex
+    }
+
+    func isToday(_ dayIndex: Int) -> Bool {
+        dayIndex == todayDayIndex
     }
 }
 

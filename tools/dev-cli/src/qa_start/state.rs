@@ -78,7 +78,7 @@ fn parse_u16(value: Option<&String>) -> Option<u16> {
 }
 
 fn render_state(state: &QaState) -> String {
-    let lines = vec![
+    let mut lines = vec![
         kv(
             "QA_STATE_ROOT",
             state.qa_state_root.as_deref().unwrap_or(""),
@@ -117,6 +117,15 @@ fn render_state(state: &QaState) -> String {
             state.otel_pid_file.as_deref().unwrap_or(""),
         ),
     ];
+    if let (Some(id), Some(port)) = (&state.session_id, state.api_port) {
+        if id.starts_with("factory-") {
+            lines.push("export SIMCTL_CHILD_BRAD_OS_SKIP_SYSTEM_PROMPTS=1".into());
+            lines.push(kv(
+                "FIRESTORE_EMULATOR_HOST",
+                &format!("127.0.0.1:{}", u32::from(port) + 2),
+            ));
+        }
+    }
     lines.join("\n") + "\n"
 }
 

@@ -1,7 +1,7 @@
 //! Explicitly enabled only for a freshly claimed merge operation. A process
 //! exit, including status zero, never establishes remote inclusion. Subsequent
 //! service passes must observe the PR and main without resending this request.
-use crate::factory::{github, Effect, Policy, Snapshot};
+use crate::factory::{github, Effect, Policy, Report, Snapshot};
 use serde_json::Value;
 use std::{
     process::{Command, Stdio},
@@ -53,8 +53,74 @@ fn guarded(
     ])
 }
 
+/// None requests the exceptional read-only base refresh. The caller has
+/// already claimed the launch and verified the paired protection policy.
+pub(super) fn prepare(
+    issue: u64,
+    head: &str,
+    known: Option<&str>,
+    authorized: bool,
+    mut fetch: impl FnMut(&str) -> Option<Value>,
+    grant: impl FnOnce() -> Result<(), String>,
+    send: impl FnOnce(Command, &[&str]) -> Result<(), String>,
+) -> Option<Report> {
+    if !authorized {
+        return Some(Report::Blocked(
+            "integration authority or head changed".into(),
+        ));
+    }
+    match github::current_base(head, &mut fetch) {
+        None => {
+            return Some(Report::Blocked(
+                "cannot establish integration ancestry".into(),
+            ))
+        }
+        Some(false) => return None,
+        Some(true) => {}
+    }
+    match github::pr_needed(issue, head, known, fetch) {
+        None => return Some(Report::Blocked("reconcile issue ref and PR history".into())),
+        Some(false) => return Some(Report::Submitted),
+        Some(true) => {}
+    }
+    if let Err(reason) = grant() {
+        return Some(Report::Blocked(reason));
+    }
+    let root = std::path::Path::new(super::identity::ROOT);
+    let mut cmd = Command::new("gh");
+    cmd.env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
+        .env("GH_CONFIG_DIR", root.join("integration"));
+    Some(
+        match send(
+            cmd,
+            &[
+                "api",
+                "--method",
+                "POST",
+                "repos/carterbs/brad-os/pulls",
+                "-f",
+                "base=integration",
+                "-f",
+                &format!("head=factory/issue-{issue}"),
+                "-f",
+                &format!("title=BradOS issue {issue}"),
+                "-f",
+                &format!("body=Issue candidate {head}. Protected checks and review required."),
+            ],
+        ) {
+            Ok(()) => Report::Submitted,
+            Err(_) => {
+                Report::Blocked("PR outcome uncertain. Reconcile by issue ref before retry.".into())
+            }
+        },
+    )
+}
 fn send(args: &[&str]) -> Result<(), String> {
-    let mut child = Command::new("gh")
+    execute(Command::new("gh"), args)
+}
+pub(super) fn execute(mut cmd: Command, args: &[&str]) -> Result<(), String> {
+    let mut child = cmd
         .args(args)
         .env("GH_HOST", "github.com")
         .env("GH_PROMPT_DISABLED", "1")
@@ -210,5 +276,98 @@ mod tests {
             |_| panic!("base drift authorized write")
         )
         .is_err());
+    }
+}
+
+#[test]
+fn claimed_delivery_writes_only_after_authoritative_absence() {
+    use serde_json::json;
+    let tip = "a".repeat(40);
+    let head = "b".repeat(40);
+    for case in [
+        "unauthorized",
+        "unavailable",
+        "refresh",
+        "unknown",
+        "reuse",
+        "denied",
+        "uncertain",
+        "new",
+    ] {
+        let mut writes = 0;
+        let mut grants = 0;
+        let report = prepare(
+            42,
+            &head,
+            None,
+            case != "unauthorized",
+            |p| {
+                assert_ne!(case, "unauthorized");
+                if case == "unavailable" {
+                    return None;
+                }
+                Some(match p.strip_prefix("repos/carterbs/brad-os/").unwrap() {
+                    "git/ref/heads/integration" => {
+                        json!({"ref":"refs/heads/integration","object":{"type":"commit","sha":tip}})
+                    }
+                    "git/ref/heads/factory/issue-42" => {
+                        json!({"ref":"refs/heads/factory/issue-42","object":{"type":"commit","sha":head}})
+                    }
+                    path if path.starts_with("compare/") => {
+                        json!({"status":if case=="refresh" {"diverged"}else{"ahead"},"merge_base_commit":{"sha":tip}})
+                    }
+                    path if path.starts_with("pulls?") => match case {
+                        "unknown" => return None,
+                        "reuse" => json!([{"number":7}]),
+                        _ => json!([]),
+                    },
+                    "pulls/7" => {
+                        json!({"number":7,"state":"open","merged":false,"head":{"sha":head,"ref":"factory/issue-42","repo":{"full_name":github::BRADOS}},"base":{"ref":"integration","repo":{"full_name":github::BRADOS}}})
+                    }
+                    _ => panic!("unexpected request"),
+                })
+            },
+            || {
+                grants += 1;
+                if case == "denied" {
+                    Err("denied".into())
+                } else {
+                    Ok(())
+                }
+            },
+            |cmd, args| {
+                writes += 1;
+                assert_eq!(cmd.get_program(), "gh");
+                assert!(cmd.get_envs().any(|(k, v)| k == "GH_TOKEN" && v.is_none()));
+                assert_eq!(
+                    args[..8],
+                    [
+                        "api",
+                        "--method",
+                        "POST",
+                        "repos/carterbs/brad-os/pulls",
+                        "-f",
+                        "base=integration",
+                        "-f",
+                        "head=factory/issue-42"
+                    ]
+                );
+                if case == "uncertain" {
+                    Err("timeout".into())
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert_eq!(
+            grants,
+            usize::from(matches!(case, "new" | "uncertain" | "denied"))
+        );
+        assert_eq!(writes, usize::from(matches!(case, "new" | "uncertain")));
+        match case {
+            "new" | "reuse" => assert_eq!(report, Some(Report::Submitted)),
+            "refresh" => assert_eq!(report, None),
+            _ => assert!(matches!(report, Some(Report::Blocked(_)))),
+        }
     }
 }

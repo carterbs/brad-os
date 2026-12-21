@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import '../__tests__/supertest-loopback.setup.js';
+import { describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import type { CyclingActivity } from '../shared.js';
 
@@ -76,9 +77,6 @@ function activity(): CyclingActivity {
 }
 
 describe('Cycling data handler', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
 
   it('returns stored Strava activities', async () => {
     mockCyclingService.getCyclingActivities.mockResolvedValue([activity()]);
@@ -116,9 +114,13 @@ describe('Cycling data handler', () => {
     });
   });
 
-  it('does not expose training-block planning endpoints', async () => {
-    const response = await request(cyclingApp).get('/block');
-
+  it.each([
+    ['get', '/blocks'],
+    ['get', '/block'],
+    ['post', '/block'],
+    ['put', '/block/example/complete'],
+  ] as const)('does not expose retired planning operation %s %s', async (method, path) => {
+    const response = await request(cyclingApp)[method](path).send({});
     expect(response.status).toBe(404);
   });
 });

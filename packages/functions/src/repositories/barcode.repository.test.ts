@@ -9,24 +9,21 @@ import {
 } from '../test-utils/index.js';
 import type { Barcode } from '../shared.js';
 
+const firebaseTestDoubles = createFirestoreMocks();
+setupFirebaseMock(firebaseTestDoubles);
+const { BarcodeRepository } = await import('./barcode.repository.js');
+
 describe('BarcodeRepository', () => {
   let mockDb: Partial<Firestore>;
   let mockCollection: Partial<CollectionReference>;
   let mockDocRef: Partial<DocumentReference>;
-  let BarcodeRepository: typeof import('./barcode.repository.js').BarcodeRepository;
 
-  beforeEach(async () => {
-    vi.resetModules();
-
+  beforeEach(() => {
     const mocks = createFirestoreMocks();
     mockDb = mocks.mockDb;
     mockCollection = mocks.mockCollection;
     mockDocRef = mocks.mockDocRef;
 
-    setupFirebaseMock(mocks);
-
-    const module = await import('./barcode.repository.js');
-    BarcodeRepository = module.BarcodeRepository;
   });
 
   describe('create', () => {
@@ -183,6 +180,42 @@ describe('BarcodeRepository', () => {
       const result = await repository.findById('missing');
 
       expect(result).toBeNull();
+    });
+  });
+
+  describe('payload updates', () => {
+    function setupTransaction(): { write: ReturnType<typeof vi.fn>; repository: InstanceType<typeof BarcodeRepository> } {
+      const existing: Barcode = {
+        id: 'barcode-1', label: 'Card', value: 'abc', barcode_type: 'qr',
+        color: '#123456', sort_order: 0, created_at: '2024-01-01T00:00:00Z',
+        updated_at: '2024-01-01T00:00:00Z',
+      };
+      const write = vi.fn();
+      const transaction = { get: vi.fn().mockResolvedValue(createMockDoc('barcode-1', existing)), update: write };
+      Object.assign(mockDb, {
+        runTransaction: async (callback: (tx: typeof transaction) => Promise<unknown>): Promise<unknown> =>
+          callback(transaction),
+      });
+      return { write, repository: new BarcodeRepository(mockDb as Firestore) };
+    }
+
+    it('rejects an incompatible type-only update atomically', async () => {
+      const { write, repository } = setupTransaction();
+      await expect(repository.update('barcode-1', { barcode_type: 'code39' })).rejects.toThrow();
+      expect(write).not.toHaveBeenCalled();
+    });
+
+    it('validates a value-only update against the stored type', async () => {
+      const { write, repository } = setupTransaction();
+      await expect(repository.update('barcode-1', { value: 'é' })).rejects.toThrow();
+      expect(write).not.toHaveBeenCalled();
+    });
+
+    it('preserves exact values on a valid partial update', async () => {
+      const { write, repository } = setupTransaction();
+      const result = await repository.update('barcode-1', { value: ' 000abc ' });
+      expect(result?.value).toBe(' 000abc ');
+      expect(write).toHaveBeenCalledWith(mockDocRef, expect.objectContaining({ value: ' 000abc ' }));
     });
   });
 

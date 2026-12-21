@@ -16,6 +16,33 @@ struct BarcodeWalletViewModelTests {
         #expect(vm.error == nil)
     }
 
+    @Test("search matches barcode labels ignoring case and punctuation")
+    @MainActor
+    func searchBarcodesMatchesIgnoringCaseAndPunctuation() {
+        let barcodes = [
+            makeBarcode(id: "acme", label: "Acme-Co Rewards", value: "123456789"),
+            makeBarcode(id: "library", label: "North Library", value: "987654321")
+        ]
+        let vm = BarcodeWalletViewModel(apiClient: MockAPIClient.empty)
+        vm.barcodes = barcodes
+
+        vm.searchText = "aCmE-cO"
+        #expect(vm.filteredBarcodes == [barcodes[0]])
+
+        vm.searchText = "ACMECO"
+        #expect(vm.filteredBarcodes == [barcodes[0]])
+
+        vm.searchText = "unmatched"
+        #expect(vm.filteredBarcodes.isEmpty)
+
+        vm.searchText = "123456789"
+        #expect(vm.filteredBarcodes.isEmpty)
+
+        vm.searchText = ""
+        #expect(vm.filteredBarcodes == barcodes)
+        #expect(vm.barcodes.map(\.label) == ["Acme-Co Rewards", "North Library"])
+    }
+
     @Test("loadBarcodes success updates list and clears loading/error")
     @MainActor
     func loadBarcodesSuccessUpdatesListAndClearsLoadingAndError() async {

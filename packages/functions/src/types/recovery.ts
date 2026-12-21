@@ -2,7 +2,7 @@
  * Recovery Types
  *
  * Types for HealthKit recovery data synced to Firebase.
- * Used by the health sync endpoint and cycling coach.
+ * Used by health sync and Today Coach.
  */
 
 // --- Recovery State ---

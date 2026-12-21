@@ -7,7 +7,7 @@ use std::{path::Path, process::Command as Git};
 pub struct Port {
     project: String,
     repository: String,
-    retired: BTreeSet<String>,
+    pub(super) retired: BTreeSet<String>,
 }
 
 impl Port {
@@ -25,7 +25,7 @@ impl Port {
     }
 
     fn head(&self) -> Result<String, String> {
-        let bad = "cannot resolve trusted main";
+        let bad = "cannot resolve trusted integration";
         let out = Git::new("git")
             .args([
                 "ls-remote",
@@ -33,7 +33,7 @@ impl Port {
                 "--refs",
                 "--",
                 &self.repository,
-                "refs/heads/main",
+                "refs/heads/integration",
             ])
             .env("GIT_TERMINAL_PROMPT", "0")
             .stdin(std::process::Stdio::null())
@@ -41,7 +41,7 @@ impl Port {
             .map_err(|_| bad)?;
         let head = std::str::from_utf8(&out.stdout)
             .ok()
-            .and_then(|s| s.strip_suffix("\trefs/heads/main\n"))
+            .and_then(|s| s.strip_suffix("\trefs/heads/integration\n"))
             .ok_or(bad)?;
         if !out.status.success()
             || head.len() != 40
@@ -106,11 +106,13 @@ impl Registry {
         let proposal = string(&mut args, "proposal", true)?;
         let digest = string(&mut args, "digest", true)?;
         let decision = string(&mut args, "decision", true)?;
+        let routing = routing(&mut args)?;
         end(args)?;
-        // On replay the main SHA and allocator may have advanced. Match only
+        // On replay the integration SHA and allocator may have advanced. Match only
         // the immutable client inputs before consulting current state or Git.
         if let Some((old, status)) = db.mailbox_status(SOURCE, &request_id)? {
             if let Command::Agree {
+                routing: saved,
                 proposal: Some(k),
                 digest: d,
                 decision: r,
@@ -118,7 +120,12 @@ impl Registry {
                 ..
             } = old.command
             {
-                if old.expected == Some(version) && k == proposal && d == digest && r == decision {
+                if old.expected == Some(version)
+                    && k == proposal
+                    && d == digest
+                    && r == decision
+                    && saved == routing
+                {
                     return Ok(json!({"request_id":request_id,"status":status,"issue":issue}));
                 }
             }
@@ -154,6 +161,7 @@ impl Registry {
             .checked_add(1)
             .ok_or("issue overflow")?;
         let command = Command::Agree {
+            routing,
             issue,
             intent: approved,
             digest,

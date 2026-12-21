@@ -91,7 +91,6 @@ const sampleStravaTokens = {
 
 describe('Firestore Cycling Service', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
     mockUserDoc.collection.mockReturnValue(mockCollection);
     mockCollection.doc.mockReturnValue(mockDocRef);
     mockUsersCollection.doc.mockReturnValue(mockUserDoc);

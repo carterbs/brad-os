@@ -85,8 +85,17 @@ struct MealPlanDashboardCard: View {
     var onLongPress: (() -> Void)?
     var prepAheadMealIds: Set<String> = []
     var prepAheadMeals: [MealPlanEntry] = []
+    var date = Date()
+    var calendar: Calendar = .current
+    var locale: Locale = .current
 
-    private let dayNames = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    private var dateContext: MealPlanDateContext {
+        MealPlanDateContext(instant: date, calendar: calendar, locale: locale)
+    }
+
+    private var dayNames: [String] {
+        dateContext.weekdayNames(abbreviated: true)
+    }
 
     var body: some View {
         Button(action: onTap) {
@@ -194,9 +203,7 @@ struct MealPlanDashboardCard: View {
     }
 
     private var todayDayName: String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "EEEE"
-        return formatter.string(from: Date())
+        dateContext.weekdayName
     }
 }
 

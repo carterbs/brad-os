@@ -52,6 +52,7 @@ pub(super) fn verify(path: &Path) -> Result<(), Box<dyn Error>> {
         input.actor = match actor.as_str() {
             "Dot" => Actor::Dot,
             "Worker" => Actor::Worker,
+            "Reconciler" => Actor::Reconciler,
             "Provider" => Actor::Provider,
             _ => return Err(actor.into()),
         };
@@ -91,9 +92,9 @@ pub(super) fn verify(path: &Path) -> Result<(), Box<dyn Error>> {
             }
         }
     }
-    if seen.len() != 96 {
+    if seen.len() != 128 {
         return Err("incomplete foreman decision set".into());
     }
-    println!("All 96 foreman admission decisions match the scheduler");
+    println!("All 128 foreman admission decisions match the scheduler");
     Ok(())
 }

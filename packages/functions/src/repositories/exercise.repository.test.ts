@@ -4,7 +4,6 @@ import type {
   CollectionReference,
   DocumentReference,
 } from 'firebase-admin/firestore';
-import { BaseRepository } from './base.repository.js';
 import {
   createMockDoc,
   createMockQuerySnapshot,
@@ -14,6 +13,11 @@ import {
 } from '../test-utils/index.js';
 import { isRecord, readString } from './firestore-type-guards.js';
 import { runWithEnvironment } from '../runtime/environment-context.js';
+
+const firebaseTestDoubles = createFirestoreMocks();
+setupFirebaseMock(firebaseTestDoubles);
+const { BaseRepository } = await import('./base.repository.js');
+const { ExerciseRepository } = await import('./exercise.repository.js');
 
 interface BaseProbeEntity {
   id: string;
@@ -76,20 +80,13 @@ describe('ExerciseRepository', () => {
   let mockDb: Partial<Firestore>;
   let mockCollection: Partial<CollectionReference>;
   let mockDocRef: Partial<DocumentReference>;
-  let ExerciseRepository: typeof import('./exercise.repository.js').ExerciseRepository;
 
-  beforeEach(async () => {
-    vi.resetModules();
-
+  beforeEach(() => {
     const mocks = createFirestoreMocks();
     mockDb = mocks.mockDb;
     mockCollection = mocks.mockCollection;
     mockDocRef = mocks.mockDocRef;
 
-    setupFirebaseMock(mocks);
-
-    const module = await import('./exercise.repository.js');
-    ExerciseRepository = module.ExerciseRepository;
   });
 
   describe('BaseRepository filtering', () => {

@@ -7,6 +7,8 @@ use std::{path::Path, time::Duration};
 
 mod artifacts;
 pub use artifacts::artifact_visible;
+pub mod cutover;
+mod epochs;
 mod guard;
 pub mod service;
 mod subscriptions;
@@ -38,6 +40,16 @@ pub struct Store {
     policy: Policy,
 }
 
+fn check_pin(conn: &Connection, expected: &str) -> Result<(), String> {
+    let matches: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM service_config WHERE singleton=1 AND digest=?)",
+            [expected],
+            |row| row.get(0),
+        )
+        .map_err(error)?;
+    require(matches, "service pin mismatch")
+}
 fn error(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
@@ -243,7 +255,7 @@ impl Store {
         let issues = state.issues.iter().map(|(id, issue)| {
             let tasks = issue.tasks.values().map(|task| {
                 let waiting =
-                    matches!(task.status, Status::Assigned(run) if state.attention.contains(&run));
+                    matches!(task.status, Status::Assigned(run) if state.attention.contains(&run) || state.runs.get(&run).is_some_and(|r|r.phase==RunPhase::Escalated));
                 (&task.status, waiting)
             });
             (&issue.phase, state.paused.contains(id), tasks)
@@ -262,10 +274,36 @@ impl Store {
 
     /// The caller authenticates and binds the actor and source before ingress.
     pub fn apply(&mut self, input: &Envelope) -> Result<Transition, String> {
+        require(
+            !matches!(input.command, Command::ReconcileIssueHead { .. })
+                && input.actor != Actor::Reconciler,
+            "reserved host operation",
+        )?;
+        self.ingest(input)
+    }
+    pub(super) fn require_pin(&self, expected: &str) -> Result<(), String> {
+        check_pin(&self.conn, expected)
+    }
+    pub(super) fn ingest(&mut self, input: &Envelope) -> Result<Transition, String> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(error)?;
+        let mut retired = None;
+        if let Command::ReconcileIssueHead { request, .. } = &input.command {
+            check_pin(&tx, &request.service_pin)?;
+            if let Some(run) = request.blocked_run() {
+                let saved: String = tx.query_row(
+                    "SELECT b.session FROM service_bindings b JOIN outbox o ON b.operation=o.key
+                     WHERE o.sent=1 AND o.retired=1 AND o.launch=?
+                     AND NOT EXISTS(SELECT 1 FROM service_ingress WHERE consumed=0)",
+                    [run.to_string()], |r|r.get(0)
+                ).map_err(|_|"missing retired binding or pending mailbox")?;
+                let binding = codex::Binding::restore(&saved)?;
+                require(binding.run() == run, "wrong retired launch")?;
+                retired = Some((run, binding));
+            }
+        }
         let body = serde_json::to_string(input).map_err(error)?;
         let previous: Option<(String, String)> = tx
             .query_row(
@@ -282,6 +320,17 @@ impl Store {
             return serde_json::from_str(&response).map_err(error)?;
         }
         let (tx, old) = guard::before(tx, &self.policy, Some(input))?;
+        if let Some((run, binding)) = retired {
+            let session = old
+                .runs
+                .get(&run)
+                .and_then(|r| r.session.as_deref())
+                .ok_or("missing provider session")?;
+            require(
+                codex::Binding::restore(session)? == binding,
+                "wrong stopped provider binding",
+            )?;
+        }
         if old.version > 0
             && input.at.saturating_sub(old.now) > 3600
             && !matches!(input.command, Command::Recover)
@@ -545,6 +594,16 @@ impl Store {
         let tx = self.conn.unchecked_transaction().map_err(error)?;
         require(!guard::quarantined(&tx)?, "dispatch quarantined")?;
         let mut state = Snapshot::default();
+        // A routing copy has exactly one boundary. Derive the old policy from
+        // the trusted target, never from a policy supplied by the database.
+        let boundary = epochs::routing_boundary(&tx)?;
+        let prior = if boundary.is_some() {
+            self.policy.before_task_routing()?
+        } else {
+            self.policy.clone()
+        };
+        let mut history = epochs::History::load(&tx, &prior)?;
+        let mut upgraded = false;
         let mut stmt = tx
             .prepare("SELECT seq,observed,response FROM inbox ORDER BY seq")
             .map_err(error)?;
@@ -560,18 +619,52 @@ impl Store {
         for row in rows {
             let (seq, request, response) = row.map_err(error)?;
             let input = serde_json::from_str(&request).map_err(error)?;
-            let actual = decide(&state, &input, &self.policy);
+            let actual = decide(
+                &state,
+                &input,
+                if upgraded {
+                    &self.policy
+                } else {
+                    history.policy()
+                },
+            );
             if serde_json::to_string(&actual).map_err(error)? != response {
                 return Err(format!("replay mismatch at input {seq}"));
             }
             if let Ok(change) = actual {
                 state = change.state;
             }
+            history.after(seq, &mut state)?;
+            if boundary == Some(seq) {
+                require(
+                    history.policy() == &prior,
+                    "routing before legacy transitions",
+                )?;
+                epochs::rebind(&mut state, &self.policy);
+                upgraded = true;
+            }
         }
+        history.finish()?;
+        require(upgraded == boundary.is_some(), "unreached routing boundary")?;
         if state != verified(&tx)? {
             return Err("snapshot disagrees with replay".into());
         }
         Ok(())
+    }
+
+    // Replay-safe timer. Repeated reads and restarts never reset it. Only a
+    // confirmed Started report for this generation starts a new interval.
+    pub fn ownership_since(&self, run: u64) -> Result<Option<u64>, String> {
+        self.conn
+            .query_row(
+                "SELECT MIN(at) FROM events WHERE summary=?1 AND cause>COALESCE((
+            SELECT MAX(seq) FROM inbox WHERE json_extract(observed,'$.command.Observe.run')=?2
+            AND json_type(observed,'$.command.Observe.report.Started')='object'
+            AND substr(response,1,5)='{\"Ok\"'),0)",
+                params![format!("run {run} ownership unknown"), run],
+                |row| row.get(0),
+            )
+            .map_err(error)
     }
 
     pub fn events(&self, after: u64, limit: u32) -> Result<Vec<Event>, String> {

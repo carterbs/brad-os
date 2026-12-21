@@ -27,6 +27,7 @@ export interface CyclingActivity {
   userId: string;
   date: string; // ISO 8601 date
   durationMinutes: number;
+  distanceMeters?: number;
   avgPower: number;
   normalizedPower: number;
   maxPower: number;
@@ -160,7 +161,7 @@ export interface WeightGoal {
 // --- Lifting Workout Summary ---
 
 /**
- * Summary of a lifting workout for the cycling coach context.
+ * Summary of a lifting workout for Today Coach context.
  */
 export interface LiftingWorkoutSummary {
   date: string; // ISO 8601 date
@@ -258,7 +259,7 @@ export interface LiftingScheduleContext {
 // --- VO2 Max Context ---
 
 /**
- * VO2 max context with current value and trend history for the cycling coach.
+ * VO2 max context with current value and trend history for Today Coach.
  */
 export interface VO2MaxContext {
   current: number; // mL/kg/min
@@ -297,7 +298,7 @@ export interface EFTrendSummary {
 // --- Mesocycle Context ---
 
 /**
- * Context about the current lifting mesocycle for the cycling coach.
+ * Context about the current lifting mesocycle for Today Coach.
  */
 export interface MesocycleContext {
   currentWeek: number; // 1-7
