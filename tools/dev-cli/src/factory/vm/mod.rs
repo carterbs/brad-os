@@ -13,7 +13,9 @@ use std::{
 mod broker;
 mod guest;
 mod host;
+mod qualification;
 pub(crate) use broker::Lease;
+pub(crate) use qualification::qualified;
 const ENV: &str = "BRAD_VM_LEASE";
 const MAX_SOURCE: usize = 48 << 20;
 const MAX_TEST: usize = 128 << 10;
@@ -207,8 +209,13 @@ mod tests {
         let path = |key| PathBuf::from(std::env::var_os(key).unwrap());
         let root = path("VM_LAB");
         let work = path("VM_WORK");
+        let pool = std::env::var_os("VM_ROOT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| root.clone());
+        let qualify = std::env::var("VM_QUALIFY").as_deref() == Ok("1");
+        let before = qualify.then(|| qualification::version(&pool).unwrap());
         let (mut lease, socket) = Lease::reserve().unwrap();
-        lease.bind(
+        lease.lab(
             socket,
             "lab".into(),
             std::env::var_os("VM_ROOT")
@@ -238,6 +245,9 @@ mod tests {
             .unwrap();
         assert!(status.success());
         assert!(work.join("proof/screen-1.png").is_file());
+        if let Some(v) = before {
+            qualification::record(&pool, &work, &v).unwrap();
+        }
     }
 }
 
@@ -274,7 +284,7 @@ esac
         fs::set_permissions(&tart, fs::Permissions::from_mode(0o700)).unwrap();
         let (mut lease, socket) = Lease::reserve().unwrap();
         let addr = socket.local_addr().unwrap();
-        lease.bind(socket, "session".into(), root.clone());
+        lease.lab(socket, "session".into(), root.clone());
         let mut denied = TcpStream::connect(addr).unwrap();
         denied.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
         let mut buf = String::new();

@@ -104,6 +104,13 @@ impl Lease {
             && run.session.as_ref() == Some(&self.binding)
     }
     pub(crate) fn bind(&mut self, listener: TcpListener, binding: String, root: PathBuf) {
+        self.start(listener, binding, root, true);
+    }
+    #[cfg(test)]
+    pub(super) fn lab(&mut self, listener: TcpListener, binding: String, root: PathBuf) {
+        self.start(listener, binding, root, false);
+    }
+    fn start(&mut self, listener: TcpListener, binding: String, root: PathBuf, production: bool) {
         self.binding = binding;
         let token = self.credential.split_once('.').unwrap().1.to_owned();
         let permit = self.permit.clone();
@@ -131,7 +138,15 @@ impl Lease {
                     break;
                 }
                 let started = Instant::now();
-                let result = host::run(&root, &permit, &body);
+                let check = || {
+                    require(
+                        !production || qualified(&root),
+                        "guest requires qualification",
+                    )
+                };
+                let result = check()
+                    .and_then(|_| host::run(&root, &permit, &body))
+                    .and_then(|data| check().map(|_| data));
                 if !permit.active() || Instant::now() >= until {
                     break;
                 }

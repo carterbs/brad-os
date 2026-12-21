@@ -54,8 +54,27 @@ impl Drop for Guest<'_> {
         }
     }
 }
+// Only called with the slot's exclusive lock. A surviving Tart process,
+// an unknown state or a failed delete must never authorize reuse.
+fn reclaim(root: &Path, name: &str, permit: &Permit) -> io::Result<()> {
+    let disk = root.join("vms/vms").join(name);
+    require(disk.symlink_metadata()?.is_dir(), "unexpected VM entry")?;
+    let mut child = tart(root, &["get", name, "--format", "json"])
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let stdout = child.stdout.take().unwrap();
+    wait(child, 5, permit)?;
+    let info: serde_json::Value = serde_json::from_reader(stdout.take(4096))?;
+    require(
+        info["State"] == "stopped" && info["Running"] == false && permit.active(),
+        "unconfirmed VM stop",
+    )?;
+    wait(tart(root, &["delete", name]).spawn()?, 30, permit)?;
+    require(!disk.try_exists()?, "VM deletion not confirmed")
+}
 fn claim<'a>(root: &'a Path, permit: &Permit) -> io::Result<Guest<'a>> {
     let start = Instant::now();
+    let mut retry = std::collections::BTreeMap::new();
     while start.elapsed().as_secs() < 1200 && permit.active() {
         for name in ["factory-qa-1", "factory-qa-2"] {
             let lock = File::options()
@@ -63,9 +82,23 @@ fn claim<'a>(root: &'a Path, permit: &Permit) -> io::Result<Guest<'a>> {
                 .truncate(false)
                 .write(true)
                 .open(root.join(format!("{name}.lock")))?;
-            if lock.try_lock().is_err() || root.join("vms/vms").join(name).try_exists()? {
+            if lock.try_lock().is_err() {
                 continue;
             }
+            if root.join("vms/vms").join(name).try_exists()? {
+                if retry
+                    .get(name)
+                    .is_some_and(|t: &Instant| t.elapsed().as_secs() < 30)
+                {
+                    continue;
+                }
+                if let Err(err) = reclaim(root, name, permit) {
+                    eprintln!("QA slot {name} unavailable: {}", err.kind());
+                    retry.insert(name, Instant::now());
+                    continue;
+                }
+            }
+            require(permit.active(), "cancelled VM claim")?;
             return Ok(Guest {
                 root,
                 name,
@@ -212,4 +245,43 @@ mod tests {
         let child = Command::new("sleep").arg("30").spawn().unwrap();
         assert!(wait(child, 60, &cancel).is_err());
     }
+}
+
+#[test]
+fn restart_reclaims_only_confirmed_stopped_disks() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let bin = root.join("tart.app/Contents/MacOS/tart");
+    fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    fs::write(
+        &bin,
+        r#"#!/bin/sh
+case "$1:$2" in
+get:factory-qa-1) echo '{"State":"running","Running":true}' ;;
+get:factory-qa-2) echo '{"State":"stopped","Running":false}' ;;
+delete:factory-qa-2) rmdir vms/vms/factory-qa-2 ;;
+*) touch unexpected; exit 1 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
+    for name in ["factory-qa-1", "factory-qa-2"] {
+        fs::create_dir_all(root.join("vms/vms").join(name)).unwrap();
+    }
+    let permit = Permit::new();
+    let cancel = permit.clone();
+    let guest = thread::scope(|s| {
+        s.spawn(move || {
+            thread::sleep(Duration::from_secs(2));
+            cancel.0.store(false, std::sync::atomic::Ordering::Release);
+        });
+        claim(root, &permit)
+    })
+    .unwrap();
+    assert_eq!(guest.name, "factory-qa-2");
+    assert!(!root.join("unexpected").exists());
+    assert!(!root.join("vms/vms/factory-qa-2").exists());
+    assert!(root.join("vms/vms/factory-qa-1").exists());
 }
