@@ -1015,5 +1015,50 @@ fn retained_recheck_requires_proof_and_a_fresh_code_assignment() {
     };
     assert_eq!(spec.kind, Kind::Code);
     assert_eq!(head, &r.candidate);
+    let (launch, _) = db.service_claim().unwrap().unwrap();
+    let active = codex::Binding::new(4, "fresh".into(), "turn4".into()).unwrap();
+    db.bind(&launch, &serde_json::json!(active).to_string())
+        .unwrap();
+    for report in [
+        active.started(spec.model),
+        Report::Blocked("broker unavailable".into()),
+    ] {
+        db.apply(&Envelope {
+            actor: Actor::Provider,
+            id: format!("blocked-{}", db.snapshot().unwrap().version),
+            command: Command::Observe { run: 4, report },
+            ..agree(1)
+        })
+        .unwrap();
+    }
+    let blocked = db.snapshot().unwrap();
+    assert!(blocked.recheck_parent(Some(4)));
+    let mut changed = blocked.clone();
+    changed.issues.get_mut(&1).unwrap().head = "e".repeat(40);
+    assert!(!changed.recheck_parent(Some(4)));
+    let mut changed = blocked.clone();
+    changed.runs.get_mut(&4).unwrap().revision += 1;
+    assert!(!changed.recheck_parent(Some(4)));
+    let version = blocked.version;
+    if std::env::var_os("FACTORY_MCP_BIN").is_some() {
+        use crate::factory::service::tests::resolve_over_mcp;
+        resolve_over_mcp(dir.path(), version, 4, false);
+        assert!(db.consume().unwrap());
+        resolve_over_mcp(dir.path(), version, 4, true);
+    } else {
+        control(&mut db, Some("a"));
+    }
+    let retried = db.snapshot().unwrap();
+    assert_eq!(retried.runs[&5].parent, Some(4));
+    assert!(matches!(
+        retried.pending.values().collect::<Vec<_>>()[..],
+        [Effect::Launch {
+            run: 5,
+            issue: 1,
+            resume: None,
+            ..
+        }]
+    ));
+    assert!(retried.recheck_parent(retried.runs[&5].parent));
     db.verify_replay().unwrap();
 }

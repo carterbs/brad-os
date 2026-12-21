@@ -61,6 +61,8 @@ fn recheck_prompt(prompt: &mut Value, reserved: bool, resume: bool) -> Result<()
     prompt["recheck"] = json!(concat!(
         "The assigned head contains the retained change merged with integration. ",
         "Use a fresh private clone, Node 22 and scripts/factory-worker-test. ",
+        "For assigned BradOSCore SwiftPM tests append --brados-core after the evidence directory ",
+        "on the supplied factory-vm command. Check core.log for the passing guest test summary. ",
         "Require a passing local_vm XCTest journey covering changed, adverse and nearby behavior, ",
         "named interaction screenshots beyond pre-test capture and source.txt matching git write-tree. ",
         "Record Worker QA v1 on a new single-parent task commit. If no repairs are needed, ",
@@ -82,6 +84,8 @@ fn recheck_needs_a_new_vm_channel_and_explicit_worker_qa() {
     for term in [
         "Node 22",
         "scripts/factory-worker-test",
+        "--brados-core",
+        "core.log",
         "interaction screenshots",
         "source.txt",
         "git write-tree",
@@ -866,10 +870,10 @@ pub(super) mod tests {
             .unwrap();
         let mut stdin = child.stdin.take().unwrap();
         let call = if read_back {
-            json!({"name":"live_get_request","arguments":{"request_id":"fixture-recovery"}})
+            json!({"name":"live_get_request","arguments":{"request_id":format!("fixture-recovery-{run}")}})
         } else {
             json!({"name":"live_resolve_stopped_task","arguments":{
-                "request_id":"fixture-recovery","expected_version":version,"issue":1,"task":"a","run":run,
+                "request_id":format!("fixture-recovery-{run}"),"expected_version":version,"issue":1,"task":"a","run":run,
                 "rationale":"fixed","options":["Use local data","Try an empty fixture"]}})
         };
         for message in [
@@ -972,7 +976,7 @@ pub(super) mod tests {
         if mcp {
             assert!(s.feedback[&2].contains("2. Try an empty fixture"));
             assert_eq!(
-                db.mailbox_status("foreman-mcp", "fixture-recovery")
+                db.mailbox_status("foreman-mcp", "fixture-recovery-2")
                     .unwrap()
                     .unwrap()
                     .1,

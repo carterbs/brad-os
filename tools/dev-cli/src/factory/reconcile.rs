@@ -61,12 +61,42 @@ fn valid_hex(x: &str, n: usize) -> bool {
 }
 impl Snapshot {
     pub(super) fn recheck_parent(&self, parent: Option<u64>) -> bool {
-        parent.is_some_and(|run| {
-            self.reconciliations.values().any(|c| {
+        // Blocked retries of the same reconciled tree must never resume a
+        // dead broker or drop the worker evidence requirement. Walk only the
+        // stopped, same-generation lineage back to a confirmed receipt.
+        let mut next = parent;
+        while let Some(id) = next {
+            let Some(run) = self.runs.get(&id) else {
+                return false;
+            };
+            let Some(issue) = self.issues.get(&run.issue) else {
+                return false;
+            };
+            if run.stopped.is_none() || run.quarantine.is_some() || run.revision != issue.revision {
+                return false;
+            }
+            if self.reconciliations.values().any(|c| {
                 c.observed_base.is_some()
-                    && c.request.recheck.as_ref().is_some_and(|a| a.run == run)
-            })
-        })
+                    && c.request.issue == run.issue
+                    && c.request.candidate == issue.head
+                    && c.request
+                        .recheck
+                        .as_ref()
+                        .is_some_and(|a| a.run == id && a.task == run.key)
+            }) {
+                return true;
+            }
+            if !matches!(&run.phase, RunPhase::Stopped(reason) if reason == "blocked") {
+                return false;
+            }
+            next = run.parent.filter(|p| {
+                *p < id
+                    && self.runs.get(p).is_some_and(|r| {
+                        r.issue == run.issue && r.key == run.key && r.revision == run.revision
+                    })
+            });
+        }
+        false
     }
 }
 

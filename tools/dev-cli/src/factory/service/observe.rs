@@ -106,7 +106,23 @@ impl Service {
             let Some(client) = self.socket.as_mut() else {
                 break;
             };
-            let read = client.read(binding.thread()).and_then(|t| {
+            // A just-launched turn can predate its readable transcript. Retry
+            // only this correlated read, on the same socket and binding, before
+            // declaring ownership unknown (which irreversibly revokes the VM).
+            let mut read = client.read(binding.thread());
+            if matches!(&read, Err(e) if e == codex::socket::RPC_REJECTED)
+                && attempt
+                    .started
+                    .is_some_and(|at| now().is_ok_and(|t| t.saturating_sub(at) < 5))
+                && self
+                    .vm_leases
+                    .get(&run)
+                    .is_some_and(|lease| lease.current(attempt))
+            {
+                std::thread::sleep(Duration::from_millis(750));
+                read = client.read(binding.thread());
+            }
+            let read = read.and_then(|t| {
                 if failed_review(&t, &binding) {
                     client.read(binding.thread()).map(|after| {
                         let failed = failed_review(&after, &binding);
@@ -543,6 +559,40 @@ mod tests {
         };
         host.db.apply(&input).unwrap();
         host
+    }
+
+    #[test]
+    fn early_rejection_retries_only_the_read_before_revoking_a_new_vm_channel() {
+        for recover in [true, false] {
+            let dir = tempdir().unwrap();
+            let mut service = host(dir.path());
+            let (key, _) = service.db.service_claim().unwrap().unwrap();
+            let b = Binding::new(1, "new".into(), "turn1".into()).unwrap();
+            let session = json!(b).to_string();
+            service.db.bind(&key, &session).unwrap();
+            service
+                .report(1, b.started(service.db.snapshot().unwrap().runs[&1].model))
+                .unwrap();
+            let (mut lease, listener) = vm::Lease::reserve().unwrap();
+            lease.bind(listener, session, dir.path().to_owned());
+            service.vm_leases.insert(1, lease);
+            let (socket, server) = codex::socket::tests::early_read(recover);
+            service.socket = Some(socket);
+            service.observe().unwrap();
+            let state = service.db.snapshot().unwrap();
+            assert_eq!(state.claims().len(), 1);
+            let run = &state.runs[&1];
+            assert_eq!(
+                run.phase,
+                if recover {
+                    RunPhase::Running
+                } else {
+                    RunPhase::Unknown
+                }
+            );
+            assert_eq!(service.vm_leases[&1].current(run), recover);
+            server.join().unwrap();
+        }
     }
 
     #[test]

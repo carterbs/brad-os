@@ -146,7 +146,16 @@ fn services() -> io::Result<()> {
         ("APP_CHECK_BYPASS", "true"),
         ("FIRESTORE_EMULATOR_HOST", "127.0.0.1:18223"),
     ]);
-    logged(api, true)?;
+    if Path::new("core.log").try_exists()? {
+        // Keep backend request counts independent of the truncated build log.
+        let log = File::create("api.log")?;
+        api.stdin(Stdio::null())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .spawn()?;
+    } else {
+        logged(api, true)?;
+    }
     for _ in 0..120 {
         if ["18223", "18224"]
             .iter()
@@ -170,6 +179,27 @@ fn services() -> io::Result<()> {
 }
 fn journey(share: &str) -> io::Result<()> {
     prepare(share)?;
+    // Only the opt-in archive includes the wrapper. Run it inside this
+    // disposable guest, before starting any backend or simulator processes.
+    if Path::new(".nvmrc").try_exists()? {
+        let log = File::create("core.log")?;
+        let status = cmd(
+            "./scripts/factory-worker-test",
+            &[
+                "swift",
+                "test",
+                "--package-path",
+                "ios/BradOS/BradOSCore",
+                "--jobs",
+                "3",
+            ],
+        )
+        .stdin(Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log)
+        .status()?;
+        require(status.success(), "BradOSCore tests failed")?;
+    }
     let device = String::from_utf8(output(&mut cmd(
         "xcrun",
         &[
@@ -282,6 +312,51 @@ fn journey(share: &str) -> io::Result<()> {
     )?;
     result
 }
+// Only synthetic development requests. Never return request bodies, headers
+// or query strings. An incomplete log cannot establish exactly-once behavior.
+fn completion_counts(file: File) -> io::Result<String> {
+    use std::io::BufRead;
+    let mut counts = std::collections::BTreeMap::<String, (usize, usize)>::new();
+    let mut input = io::BufReader::new(file.take(8 << 20));
+    let mut line = String::new();
+    while input.read_line(&mut line)? != 0 {
+        if !line.ends_with('\n') {
+            return Ok("incomplete".into());
+        }
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
+            if v["message"] == "HTTP request completed"
+                && v["environment"] == "dev"
+                && v["method"] == "PUT"
+            {
+                if let Some(id) = v["path"].as_str().and_then(|p| {
+                    p.strip_prefix("/api/dev/workouts/")?
+                        .strip_suffix("/complete")
+                }) {
+                    require(
+                        !id.is_empty()
+                            && id.len() <= 128
+                            && id
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+                        "invalid synthetic id",
+                    )?;
+                    let (total, ok) = counts.entry(id.to_owned()).or_default();
+                    *total += 1;
+                    *ok += usize::from(matches!(v["status"].as_u64(), Some(200..=299)));
+                    require(counts.len() <= 128, "too many completions")?;
+                }
+            }
+        } else if line.contains("HTTP request completed") || line.contains("/complete") {
+            return Ok("incomplete".into());
+        }
+        line.clear();
+    }
+    if input.into_inner().limit() == 0 {
+        return Ok("incomplete".into());
+    }
+    Ok(serde_json::to_string(&counts)?)
+}
+
 fn image(path: &Path) -> io::Result<String> {
     let mut c = cmd("sips", &["-s", "format", "png", "-Z", "1200"]);
     c.arg(path).args(["--out", "scaled.png"]);
@@ -324,17 +399,26 @@ fn run(share: &str, work: &str, writer: impl Write) -> io::Result<()> {
         }
     }
     let mut log = format!("journey result {result:?}\n");
-    if let Ok(file) = File::open("qa.log") {
+    fn tail(mut file: File) -> io::Result<String> {
         use std::io::{Seek, SeekFrom};
-        let mut file = file;
         file.seek(SeekFrom::Start(
             file.metadata()?.len().saturating_sub(32768),
         ))?;
         let mut bytes = Vec::new();
         file.take(32768).read_to_end(&mut bytes)?;
-        log.push_str(&String::from_utf8_lossy(&bytes));
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+    if let Ok(file) = File::open("qa.log") {
+        log.push_str(&tail(file)?);
+    }
+    if let Ok(api) = File::open("api.log") {
+        log.push_str(&format!(
+            "\nWorkout completion requests [total,successful]: {}\n",
+            completion_counts(api)?
+        ));
     }
     let evidence = Evidence {
+        core: File::open("core.log").ok().map(tail).transpose()?,
         passed: result.is_ok() && images.len() > before,
         log,
         images,
@@ -348,6 +432,26 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
+    #[test]
+    fn counts_original_synthetic_workout_and_exposes_duplicates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("api");
+        let mut f = File::create(&path).unwrap();
+        for (id, status, method) in [
+            ("original", 200, "PUT"),
+            ("other", 200, "PUT"),
+            ("original", 200, "GET"),
+        ] {
+            writeln!(f,"{}",serde_json::json!({"environment":"dev","method":method,"path":format!("/api/dev/workouts/{id}/complete"),"message":"HTTP request completed","status":status})).unwrap();
+        }
+        let read = || completion_counts(File::open(&path).unwrap()).unwrap();
+        assert_eq!(read(), r#"{"original":[1,1],"other":[1,1]}"#);
+        writeln!(f,"{}",serde_json::json!({"environment":"dev","method":"PUT","path":"/api/dev/workouts/original/complete","message":"HTTP request completed","status":409})).unwrap();
+        assert_eq!(read(), r#"{"original":[2,1],"other":[1,1]}"#);
+        write!(f, "partial").unwrap();
+        assert_eq!(read(), "incomplete");
+    }
+
     // Spawn a separate test process so the simulated guest never changes the
     // test runner's working directory, HOME or tool lookup.
     #[test]
@@ -359,6 +463,17 @@ mod tests {
             let evidence: Evidence = serde_json::from_slice(&buffer).unwrap();
             assert!(evidence.passed, "{}", evidence.log);
             assert_eq!(evidence.images.len(), 2);
+            assert!(evidence
+                .core
+                .unwrap()
+                .contains("swift test --package-path ios/BradOS/BradOSCore --jobs 3"));
+            fs::remove_file("ios/BradOS/BradOS/GoogleService-Info.plist").unwrap();
+            // Prepare extracts the kit again, so use a persistent failure flag.
+            fs::write("reject-core", "").unwrap();
+            assert!(journey(root.join("share").to_str().unwrap())
+                .unwrap_err()
+                .to_string()
+                .contains("BradOSCore tests failed"));
             assert!(evidence.log.contains("com.bradcarter.brad-os"));
             assert!(evidence.log.contains("-disableAutomaticPackageResolution"));
             assert!(evidence.log.contains("-parallel-testing-enabled NO"));
@@ -368,6 +483,7 @@ mod tests {
                     .unwrap()
                     .contains("demo-brad-factory")
             );
+            fs::remove_file("ios/BradOS/BradOS/GoogleService-Info.plist").unwrap();
             fs::write("../share/kit/package-lock.json", "different").unwrap();
             assert!(prepare(root.join("share").to_str().unwrap()).is_err());
             return;
@@ -380,6 +496,7 @@ mod tests {
             "share/kit",
             "fixture/ios/BradOS/BradOS",
             "fixture/images",
+            "fixture/scripts",
             "fixture/jdk/bin",
             "fixture/bin",
         ] {
@@ -392,11 +509,13 @@ mod tests {
             "share/kit/Package.resolved",
             "fixture/package-lock.json",
             "fixture/images/test.png",
+            "fixture/.nvmrc",
         ] {
             fs::write(root.join(file), "input").unwrap();
         }
         fs::write(fixture.join(LOCK), "input").unwrap();
         for name in [
+            "scripts/factory-worker-test",
             "bin/xcodegen",
             "xcodebuild",
             "xcrun",
@@ -412,6 +531,7 @@ mod tests {
                 "git" => {
                     "case \"$3\" in rev-parse) echo ef7d692fc6706e8f5628e26bcafaefa445c58a97;; esac"
                 }
+                "scripts/factory-worker-test" => "echo \"$@\"; test ! -e reject-core",
                 "sips" => "echo png > scaled.png",
                 _ => "echo \"$@\"",
             };
