@@ -449,6 +449,20 @@ pub(in crate::factory) mod tests {
         );
         take(ws, "initialized");
     }
+    pub(in crate::factory) fn terminal_reads(
+        reads: Vec<Value>,
+    ) -> (Socket, std::thread::JoinHandle<()>) {
+        let (socket, server) = serve(move |ws| {
+            init(ws);
+            for thread in reads {
+                let req = take(ws, "thread/read");
+                assert_eq!(req["params"]["threadId"], thread["id"]);
+                assert_eq!(req["params"]["includeTurns"], true);
+                reply(ws, &req, json!({"thread":thread}));
+            }
+        });
+        (socket.unwrap(), server)
+    }
     pub(in crate::factory) fn early_read(recover: bool) -> (Socket, std::thread::JoinHandle<()>) {
         let (socket, server) = serve(move |ws| {
             init(ws);
