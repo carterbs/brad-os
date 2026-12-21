@@ -347,6 +347,48 @@ mod tests {
         s.runs.insert(3, s.runs[&2].clone());
         assert!(pick(&s, None, Target::Refresh).is_none());
     }
+    #[test]
+    fn automatic_continuation_requires_a_verified_sibling_and_current_remote() {
+        let mut s = blocked();
+        let q = format!(
+            "CONTINUE {} {} /private/tmp/brados-job.12345678/worktree",
+            "a".repeat(40),
+            "c".repeat(40)
+        );
+        let pick = |s: &Snapshot, text: &str, t: Target| {
+            select(
+                &policy(),
+                s,
+                1,
+                |_| Ok(Some(text.to_owned())),
+                |_, _, _, _| Some(t.clone()),
+            )
+            .unwrap()
+        };
+        assert!(pick(&s, &q, Target::Current).is_none());
+        let mut other = s.issues[&1].tasks["a"].clone();
+        other.status = Status::Satisfied(3);
+        s.issues
+            .get_mut(&1)
+            .unwrap()
+            .tasks
+            .insert("other".into(), other);
+        for bad in [
+            q.replace(&"a".repeat(40), &"b".repeat(40)),
+            format!("{q} force"),
+            q.replace("worktree", "../unsafe"),
+            q.replace(&"c".repeat(40), "oops"),
+        ] {
+            assert!(pick(&s, &bad, Target::Current).is_none());
+        }
+        assert!(pick(&s, &q, Target::Private("a".repeat(40))).is_none());
+        let e = pick(&s, &q, Target::Current).unwrap();
+        let next = decide(&s, &e, &policy()).unwrap().state;
+        assert!(next.feedback[&2].contains("preserved patch"));
+        assert!(pick(&s, &q, Target::Refresh).is_some());
+        s.feedback.insert(2, next.feedback[&2].clone());
+        assert!(pick(&s, &q, Target::Current).is_none());
+    }
     fn blocked() -> Snapshot {
         let mut s = decide(&Snapshot::default(), &agree(1), &policy())
             .unwrap()
@@ -494,6 +536,7 @@ enum Reentry {
     Moved(String),
     Sibling,
     LostVm,
+    Continue,
 }
 
 fn select(
@@ -635,6 +678,38 @@ fn select(
                 }
                 continue;
             }
+            // A worker can request one continuation after a sibling publishes.
+            // This is only a locator. Neither the worker nor its files authorize
+            // a push, a change of scope, or reuse of a previous test result.
+            if let ["CONTINUE", tip, tree, path] =
+                q.split_whitespace().collect::<Vec<_>>().as_slice()
+            {
+                if *tip == i.head
+                    && github::valid_sha(tree)
+                    && t.spec.kind == Kind::Code
+                    && t.repairs == 0
+                    && !t.spec.paths.is_empty()
+                    && s.fits_recovery(policy, id, &t.spec)
+                    && i.tasks.iter().any(|(name, other)| {
+                        name != k
+                            && other.spec.kind == Kind::Code
+                            && matches!(other.status, Status::Satisfied(_))
+                    })
+                    && !attempts()
+                        .any(|r| required(s, r.parent) || backlog::base(s, r.parent).is_some())
+                    && !s.runs.iter().any(|(num, r)| {
+                        r.issue == id
+                            && r.revision == i.revision
+                            && r.key == *k
+                            && required(s, Some(*num))
+                    })
+                {
+                    if let Some(locator) = hint(&format!("{tree} {path}")) {
+                        choices.push((i.priority,n,id,k,n,format!("{locator} Apply the preserved patch once in the fresh clone only if clean and within scope. Stop on conflict."),Reentry::Continue));
+                    }
+                }
+                continue;
+            }
             if !q.starts_with("MAC_QA ") {
                 continue;
             }
@@ -682,6 +757,9 @@ fn select(
         let Some(target) = lookup(id, &i.head, prior, old) else {
             continue;
         };
+        if stale == Reentry::Continue && matches!(target, Target::Private(_)) {
+            continue;
+        }
         if stale == Reentry::LostVm && !matches!(target, Target::Private(_)) {
             continue;
         }
