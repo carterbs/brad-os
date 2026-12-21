@@ -49,6 +49,43 @@ fn load_export_options(path: &Path) -> Result<serde_json::Value, String> {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn install_firebase(checkout: &Path, config: &MacBuildConfig) -> Result<serde_json::Value, String> {
+    let source = config
+        .export_options
+        .with_file_name("GoogleService-Info.plist");
+    let target = checkout.join("ios/BradOS/BradOS/GoogleService-Info.plist");
+    if !source.symlink_metadata().is_ok_and(|m| m.is_file())
+        || !target
+            .parent()
+            .and_then(|p| p.canonicalize().ok())
+            .is_some_and(|p| p.starts_with(checkout))
+    {
+        return Err("expected trusted Firebase release settings and app directory".into());
+    }
+    let settings = load_export_options(&source)?;
+    if settings["PROJECT_ID"] != "brad-os"
+        || settings["BUNDLE_ID"] != "com.bradcarter.brad-os"
+        || settings["BUNDLE_ID"] != config.testflight.bundle_id
+        || !["API_KEY", "GOOGLE_APP_ID"]
+            .iter()
+            .all(|k| settings[*k].as_str().is_some_and(|v| !v.trim().is_empty()))
+    {
+        return Err("Firebase release project or bundle mismatch".into());
+    }
+    let mut file = fs::File::create_new(&target)
+        .map_err(|_| "signing checkout must not contain Firebase settings")?;
+    std::io::copy(
+        &mut fs::File::open(source).map_err(|_| "missing release configuration")?,
+        &mut file,
+    )
+    .map_err(|_| "cannot stage Firebase settings")?;
+    if load_export_options(&target)? != settings {
+        return Err("release configuration changed".into());
+    }
+    Ok(settings)
+}
+
 fn validate_export_options(options: &serde_json::Value) -> Result<(), String> {
     if !options.is_object()
         || options
@@ -175,7 +212,14 @@ impl LocalMacQa {
     }
 
     fn run_qa_sweep(&self, checkout: &Path, identity: &str) -> Result<(bool, String), String> {
-        let id = format!("factory-promotion-{}", &identity[..identity.len().min(20)]);
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| "invalid QA clock")?
+            .as_nanos();
+        let id = format!(
+            "factory-promotion-{}-{nonce:x}",
+            &identity[..identity.len().min(12)]
+        );
         let log = self.artifacts.join(format!("qa-{id}.log"));
         let result = self.runner.run(
             checkout,
@@ -216,7 +260,18 @@ impl LocalMacQa {
         if !passed || git::verify_clean_worktree(root, &checkout, merge_sha).is_err() {
             return Err("post-merge Mac simulator QA failed; see the private QA artifact".into());
         }
-        let archive = self.artifacts.join(format!("BradOS-{merge_sha}.xcarchive"));
+        // Never sign from the simulator worktree. It contains the synthetic
+        // plist, untracked build outputs and a QA-specific generated project.
+        let attempt = tempfile::Builder::new()
+            .prefix("sign-")
+            .tempdir_in(&self.artifacts)
+            .map_err(|_| "cannot create private signing directory")?
+            .keep();
+        let checkout = attempt.join("source");
+        git::worktree_add(root, &checkout, merge_sha)?;
+        let firebase = install_firebase(&checkout, config)?;
+        git::verify_clean_worktree(root, &checkout, merge_sha)?;
+        let archive = attempt.join(format!("BradOS-{merge_sha}.xcarchive"));
         let derived = self.artifacts.join(format!("DerivedData-{merge_sha}"));
         let archive_log = self.artifacts.join(format!("archive-{merge_sha}.log"));
         let archive_path = archive.to_string_lossy().into_owned();
@@ -256,7 +311,11 @@ impl LocalMacQa {
             ],
             &archive_log,
         )?;
-        let export_dir = self.artifacts.join(format!("export-{merge_sha}"));
+        let bundled = archive.join("Products/Applications/BradOS.app/GoogleService-Info.plist");
+        if load_export_options(&bundled)? != firebase {
+            return Err("archive Firebase settings differ from release settings".into());
+        }
+        let export_dir = attempt.join(format!("export-{merge_sha}"));
         fs::create_dir_all(&export_dir)
             .map_err(|_| "could not create private Xcode export directory".to_owned())?;
         set_private_dir(&export_dir)?;
@@ -440,7 +499,17 @@ mod tests {
                     }
                     self.fail_export
                 }
-                ("xcodebuild", Some("-project")) => self.fail_archive,
+                ("xcodebuild", Some("-project")) => {
+                    let i = args.iter().position(|s| *s == "-archivePath").unwrap();
+                    let app = Path::new(args[i + 1]).join("Products/Applications/BradOS.app");
+                    fs::create_dir_all(&app).unwrap();
+                    fs::copy(
+                        root.join("ios/BradOS/BradOS/GoogleService-Info.plist"),
+                        app.join("GoogleService-Info.plist"),
+                    )
+                    .unwrap();
+                    self.fail_archive
+                }
                 _ => false,
             };
             let _ = root;
@@ -469,7 +538,14 @@ mod tests {
         git(&["init", "-q", "-b", "main"]);
         git(&["config", "user.name", "Factory QA Fixture"]);
         git(&["config", "user.email", "factory-qa@example.invalid"]);
-        fs::write(root.join(".gitignore"), "node_modules\n").unwrap();
+        fs::write(
+            root.join(".gitignore"),
+            "node_modules\nGoogleService-Info.plist\n",
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("ios/BradOS/BradOS")).unwrap();
+        fs::write(root.join("ios/BradOS/BradOS/App.swift"), "// fixture").unwrap();
+        git(&["add", "ios"]);
         git(&["add", ".gitignore", "packages/functions/package.json"]);
         git(&["commit", "-q", "-m", "fixture package layout"]);
         fs::write(root.join("README.md"), "mac QA fixture\n").unwrap();
@@ -485,7 +561,32 @@ mod tests {
         (root, sha)
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mutable_simulator_inputs_are_never_accepted_for_signing() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().canonicalize().unwrap();
+        let checkout = dir.join("sign");
+        let config = mac_build_config(&dir);
+        assert!(install_firebase(&checkout, &config).is_err());
+        fs::create_dir_all(checkout.join("ios/BradOS/BradOS")).unwrap();
+        install_firebase(&checkout, &config).unwrap();
+        assert!(install_firebase(&checkout, &config).is_err());
+        fs::write(
+            dir.join("GoogleService-Info.plist"),
+            include_bytes!("../../qa_start/synthetic.plist"),
+        )
+        .unwrap();
+        assert!(install_firebase(&checkout, &config)
+            .unwrap_err()
+            .contains("mismatch"));
+        let qa = LocalMacQa::with_runner(dir.join("artifacts"), FakeRunner::default()).unwrap();
+        let first = qa.run_qa_sweep(&checkout, "0123456789").unwrap().1;
+        assert_ne!(first, qa.run_qa_sweep(&checkout, "0123456789").unwrap().1);
+    }
+
     fn mac_build_config(directory: &Path) -> MacBuildConfig {
+        fs::write(directory.join("GoogleService-Info.plist"),r#"<plist version="1.0"><dict><key>BUNDLE_ID</key><string>com.bradcarter.brad-os</string><key>PROJECT_ID</key><string>brad-os</string><key>API_KEY</key><string>test</string><key>GOOGLE_APP_ID</key><string>test</string></dict></plist>"#).unwrap();
         let export_options = directory.join("ExportOptions.plist");
         let key = directory.join("AuthKey_TESTKEY.p8");
         fs::write(

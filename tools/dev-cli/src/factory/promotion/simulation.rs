@@ -96,6 +96,8 @@ fn fixture() -> Result<GitFixture, String> {
         return Err("could not create temporary Git remote".into());
     }
     git(&root, &["init", "-q", "-b", "main"])?;
+    git(&root, &["config", "user.name", "Factory Fixture"])?;
+    git(&root, &["config", "user.email", "fixture@example.invalid"])?;
     git(
         &root,
         &[

@@ -345,6 +345,8 @@ mod tests {
         let root = dir.path().join("repo");
         fs::create_dir_all(&root).unwrap();
         git(&root, &["init", "-q", "-b", "main"]);
+        git(&root, &["config", "user.name", "Factory Fixture"]);
+        git(&root, &["config", "user.email", "fixture@example.invalid"]);
         let bare = dir.path().join("remote.git");
         let output = Command::new("git")
             .args(["init", "--bare", "-q", bare.to_str().unwrap()])

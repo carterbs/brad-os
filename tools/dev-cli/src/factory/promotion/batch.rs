@@ -399,3 +399,90 @@ pub(super) fn with_provider<G: GitHubProvider>(
     let sha = request_promotion_merge(root, &mut state, &mut github, &mut save)?;
     Ok(json!({"merge":sha,"issues":state.issues}))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn divergence_can_only_carry_main_tooling_over_a_frozen_product() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let git = |args: &[&str]| git_text(root, args).unwrap().trim().to_owned();
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "Fixture"]);
+        git(&["config", "user.email", "fixture@example.invalid"]);
+        let commit = |file: &str, content: &str| {
+            fs::write(root.join(file), content).unwrap();
+            git(&["add", file]);
+            git(&["commit", "-qm", content]);
+            git(&["rev-parse", "HEAD"])
+        };
+        fs::create_dir(root.join("tools")).unwrap();
+        commit("tools/service", "old");
+        git(&["checkout", "-qb", "integration"]);
+        let frozen = commit("product", "first ten");
+        git(&["checkout", "-q", "main"]);
+        let main = commit("tools/service", "upgrade");
+        let head = prepare(root, &main, &frozen, None).unwrap();
+        assert_eq!(
+            commit_parents(root, &head).unwrap(),
+            [frozen.clone(), main.clone()]
+        );
+        assert_eq!(prepare(root, &main, &frozen, Some(&head)).unwrap(), head);
+        git(&["update-ref", "refs/remotes/origin/main", &main]);
+        git(&["update-ref", "refs/remotes/origin/integration", &frozen]);
+        let range = history(root, &main).unwrap();
+        let p = preview(root, &main, &frozen, &head, &range).unwrap();
+        assert_eq!(p.commits, vec![frozen.clone(), head.clone()]);
+        check_refs(root, &p).unwrap();
+        let drift = commit("outside", "main only");
+        let untrusted = prepare(root, &drift, &frozen, None).unwrap();
+        assert!(prepare(root, &drift, &frozen, Some(&untrusted)).is_err());
+        git(&["update-ref", "refs/remotes/origin/main", &drift]);
+        assert!(check_refs(root, &p).is_err());
+        let revert = commit("product", "Revert prior change");
+        assert!(check_reverts(root, &main, &revert).is_err());
+        assert!(prepare(root, &revert, &frozen, None).is_err());
+        assert!(preview(root, &main, &frozen, &main, &range).is_err());
+    }
+
+    #[test]
+    fn batch_runner_requires_a_trusted_checkout_and_exact_integration_receipt() {
+        use crate::factory::{decide, fixtures};
+        let mut s = decide(
+            &Snapshot::default(),
+            &fixtures::agree(1),
+            &fixtures::policy(),
+        )
+        .unwrap()
+        .state;
+        let sha = "b".repeat(40);
+        s.issues.get_mut(&1).unwrap().phase = Phase::Merged(sha.clone());
+        let c = Candidate::freeze(&s, &"a".repeat(40), &sha, vec![sha.clone()]).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        manifest(root, &c).unwrap();
+        assert!(integration(root, root, &c, Path::new("missing-runner")).is_err());
+        fs::write(
+            root.join("receipt.json"),
+            serde_json::to_vec(&json!({"candidate":hash(&c),"passed":false,"log_sha256":"x"}))
+                .unwrap(),
+        )
+        .unwrap();
+        fs::write(root.join("integration.log"), "failed").unwrap();
+        assert!(integration(root, root, &c, Path::new("missing-runner")).is_err());
+        assert!(proof(root, &c).is_err());
+        let changed = Candidate::freeze(&s, &"c".repeat(40), &sha, vec![sha.clone()]).unwrap();
+        assert!(manifest(root, &changed).is_err());
+        let config = root.join("config.json");
+        fs::write(
+            &config,
+            serde_json::to_vec(
+                &json!({"directory":root,"policy":root,"root":root,"database":root}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(run(&config, true).unwrap_err().contains("outside checkout"));
+    }
+}
