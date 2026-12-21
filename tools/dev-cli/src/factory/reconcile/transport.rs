@@ -68,7 +68,34 @@ pub(super) fn prepare(
     run(git(dir).args(["bundle", "unbundle"]).arg(bundle))?;
     run(git(dir).args(["fsck", "--strict", "--no-reflogs", &r.candidate]))?;
     let meta = run(git(dir).args(["show", "-s", "--format=%H %T %P", &r.candidate]))?;
-    let from = if let Some(a) = &r.adoption {
+    let from = if let Some(a) = &r.recheck {
+        require(
+            meta.trim() == format!("{} {} {} {}", r.candidate, r.tree, a.published, r.base),
+            "wrong recovery parents or tree",
+        )?;
+        let prior = run(git(dir).args(["show", "-s", "--format=%P", &a.published]))?;
+        require(prior.trim() == r.head, "unexpected published parent")?;
+        run(git(dir).args(["fsck", "--strict", "--no-reflogs", &a.retained]))?;
+        let parent = run(git(dir).args(["rev-parse", &format!("{}^", a.retained)]))?;
+        let parent = parent.trim();
+        let retained = run(git(dir).args(["show", "-s", "--format=%T %P", &a.retained]))?;
+        require(
+            retained.trim() == format!("{} {}", a.retained_tree, parent),
+            "wrong retained tree or ancestry",
+        )?;
+        for (from, to) in [(r.head.as_str(), parent), (parent, r.base.as_str())] {
+            run(git(dir).args(["merge-base", "--is-ancestor", from, to]))?;
+        }
+        for (from, to) in [(r.head.as_str(), &a.published), (parent, &a.retained)] {
+            check_paths(dir, from, to, paths)?;
+            let merged = run(git(dir).args(["merge-tree", "--write-tree", &r.base, to]))?;
+            require(
+                merged.trim() == r.tree,
+                "retained and published changes do not match",
+            )?;
+        }
+        &r.base
+    } else if let Some(a) = &r.adoption {
         require(
             meta.trim() == format!("{} {} {}", r.candidate, r.tree, r.head),
             "not the assigned single-parent commit",
@@ -94,14 +121,11 @@ pub(super) fn prepare(
         )?;
         &r.base
     };
-    let diff = run(git(dir).args([
-        "diff",
-        "--no-renames",
-        "--name-only",
-        "-z",
-        from,
-        &r.candidate,
-    ]))?;
+    check_paths(dir, from, &r.candidate, paths)
+}
+
+fn check_paths(dir: &Path, from: &str, to: &str, paths: &BTreeSet<String>) -> Result<(), String> {
+    let diff = run(git(dir).args(["diff", "--no-renames", "--name-only", "-z", from, to]))?;
     require(
         !diff.is_empty()
             && diff
@@ -120,7 +144,12 @@ fn push(dir: &Path, r: &Request, target: &str, exe: &Path) -> Result<(), String>
     run(git(dir)
         .env(
             "BRAD_EXPECT",
-            format!("{} {} {branch} {}\n", r.candidate, r.candidate, r.head),
+            format!(
+                "{} {} {branch} {}\n",
+                r.candidate,
+                r.candidate,
+                r.publication_parent()
+            ),
         )
         .args([
             "-c",
@@ -148,7 +177,8 @@ pub fn pre_push() -> Result<(), String> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Review {
-    adoption: Adoption,
+    adoption: Option<Adoption>,
+    recheck: Option<Recheck>,
     version: u64,
     reviewer: String,
     approved: bool,
@@ -177,10 +207,11 @@ pub(super) fn verify_evidence(bytes: &[u8], r: &Request) -> Result<(), String> {
         "evidence digest mismatch",
     )?;
     let e: Evidence = serde_json::from_slice(bytes).map_err(|_| "invalid evidence")?;
-    match (&r.adoption, &e.review) {
+    match (r.blocked_run(), &e.review) {
         (None, None) => (),
-        (Some(a), Some(v)) => require(
-            v.adoption == *a
+        (Some(_), Some(v)) => require(
+            v.adoption == r.adoption
+                && v.recheck == r.recheck
                 && v.version == r.version
                 && nonempty(&v.reviewer)
                 && v.approved
@@ -232,14 +263,14 @@ pub fn host(
         verify_evidence(&fs::read(evidence).map_err(|e| e.to_string())?, r)?;
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let paths = if let Some(a) = &r.adoption {
+    let task = r
+        .adoption
+        .as_ref()
+        .map(|a| &a.task)
+        .or_else(|| r.recheck.as_ref().map(|a| &a.task));
+    let paths = if let Some(key) = task {
         db.verify_replay()?;
-        i.tasks
-            .get(&a.task)
-            .ok_or("unknown task")?
-            .spec
-            .paths
-            .clone()
+        i.tasks.get(key).ok_or("unknown task")?.spec.paths.clone()
     } else {
         i.tasks
             .values()
@@ -312,6 +343,7 @@ mod tests {
         let candidate = commit("resolved");
         let tree = g(&["rev-parse", "HEAD^{tree}"]);
         let r = Request {
+            recheck: None,
             adoption: None,
             delivery_ref: DELIVERY_REF.into(),
             service_pin: "a".repeat(64),

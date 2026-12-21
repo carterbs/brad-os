@@ -51,6 +51,45 @@ fn live_roles_and_refresh_keep_the_seed_read_only() {
     assert!(refresh.contains("DOT: BASE_REFRESH"));
 }
 
+fn recheck_prompt(prompt: &mut Value, reserved: bool, resume: bool) -> Result<(), String> {
+    require(
+        reserved && !resume && prompt["local_vm"].is_string(),
+        "retained Code recheck requires a fresh worker VM channel",
+    )?;
+    // Preserve the original plan digest. The receipt augments this assignment only.
+    prompt["task"]["rationale"] = json!(github::WORKER_QA);
+    prompt["recheck"] = json!(concat!(
+        "The assigned head contains the retained change merged with integration. ",
+        "Use a fresh private clone, Node 22 and scripts/factory-worker-test. ",
+        "Require a passing local_vm XCTest journey covering changed, adverse and nearby behavior, ",
+        "named interaction screenshots beyond pre-test capture and source.txt matching git write-tree. ",
+        "Record Worker QA v1 on a new single-parent task commit. If no repairs are needed, ",
+        "use --allow-empty with normal hooks. Never reuse prior evidence."
+    ));
+    Ok(())
+}
+
+#[test]
+fn recheck_needs_a_new_vm_channel_and_explicit_worker_qa() {
+    let mut prompt = json!({"task":{"rationale":"legacy"}});
+    assert!(recheck_prompt(&mut prompt, true, false).is_err());
+    prompt["local_vm"] = json!(include_str!("../../../../../factory/prompts/local-vm.md"));
+    assert!(recheck_prompt(&mut prompt, true, true).is_err());
+    assert!(recheck_prompt(&mut prompt, false, false).is_err());
+    recheck_prompt(&mut prompt, true, false).unwrap();
+    assert_eq!(prompt["task"]["rationale"], github::WORKER_QA);
+    let instructions = prompt["recheck"].as_str().unwrap();
+    for term in [
+        "Node 22",
+        "scripts/factory-worker-test",
+        "interaction screenshots",
+        "source.txt",
+        "git write-tree",
+    ] {
+        assert!(instructions.contains(term));
+    }
+}
+
 fn now() -> Result<u64, String> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -385,6 +424,11 @@ impl Service {
         } else {
             None
         };
+        if state.recheck_parent(attempt.parent) {
+            if let Err(reason) = recheck_prompt(&mut prompt, reserved.is_some(), prior.is_some()) {
+                return self.report(run, Report::Blocked(reason));
+            }
+        }
         let result = self.socket.as_mut().ok_or("disconnected")?.launch(
             profile,
             reserved.as_ref().map(|(lease, _)| lease.credential()),
@@ -740,7 +784,7 @@ fn fixture_agents(manifest: &Path) -> Agents {
     a
 }
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::factory::fixtures::{agree, policy};
 
@@ -784,7 +828,12 @@ mod tests {
         recovery_roundtrip(true);
     }
 
-    fn resolve_over_mcp(root: &Path, version: u64) {
+    pub(in crate::factory) fn resolve_over_mcp(
+        root: &Path,
+        version: u64,
+        run: u64,
+        read_back: bool,
+    ) {
         use std::{
             io::Write,
             process::{Command as Process, Stdio},
@@ -816,12 +865,17 @@ mod tests {
             .spawn()
             .unwrap();
         let mut stdin = child.stdin.take().unwrap();
+        let call = if read_back {
+            json!({"name":"live_get_request","arguments":{"request_id":"fixture-recovery"}})
+        } else {
+            json!({"name":"live_resolve_stopped_task","arguments":{
+                "request_id":"fixture-recovery","expected_version":version,"issue":1,"task":"a","run":run,
+                "rationale":"fixed","options":["Use local data","Try an empty fixture"]}})
+        };
         for message in [
             json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}}),
             json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
-            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"live_resolve_stopped_task","arguments":{
-                "request_id":"fixture-recovery","expected_version":version,"issue":1,"task":"a","run":2,
-                "rationale":"fixed","options":["Use local data","Try an empty fixture"]}}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":call}),
         ] {
             writeln!(stdin, "{message}").unwrap();
         }
@@ -839,7 +893,10 @@ mod tests {
         assert_eq!(frame["result"]["isError"], false, "{frame}");
         let receipt: Value =
             serde_json::from_str(frame["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(receipt["status"], "queued");
+        assert_eq!(
+            receipt["status"],
+            if read_back { "applied" } else { "queued" }
+        );
     }
 
     fn recovery_roundtrip(mcp: bool) {
@@ -875,7 +932,7 @@ mod tests {
                 let s = db.snapshot().unwrap();
                 assert!(matches!(s.issues[&1].tasks["a"].status, Status::Blocked(_)));
                 if mcp {
-                    resolve_over_mcp(tmp.path(), s.version);
+                    resolve_over_mcp(tmp.path(), s.version, 2, false);
                 } else {
                     db.enqueue(&Envelope {
                         id: "resolve".into(),

@@ -17,7 +17,20 @@ pub struct Adoption {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Recheck {
+    pub task: String,
+    pub run: u64,
+    pub published_run: u64,
+    pub published: String,
+    pub retained: String,
+    pub retained_tree: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Request {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recheck: Option<Recheck>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adoption: Option<Adoption>,
     pub delivery_ref: String,
@@ -46,7 +59,76 @@ fn valid_hex(x: &str, n: usize) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         && !x.bytes().all(|b| b == b'0')
 }
+impl Snapshot {
+    pub(super) fn recheck_parent(&self, parent: Option<u64>) -> bool {
+        parent.is_some_and(|run| {
+            self.reconciliations.values().any(|c| {
+                c.observed_base.is_some()
+                    && c.request.recheck.as_ref().is_some_and(|a| a.run == run)
+            })
+        })
+    }
+}
+
 impl Request {
+    pub(super) fn publication_parent(&self) -> &str {
+        self.recheck.as_ref().map_or(&self.head, |a| &a.published)
+    }
+
+    pub(super) fn blocked_run(&self) -> Option<u64> {
+        self.recheck
+            .as_ref()
+            .map(|a| a.run)
+            .or_else(|| self.adoption.as_ref().map(|a| a.run))
+    }
+
+    fn validate_recheck(&self, s: &Snapshot, a: &Recheck) -> Result<(), String> {
+        s.confirm_blocked(self.issue, &a.task, a.run)?;
+        let issue = &s.issues[&self.issue];
+        require(
+            self.adoption.is_none()
+                && issue.phase == Phase::Active
+                && issue.pr.is_none()
+                && issue.tasks[&a.task].spec.kind == Kind::Code
+                && issue
+                    .tasks
+                    .iter()
+                    .all(|(k, t)| k == &a.task || matches!(t.status, Status::Waiting))
+                && a.published_run < a.run
+                && a.published != self.head
+                && a.published != self.base
+                && a.published != self.candidate
+                && a.retained != a.published
+                && [&a.published, &a.retained, &a.retained_tree]
+                    .iter()
+                    .all(|v| valid_hex(v, 40))
+                && !s.recheck_parent(Some(a.run)),
+            "invalid retained Code recovery",
+        )?;
+        let mut n = a.run;
+        loop {
+            let r = s.runs.get(&n).ok_or("missing publication ancestor")?;
+            require(
+                r.issue == self.issue
+                    && r.revision == issue.revision
+                    && r.key == a.task
+                    && matches!(&r.phase,RunPhase::Stopped(reason) if reason=="blocked")
+                    && r.stopped.is_some()
+                    && r.quarantine.is_none()
+                    && !s.recovering.contains(&n)
+                    && !s.attention.contains(&n),
+                "unsettled publication ancestor",
+            )?;
+            if n == a.published_run {
+                return Ok(());
+            }
+            n = r
+                .parent
+                .filter(|p| *p < n && *p >= a.published_run)
+                .ok_or("not an earlier attempt")?;
+        }
+    }
+
     fn envelope(&self, observed_base: Option<String>, s: &Snapshot) -> Envelope {
         let confirmed = observed_base.is_some();
         Envelope {
@@ -82,6 +164,9 @@ impl Request {
                 && valid_hex(&self.evidence, 64),
             "incorrect reconciliation binding",
         )?;
+        if let Some(a) = &self.recheck {
+            self.validate_recheck(s, a)?;
+        }
         if let Some(a) = &self.adoption {
             s.confirm_blocked(self.issue, &a.task, a.run)?;
             require(
@@ -291,14 +376,24 @@ fn execute(db: &mut Store, r: &Request, remote: &mut impl Remote) -> Result<Clai
         let result = db.ingest(&r.envelope(Some(r.base.clone()), &s))?;
         return Ok(result.state.reconciliations[&r.id].clone());
     }
-    if tip == r.head {
+    if let Some(a) = &r.recheck {
+        require(
+            db.assigned_head(a.run)? == r.head && db.assigned_head(a.published_run)? == r.head,
+            "publication has a different assignment",
+        )?;
+        require(
+            !claimed || tip == r.candidate,
+            "unconfirmed retained publication; do not resend",
+        )?;
+    }
+    if tip == r.publication_parent() {
         require(base == r.base, "stale integration")?;
         remote.verify(r)?;
         if !claimed {
             db.ingest(&r.envelope(None, &s))?;
         }
         require(
-            remote.observe(r)? == (r.head.clone(), r.base.clone()),
+            remote.observe(r)? == (r.publication_parent().to_owned(), r.base.clone()),
             "remote changed",
         )?;
         remote.publish(r)?;

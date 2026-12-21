@@ -506,6 +506,9 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
                         let sha = self.tip(&branch).or_else(|| {
                             // A resumed worker can verify a commit already published by its
                             // stopped predecessor. Require explicit absence and matching refs.
+                            if state.recheck_parent(r.parent) {
+                                return None;
+                            }
                             let prior = r.parent?;
                             let old = state.runs.get(&prior)?;
                             if old.issue != r.issue
@@ -526,7 +529,9 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
                             (self.tip(&format!("factory/issue-{}", r.issue))? == original)
                                 .then_some(original)
                         })?;
-                        if task.spec.rationale == WORKER_QA && state.project == "brados-live" {
+                        if (task.spec.rationale == WORKER_QA || state.recheck_parent(r.parent))
+                            && state.project == "brados-live"
+                        {
                             let commit = self.read(&format!("git/commits/{sha}"))?;
                             if commit["sha"] != sha {
                                 return None;
@@ -677,6 +682,19 @@ pub(super) fn reconciliation_refs(
         }
         _ => return None,
     }
+    if let Some(a) = &r.recheck {
+        // Require a positive empty response, not an ambiguous failed lookup.
+        let branch = format!("factory/task-{}-{}", r.issue, a.run);
+        if api.tip(&format!("factory/task-{}-{}", r.issue, a.published_run))? != a.published
+            || !api
+                .read(&format!("git/matching-refs/heads/{branch}"))?
+                .as_array()?
+                .is_empty()
+            || api.parents(&a.published)? != [r.head.as_str()]
+        {
+            return None;
+        }
+    }
     if let Some(a) = &r.adoption {
         if r.pr.is_some()
             || head != r.candidate
@@ -694,7 +712,7 @@ pub(super) fn reconciliation_refs(
                 != if r.adoption.is_some() {
                     vec![r.head.as_str()]
                 } else {
-                    vec![r.head.as_str(), r.base.as_str()]
+                    vec![r.publication_parent(), r.base.as_str()]
                 }
         {
             return None;
