@@ -1504,7 +1504,9 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
             && r.revision == i.revision
             && i.head == parent
             && i.tasks[&r.key].spec.kind == Kind::Code
-            && i.tasks[&r.key].spec.deps.is_empty()
+            && (i.tasks[&r.key].spec.deps.is_empty()
+                || (super::service::backlog::base(s, r.parent).is_some()
+                    && super::service::tooling_checks(i, r)))
             && i.tasks
                 .values()
                 .filter(|t| t.spec.kind == Kind::Code)
