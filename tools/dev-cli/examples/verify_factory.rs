@@ -78,7 +78,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("CodexSignals", 316),
         ("OwnershipDeadline", 123),
         ("MissedDeadline", 0),
-        ("StopRecovery", 48),
+        ("Continuation", 40),
+        ("TrustAdvice", 0),
+        ("StopRecovery", 144),
+        ("MissedTimer", 0),
         ("LegacyStop", 0),
         ("FailureJournal", 300),
         ("LostFailure", 0),
@@ -126,7 +129,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             "CodexRead" => "CodexRead.tla",
             "CodexSignals" => "CodexSignals.tla",
             "OwnershipDeadline" | "MissedDeadline" => "OwnershipDeadline.tla",
-            "StopRecovery" | "LegacyStop" => "StopRecovery.tla",
+            "Continuation" | "TrustAdvice" => "Continuation.tla",
+            "StopRecovery" | "LegacyStop" | "MissedTimer" => "StopRecovery.tla",
             "ObserverProgress" | "RestartFirst" => "ObserverProgress.tla",
             "FaultRecovery" | "SilentFault" | "UnsafeAdmission" | "FrozenProbe" => {
                 "FaultRecovery.tla"
@@ -215,6 +219,16 @@ fn main() -> Result<(), Box<dyn Error>> {
                 && log.contains("Temporal properties were violated.")
                 && log.contains("broken = {1}")
                 && log.contains("unread = 1..5")
+        } else if case == "TrustAdvice" {
+            output.status.code() == Some(12)
+                && log.contains("Invariant Safe is violated.")
+                && log.contains("State 5: <Dispatch")
+        } else if case == "MissedTimer" {
+            output.status.code() == Some(13)
+                && log.contains("Temporal properties were violated")
+                && log.contains(r#"history = "Timer""#)
+                && log.contains("available = TRUE")
+                && log.contains("matchedQuietReads = 0")
         } else if case == "LegacyStop" {
             !output.status.success()
                 && log.contains("Temporal properties were violated")

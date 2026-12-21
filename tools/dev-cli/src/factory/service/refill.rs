@@ -700,8 +700,11 @@ fn select(
             {
                 continue;
             }
-            let q = question(n)?;
             let run = &s.runs[&n];
+            if continuation::reviewing(s, run) || continuation::repairing(s, run) {
+                continue;
+            }
+            let q = question(n)?;
             let attempts = || {
                 s.runs
                     .values()
@@ -1065,6 +1068,28 @@ pub(super) fn refill(
             ))
         },
         |id, h, n, old| observe_moved(id, h, n, old, |p| github::get(p, deadline)),
+    )? {
+        db.enqueue(&e)?;
+    } else if let Some(e) = continuation::choose(
+        policy,
+        s,
+        at,
+        vm_ready,
+        |n| {
+            // No diagnostic is normal, but a synthetic or stale snapshot
+            // must never stand in for a durable, dispatched assignment.
+            if db.assigned_head(n).is_err() {
+                return Ok(Some(String::new()));
+            }
+            db.question(n)
+        },
+        |id, i, r| {
+            let n = i.tasks.get(&r.key)?.last?;
+            if db.assigned_head(n).ok()? != i.head {
+                return None;
+            }
+            github::resume_base(id, i, r.parent?, |path| github::get(path, deadline))
+        },
     )? {
         db.enqueue(&e)?;
     }
