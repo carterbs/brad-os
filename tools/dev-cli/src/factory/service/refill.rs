@@ -130,10 +130,10 @@ mod tests {
         let mut db = Store::open(&dir.path().join("refill.db"), policy()).unwrap();
         db.service_init("test").unwrap();
         let s = blocked();
-        refill(&policy(), &mut db, &s, 5).unwrap();
+        refill(&policy(), &mut db, &s, 5, false).unwrap();
         assert_eq!(db.ingress_count().unwrap(), 0);
         db.enqueue(&agree(2)).unwrap();
-        refill(&policy(), &mut db, &s, 6).unwrap();
+        refill(&policy(), &mut db, &s, 6, true).unwrap();
         assert_eq!(db.ingress_count().unwrap(), 1);
         let q = format!(
             "MAC_QA {} /private/tmp/brados-job.ABC12345/worktree-170",
@@ -470,7 +470,31 @@ mod tests {
             format!("Private Code recovery on {}\nretry", "b".repeat(40)),
         );
         s.runs.get_mut(&2).unwrap().parent = Some(1);
-        assert!(pick(&s, q, private).is_none());
+        assert!(pick(&s, q, private.clone()).is_none());
+        let missing = "TLC jar unavailable before editing or publishing";
+        assert!(missing_tool("MISSING_TOOL TLC unpublished"));
+        assert!(pick(&s, missing, private.clone()).is_some());
+        assert!(pick(&s, "TLC jar unavailable after publishing", private.clone()).is_none());
+        s.runs.insert(3, s.runs[&2].clone());
+        assert!(pick(&s, missing, private).is_none());
+        assert!(payload["local_tools"]
+            .as_str()
+            .unwrap()
+            .contains("tla2tools.jar"));
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(
+            available_question(Some(missing.into()), d.path()),
+            Some(String::new())
+        );
+        assert_eq!(available_question(Some(q.into()), d.path()), Some(q.into()));
+        let file = d.path().join("tla2tools.jar");
+        assert!(!verified_file(&file, "bad"));
+        std::fs::write(&file, b"abc").unwrap();
+        assert!(!verified_file(&file, "bad"));
+        assert!(verified_file(
+            &file,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        ));
     }
     fn blocked() -> Snapshot {
         let mut s = decide(&Snapshot::default(), &agree(1), &policy())
@@ -705,9 +729,15 @@ fn select(
             // jobs. Treat the diagnostic as a hint, never as an instruction.
             if tooling_checks(i, run)
                 && t.repairs == 0
-                && q.contains("ENOENT")
-                && (q.contains("Mac QA") || q.contains("factory-vm"))
-                && q.contains("unpublished")
+                && ((q.contains("ENOENT")
+                    && (q.contains("Mac QA") || q.contains("factory-vm"))
+                    && q.contains("unpublished")
+                    && !attempts().any(|r| backlog::base(s, r.parent).is_some()))
+                    || (missing_tool(&q)
+                        && attempts()
+                            .filter(|r| backlog::base(s, r.parent).is_some())
+                            .count()
+                            < 2))
                 && ![
                     "safety",
                     "conflict",
@@ -724,7 +754,6 @@ fn select(
                     .filter(|t| t.spec.kind == Kind::Code)
                     .count()
                     == 1
-                && !attempts().any(|r| backlog::base(s, r.parent).is_some())
                 && s.fits_recovery(policy, id, &t.spec)
             {
                 choices.push((i.priority, n, id, k, n, String::new(), Reentry::Tooling));
@@ -980,7 +1009,39 @@ fn observe(
     })
 }
 
-pub(super) fn refill(policy: &Policy, db: &mut Store, s: &Snapshot, at: u64) -> Result<(), String> {
+fn missing_tool(q: &str) -> bool {
+    q == "MISSING_TOOL TLC unpublished"
+        || q.contains("TLC")
+            && q.contains("jar")
+            && q.contains("unavailable")
+            && q.contains("before editing or publishing")
+}
+fn verified_file(file: &Path, expected: &str) -> bool {
+    use sha2::{Digest, Sha256};
+    std::fs::read(file).is_ok_and(|data| format!("{:x}", Sha256::digest(data)) == expected)
+}
+fn available_question(q: Option<String>, root: &Path) -> Option<String> {
+    q.map(|reason| {
+        if missing_tool(&reason)
+            && !verified_file(
+                &root.join("bin/verification/tla2tools.jar"),
+                "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88",
+            )
+        {
+            // No question has different meaning for older preflight attempts.
+            String::new()
+        } else {
+            reason
+        }
+    })
+}
+pub(super) fn refill(
+    policy: &Policy,
+    db: &mut Store,
+    s: &Snapshot,
+    at: u64,
+    vm_ready: bool,
+) -> Result<(), String> {
     if db.ingress_count()? != 0 {
         return Ok(());
     }
@@ -989,7 +1050,20 @@ pub(super) fn refill(policy: &Policy, db: &mut Store, s: &Snapshot, at: u64) -> 
         policy,
         s,
         at,
-        |n| db.question(n),
+        |n| {
+            if !vm_ready
+                && !s
+                    .runs
+                    .get(&n)
+                    .is_some_and(|r| tooling_checks(&s.issues[&r.issue], r))
+            {
+                return Ok(Some(String::new()));
+            }
+            Ok(available_question(
+                db.question(n)?,
+                Path::new(identity::ROOT),
+            ))
+        },
         |id, h, n, old| observe_moved(id, h, n, old, |p| github::get(p, deadline)),
     )? {
         db.enqueue(&e)?;
