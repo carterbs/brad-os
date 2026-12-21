@@ -20,6 +20,7 @@ pub(super) mod backlog;
 mod merge;
 mod observe;
 mod planner;
+mod qa_route;
 pub(super) mod refill;
 #[doc(hidden)]
 pub use refill::replay_refresh;
@@ -127,14 +128,14 @@ fn worker_thread<'a>(
     refresh: bool,
 ) -> Option<&'a str> {
     if reserved {
+        qa_route::apply(prompt);
         // The project-wide planner allowlist can include files the current
         // task cannot publish. Reconciliation uses the narrower task scope.
         prompt["allowed_paths"] = prompt["task"]["paths"].clone();
         prompt["scope"] = json!(qa_repair::GUIDANCE);
     }
     if reserved && prior.is_some() {
-        prompt["repair"]=json!("This turn has a new isolated VM. Use the assigned head and feedback. Inspect the existing candidate independently. The supplied local_vm replaces old MAC_QA handoff wording. Repeat all scenarios with synthetic data and named screenshots, including adverse and nearby cases. Append --brados-core to factory-vm for SwiftPM. Record Worker QA v1 trailers for the exact staged tree. Publish only a single-parent child of the assigned head. Host handles base refresh.");
-        prompt["task"]["rationale"] = json!(github::WORKER_QA);
+        prompt["repair"]=json!("This turn has a new isolated VM. Use the assigned head and feedback. Inspect the existing candidate independently. Repeat all scenarios with synthetic data and named screenshots, including adverse and nearby cases. Append --brados-core to factory-vm for SwiftPM. Record Worker QA v1 trailers for the exact staged tree. Publish only a single-parent child of the assigned head. Host handles base refresh.");
     }
     if refresh || reserved {
         None
@@ -455,7 +456,9 @@ impl Service {
         }
         let artifact = state.issues[&issue].intent.artifact;
         if artifact.is_none() && state.project == "brados-live" {
-            prompt["mac_qa"] = json!(include_str!("../../../../../factory/prompts/mac-qa.md"));
+            if spec.kind == Kind::Code {
+                prompt["mac_qa"] = json!(include_str!("../../../../../factory/prompts/mac-qa.md"));
+            }
             prompt["delivery_target"]=json!("Use the configured base for every PR. Prior turns naming a different base are obsolete.");
         }
         use codex::socket::ArtifactAccess;
@@ -1173,4 +1176,25 @@ assert not owns_hold(9,4)
         .status()
         .unwrap()
         .success());
+}
+
+#[test]
+fn fresh_vm_replaces_stored_handoff_without_losing_the_journey() {
+    let mut prompt = json!({"mac_qa":"Run npm run qa:start", "task":{"paths":["App.swift"],"rationale":"Configured Worker","evidence":"Before publication, retain the exact candidate privately and return DOT: MAC_QA with its commit or tree, issue 72446, task recipe-preview, retained reference, completed non-simulator checks, and the remaining scenarios. Ask the foreman to open the preview from a finalized meal using synthetic data, exercise 4 → 6 → 4, check fraction and unmeasured-ingredient display, dismiss and reopen at the original amounts, and confirm the recipe response is identical before and after with no recipe write requests. Resume publication only with passing QA evidence for the identical content."}});
+    let old = prompt.clone();
+    worker_thread(&mut prompt, None, false, false);
+    assert_eq!(prompt, old);
+    worker_thread(&mut prompt, None, true, false);
+    let body = prompt.to_string();
+    for stale in ["qa:start", "MAC_QA", "Ask the foreman", "mac_qa"] {
+        assert!(!body.contains(stale), "{stale}");
+    }
+    for keep in [
+        "4 → 6 → 4",
+        "no recipe write requests",
+        "identical content",
+        "Worker QA v1",
+    ] {
+        assert!(body.contains(keep), "{keep}");
+    }
 }
