@@ -42,6 +42,7 @@ pub fn verify(dump: &Path) -> Result<(), Box<dyn Error>> {
             policy.planner.resources.insert("simulator".into());
         }
         let mut s = Snapshot::default();
+        s.strict_priority = true;
         let mut resize = fixtures::agree(3);
         resize.command = Command::Capacity {
             limit: 0,
