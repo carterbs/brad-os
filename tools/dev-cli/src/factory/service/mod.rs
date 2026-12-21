@@ -301,10 +301,29 @@ pub struct Service {
     polls: BTreeMap<String, Instant>,
     merge_enabled: bool,
     vm_leases: BTreeMap<u64, vm::Lease>,
-    _lock: File,
+    _lock: ExecutorLock,
 }
 
-pub(super) fn executor_lock(path: &Path) -> Result<File, String> {
+pub(super) struct ExecutorLock(File);
+impl Drop for ExecutorLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+#[test]
+fn completed_executor_unlocks_even_if_a_child_inherited_the_descriptor() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.db");
+    let lock = executor_lock(&path).unwrap();
+    let inherited = lock.0.try_clone().unwrap();
+    assert!(executor_lock(&path).is_err());
+    drop(lock);
+    assert!(executor_lock(&path).is_ok());
+    drop(inherited);
+}
+
+pub(super) fn executor_lock(path: &Path) -> Result<ExecutorLock, String> {
     // Separate from SQLite's POSIX locks. Release automatically on process death.
     let mut name = path.as_os_str().to_owned();
     name.push(".executor.lock");
@@ -317,7 +336,7 @@ pub(super) fn executor_lock(path: &Path) -> Result<File, String> {
         .map_err(|e| e.to_string())?;
     lock.try_lock()
         .map_err(|e| format!("cannot acquire factory executor lock: {e}"))?;
-    Ok(lock)
+    Ok(ExecutorLock(lock))
 }
 pub(super) fn service_pin(
     cwd: &str,

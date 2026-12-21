@@ -11,6 +11,14 @@ pub struct StateFile {
     _lock: File,
 }
 
+// close-on-exec still permits short-lived duplicate descriptors between
+// fork and exec. End this owner's lock when its transaction actually ends.
+impl Drop for StateFile {
+    fn drop(&mut self) {
+        let _ = self._lock.unlock();
+    }
+}
+
 impl StateFile {
     pub fn open(path: &Path) -> Result<(Self, Option<PromotionState>), String> {
         let path = path.canonicalize_parent().map_err(|_| {
@@ -129,6 +137,18 @@ mod tests {
             changed_paths: vec!["feature.txt".into()],
             affected_checks: vec![],
         })
+    }
+
+    #[test]
+    fn inherited_handle_cannot_extend_a_completed_batch_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cycle.json");
+        let (store, _) = StateFile::open(&path).unwrap();
+        let inherited = store._lock.try_clone().unwrap();
+        assert!(StateFile::open(&path).is_err());
+        drop(store);
+        assert!(StateFile::open(&path).is_ok());
+        drop(inherited);
     }
 
     #[test]

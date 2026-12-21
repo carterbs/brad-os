@@ -810,9 +810,8 @@ mod tests {
             .collect();
         fs::write(batch_dir.join("evidence.json"),serde_json::to_vec(&json!({"candidate":started["manifest"],"observations":observations,"integration_tests":{"candidate":started["manifest"],"log_sha256":format!("{:x}",Sha256::digest(log)),"passed":true},"failures":[],"exploratory_ui":"synthetic proof"})).unwrap()).unwrap();
         fs::write(batch_dir.join("integration.log"), b"changed").unwrap();
-        assert!(batch::with_provider(&config, true, resume)
-            .unwrap_err()
-            .contains("integration log"));
+        let error = batch::with_provider(&config, true, resume).unwrap_err();
+        assert!(error.contains("integration log"), "{error}");
         fs::write(batch_dir.join("integration.log"), log).unwrap();
         let mut ready = first.clone();
         ready.candidate_qa = Some(QaEvidence {

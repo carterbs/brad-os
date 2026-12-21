@@ -120,13 +120,112 @@ pub struct LocalMacQa {
     runner: Box<dyn QaRunner>,
 }
 
+const PROJECT: &str = "ios/BradOS/BradOS.xcodeproj/project.pbxproj";
+
+fn hosted_tests(
+    runner: &dyn QaRunner,
+    root: &Path,
+    id: &str,
+    session: &Path,
+    log: &Path,
+) -> Result<(), String> {
+    let s = crate::qa_start::state::QaState::from_file(&session.join("state.env"))
+        .map_err(|_| "QA lease is missing")?;
+    let device = s
+        .simulator_udid
+        .filter(|v| !v.is_empty() && v.bytes().all(|b| b == b'-' || b.is_ascii_hexdigit()))
+        .ok_or("invalid leased simulator")?;
+    if s.session_id.as_deref() != Some(id)
+        || s.worktree_root
+            .as_deref()
+            .and_then(|p| fs::canonicalize(p).ok())
+            != Some(root.canonicalize().map_err(|_| "missing checkout")?)
+    {
+        return Err("QA session changed".into());
+    }
+    runner.run(
+        root,
+        "xcodebuild",
+        &[
+            "test",
+            "-project",
+            "ios/BradOS/BradOS.xcodeproj",
+            "-scheme",
+            "BradOS",
+            "-only-testing:BradOSTests",
+            "-destination",
+            &format!("id={device}"),
+            "-derivedDataPath",
+            session
+                .join("DerivedData")
+                .to_str()
+                .ok_or("invalid QA path")?,
+            "-parallel-testing-enabled",
+            "NO",
+            "-jobs",
+            "3",
+        ],
+        log,
+    )?;
+    let text = fs::read_to_string(log).map_err(|_| "missing simulator test report")?;
+    let executed = text.lines().any(|line| {
+        let line = line.trim();
+        let count = line
+            .strip_prefix("✔ Test run with ")
+            .filter(|_| line.contains(" passed after "))
+            .or_else(|| {
+                line.strip_prefix("Executed ")
+                    .filter(|_| line.contains("with 0 failures"))
+            });
+        count
+            .and_then(|s| s.split_whitespace().next())
+            .and_then(|n| n.parse::<usize>().ok())
+            .is_some_and(|n| n > 0)
+    });
+    if !executed || !text.contains("** TEST SUCCEEDED **") {
+        return Err("missing successful BradOSTests execution".into());
+    }
+    Ok(())
+}
+
+// XcodeGen owns this one derived file. Require a byte-for-byte second
+// generation, then restore only that file in the disposable QA worktree.
+fn verify_generated(root: &Path, runner: &dyn QaRunner, log: &Path) -> Result<(), String> {
+    let path = root.join(PROJECT);
+    let observed = fs::read(&path).map_err(|_| "missing generated project")?;
+    runner.run(&root.join("ios/BradOS"), "xcodegen", &["generate"], log)?;
+    if fs::read(&path).map_err(|_| "missing regenerated project")? != observed {
+        return Err("non-reproducible simulator project".into());
+    }
+    git::git_text(root, &["restore", "--worktree", "--", PROJECT])?;
+    Ok(())
+}
+
 trait QaRunner {
+    fn confirm_tests(&self, root: &Path, id: &str, log: &Path) -> Result<(), String>;
+    fn generate_release(&self, root: &Path, log: &Path) -> Result<(), String>;
+
     fn run(&self, root: &Path, program: &str, args: &[&str], log: &Path) -> Result<(), String>;
 }
 
 struct SystemQaRunner;
 
 impl QaRunner for SystemQaRunner {
+    fn confirm_tests(&self, root: &Path, id: &str, log: &Path) -> Result<(), String> {
+        let session = std::env::var_os("QA_STATE_ROOT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp/brad-os-qa"))
+            .join("sessions")
+            .join(id);
+        let result = hosted_tests(self, root, id, &session, log);
+        verify_generated(root, self, &log.with_extension("xcodegen.log"))?;
+        result
+    }
+
+    fn generate_release(&self, root: &Path, log: &Path) -> Result<(), String> {
+        self.run(&root.join("ios/BradOS"), "xcodegen", &["generate"], log)
+    }
+
     fn run(&self, root: &Path, program: &str, args: &[&str], log: &Path) -> Result<(), String> {
         run_to_file(root, program, args, log)
     }
@@ -227,6 +326,10 @@ impl LocalMacQa {
             &["run", "qa:start", "--", "--id", &id],
             &log,
         );
+        let result = result.and_then(|_| {
+            self.runner
+                .confirm_tests(checkout, &id, &log.with_extension("tests.log"))
+        });
         let stop = self.runner.run(
             checkout,
             "npm",
@@ -271,6 +374,8 @@ impl LocalMacQa {
         git::worktree_add(root, &checkout, merge_sha)?;
         let firebase = install_firebase(&checkout, config)?;
         git::verify_clean_worktree(root, &checkout, merge_sha)?;
+        self.runner
+            .generate_release(&checkout, &attempt.join("generate.log"))?;
         let archive = attempt.join(format!("BradOS-{merge_sha}.xcarchive"));
         let derived = self.artifacts.join(format!("DerivedData-{merge_sha}"));
         let archive_log = self.artifacts.join(format!("archive-{merge_sha}.log"));
@@ -511,6 +616,12 @@ mod tests {
     }
 
     impl QaRunner for FakeRunner {
+        fn confirm_tests(&self, _: &Path, _: &str, _: &Path) -> Result<(), String> {
+            Ok(())
+        }
+        fn generate_release(&self, _: &Path, _: &Path) -> Result<(), String> {
+            Ok(())
+        }
         fn run(&self, root: &Path, program: &str, args: &[&str], log: &Path) -> Result<(), String> {
             let rendered = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
             self.calls
@@ -521,6 +632,13 @@ mod tests {
                 fs::create_dir_all(parent).map_err(|error| error.to_string())?;
             }
             fs::write(log, b"mock command output").map_err(|error| error.to_string())?;
+            if args.first() == Some(&"test") && !self.fail_start {
+                fs::write(
+                    log,
+                    "✔ Test run with 3 tests passed after 1.1 seconds.\n** TEST SUCCEEDED **",
+                )
+                .unwrap();
+            }
             let failing = match (program, args.first().copied()) {
                 ("npm", Some("run")) if args.get(1) == Some(&"qa:start") => self.fail_start,
                 ("npm", Some("run")) if args.get(1) == Some(&"qa:stop") => self.fail_stop,
@@ -553,6 +671,32 @@ mod tests {
                 Ok(())
             }
         }
+    }
+
+    #[test]
+    fn hosted_tests_require_real_lease_and_nonempty_success() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let log = dir.join("hosted.log");
+        let runner = FakeRunner::default();
+        let run = |id| hosted_tests(&runner, dir, id, dir, &log);
+        assert!(run("batch").is_err());
+        fs::write(dir.join("state.env"),format!("QA_ID=\"batch\"\nSESSION_ID=\"batch\"\nWORKTREE_ROOT=\"{}\"\nSIMULATOR_UDID=\"1234-5678\"\n",dir.display())).unwrap();
+        assert!(run("stale").is_err());
+        run("batch").unwrap();
+        let bad = FakeRunner {
+            fail_start: true,
+            ..Default::default()
+        };
+        assert!(hosted_tests(&bad, dir, "batch", dir, &log).is_err());
+        git::git_text(dir, &["init", "-q"]).unwrap();
+        let path = dir.join(PROJECT);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "tracked").unwrap();
+        git::git_text(dir, &["add", PROJECT]).unwrap();
+        fs::write(&path, "generated").unwrap();
+        verify_generated(dir, &runner, &log).unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), "tracked");
     }
 
     fn mac_checkout(directory: &Path) -> (PathBuf, String) {
