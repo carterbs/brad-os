@@ -5,6 +5,79 @@ mod tests {
     use super::*;
     use crate::factory::fixtures::*;
     #[test]
+    fn batch_uses_durable_mailbox_and_rechecks_the_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("batch.json");
+        let mut db = Store::open(&dir.path().join("project.db"), policy()).unwrap();
+        db.service_init("test").unwrap();
+        let at = now().unwrap();
+        let head = "a".repeat(40);
+        let candidate = "c".repeat(40);
+        let mut agreement = Envelope { at, ..agree(1) };
+        if let Command::Agree { head: h, .. } = &mut agreement.command {
+            *h = head.clone();
+        }
+        db.apply(&agreement).unwrap();
+        let (key, _) = db.service_claim().unwrap().unwrap();
+        let binding = Binding::new(1, "plan".into(), "turn".into()).unwrap();
+        db.bind(&key, &serde_json::to_string(&binding).unwrap())
+            .unwrap();
+        let report = |run, n, report| Envelope {
+            at,
+            actor: Actor::Provider,
+            id: format!("report-{n}"),
+            command: Command::Observe { run, report },
+            ..agree(1)
+        };
+        db.apply(&report(1, 1, binding.started(Model::Sol)))
+            .unwrap();
+        db.apply(&report(1, 2, Report::Plan(plan()))).unwrap();
+        let (key, _) = db.service_claim().unwrap().unwrap();
+        let binding = Binding::new(2, "code".into(), "turn".into()).unwrap();
+        db.bind(&key, &serde_json::to_string(&binding).unwrap())
+            .unwrap();
+        db.apply(&report(2, 3, binding.started(Model::Luna)))
+            .unwrap();
+        db.record_question(2, &format!("MAC_QA {candidate}"))
+            .unwrap();
+        db.apply(&report(2, 4, Report::Blocked("QA".into())))
+            .unwrap();
+        let s = db.snapshot().unwrap();
+        let mut monitor = health::Monitor::open(&dir.path().join("project.db")).unwrap();
+        monitor.beat(&s, at).unwrap();
+        let item = json!({"issue":1,"run":2,"head":head,"candidate":candidate,"path":"/private/tmp/brados-job.abc/work"});
+        let mut batch = json!({"until":at+600,"items":[item],"limit":1});
+        for invalid in [Value::Null, json!({"until":at,"items":[item],"limit":1})] {
+            std::fs::write(&path, invalid.to_string()).unwrap();
+            enqueue(&mut db, &s, at, &path, |_, _| panic!()).unwrap();
+        }
+        batch["items"][0]["candidate"] = json!("d".repeat(40));
+        std::fs::write(&path, batch.to_string()).unwrap();
+        enqueue(&mut db, &s, at, &path, |_, _| panic!()).unwrap();
+        batch["items"][0] = item;
+        std::fs::write(&path, batch.to_string()).unwrap();
+        enqueue(&mut db, &s, at, &path, |_, _| None).unwrap();
+        assert_eq!(db.ingress_count().unwrap(), 0);
+        enqueue(&mut db, &s, at, &path, |i, h| {
+            assert_eq!(i, 1);
+            assert_eq!(h, head);
+            Some("b".repeat(40))
+        })
+        .unwrap();
+        enqueue(&mut db, &s, at, &path, |_, _| panic!()).unwrap();
+        assert_eq!(db.ingress_count().unwrap(), 1);
+        assert!(db.consume().unwrap());
+        let next = db.snapshot().unwrap();
+        monitor.beat(&next, at + 10).unwrap();
+        assert_eq!(
+            base(&next, next.runs[&3].parent),
+            Some("b".repeat(40).as_str())
+        );
+        enqueue(&mut db, &next, at, &path, |_, _| panic!()).unwrap();
+        assert_eq!(db.ingress_count().unwrap(), 0);
+    }
+
+    #[test]
     fn private_retry_bound_to_stopped_generation_and_budget() {
         let mut s = decide(&Snapshot::default(), &agree(1), &policy())
             .unwrap()
@@ -216,37 +289,45 @@ impl Service {
             return Ok(());
         }
         let path = Path::new(identity::ROOT).join("private/recovery-batch.json");
-        if !path.exists() {
-            return Ok(());
-        }
-        let Some(batch) = std::fs::read(path)
-            .ok()
-            .and_then(|v| serde_json::from_slice::<Batch>(&v).ok())
-        else {
-            return Ok(());
-        };
-        if !batch.available(s, at) || self.db.ingress_count()? > 0 {
-            return Ok(());
-        }
-        for item in batch.items.iter().filter(|i| eligible(s, i)) {
-            if !self
-                .db
-                .question(item.run)?
-                .is_some_and(|q| q.starts_with("MAC_QA") && q.contains(&item.candidate))
-            {
-                continue;
-            }
+        enqueue(&mut self.db, s, at, &path, |issue, head| {
             let deadline = Instant::now() + Duration::from_secs(20);
-            if let Some(tip) =
-                github::private_base(item.issue, &item.head, |p| github::get(p, deadline))
-            {
-                let sent = now()?;
-                if sent < batch.until {
-                    self.db.enqueue(&envelope(s, item, &tip, sent))?;
-                }
-                break;
-            }
-        }
-        Ok(())
+            github::private_base(issue, head, |p| github::get(p, deadline))
+        })
     }
+}
+fn enqueue(
+    db: &mut Store,
+    s: &Snapshot,
+    at: u64,
+    path: &Path,
+    mut lookup: impl FnMut(u64, &str) -> Option<String>,
+) -> Result<(), String> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let Some(batch) = std::fs::read(path)
+        .ok()
+        .and_then(|v| serde_json::from_slice::<Batch>(&v).ok())
+    else {
+        return Ok(());
+    };
+    if !batch.available(s, at) || db.ingress_count()? > 0 {
+        return Ok(());
+    }
+    for item in batch.items.iter().filter(|i| eligible(s, i)) {
+        if !db
+            .question(item.run)?
+            .is_some_and(|q| q.starts_with("MAC_QA") && q.contains(&item.candidate))
+        {
+            continue;
+        }
+        if let Some(tip) = lookup(item.issue, &item.head) {
+            let sent = now()?;
+            if sent < batch.until {
+                db.enqueue(&envelope(s, item, &tip, sent))?;
+            }
+            break;
+        }
+    }
+    Ok(())
 }
