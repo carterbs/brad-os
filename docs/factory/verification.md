@@ -103,7 +103,7 @@ The verification runner reads TLC exports, calls the production reducer and fail
 
 - [Queue mapping and replay](../../formal/factory/queue-refinement.md) covers 28,270 representative states and 154,817 steps. The checker decomposes atomic refill into legal reservations and checks that compatible capacity is used. It keeps the ready order, backoff and recovery barriers when identifying states.
 - [Delivery mapping and replay](../../formal/factory/delivery-refinement.md) compares both directions across 1,584 stable states and 2,968 observable edges. The provider supplies the authoritative conditional ref and merge guards.
-- [Admission](../../formal/factory/Admission.tla) specifies exact dispatch order for two waiting planners. The older issue has a larger ID. TLC enumerates both priorities, zero through three aging intervals, global and local limits zero through two and a shared-resource conflict flag. Each vector is replayed by holding capacity, agreeing to both issues and restoring capacity in Rust. This narrows the reservation choices permitted by Queue.
+- [Admission](../../formal/factory/Admission.tla) specifies exact dispatch order for two waiting planners. The older issue has a larger ID. TLC enumerates both priorities, zero through three waiting intervals with strict priority, global and local limits zero through two and a shared-resource conflict flag. Each vector is replayed by holding capacity, agreeing to both issues and restoring capacity in Rust. This narrows the reservation choices permitted by Queue.
 - [RoleDispatch](../../formal/factory/RoleDispatch.tla) explores a task of each of five kinds, with an initial attempt and two retries. Each generation can be reserved, sent or stopped. Duplicate and stale sends and stops cannot change ownership. The [Rust comparison](../../tools/dev-cli/examples/verify_factory/roles.rs) checks the role on each launch, one live claim, retry parent IDs, stale stop handling and exhaustion. Planning maps to Planner, Code and Check to Worker, Review to Inspector and Integration to Integrator. Foreman never receives a task. The comparison covers role selection independently of the service's graph requirements and the provider's actual model availability.
 - [Kani](../../tools/dev-cli/factory-kani.md) checks production admission predicates directly. [Mutation tests](../../tools/dev-cli/factory-mutations.md) inject eleven production defects, including an over-admission that must produce a TLC mismatch. [SQLite checks](../../tools/dev-cli/factory-invariants.md) quarantine unsafe proposals before they become visible. [Two real local jobs](../../tools/dev-cli/factory-smoke.md) exercise restart and artifact handoff.
 
@@ -212,7 +212,7 @@ gh api repos/carterbs/brad-os/rules/branches/main
 
 ### Progress assumptions
 
-Assume fair scheduling of the executor, eventual delivery or definitive provider lookup, available compatible capacity, finite worker duration and a stable approved policy. Under these assumptions a continuously eligible task eventually runs, each stopped worker releases its claim after reconciliation and a due batch eventually starts. If a provider can disappear forever, safe automatic retry and guaranteed progress cannot both be promised. Require a durable escalation to Dot and preserve the unresolved claim.
+Assume fair scheduling of the executor, eventual delivery or definitive provider lookup, available compatible capacity, finite worker duration and a stable approved policy. After the priority scheduling upgrade, each stopped worker releases its claim after reconciliation. Available slots go to the highest priority compatible work, in readiness order within equal priority. A lower priority task can wait indefinitely while urgent work continues. If a provider can disappear forever, safe automatic retry and guaranteed progress cannot both be promised. Require a durable escalation to Dot and preserve the unresolved claim.
 
 ## Implementation acceptance scenarios
 
@@ -224,7 +224,7 @@ Use a controlled clock and deterministic fake runtime. Check invariants after ev
 | Cycle, unknown predecessor, duplicate key or unauthorized runner | Entire plan rejected. No partial dispatch. |
 | Two SQLite connections race for the last slot | Exactly one committed claim. Losing writer recomputes after version change. |
 | Five occupied slots, one verified completion | One eligible replacement starts without waiting for the other four. Unknown stop frees none. |
-| Old low-priority task competes with a stream of new urgent work | Aging eventually wins a compatible slot under the stated assumptions. |
+| Old low-priority task competes with a stream of new urgent work | Urgent work wins. Equal priorities are ordered by readiness. |
 | Crash before commit, after commit, after send or before receipt persistence | Roll back uncommitted changes. Recover pending effects. Reconcile ambiguous launches without duplicates. |
 | Timeout followed by late success and repeated callback | One outcome and one usage record. Never release a newer generation. |
 | Two confirmed execution failures then success | Three attempts on the same model under the example policy. Third failure instead blocks and alerts Dot. |
@@ -386,3 +386,9 @@ old two-worker limit and must violate eventual full admission. This property
 covers dispatch only. It makes no claim about completion when a guest stays
 busy forever. The Rust test drives the selector through all five worker
 occupancies, plus reduced capacity and resource conflicts.
+
+## Simulated delivery and conflict recovery
+
+Run `cargo test -p dev-cli --lib factory::simulation -- --nocapture`. The test supplies worker and GitHub responses to the production scheduler. One worker stays missing and one task requires an owner. The simulation checks progress for 100 independent tasks, including retries, failed checks, changes to the base and lost publication responses. A smaller run checks durable dispatch and replay. Merge requests enter the queue after the required evidence is accepted. The executor claims them in insertion order. A changed base requires a new check. These tests cannot prove product correctness or external availability.
+
+The first runtime restart after this upgrade records strict priority in the journal. Earlier records replay with the historic aging rule. A recovery assessment identifies its own active run separately from the stopped worker. The owner has approved bounded automatic conflict resolution. Only a confirmed stopped assignment with a single eligible Code task and a known shared branch can enter this path. An earlier unrecorded tip must match a stopped ancestor's task ref and parent. The worker tests both behaviors and pushes only the proposal to its unique task branch. The held-issue host verifies the merge parents, approved paths against Git's conflict result and integration, tree, test record, log digest, protected base and remote refs. The conditional issue update preserves history and requires readback. Ordinary task pushes remain single-parent. Downstream review, protected checks and release holds still apply. Conflicting intent, broader scope and uncertain ownership must remain blocked.

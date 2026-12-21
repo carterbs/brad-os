@@ -1,0 +1,165 @@
+//! A proposal has no authority to update the issue. Only the host can
+//! publish it after checking the exact approved task and both histories.
+use super::*;
+use crate::factory::reconcile::Resolution;
+const PREFIX: &str = "Conflict proposal v1\n";
+
+pub(in crate::factory) fn target(s: &Snapshot, r: &Run) -> Option<Resolution> {
+    let v = s.feedback.get(&r.parent?)?.strip_prefix(PREFIX)?;
+    let x: Resolution = serde_json::from_str(v).ok()?;
+    (github::valid_sha(&x.tip) && github::valid_sha(&x.base) && x.tip != x.base).then_some(x)
+}
+pub(in crate::factory) fn configure(s: &Snapshot, r: &Run, prompt: &mut Value, x: &Resolution) {
+    let i = &s.issues[&r.issue];
+    prompt["feedback"] = json!(include_str!("../../../../../factory/prompts/conflict.md"));
+    prompt["conflict"] = json!({"issue_tip":x.tip,"integration":x.base,"downstream_requirements":i.tasks.values().filter(|t|t.spec.kind!=Kind::Code).map(|t|&t.spec).collect::<Vec<_>>()});
+    prompt["allowed_paths"] = json!(i.tasks[&r.key].spec.paths);
+    prompt.as_object_mut().unwrap().remove("scope");
+    prompt.as_object_mut().unwrap().remove("repair");
+}
+
+pub(in crate::factory) fn choose(
+    p: &Policy,
+    s: &Snapshot,
+    at: u64,
+    vm: bool,
+    mut remote: impl FnMut(u64, &Issue, &Run) -> Option<Resolution>,
+) -> Option<Envelope> {
+    if !s.recovering.is_empty() || !s.strict_priority {
+        return None;
+    }
+    let mut eligible = vec![];
+    for (&id, i) in &s.issues {
+        if i.phase != Phase::Active
+            || i.intent.artifact.is_some()
+            || s.paused.contains(&id)
+            || s.runs.iter().any(|(n, r)| {
+                r.issue == id
+                    && (r.stopped.is_none()
+                        || r.quarantine.is_some()
+                        || s.attention.contains(n)
+                        || (r.revision == i.revision && target(s, r).is_some()))
+            })
+            || s.reconciliations
+                .values()
+                .any(|c| c.request.issue == id && c.observed_base.is_none())
+            || s.pending.values().any(|e| match e {
+                Effect::Launch { issue, .. }
+                | Effect::Pr { issue, .. }
+                | Effect::Gate { issue, .. }
+                | Effect::Merge { issue, .. } => *issue == id,
+                Effect::Check { run, .. }
+                | Effect::Publish { run, .. }
+                | Effect::Observe { run }
+                | Effect::Cancel { run } => s.runs.get(run).is_none_or(|r| r.issue == id),
+                Effect::Release(_) => false,
+            })
+        {
+            continue;
+        }
+        let mut codes = i.tasks.iter().filter(|(_, t)| t.spec.kind == Kind::Code);
+        let Some((key, code)) = codes.next() else {
+            continue;
+        };
+        if codes.next().is_some()
+            || !code.spec.deps.is_empty()
+            || code.spec.paths.is_empty()
+            || code.repairs != 0
+            || !s.fits_recovery(p, id, &code.spec)
+        {
+            continue;
+        }
+        let Some(last) = code.last else { continue };
+        if !vm && !tooling_checks(i, &s.runs[&last]) {
+            continue;
+        }
+        for (k, t) in &i.tasks {
+            let Some(n) = t.last else { continue };
+            if !matches!(&t.status,Status::Blocked(reason) if reason=="Recovery assessment needs attention")
+                || !continuation::reviewing(s, &s.runs[&n])
+                || s.confirm_blocked(id, k, n).is_err()
+                || (key != k
+                    && !(t.spec.kind == Kind::Integration
+                        && t.spec.deps.contains(key)
+                        && matches!(code.status, Status::Satisfied(_))))
+                || i.tasks.iter().any(|(name, x)| {
+                    name != k
+                        && name != key
+                        && !matches!(x.status, Status::Waiting)
+                        && !(key != k
+                            && matches!(x.status, Status::Satisfied(_))
+                            && x.spec.deps.contains(key))
+                })
+            {
+                continue;
+            }
+            eligible.push((s.runs[&n].parent.unwrap_or(n), n, id, key, last));
+        }
+    }
+    eligible.sort();
+    for (_, n, id, key, last) in eligible {
+        let i = &s.issues[&id];
+        let Some(x) = remote(id, i, &s.runs[&n]) else {
+            continue;
+        };
+        let reason = format!("{PREFIX}{}", serde_json::to_string(&x).ok()?);
+        let (actor, command) = if last == n {
+            (
+                Actor::Dot,
+                Command::RecoverTask {
+                    issue: id,
+                    key: key.clone(),
+                    run: n,
+                    action: Recovery::Guide {
+                        rationale: reason,
+                        options: None,
+                    },
+                },
+            )
+        } else {
+            (
+                Actor::Provider,
+                Command::Feedback {
+                    issue: id,
+                    key: key.clone(),
+                    reason,
+                },
+            )
+        };
+        return Some(Envelope {
+            source: "conflict-recovery".into(),
+            id: format!("{n}-{}", s.version),
+            expected: Some(s.version),
+            at,
+            actor,
+            schema: 1,
+            command,
+        });
+    }
+    None
+}
+
+pub(in crate::factory) fn ancestor(s: &Snapshot, r: &Run, n: u64) -> bool {
+    let mut prev = r.parent;
+    while let Some(id) = prev {
+        let Some(a) = s.runs.get(&id) else {
+            return false;
+        };
+        if a.issue != r.issue
+            || a.key != r.key
+            || a.revision != r.revision
+            || a.stopped.is_none()
+            || a.quarantine.is_some()
+            || s.attention.contains(&id)
+            || s.recovering.contains(&id)
+            || !matches!(&a.phase,RunPhase::Stopped(x) if x=="blocked")
+        {
+            return false;
+        }
+        if id == n {
+            return true;
+        }
+        prev = a.parent.filter(|v| *v < id);
+    }
+    false
+}

@@ -701,7 +701,10 @@ fn select(
                 continue;
             }
             let run = &s.runs[&n];
-            if continuation::reviewing(s, run) || continuation::repairing(s, run) {
+            if continuation::reviewing(s, run)
+                || continuation::repairing(s, run)
+                || conflict::target(s, run).is_some()
+            {
                 continue;
             }
             let q = question(n)?;
@@ -1092,6 +1095,22 @@ pub(super) fn refill(
         },
     )? {
         db.enqueue(&e)?;
+    }
+    if db.ingress_count()? == 0 {
+        if let Some(e) = conflict::choose(policy, s, at, vm_ready, |id, i, r| {
+            let n = i.tasks.get(&r.key)?.last?;
+            if db.assigned_head(n).ok()? != i.head
+                || !db
+                    .question(n)
+                    .ok()??
+                    .starts_with("Assessment requires review: ")
+            {
+                return None;
+            }
+            github::conflict_target(s, id, i, r, |path| github::get(path, deadline))
+        }) {
+            db.enqueue(&e)?;
+        }
     }
     Ok(())
 }
