@@ -21,6 +21,8 @@ mod merge;
 mod observe;
 mod planner;
 pub(super) mod refill;
+#[doc(hidden)]
+pub use refill::replay_refresh;
 
 // The private manifest remains pinned, including its deployment-specific
 // clone, branch and credential restrictions. Version these assignment updates
@@ -459,6 +461,15 @@ impl Service {
             && spec.kind == Kind::Code
             && vm_root.join("enabled").is_file()
         {
+            if !vm::qualified(&vm_root) {
+                return self.report(
+                    run,
+                    Report::Blocked(
+                        "VM pool changed. Run the offline qualification journey before worker QA."
+                            .into(),
+                    ),
+                );
+            }
             match vm::Lease::reserve() {
                 Ok(pair) => {
                     prompt["local_vm"] =
@@ -1059,3 +1070,35 @@ pub(super) mod tests {
 
 #[cfg(test)]
 mod artifact_tests;
+
+#[test]
+fn refresh_ownership_survives_crash_but_yields_to_owner() {
+    let (source, _) = include_str!("refresh.py")
+        .split_once("for n, q in conn.execute(")
+        .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(tmp.path().join("state")).unwrap();
+    std::fs::create_dir(tmp.path().join("private")).unwrap();
+    File::create(tmp.path().join("state/project.db")).unwrap();
+    let test = r#"
+conn=sqlite3.connect(":memory:")
+conn.execute("create table inbox(seq integer primary key,source,id,observed,response)")
+def hold(source, tag, issue, result):
+    conn.execute("insert into inbox values(null,?,?,?,?)",
+        (source,tag,json.dumps({"command":{"Hold":{"issue":issue}}}),result))
+assert not owns_hold(9,4)
+hold("base-refresh","refresh-4-hold-10",9,'{"Ok":{}}')
+assert owns_hold(9,4) and not owns_hold(9,5)
+hold("owner","hold",9,'{"Err":1}')
+hold("owner","hold",8,'{"Ok":{}}')
+assert owns_hold(9,4)
+hold("owner","hold",9,'{"Ok":{}}')
+assert not owns_hold(9,4)
+"#;
+    assert!(std::process::Command::new("python3")
+        .args(["-I", "-c", &format!("{source}\n{test}")])
+        .current_dir(tmp.path())
+        .status()
+        .unwrap()
+        .success());
+}
