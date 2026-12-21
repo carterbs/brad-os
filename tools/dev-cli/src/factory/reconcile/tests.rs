@@ -1169,7 +1169,62 @@ fn conflict_proposal_replays_lost_host_response_and_keeps_review_required() {
     assert!(prompt["scope"].is_null() && prompt["repair"].is_null());
     assert_eq!(prompt["allowed_paths"], serde_json::json!(["src"]));
     stop(&mut db, 4, "proposed");
-    assert!(pick(&db.snapshot().unwrap()).is_none());
+    let stopped = db.snapshot().unwrap();
+    assert!(pick(&stopped).is_none());
+    let allowed = |n, q: &str| service::conflict::eligible_report(&stopped, &stopped.runs[&n], q);
+    assert!(allowed(3, "Assessment requires review: conflict"));
+    assert!(allowed(4, &format!("INTEGRATION_MOVED {}", x.base)));
+    assert!(!allowed(4, &format!("INTEGRATION_MOVED {}", x.tip)));
+    assert!(!allowed(4, "unclear intent"));
+    assert!(!allowed(4, "Provider safety flag"));
+    assert!(allowed(
+        4,
+        &format!(
+            "RESOLUTION {} {} {} {}",
+            x.base,
+            r.tree,
+            "a".repeat(64),
+            r.candidate
+        )
+    ));
+    assert!(!allowed(
+        4,
+        &format!(
+            "RESOLUTION {} {} {} {}",
+            x.base,
+            r.tree,
+            "z".repeat(64),
+            r.candidate
+        )
+    ));
+    let again = |s: &Snapshot, next: Resolution| {
+        service::conflict::choose(&policy(), s, 1, true, |_, _, _| Some(next.clone()))
+    };
+    let moved = Resolution {
+        base: "f".repeat(40),
+        ..x.clone()
+    };
+    assert_ne!(moved.base, x.base);
+    let retry = again(&stopped, moved.clone()).expect("changed integration must reopen QA");
+    let fresh = decide(&stopped, &retry, &policy()).unwrap().state;
+    assert_eq!(
+        service::conflict::target(&fresh, &fresh.runs[&5]),
+        Some(moved.clone())
+    );
+    assert_eq!(fresh.runs[&5].parent, Some(4));
+    assert!(again(
+        &stopped,
+        Resolution {
+            tip: "e".repeat(40),
+            ..moved.clone()
+        }
+    )
+    .is_none());
+    let mut exhausted = stopped.clone();
+    for n in [5, 6] {
+        exhausted.runs.insert(n, stopped.runs[&4].clone());
+    }
+    assert!(again(&exhausted, moved).is_none());
     apply(
         &mut db,
         Actor::Dot,
