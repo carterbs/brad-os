@@ -51,6 +51,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("Admission", 1152),
         ("Artifacts", 4104),
         ("WorkerQA", 111),
+        ("QaRepair", 144),
+        ("UnsafeQaRepair", 0),
+        ("WorkerPool", 16),
+        ("GuestQueue", 6),
+        ("GuestRace", 0),
+        ("CoupledPool", 0),
         ("MacSlots", 608),
         ("DirtyMac", 0),
         ("StaleQA", 0),
@@ -102,6 +108,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         let spec = match case {
             "Admission" => "Admission.tla",
             "WorkerQA" | "StaleQA" => "WorkerQA.tla",
+            "QaRepair" | "UnsafeQaRepair" => "QaRepair.tla",
+            "GuestQueue" | "GuestRace" => "GuestQueue.tla",
+            "WorkerPool" | "CoupledPool" => "WorkerPool.tla",
             "MacSlots" | "DirtyMac" => "MacSlots.tla",
             "Artifacts" => "Artifacts.tla",
             "RoleDispatch" => "RoleDispatch.tla",
@@ -152,7 +161,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         let log = String::from_utf8(output.stdout)?;
         println!("--- {case} ---\n{log}");
         eprint!("{}", String::from_utf8_lossy(&output.stderr));
-        let passed = if matches!(case, "LostFailure" | "ErasedFailure") {
+        let passed = if case == "GuestRace" {
+            output.status.code() == Some(12)
+                && log.contains("Invariant Ordered is violated.")
+                && log.contains("State 2: <Overtake")
+        } else if case == "UnsafeQaRepair" {
+            output.status.code() == Some(12)
+                && log.contains("Invariant Safe is violated.")
+                && log.contains("State 2: <Observe")
+        } else if matches!(case, "LostFailure" | "ErasedFailure") {
             output.status.code() == Some(12) && log.contains("Invariant Inspectable is violated.")
         } else if matches!(case, "Orphan" | "Stale") {
             output.status.code() == Some(13)
@@ -228,6 +245,11 @@ fn main() -> Result<(), Box<dyn Error>> {
                 && log.contains("issueTip = \"Child\"")
                 && log.contains("taskTip = \"Child\"")
                 && log.contains("head = \"Old\"")
+        } else if case == "CoupledPool" {
+            output.status.code() == Some(13)
+                && log.contains("Temporal properties were violated.")
+                && log.contains("started = 2")
+                && log.contains("Back to state")
         } else if case == "DirtyMac" {
             output.status.code() == Some(12)
                 && log.contains("Invariant Safety is violated.")
@@ -249,6 +271,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                     ", {distinct} distinct states found, 0 states left on queue."
                 ))
         };
+        if passed && case == "QaRepair" {
+            executor::repair(&dir.join("vectors.dump"))?;
+        }
         if passed && case == "ExecutorProgress" {
             executor::verify(&dir.join("vectors.dump"))?;
         }

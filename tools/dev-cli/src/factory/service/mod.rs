@@ -55,6 +55,69 @@ fn live_roles_and_refresh_keep_the_seed_read_only() {
     assert!(refresh.contains("DOT: BASE_REFRESH"));
 }
 
+// A refresh and the subsequent Code run have different authority. Build the
+// read-only assignment from scratch, including for legacy Integration nodes.
+fn refresh_assignment(source: &Value) -> Value {
+    let mut assignment = json!({
+        "role": "Worker",
+        "allowed_paths": [],
+        "task": {
+            "key": source["task"]["key"],
+            "kind": "Check",
+            "paths": [],
+            "objective": "Read-only integration refresh. Never publish or modify the seed.",
+            "evidence": "Validate the exact merged tree with scripts/factory-worker-test npm run validate. Return DOT: BASE_REFRESH per instructions or report the blocker. Do not run SwiftPM, Xcode or simulator checks here. A separate Code worker owns fresh VM QA."
+        }
+    });
+    for key in [
+        "repo",
+        "base",
+        "head",
+        "project",
+        "issue",
+        "run",
+        "operation",
+    ] {
+        assignment[key] = source[key].clone();
+    }
+    assignment
+}
+
+#[test]
+fn refresh_cannot_inherit_code_or_delivery_instructions() {
+    for kind in ["Code", "Integration"] {
+        let original = json!({
+            "role":"Integrator", "base":"integration", "head":"exact", "repo":"r",
+            "project":"brados-live", "issue":7, "run":42, "operation":"op",
+            "task":{"kind":kind, "key":"lifting", "evidence":"swift test",
+                    "objective":"publish", "paths":["ios"], "criteria":["old"]},
+            "intent":"old", "mac_qa":"old", "feedback":"old", "allowed_paths":["ios"],
+            "recheck":"old", "local_vm":"old", "future_field":"old"
+        });
+        let check = refresh_assignment(&original);
+        assert_eq!(check["task"]["kind"], "Check");
+        assert_eq!(check["task"]["key"], "lifting");
+        assert_eq!(check["role"], "Worker");
+        assert_eq!(check["allowed_paths"], json!([]));
+        assert_eq!(check["task"]["paths"], json!([]));
+        for key in [
+            "repo",
+            "base",
+            "head",
+            "project",
+            "issue",
+            "run",
+            "operation",
+        ] {
+            assert_eq!(check[key], original[key]);
+        }
+        let body = check.to_string();
+        assert!(!body.contains("old") && !body.contains("swift test"));
+        assert!(body.contains("npm run validate") && body.contains("DOT: BASE_REFRESH"));
+        assert_eq!(original["task"]["evidence"], "swift test");
+    }
+}
+
 // App Server can retain the previous shell environment on thread/resume.
 // A lease belongs only to the new turn and dies when that turn stops.
 fn worker_thread<'a>(
@@ -63,6 +126,12 @@ fn worker_thread<'a>(
     reserved: bool,
     refresh: bool,
 ) -> Option<&'a str> {
+    if reserved {
+        // The project-wide planner allowlist can include files the current
+        // task cannot publish. Reconciliation uses the narrower task scope.
+        prompt["allowed_paths"] = prompt["task"]["paths"].clone();
+        prompt["scope"] = json!(qa_repair::GUIDANCE);
+    }
     if reserved && prior.is_some() {
         prompt["repair"]=json!("This turn has a new isolated VM. Use the assigned head and feedback. Inspect the existing candidate independently. The supplied local_vm replaces old MAC_QA handoff wording. Repeat all scenarios with synthetic data and named screenshots, including adverse and nearby cases. Append --brados-core to factory-vm for SwiftPM. Record Worker QA v1 trailers for the exact staged tree. Publish only a single-parent child of the assigned head. Host handles base refresh.");
         prompt["task"]["rationale"] = json!(github::WORKER_QA);
@@ -77,13 +146,16 @@ fn worker_thread<'a>(
 #[test]
 fn vm_repairs_never_reuse_a_dead_channel() {
     let old = Binding::new(1, "old".into(), "turn".into()).unwrap();
-    let mut prompt = json!({});
+    let mut prompt = json!({"allowed_paths":["ios"], "task":{"paths":["ios/App.swift"]}});
     assert_eq!(
         worker_thread(&mut prompt, Some(&old), false, false),
         Some("old")
     );
     assert_eq!(worker_thread(&mut prompt, Some(&old), false, true), None);
+    assert_eq!(prompt["allowed_paths"], json!(["ios"]));
     assert_eq!(worker_thread(&mut prompt, None, true, false), None);
+    assert_eq!(prompt["allowed_paths"], json!(["ios/App.swift"]));
+    assert!(prompt["scope"].as_str().unwrap().contains("--no-renames"));
     assert!(prompt["repair"].is_null());
     assert_eq!(worker_thread(&mut prompt, Some(&old), true, false), None);
     assert_eq!(prompt["task"]["rationale"], github::WORKER_QA);
@@ -497,10 +569,8 @@ impl Service {
             prompt["task"]["rationale"] = json!(github::WORKER_QA);
             prompt["recheck"]=json!("Follow the private recovery feedback for this new first publication. The refreshed head supersedes historical base references. Never overwrite an existing issue branch.");
         }
-        if preflight {
-            prompt["feedback"]=json!("Read-only refresh only. Ignore historical implementation and publication instructions. Return the validated BASE_REFRESH handoff or a blocker. The host dispatches a new isolated Code worker after reconciliation.");
-            prompt["task"]["kind"] = json!("Check");
-        } else if spec.kind == Kind::Code
+        if !preflight
+            && spec.kind == Kind::Code
             && !refill::configure(&state, attempt.parent, &mut prompt, reserved.is_some())
         {
             return self.report(
@@ -509,7 +579,9 @@ impl Service {
             );
         }
         let resume_thread = worker_thread(&mut prompt, prior.as_ref(), reserved.is_some(), refresh);
-        if state.recheck_parent(attempt.parent) {
+        if refresh {
+            prompt = refresh_assignment(&prompt);
+        } else if state.recheck_parent(attempt.parent) {
             if let Err(reason) = recheck_prompt(&mut prompt, reserved.is_some(), prior.is_some()) {
                 return self.report(run, Report::Blocked(reason));
             }

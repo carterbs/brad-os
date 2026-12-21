@@ -27,6 +27,14 @@ The service polls outstanding GitHub observations every 30 seconds and merge obs
 
 Dot may resolve an exception, return work for repair or replan within scope. Record her rationale against the candidate. A policy exception cannot bypass repository protection, authorize new intent or turn failed mandatory checks into passes. Never route routine engineering questions to the owner. Track unrelated discoveries as proposals.
 
+## Repairs discovered during iOS QA
+
+Workers may fix a reproducible defect that prevents the assigned journey from meeting its acceptance criteria. Examples include an overflowing quantity, unreadable contrast or a broken retry. Keep the agreed outcome and reproduce the defect before editing. Report unrelated discoveries separately. Escalate changes involving credentials, permissions, privacy, data access, release controls or another task's files.
+
+For each Code task in a plan revision, the worker may modify one extra existing Swift view, component, model, view model or extension and add or modify up to two Swift test files. The cumulative allowance is 200 changed lines across those extra files. Include a planned edit and at least one additional regression test file. Run full validation and repeat the guest journey on the staged tree. Include the four Worker QA trailers and one additional line such as `QA-Repair: quantity 1e19 traps | preview cannot open | large and small amounts render in the regression test`.
+
+The host checks the published diff, file types, path ownership, limits and evidence before accepting the issue head. A worker can push a branch before this check. Preserve rejected refs for reconciliation. The worker remains responsible for the accuracy and relevance of the reproduction and observed result. Reconciliation carries forward accepted paths within the same revision. Changing the plan expires the allowance. Upgrade all journal readers before the executor can emit `PublishedRepair`.
+
 ## Release state machine
 
 BradOS ordinary issue PRs target `integration`. Only a separately authorized release can promote protected `integration` to protected `main`. An issue merge records its integration SHA. It cannot attest main inclusion or start distribution on its own. The existing ledger requires an exact first-parent SHA match for each issue. If a promotion creates a different merge SHA, keep release processing held until independently verified membership is supported. Never relabel an integration receipt as a main commit. See the [cutover procedure](../../tools/dev-cli/factory-service.md#brados-integration-cutover).
