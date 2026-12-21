@@ -6,6 +6,7 @@ pub mod backlog_report;
 pub mod codex;
 pub mod github;
 pub mod meter;
+pub mod promotion;
 pub mod runtime;
 pub mod service;
 pub mod wake;

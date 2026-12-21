@@ -627,6 +627,17 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
                                 "ahead" | "diverged" => Some(Receipt::Failed(
                                     "stale task parent; rebuild on current issue head".into(),
                                 )),
+                                // Both writes are observable. A stopped writer whose parent
+                                // skipped journal history cannot be fixed by polling the
+                                // same task ref. Re-enter bounded repair without adopting it.
+                                "behind" if self.tip(&format!("factory/issue-{}", r.issue)).as_ref() == Some(&sha)
+                                    && !issue.tasks.values().any(|other| matches!(other.status,
+                                        Status::Checking(n) | Status::Integrating(n) if n != *run)) =>
+                                {
+                                    Some(Receipt::Failed(format!(
+                                        "Published {sha} on intermediate parent {actual}, expected {parent}. Preserve both refs. Reconcile the intervening history before publishing again."
+                                    )))
+                                }
                                 _ => None,
                             };
                         }
@@ -896,6 +907,25 @@ pub(super) mod tests {
     }
     fn observe(s: &Snapshot, f: impl FnMut(&str) -> Option<Value>) -> Option<Receipt> {
         inspect("org/name", "main", &policy(), s, only(s), f).unwrap()
+    }
+    #[test]
+    fn published_on_intermediate_parent_cannot_poll_forever() {
+        let s = check();
+        let read = |path: &str, matching: bool| {
+            if path.ends_with(&format!("git/commits/{}", sha('b'))) {
+                Some(json!({"sha":sha('b'),"parents":[{"sha":sha('c')}]}))
+            } else if path.ends_with(&format!("compare/{}...{}", sha('c'), sha('a'))) {
+                Some(json!({"status":"behind","merge_base_commit":{"sha":sha('a')}}))
+            } else if !matching && path.contains("factory/issue-") {
+                None
+            } else {
+                api(path)
+            }
+        };
+        assert_eq!(observe(&s, |p| read(p, false)), None);
+        assert!(
+            matches!(observe(&s,|p|read(p,true)), Some(Receipt::Failed(message)) if message.contains("intermediate"))
+        );
     }
     #[test]
     fn historical_handoff_needs_real_tree_evidence_at_publication() {

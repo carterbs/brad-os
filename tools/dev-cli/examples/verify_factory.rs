@@ -51,7 +51,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("Admission", 1152),
         ("Artifacts", 4104),
         ("WorkerQA", 111),
-        ("QaRepair", 144),
+        ("QaRepair", 192),
         ("UnsafeQaRepair", 0),
         ("WorkerPool", 16),
         ("GuestQueue", 6),

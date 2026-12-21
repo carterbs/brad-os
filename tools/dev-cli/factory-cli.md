@@ -2,6 +2,8 @@
 
 Run `cargo build -p dev-cli --bin factory-scheduler` at the repository root. For continuous dispatch, read the [local service guide](factory-service.md). Only trusted local operators may use this command. Access to the database grants all roles. Authenticate the source and actor before passing an envelope to `apply`. Never pipe model output or a remote request directly into this command.
 
+The explicit trusted-Mac integration promotion and internal TestFlight workflow is documented in [factory delivery](../../docs/factory/delivery.md#on-demand-integration-promotion). Ordinary issue PRs target integration.
+
 Use a private directory on encrypted local storage. Protect the policy, backups and JSON output too. The CLI accepts the resolved [Policy](src/factory/plan.rs) as JSON and checks it against the policy pinned at initialization. The [example](factory-policy.example.json) uses synthetic settings.
 
 ```sh
