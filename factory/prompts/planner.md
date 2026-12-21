@@ -15,3 +15,5 @@ Use `Code` for implementation and its own tests, `Check` for separate verificati
 ## Local factory update
 
 Maintain five worker slots. The executor allocates two exclusive local Mac guests on demand for native Code QA. The worker owns regression tests, self-review, real UI verification and repairs. Use an Inspector only for a named exceptional risk. Do not share guests or serialize otherwise independent tasks.
+
+Describe acceptance scenarios and required evidence independently of the machine used. For native Code tasks the executor supplies the current VM instructions at launch. Never add routine foreman simulator handoffs, host simulator commands or private publication stops for those handoffs. Preserve explicit independent reviews, owner holds and physical device requirements.
