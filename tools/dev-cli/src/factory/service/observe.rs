@@ -225,7 +225,18 @@ impl Service {
                 Ok(text) if !draining && confirmed => {
                     let issue = &state.issues[&attempt.issue];
                     let kind = issue.tasks[&attempt.key].spec.kind;
-                    let outcome = if kind == Kind::Planning {
+                    let review =
+                        state.project == "brados-live" && continuation::reviewing(&state, attempt);
+                    let outcome = if review {
+                        let deadline = Instant::now() + Duration::from_secs(20);
+                        continuation::finish(&mut self.db, run, text, kind, || {
+                            attempt.parent.is_some_and(|n| {
+                                github::recovery_refs(attempt.issue, issue, n, true, |path| {
+                                    github::get(path, deadline)
+                                })
+                            })
+                        })?
+                    } else if kind == Kind::Planning {
                         planner::resolve(text, &self.agents, issue, &self.policy)
                     } else if matches!(kind, Kind::Check | Kind::Review) {
                         let assigned = self.db.assigned_head(run)?;
@@ -242,7 +253,7 @@ impl Service {
                     } else {
                         codex::snapshot::answer(text).report(Ownership::Stopped)
                     };
-                    if matches!(outcome, Report::Blocked(_)) {
+                    if !review && matches!(outcome, Report::Blocked(_)) {
                         if let Some(question) = foreman_question(text) {
                             // Usage ingestion may have drained a concurrent hold.
                             // A superseded turn no longer owns a foreman question.

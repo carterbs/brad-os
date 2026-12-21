@@ -78,6 +78,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("CodexSignals", 316),
         ("OwnershipDeadline", 123),
         ("MissedDeadline", 0),
+        ("Continuation", 40),
+        ("TrustAdvice", 0),
         ("StopRecovery", 144),
         ("MissedTimer", 0),
         ("LegacyStop", 0),
@@ -127,6 +129,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             "CodexRead" => "CodexRead.tla",
             "CodexSignals" => "CodexSignals.tla",
             "OwnershipDeadline" | "MissedDeadline" => "OwnershipDeadline.tla",
+            "Continuation" | "TrustAdvice" => "Continuation.tla",
             "StopRecovery" | "LegacyStop" | "MissedTimer" => "StopRecovery.tla",
             "ObserverProgress" | "RestartFirst" => "ObserverProgress.tla",
             "FaultRecovery" | "SilentFault" | "UnsafeAdmission" | "FrozenProbe" => {
@@ -216,6 +219,10 @@ fn main() -> Result<(), Box<dyn Error>> {
                 && log.contains("Temporal properties were violated.")
                 && log.contains("broken = {1}")
                 && log.contains("unread = 1..5")
+        } else if case == "TrustAdvice" {
+            output.status.code() == Some(12)
+                && log.contains("Invariant Safe is violated.")
+                && log.contains("State 5: <Dispatch")
         } else if case == "MissedTimer" {
             output.status.code() == Some(13)
                 && log.contains("Temporal properties were violated")

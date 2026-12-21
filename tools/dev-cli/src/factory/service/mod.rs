@@ -17,6 +17,7 @@ pub mod health;
 pub(in crate::factory) mod identity;
 use health::{Fault, Monitor};
 pub(super) mod backlog;
+mod continuation;
 mod merge;
 mod observe;
 mod planner;
@@ -476,9 +477,11 @@ impl Service {
         let preflight = spec.kind == Kind::Code
             && state.project == "brados-live"
             && refill::refresh(&state, attempt.parent);
-        let refresh =
-            preflight || (spec.kind == Kind::Integration && state.project == "brados-live");
-        if refresh && !preflight {
+        let review = state.project == "brados-live" && continuation::reviewing(&state, attempt);
+        let refresh = review
+            || preflight
+            || (spec.kind == Kind::Integration && state.project == "brados-live");
+        if refresh && !preflight && !review {
             let current = &state.issues[&issue];
             let deadline = Instant::now() + Duration::from_secs(45);
             if let Some(report) = merge::prepare(
@@ -501,7 +504,11 @@ impl Service {
         let private = (spec.kind == Kind::Code && state.project == "brados-live")
             .then(|| backlog::base(&state, attempt.parent))
             .flatten();
-        let resume = if private.is_some() { None } else { resume };
+        let resume = if private.is_some() || continuation::repairing(&state, attempt) {
+            None
+        } else {
+            resume
+        };
         let prior = resume.as_deref().map(Binding::restore).transpose()?;
         if prior
             .as_ref()
@@ -566,7 +573,14 @@ impl Service {
         } else {
             codex::output_schema()
         };
-        let instructions = if refresh {
+        let schema = if review {
+            continuation::schema()
+        } else {
+            schema
+        };
+        let instructions = if review {
+            continuation::INSTRUCTIONS.to_owned()
+        } else if refresh {
             prompt["role"] = json!("Worker");
             format!(
                 "{}\n\n{}",
@@ -663,7 +677,13 @@ impl Service {
             reserved.is_some(),
             refresh || tools_only,
         );
-        if refresh {
+        if review {
+            let problem = self
+                .db
+                .question(attempt.parent.ok_or("missing stopped assignment")?)?
+                .unwrap_or_else(|| continuation::NO_DETAIL.into());
+            prompt = continuation::assignment(&state, attempt, &problem);
+        } else if refresh {
             prompt = refresh_assignment(&prompt);
         } else if state.recheck_parent(attempt.parent) {
             if let Err(reason) = recheck_prompt(&mut prompt, reserved.is_some(), prior.is_some()) {
