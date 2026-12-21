@@ -175,7 +175,14 @@ for n, q in conn.execute(
     if (
         issue["phase"] != "Active"
         or issue["revision"] != r["revision"]
-        or issue["tasks"][k]["spec"]["kind"] != "Integration"
+        or not (
+            issue["tasks"][k]["spec"]["kind"] == "Integration"
+            or (
+                issue["tasks"][k]["spec"]["kind"] == "Code"
+                and s["feedback"].get(str(r["parent"]), "").startswith("Automatic QA base refresh\n")
+                and (root / "private/automatic-recovery").is_file()
+            )
+        )
         or r["phase"] != {"Stopped": "blocked"}
         or r["quarantine"]
     ):
