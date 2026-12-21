@@ -128,3 +128,9 @@ receipts before any exceptional recovery. Keep holds and release gates intact.
 Run `factory-scheduler backlog DB POLICY.json` for local task categories,
 retry counts and recommended follow-up. Worker text stays private. These
 diagnostic hints do not verify remote ownership or authorize a retry.
+
+Independent recoveries may overlap within the two-guest budget. The
+selector checks actual runner limits, outstanding work on the same issue
+and exclusive resources. It reserves capacity for a stopped refresh
+handoff for up to five minutes. This reservation cannot terminate a
+worker. Existing ownership and VM leases remain authoritative.
