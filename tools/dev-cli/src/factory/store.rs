@@ -209,6 +209,24 @@ impl Store {
         Ok(Self { conn, policy })
     }
 
+    /// Read one committed view without migrating the worker database or claiming work.
+    pub fn release_snapshot(path: &Path, policy: &Policy) -> Result<Snapshot, String> {
+        policy.validate()?;
+        let mut db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(error)?;
+        db.busy_timeout(Duration::from_secs(5)).map_err(error)?;
+        let tx = db.transaction().map_err(error)?;
+        let pinned: String = tx
+            .query_row("SELECT policy FROM project WHERE singleton=1", [], |r| {
+                r.get(0)
+            })
+            .map_err(error)?;
+        if pinned != serde_json::to_string(policy).map_err(error)? || guard::quarantined(&tx)? {
+            return Err("incompatible or quarantined factory".into());
+        }
+        verified(&tx)
+    }
+
     pub fn snapshot(&self) -> Result<Snapshot, String> {
         read(&self.conn)
     }

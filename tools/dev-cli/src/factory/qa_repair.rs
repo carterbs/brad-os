@@ -4,7 +4,7 @@
 use super::*;
 use std::path::Path;
 
-pub(super) const GUIDANCE: &str = "Compare git diff --cached --no-renames --name-only -z <assigned-head> before QA and git diff --no-renames --name-only -z <assigned-head> HEAD before pushing against task.paths. You may fix a reproducible defect blocking an approved scenario, including behavior, accessibility, data presentation and recovery. Keep the original outcome. For an iOS task you may additionally modify ONE existing Swift file under ios/BradOS/BradOS/Views, ios/BradOS/BradOS/Components, or ios/BradOS/BradOSCore/Sources/BradOSCore/{Models,ViewModels,Extensions}, and add or modify up to TWO Swift *Tests.swift files under ios/BradOS/BradOSCore/Tests/BradOSCoreTests or ios/BradOS/BradOSTests. Maximum 200 changed lines across extras. Include a regression test and at least one planned file in the diff. No permission, authentication, privacy, security, storage, networking, release, deployment or unrelated changes. Never edit a sibling task's files. Rerun full validation and exact-tree guest QA. For extras add one commit trailer QA-Repair: <reproduction> | <why required by the assigned outcome> | <regression and observed result>. No extras beyond this budget across retries. Otherwise preserve work and report the blocker before pushing.";
+pub(super) const GUIDANCE: &str = "Compare git diff --cached --no-renames --name-only -z <assigned-head> before QA and git diff --no-renames --name-only -z <assigned-head> HEAD before pushing against task.paths. You may fix a reproducible defect blocking an approved scenario, including behavior, accessibility, data presentation and recovery. Keep the original outcome. For an iOS task you may additionally modify up to TWO existing Swift files under ios/BradOS/BradOS/Views, ios/BradOS/BradOS/Components, or ios/BradOS/BradOSCore/Sources/BradOSCore/{Models,ViewModels,Extensions}, and add or modify up to TWO Swift *Tests.swift files under ios/BradOS/BradOSCore/Tests/BradOSCoreTests or ios/BradOS/BradOSTests. Maximum 200 changed lines across extras. Include a regression test and at least one planned file in the diff. No permission, authentication, privacy, security, storage, networking, release, deployment or unrelated changes. Never edit a sibling task's files. Rerun full validation and exact-tree guest QA. For extras add one commit trailer QA-Repair: <reproduction> | <why required by the assigned outcome> | <regression and observed result>. No extras beyond this budget across retries. Otherwise preserve work and report the blocker before pushing.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QaRepair {
@@ -105,7 +105,7 @@ impl QaRepair {
 
 /// Shared with the TLC vector replay in verify_factory.
 pub fn repair_budget(sources: usize, tests: usize, regression: bool, evidence: bool) -> bool {
-    sources <= 1 && (1..=2).contains(&tests) && regression && evidence
+    sources <= 2 && (1..=2).contains(&tests) && regression && evidence
 }
 
 impl Snapshot {

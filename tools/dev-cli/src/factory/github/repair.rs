@@ -180,7 +180,6 @@ mod tests {
             "ios/BradOS/BradOS/Views/Auth.swift",
             "ios/BradOS/BradOS/Views/.X.swift",
             "ios/BradOS/BradOS/Views2/Bad.swift",
-            "ios/BradOS/BradOS/Views/Second.swift",
             "factory/file.swift",
             VIEW,
         ] {
@@ -188,6 +187,13 @@ mod tests {
             bad.paths.insert(path.into());
             assert!(!s.allows_repair(&p, 2, &bad), "{path}");
         }
+        let mut pair = repair.clone();
+        pair.paths
+            .insert("ios/BradOS/BradOS/Views/Second.swift".into());
+        assert!(s.allows_repair(&p, 2, &pair));
+        pair.paths
+            .insert("ios/BradOS/BradOS/Views/Third.swift".into());
+        assert!(!s.allows_repair(&p, 2, &pair));
         assert!(!s.allows_repair(&policy(), 2, &repair));
         repair.paths.remove(MODEL);
         assert!(s.allows_repair(&p, 2, &repair));

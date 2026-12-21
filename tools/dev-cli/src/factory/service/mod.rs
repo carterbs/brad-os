@@ -19,6 +19,7 @@ use health::{Fault, Monitor};
 pub(super) mod backlog;
 pub(in crate::factory) mod conflict;
 mod continuation;
+mod handoff;
 mod merge;
 mod observe;
 mod planner;
@@ -56,7 +57,7 @@ fn live_roles_and_refresh_keep_the_seed_read_only() {
     let refresh = include_str!("../../../../../factory/prompts/refresh.md");
     assert!(refresh.contains("git clone --no-local --no-checkout"));
     assert!(refresh.contains("Never fetch or create worktrees in the seed"));
-    assert!(refresh.contains("DOT: BASE_REFRESH"));
+    assert!(refresh.contains("log_sha256"));
 }
 
 // A refresh and the subsequent Code run have different authority. Build the
@@ -70,7 +71,7 @@ fn refresh_assignment(source: &Value) -> Value {
             "kind": "Check",
             "paths": [],
             "objective": "Read-only integration refresh. Never publish or modify the seed.",
-            "evidence": "Validate the exact merged tree with scripts/factory-worker-test npm run validate. Return DOT: BASE_REFRESH per instructions or report the blocker. Do not run SwiftPM, Xcode or simulator checks here. A separate Code worker owns fresh VM QA."
+            "evidence": "Validate the exact merged tree with scripts/factory-worker-test npm run validate. Return the structured validated proof or report the blocker. Do not run SwiftPM, Xcode or simulator checks here. A separate Code worker owns fresh VM QA."
         }
     });
     for key in [
@@ -117,7 +118,7 @@ fn refresh_cannot_inherit_code_or_delivery_instructions() {
         }
         let body = check.to_string();
         assert!(!body.contains("old") && !body.contains("swift test"));
-        assert!(body.contains("npm run validate") && body.contains("DOT: BASE_REFRESH"));
+        assert!(body.contains("npm run validate") && body.contains("structured validated proof"));
         assert_eq!(original["task"]["evidence"], "swift test");
     }
 }
@@ -131,6 +132,8 @@ pub(super) fn tooling(spec: &Spec) -> bool {
         && spec.paths.iter().all(|p| {
             !p.contains("..")
                 && (p.starts_with("tools/dev-cli/examples/")
+                    || p.starts_with("tools/dev-cli/src/factory/")
+                    || p.starts_with("tools/dev-cli/tests/factory_") && p.ends_with(".rs")
                     || p.starts_with("docs/factory/")
                     || p.starts_with("formal/factory/")
                     || matches!(
@@ -298,10 +301,29 @@ pub struct Service {
     polls: BTreeMap<String, Instant>,
     merge_enabled: bool,
     vm_leases: BTreeMap<u64, vm::Lease>,
-    _lock: File,
+    _lock: ExecutorLock,
 }
 
-pub(super) fn executor_lock(path: &Path) -> Result<File, String> {
+pub(super) struct ExecutorLock(File);
+impl Drop for ExecutorLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+#[test]
+fn completed_executor_unlocks_even_if_a_child_inherited_the_descriptor() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.db");
+    let lock = executor_lock(&path).unwrap();
+    let inherited = lock.0.try_clone().unwrap();
+    assert!(executor_lock(&path).is_err());
+    drop(lock);
+    assert!(executor_lock(&path).is_ok());
+    drop(inherited);
+}
+
+pub(super) fn executor_lock(path: &Path) -> Result<ExecutorLock, String> {
     // Separate from SQLite's POSIX locks. Release automatically on process death.
     let mut name = path.as_os_str().to_owned();
     name.push(".executor.lock");
@@ -314,7 +336,7 @@ pub(super) fn executor_lock(path: &Path) -> Result<File, String> {
         .map_err(|e| e.to_string())?;
     lock.try_lock()
         .map_err(|e| format!("cannot acquire factory executor lock: {e}"))?;
-    Ok(lock)
+    Ok(ExecutorLock(lock))
 }
 pub(super) fn service_pin(
     cwd: &str,
@@ -583,6 +605,8 @@ impl Service {
         };
         let schema = if review {
             continuation::schema()
+        } else if refresh {
+            handoff::schema()
         } else {
             schema
         };
@@ -626,22 +650,22 @@ impl Service {
             && tooling_checks(&state.issues[&issue], attempt)
             && !state.recheck_parent(attempt.parent)
             && !refill::required(&state, attempt.parent);
+        let native = profile == Some("code") && !tools_only && spec.kind == Kind::Code;
+        if profile.is_some() {
+            if let Err(reason) =
+                handoff::ready(&Path::new(identity::ROOT).join("bin"), tools_only, native)
+            {
+                eprintln!("worker preflight for {run}: {reason}");
+                return self.report(run, Report::Transient);
+            }
+        }
         if tools_only {
             route_tools(&mut prompt);
         }
-        let reserved = if !tools_only
-            && profile == Some("code")
-            && spec.kind == Kind::Code
-            && vm_root.join("enabled").is_file()
-        {
-            if !vm::qualified(&vm_root) {
-                return self.report(
-                    run,
-                    Report::Blocked(
-                        "VM pool changed. Run the offline qualification journey before worker QA."
-                            .into(),
-                    ),
-                );
+        let reserved = if native {
+            if !vm_root.join("enabled").is_file() || !vm::qualified(&vm_root) {
+                eprintln!("worker preflight for {run}: waiting for qualified VM");
+                return self.report(run, Report::Transient);
             }
             match vm::Lease::reserve() {
                 Ok(pair) => {
@@ -650,10 +674,8 @@ impl Service {
                     Some(pair)
                 }
                 Err(_) => {
-                    return self.report(
-                        run,
-                        Report::Blocked("cannot reserve local QA channel".into()),
-                    )
+                    eprintln!("worker preflight for {run}: VM broker unavailable");
+                    return self.report(run, Report::Transient);
                 }
             }
         } else {

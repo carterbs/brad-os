@@ -227,7 +227,16 @@ impl Service {
                     let kind = issue.tasks[&attempt.key].spec.kind;
                     let review =
                         state.project == "brados-live" && continuation::reviewing(&state, attempt);
-                    let outcome = if review {
+                    let refresh = !review
+                        && state.project == "brados-live"
+                        && (kind == Kind::Integration
+                            || (kind == Kind::Code && refill::refresh(&state, attempt.parent)));
+                    let proof = refresh.then(|| handoff::parse(text)).flatten();
+                    let outcome = if proof.is_some() {
+                        Report::Blocked("Validated refresh awaiting host reconciliation".into())
+                    } else if refresh && foreman_question(text).is_some() {
+                        Report::Blocked("Refresh requires reconciliation".into())
+                    } else if review {
                         let deadline = Instant::now() + Duration::from_secs(20);
                         continuation::finish(&mut self.db, run, text, kind, || {
                             continuation::original(&state, attempt).is_some_and(|n| {
@@ -269,7 +278,7 @@ impl Service {
                         Report::Blocked("Conflict proposals require host verification".into())
                     };
                     if !review && matches!(outcome, Report::Blocked(_)) {
-                        if let Some(question) = foreman_question(text) {
+                        if let Some(question) = proof.or_else(|| foreman_question(text)) {
                             // Usage ingestion may have drained a concurrent hold.
                             // A superseded turn no longer owns a foreman question.
                             if let Err(e) = self.db.record_question(run, &question) {
