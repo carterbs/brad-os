@@ -360,6 +360,13 @@ impl Service {
             .join("private/automatic-recovery")
             .is_file()
         {
+            let mut reader = None;
+            reports::restore(&self.db, s, &mut self.report_cursor, |thread| {
+                if reader.is_none() {
+                    reader = Socket::connect_host().ok();
+                }
+                reader.as_mut()?.read(thread).ok()
+            });
             if !vm::qualified(&Path::new(identity::ROOT).join("private/vm")) {
                 if self.health.due("vm-qualification", at) {
                     self.health
