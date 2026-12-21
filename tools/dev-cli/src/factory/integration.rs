@@ -281,6 +281,22 @@ impl Snapshot {
             return Ok(());
         }
         self.pending.remove(&key);
+        let result =
+            if let (Effect::Publish { run, .. }, PublishedRepair(sha, repair)) = (&e, &result) {
+                let r = &self.runs[run];
+                let i = &self.issues[&r.issue];
+                require(
+                    r.revision == i.revision
+                        && i.tasks[&r.key].status == Status::Integrating(*run)
+                        && self.allows_repair(p, *run, repair)
+                        && !self.qa_repairs.contains_key(run),
+                    "invalid QA repair",
+                )?;
+                self.qa_repairs.insert(*run, repair.clone());
+                Published(sha.clone())
+            } else {
+                result
+            };
         match (e, result) {
             (Check { run, parent }, Verified { candidate }) => {
                 let r = &self.runs[&run];
