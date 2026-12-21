@@ -389,6 +389,89 @@ mod tests {
         s.feedback.insert(2, next.feedback[&2].clone());
         assert!(pick(&s, &q, Target::Current).is_none());
     }
+    #[test]
+    fn tooling_retries_only_unpublished_guest_failure_with_preserved_checks() {
+        let mut s = blocked();
+        let q = "The assigned isolated Mac QA run returned ENOENT twice before producing test results or screenshots. The staged source tree matched git write-tree, and the candidate remains unpublished. Please restore a working VM session and rerun the Journey; publish only after QA passes.";
+        let pick = |s: &Snapshot, reason: &str, t: Target| {
+            select(
+                &policy(),
+                s,
+                1,
+                |_| Ok(Some(reason.into())),
+                |_, _, _, _| Some(t.clone()),
+            )
+            .unwrap()
+        };
+        let private = Target::Private("b".repeat(40));
+        let mut spec = s.issues[&1].tasks["a"].spec.clone();
+        spec.paths = BTreeSet::from([
+            "tools/dev-cli/examples/verify_factory.rs".into(),
+            "formal/factory/Contract.tla".into(),
+        ]);
+        spec.objective = "Reduce CI runtime".into();
+        spec.evidence = "Measure tests".into();
+        spec.resources.clear();
+        assert!(tooling(&spec));
+        let mut payload = json!({"mac_qa":"old","task":spec});
+        route_tools(&mut payload);
+        assert!(payload["mac_qa"].is_null());
+        assert_eq!(payload["allowed_paths"], payload["task"]["paths"]);
+        assert!(payload["verification"]
+            .as_str()
+            .unwrap()
+            .contains("npm run validate"));
+        for word in [
+            "iOS",
+            "simulator",
+            "physical device",
+            "Swift",
+            "XCTest",
+            "MAC_QA",
+            "screenshot",
+        ] {
+            let mut app = spec.clone();
+            app.evidence = word.into();
+            assert!(!tooling(&app));
+        }
+        assert!(!native_requirement("check CI scenarios"));
+        assert!(native_requirement("test the app"));
+        let mut mixed = spec.clone();
+        mixed.paths.insert("ios/App.swift".into());
+        assert!(!tooling(&mixed));
+        let i = s.issues.get_mut(&1).unwrap();
+        i.tasks.get_mut("a").unwrap().spec = spec;
+        assert!(pick(&s, &format!("{q} safety flag"), private.clone()).is_none());
+        assert!(pick(&s, q, Target::Current).is_none());
+        let e = pick(&s, q, private.clone()).unwrap();
+        assert!(
+            matches!(e.command,Command::RecoverTask{action:Recovery::Guide{rationale,..},..} if rationale.contains("tooling checks"))
+        );
+        let i = s.issues.get_mut(&1).unwrap();
+        let mut check = i.tasks["a"].clone();
+        check.spec.kind = Kind::Check;
+        check.status = Status::Satisfied(1);
+        i.tasks.insert("baseline".into(), check);
+        i.tasks
+            .get_mut("a")
+            .unwrap()
+            .spec
+            .deps
+            .insert("baseline".into());
+        assert!(pick(&s, q, private.clone()).is_none());
+        s.runs
+            .get_mut(&2)
+            .unwrap()
+            .deps
+            .insert("baseline".into(), 1);
+        assert!(pick(&s, q, private.clone()).is_some());
+        s.feedback.insert(
+            1,
+            format!("Private Code recovery on {}\nretry", "b".repeat(40)),
+        );
+        s.runs.get_mut(&2).unwrap().parent = Some(1);
+        assert!(pick(&s, q, private).is_none());
+    }
     fn blocked() -> Snapshot {
         let mut s = decide(&Snapshot::default(), &agree(1), &policy())
             .unwrap()
@@ -535,6 +618,7 @@ enum Reentry {
     Initial,
     Moved(String),
     Sibling,
+    Tooling,
     LostVm,
     Continue,
 }
@@ -617,6 +701,35 @@ fn select(
                 choices.push((i.priority, n, id, k, n, String::new(), Reentry::Sibling));
             }
             let Some(q) = q else { continue };
+            // Legacy workers were sent through app QA even on tooling-only
+            // jobs. Treat the diagnostic as a hint, never as an instruction.
+            if tooling_checks(i, run)
+                && t.repairs == 0
+                && q.contains("ENOENT")
+                && (q.contains("Mac QA") || q.contains("factory-vm"))
+                && q.contains("unpublished")
+                && ![
+                    "safety",
+                    "conflict",
+                    "permission",
+                    "denied",
+                    "owner",
+                    "scope",
+                    "uncertain",
+                ]
+                .iter()
+                .any(|w| q.to_ascii_lowercase().contains(w))
+                && i.tasks
+                    .values()
+                    .filter(|t| t.spec.kind == Kind::Code)
+                    .count()
+                    == 1
+                && !attempts().any(|r| backlog::base(s, r.parent).is_some())
+                && s.fits_recovery(policy, id, &t.spec)
+            {
+                choices.push((i.priority, n, id, k, n, String::new(), Reentry::Tooling));
+                continue;
+            }
             // Never execute worker text. Repeat a failed first publication
             // at most once and only on positive absence of all remote refs.
             if t.spec.kind == Kind::Code
@@ -764,7 +877,12 @@ fn select(
             continue;
         }
         let note=format!("{locator} Work from a fresh private clone at the assigned head. Rebuild only the approved task, including any missing regression coverage. Verify all original scenarios in the supplied local_vm instead of historical MAC_QA. Use synthetic fixtures, named screenshots, adverse and adjacent cases and --brados-core. Require source.txt equal to git write-tree and all Worker QA v1 trailers. If already implemented, add only meaningful in-scope regression coverage. Never bypass required evidence, change release settings, or overwrite a branch. Publish only one new single-parent task commit on the assigned head. Stop on scope or ownership conflicts.");
-        let rationale = if matches!(stale, Reentry::Moved(_) | Reentry::Sibling) {
+        let rationale = if stale == Reentry::Tooling {
+            let Target::Private(tip) = target else {
+                continue;
+            };
+            format!("Private Code recovery on {tip}\nUse this protected base and a fresh private checkout. Verify the approved tooling checks and all Check prerequisites again before publication. Stop if an issue or task ref exists. Never change app code or test scope.")
+        } else if matches!(stale, Reentry::Moved(_) | Reentry::Sibling) {
             if !matches!(target, Target::Refresh) {
                 continue;
             }
