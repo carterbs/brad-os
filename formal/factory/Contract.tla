@@ -1,5 +1,5 @@
 --------------------------- MODULE Contract ---------------------------
-Revision == "f4b262d65ad9f2bec9b498be1cb194430b4c42fca9128d64942e19ae2ec33b7d"
+Revision == "73ed8b3ab8d65b833229404cb6ccf343af9238e9926c495bd193828caa25c670"
 Actor == {"Reconciler", "Dot", "Provider", "Worker"}
 Kind == {"Planning", "Code", "Check", "Review", "Integration"}
 Role == {"Foreman", "Planner", "Worker", "Inspector", "Integrator"}
@@ -10,7 +10,7 @@ RunPhase == {"Launching", "Running", "Unknown", "Escalated", "Draining", "Stoppe
 Command == {"ReconcileIssueHead", "Tick", "Recover", "Restart", "Propose", "SetTaskModel", "Agree", "Amend", "Revise", "Hold", "RecoverTask", "Resolve", "Cancel", "CancelObserved", "Capacity", "Observe", "Attention", "Usage", "Receipt", "WithdrawMerge", "Feedback", "ContinueArtifact", "Release"}
 Report == {"Started", "Unknown", "Escalate", "Submitted", "Transient", "Blocked", "Cancelled", "Plan"}
 Effect == {"Launch", "Observe", "Cancel", "Check", "Publish", "Pr", "Gate", "Merge", "Release"}
-Receipt == {"PrClosed", "Failed", "Verified", "Published", "LostRace", "PullRequest", "Evidence", "BaseChanged", "Merged", "Unknown", "Absent"}
+Receipt == {"PrClosed", "Failed", "Verified", "Published", "PublishedRepair", "LostRace", "PullRequest", "Evidence", "BaseChanged", "Merged", "Unknown", "Absent"}
 ReleaseInput == {"Baseline", "Commit", "Demand", "Retry", "Supersede", "Receipt"}
 MainChange == {"Issue", "Other", "Revert"}
 ReleaseAction == {"MacQa", "Upload", "Lookup", "PollGroup"}

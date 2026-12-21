@@ -130,7 +130,7 @@ fn worker_thread<'a>(
         // The project-wide planner allowlist can include files the current
         // task cannot publish. Reconciliation uses the narrower task scope.
         prompt["allowed_paths"] = prompt["task"]["paths"].clone();
-        prompt["scope"] = json!("Before QA and before pushing, compare git diff --cached --no-renames --name-only -z <assigned-head> before QA and git diff --no-renames --name-only -z <assigned-head> HEAD before pushing against the assigned head and task.paths by path component, including every new test. If any file is outside scope, preserve the candidate and report the path without pushing either branch.");
+        prompt["scope"] = json!(qa_repair::GUIDANCE);
     }
     if reserved && prior.is_some() {
         prompt["repair"]=json!("This turn has a new isolated VM. Use the assigned head and feedback. Inspect the existing candidate independently. The supplied local_vm replaces old MAC_QA handoff wording. Repeat all scenarios with synthetic data and named screenshots, including adverse and nearby cases. Append --brados-core to factory-vm for SwiftPM. Record Worker QA v1 trailers for the exact staged tree. Publish only a single-parent child of the assigned head. Host handles base refresh.");

@@ -479,7 +479,7 @@ fn delivery(old: &Snapshot, new: &Snapshot, p: &Policy, input: &Envelope) -> Res
                 } else if previous.head != i.head {
                     let Command::Receipt {
                         key,
-                        result: Receipt::Published(sha),
+                        result: Receipt::Published(sha) | Receipt::PublishedRepair(sha, _),
                     } = &input.command
                     else {
                         return Err("unverified issue head".into());
