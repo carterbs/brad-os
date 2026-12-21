@@ -35,10 +35,7 @@ pub(in crate::factory) fn choose(
             || s.paused.contains(&id)
             || s.runs.iter().any(|(n, r)| {
                 r.issue == id
-                    && (r.stopped.is_none()
-                        || r.quarantine.is_some()
-                        || s.attention.contains(n)
-                        || (r.revision == i.revision && target(s, r).is_some()))
+                    && (r.stopped.is_none() || r.quarantine.is_some() || s.attention.contains(n))
             })
             || s.reconciliations
                 .values()
@@ -73,10 +70,25 @@ pub(in crate::factory) fn choose(
         if !vm && !tooling_checks(i, &s.runs[&last]) {
             continue;
         }
+        let attempts = s
+            .runs
+            .values()
+            .filter(|r| r.issue == id && r.revision == i.revision && target(s, r).is_some())
+            .count();
+        if attempts >= 3 {
+            continue;
+        }
         for (k, t) in &i.tasks {
             let Some(n) = t.last else { continue };
-            if !matches!(&t.status,Status::Blocked(reason) if reason=="Recovery assessment needs attention")
-                || !continuation::reviewing(s, &s.runs[&n])
+            let assessed = attempts == 0
+                && matches!(&t.status,Status::Blocked(reason) if reason=="Recovery assessment needs attention")
+                && continuation::reviewing(s, &s.runs[&n]);
+            let retry = k == key
+                && target(s, &s.runs[&n]).is_some()
+                && !s
+                    .reconciliations
+                    .contains_key(&format!("resolution-{id}-{n}"));
+            if !(assessed || retry)
                 || s.confirm_blocked(id, k, n).is_err()
                 || (key != k
                     && !(t.spec.kind == Kind::Integration
@@ -102,6 +114,11 @@ pub(in crate::factory) fn choose(
         let Some(x) = remote(id, i, &s.runs[&n]) else {
             continue;
         };
+        if let Some(old) = target(s, &s.runs[&n]) {
+            if old.base == x.base || old.tip != x.tip || old.prior != x.prior {
+                continue;
+            }
+        }
         let reason = format!("{PREFIX}{}", serde_json::to_string(&x).ok()?);
         let (actor, command) = if last == n {
             (
@@ -162,4 +179,24 @@ pub(in crate::factory) fn ancestor(s: &Snapshot, r: &Run, n: u64) -> bool {
         prev = a.parent.filter(|v| *v < id);
     }
     false
+}
+
+/// A worker report is only a hint. The selector independently verifies both
+/// shared refs, scope, prior ownership and a changed integration commit.
+pub(in crate::factory) fn eligible_report(s: &Snapshot, r: &Run, q: &str) -> bool {
+    let Some(old) = target(s, r) else {
+        return q.starts_with("Assessment requires review: ");
+    };
+    let parts = q.split_ascii_whitespace().collect::<Vec<_>>();
+    match parts.as_slice() {
+        ["INTEGRATION_MOVED", base] => *base == old.base,
+        ["RESOLUTION", base, tree, log, commit] => {
+            *base == old.base
+                && github::valid_sha(tree)
+                && github::valid_sha(commit)
+                && log.len() == 64
+                && log.bytes().all(|b| b.is_ascii_hexdigit())
+        }
+        _ => false,
+    }
 }
