@@ -181,6 +181,7 @@ pub(super) fn tooling_checks(i: &Issue, r: &Run) -> bool {
 fn route_tools(prompt: &mut Value) {
     prompt.as_object_mut().unwrap().remove("mac_qa");
     prompt["allowed_paths"] = prompt["task"]["paths"].clone();
+    prompt["local_tools"]=json!(format!("Use {}/bin/verification as V. Before testing create private writable temp and Codex directories in the job. Set TMPDIR and CODEX_HOME to their absolute paths, JAVA_TOOL_OPTIONS=-Djava.io.tmpdir=$TMPDIR and put /opt/homebrew/opt/openjdk@21/bin on PATH. For verify_factory use $V/tla2tools.jar after checking the expected SHA256 in the source. For pinned Codex and Kani use $V/npm/node_modules/.bin and $V/bin first on PATH. For Kani only, make a private copy of $V/home and set HOME to that copy and RUSTUP_HOME, CARGO_HOME and KANI_HOME to its .rustup, .cargo and .kani subdirectories. Check versions against the assigned workflow. No registry install needed. If TLC is missing before editing or publishing, return blocked with reason DOT: MISSING_TOOL TLC unpublished.",identity::ROOT));
     prompt["verification"]=json!("Build tooling only. Run all approved tooling checks, preserve baseline evidence, npm run validate, normal hooks and protected CI. Record QA-Tree, QA-Tests, QA-Review and QA-UI with an explanation of why no UI is affected. Do not launch the app or request screenshots. If any approved requirement needs native QA, stop and report it.");
 }
 
