@@ -15,9 +15,11 @@ struct ThemeColorsContrastTests {
         let surfaces = [
             ("canvas", canvas),
             ("inset", ThemeColors.bgSurfaceHex),
+            ("meal widget", ThemeColors.bgSurfaceHex),
             ("changed meal row", changedMealSurface),
         ]
         let textRoles = [
+            ("primary", ThemeColors.inkHex),
             ("secondary", ThemeColors.textSecondaryHex),
             ("tertiary", ThemeColors.textTertiaryHex),
         ]
@@ -31,10 +33,6 @@ struct ThemeColorsContrastTests {
             }
         }
 
-        #expect(
-            contrastRatio(ThemeColors.textSecondaryHex, on: ThemeColors.bgSurfaceHex) >= 4.5,
-            "Widget secondary text must meet 4.5:1 contrast on its surface."
-        )
     }
 
     @Test("Neutral status text remains readable on its tinted badge")

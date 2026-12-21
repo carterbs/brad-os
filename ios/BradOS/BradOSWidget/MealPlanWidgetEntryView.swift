@@ -101,6 +101,7 @@ struct MealPlanWidgetEntryView: View {
                 .foregroundColor(mealPlanColor)
             Text("No Meal Plan")
                 .font(.headline)
+                .foregroundColor(ThemeColors.textPrimary)
             Text("Open app to generate")
                 .font(.caption)
                 .foregroundColor(ThemeColors.textSecondary)
