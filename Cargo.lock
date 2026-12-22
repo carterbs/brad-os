@@ -459,6 +459,7 @@ name = "factory-mcp"
 version = "0.1.0"
 dependencies = [
  "dev-cli",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

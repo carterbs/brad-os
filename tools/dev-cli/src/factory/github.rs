@@ -46,6 +46,7 @@ fn baseline(p: &Value, branch: &str) -> bool {
         })
 }
 pub(super) mod protection;
+pub mod inclusion;
 #[cfg(test)]
 mod protection_fixture;
 #[cfg(test)]

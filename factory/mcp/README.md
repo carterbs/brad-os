@@ -47,6 +47,22 @@ Read `live_get_blockers` first and match a Blocked task to the current issue. Bo
 
 Use `live_get_request` and a fresh issue read to confirm adoption. A queued receipt only confirms durable submission. Retry an uncertain request with identical inputs. After a stale rejection reconcile before using a new request ID. Do not resubmit if the attempt changed.
 
+### Independent inclusion of a missing Code submission
+
+A `CheckPoll` blocker alone authorizes no action. For a single non-native Code task with a retained direct child recorded in the stopped predecessor's feedback, the trusted host can run a read-only review using its normal GitHub read access.
+
+```text
+factory-mcp --review-inclusion DB POLICY.json RUN CANDIDATE_SHA INDEPENDENT_PR
+```
+
+This verifies the current issue tip, absence of both task refs and issue PRs, candidate tree and parent, the separate PR's merge parents and inclusion boundary, integration ancestry, current protection and the five successful checks on the PR head. It cannot prove historical review settings, current behavior or acceptance of different delivery terms. Compare the actual intent, current diff, unresolved gates and test evidence. A revert or missing criterion requires owner review. Never infer approval from ancestry.
+
+Only the trusted host may publish the unmodified JSON next to the private approval registry (for `approvals.json`, use `approvals.inclusion.json`). Publish atomically with private permissions. The recovery connector shows matching evidence under `live_get_blockers` with a review digest. This file is informational and cannot authorize a write.
+
+If the owner **separately decides to cancel as superseded without credit**, refresh the verification, compare every binding again and preserve the exact decision in an immutable private `approvals.retire-<review_digest>.json` next to the registry. Its fields are `review` (the entire reviewed JSON object), `disposition` (exactly `cancel_as_superseded_without_delivery_credit`) and `owner_decision` (the nonempty owner record). Never register this record on a caller's assertion alone. Keep these files outside worker access. Remove stale previews on a failed refresh. Reverify if any upstream evidence may have changed. GitHub and SQLite cannot form one transaction.
+
+Only then may Dot submit `live_retire_included` with `request_id` equal to `retire-<review_digest>`, `review_digest`, `expected_version`, `issue` and `run`. A fresh review lasts at most ten minutes. An exact sent Check, current missing-source incident, both assignments, settled siblings, unchanged version and absence of holds are required. The ordinary versioned Cancel mailbox operation retires just this Check. Its content-addressed ID links to the archived decision. Reconcile via `live_get_request` and `live_get_issue`. Expect Cancelled, never Merged. No task publication, delivery credit, release permission or QA result follows.
+
 ## Legacy registration
 
 The approval registry belongs to the trusted operator. Dot reloads it for approval and discovery. Its registered_decisions includes pending standalone approvals with a null proposal and excludes queued and consumed decisions. The local foreman uses a startup snapshot. Load it at startup and restart MCP after changing it. Start with an empty decisions array. Add an entry only for an independently confirmed owner decision, with the actual project, issue ID, verified full base SHA, priority from 0 through 3 and exact approved intent. An optional proposal key must already exist at consumption time. The following is synthetic.
