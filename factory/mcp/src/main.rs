@@ -145,7 +145,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 "get_blockers" if registry.is_some() => {
-                    let mut result = read::read(&db, name, args)?;
+                    let mut result = read::scoped(&db, name, args, recovery && dot)?;
                     for row in result["blockers"]
                         .as_array_mut()
                         .ok_or("invalid blocker list")?
@@ -203,7 +203,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if let Some(p) = &port {
                         view["reviewable"] = current.review(p, &view)?;
                     }
-                    view["registered_decisions"] = json!(current.available(&view));
+                    view["registered_decisions"] = json!(current
+                        .available(&db, view["version"].as_u64().ok_or("missing version")?)?);
                     view["project"] = json!(project);
                     Ok(view)
                 }

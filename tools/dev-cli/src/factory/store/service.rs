@@ -3,6 +3,37 @@
 //! The host must initialize the service before starting its executors.
 use super::*;
 
+const RETRY_CONFLICT: &str = "retry launch head or binding mismatch";
+
+pub(super) fn retry_launch(
+    conn: &Connection,
+    state: &Snapshot,
+    run: u64,
+    head: &str,
+) -> Result<(), String> {
+    // Preflight may finish before Started. An independently persisted
+    // provider binding contradicts a never-started snapshot.
+    let row:Option<(String,Option<String>)>=conn.query_row(
+        "SELECT o.effect,b.session FROM outbox o LEFT JOIN service_bindings b ON b.operation=o.key
+         WHERE o.sent=1 AND o.retired=1 AND o.launch=?",
+        [run.to_string()],|row|Ok((row.get(0)?,row.get(1)?))
+    ).optional().map_err(error)?;
+    let (effect, saved) = row.ok_or(RETRY_CONFLICT)?;
+    let attempt = state.runs.get(&run).ok_or(RETRY_CONFLICT)?;
+    let matches_session = match (saved.as_deref(), attempt.session.as_deref()) {
+        (None, None) => attempt.started.is_none(),
+        (Some(a), Some(b)) => codex::Binding::restore(a)
+            .is_ok_and(|binding| binding.run() == run && Ok(binding) == codex::Binding::restore(b)),
+        _ => false,
+    };
+    require(
+        matches_session
+            && matches!(serde_json::from_str(&effect).map_err(error)?,
+        Effect::Launch{run:id,head:h,..} if id==run && h==head),
+        RETRY_CONFLICT,
+    )
+}
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS artifact_stage(run INTEGER PRIMARY KEY, path TEXT NOT NULL, dev INTEGER NOT NULL, inode INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS artifact_records(run INTEGER PRIMARY KEY, record TEXT NOT NULL);
@@ -195,6 +226,10 @@ impl Store {
         tx.commit().map_err(error)
     }
 
+    pub fn check_retry_launch(&self, state: &Snapshot, run: u64, head: &str) -> Result<(), String> {
+        retry_launch(&self.conn, state, run, head)
+    }
+
     /// A successful return acknowledges durable receipt only. Authenticate
     /// the source and actor before handing an envelope to this method.
     pub fn enqueue(&mut self, input: &Envelope) -> Result<(), String> {
@@ -309,6 +344,20 @@ impl Store {
             let input: Envelope = serde_json::from_str(&body).map_err(error)?;
             let rejection = match self.apply(&input) {
                 Ok(_) => None,
+                // A late binding is a permanent refusal for this request.
+                // Keep the rejection in the mailbox, outside reducer replay.
+                Err(reason)
+                    if reason == RETRY_CONFLICT
+                        && matches!(
+                            input.command,
+                            Command::RecoverTask {
+                                action: Recovery::RetryOnce { .. },
+                                ..
+                            }
+                        ) =>
+                {
+                    Some(reason)
+                }
                 Err(reason) => {
                     // Store::apply journals domain rejections, including stale
                     // revisions. Clock jumps, quarantine and storage failures
@@ -373,7 +422,7 @@ impl Store {
     }
 
     /// Read the immutable assignment even after the launch has retired.
-    pub(in crate::factory) fn assigned_head(&self, run: u64) -> Result<String, String> {
+    pub fn assigned_head(&self, run: u64) -> Result<String, String> {
         let raw: String = self
             .conn
             .query_row(
