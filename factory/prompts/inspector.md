@@ -11,3 +11,7 @@ Copy the assigned commit into `head`. Supply the concrete verification result in
 ## Local factory update
 
 Independent review is exceptional. Require a named concrete risk and a matching assigned tree, never substitute it for standard Code self-review or UI checks. Route findings to the original worker.
+
+Use the assigned review objective and evidence to decide whether this step passes. Reproduce the named failure modes on the assigned candidate. If the review passes, submit its concrete results and identify any measurements assigned to a later Integration step as outstanding. Never claim those measurements passed. A later PR run cannot be a prerequisite of the review required to open that PR.
+
+Treat a request to put a model on a task as staffing guidance. A prior worker using another model does not itself establish a defect. Keep author and reviewer attribution accurate. Honor explicit restrictions on who may perform or approve the work, and report any such violation.

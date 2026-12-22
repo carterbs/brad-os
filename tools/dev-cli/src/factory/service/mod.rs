@@ -17,6 +17,7 @@ pub mod health;
 pub(in crate::factory) mod identity;
 use health::{Fault, Monitor};
 pub(super) mod backlog;
+mod checkpoint;
 pub(in crate::factory) mod conflict;
 mod continuation;
 mod handoff;
@@ -50,6 +51,8 @@ fn live_guidance(role: Role) -> &'static str {
 #[test]
 fn live_roles_and_refresh_keep_the_seed_read_only() {
     assert!(live_guidance(Role::Planner).contains("two exclusive"));
+    assert!(live_guidance(Role::Planner)
+        .contains("Do not create a Check to repeat routine Code verification"));
     assert!(live_guidance(Role::Worker).contains("QA-Tree"));
     assert!(live_guidance(Role::Inspector).contains("named concrete risk"));
     assert!(live_guidance(Role::Integrator).contains("No routine Integrator"));
@@ -191,6 +194,32 @@ fn route_tools(prompt: &mut Value) {
     prompt["verification"]=json!("Build tooling only. Run all approved tooling checks, preserve baseline evidence, npm run validate, normal hooks and protected CI. Record QA-Tree, QA-Tests, QA-Review and QA-UI with an explanation of why no UI is affected. Do not launch the app or request screenshots. If any approved requirement needs native QA, stop and report it.");
 }
 
+// Only Check tasks asking for executable native verification borrow the
+// simulator broker. The read profile and the evidence schema stay unchanged.
+fn native_check(spec: &Spec, profile: Option<&str>, refresh: bool) -> bool {
+    !refresh
+        && profile == Some("read")
+        && spec.kind == Kind::Check
+        && [&spec.objective, &spec.evidence]
+            .into_iter()
+            .chain(&spec.criteria)
+            .any(|s| {
+                let text = s.to_ascii_lowercase();
+                [
+                    "simulator",
+                    "xcuitest",
+                    "xctest",
+                    "bradostests",
+                    "factory-vm",
+                    "locked-mac-qa",
+                    "swift test",
+                    "mac_qa",
+                ]
+                .iter()
+                .any(|k| text.contains(k))
+            })
+}
+
 // App Server can retain the previous shell environment on thread/resume.
 // A lease belongs only to the new turn and dies when that turn stops.
 fn worker_thread<'a>(
@@ -199,6 +228,19 @@ fn worker_thread<'a>(
     reserved: bool,
     refresh: bool,
 ) -> Option<&'a str> {
+    if reserved {
+        prompt["watch_qa"] = json!(include_str!("../../../../../factory/prompts/watch.md"));
+        prompt["journey_preflight"] = json!(include_str!(
+            "../../../../../factory/prompts/journey-preflight.md"
+        ));
+    }
+    if reserved && prompt["task"]["kind"] == "Check" {
+        prompt["local_vm"] = json!(include_str!(
+            "../../../../../factory/prompts/native-check.md"
+        ));
+        prompt["allowed_paths"] = json!([]);
+        return None;
+    }
     if reserved {
         qa_route::apply(prompt);
         // The project-wide planner allowlist can include files the current
@@ -217,6 +259,63 @@ fn worker_thread<'a>(
 }
 
 #[test]
+fn only_assigned_native_checks_get_read_only_vm() {
+    let mut task = fixtures::spec();
+    task.kind = Kind::Check;
+    task.objective = "Inspect the implementation.".into();
+    task.evidence = "Source inspection only.".into();
+    task.criteria.clear();
+    assert!(!native_check(&task, Some("read"), false));
+    task.criteria
+        .insert("Confirm backgrounding on the simulator".into());
+    assert!(native_check(&task, Some("read"), false));
+    for role in [None, Some("code"), Some("integration")] {
+        assert!(!native_check(&task, role, false));
+    }
+    assert!(!native_check(&task, Some("read"), true));
+    for kind in [Kind::Planning, Kind::Code, Kind::Integration, Kind::Review] {
+        task.kind = kind;
+        assert!(!native_check(&task, Some("read"), false));
+    }
+    task.kind = Kind::Check;
+    task.criteria.clear();
+    task.evidence = "Run BradOSTests in isolation".into();
+    assert!(native_check(&task, Some("read"), false));
+    task.evidence.clear();
+    task.objective = "Run XCTest".into();
+    assert!(native_check(&task, Some("read"), false));
+}
+
+#[test]
+fn native_check_preserves_evidence_and_never_inherits_publication() {
+    let prior = Binding::new(7, "old".into(), "turn".into()).unwrap();
+    let mut p = json!({"allowed_paths":["ios"],"task":{"kind":"Check","paths":["ios/A.swift"],"evidence":"exercise relaunch"}});
+    let task = p["task"].clone();
+    assert_eq!(worker_thread(&mut p, Some(&prior), true, false), None);
+    assert_eq!(p["task"], task);
+    assert!(p["journey_preflight"]
+        .as_str()
+        .unwrap()
+        .contains("-typecheck"));
+    assert_eq!(p["allowed_paths"], json!([]));
+    for k in ["scope", "repair", "mac_qa"] {
+        assert!(p[k].is_null());
+    }
+    let vm = p["local_vm"].as_str().unwrap();
+    for text in [
+        "factory-vm",
+        "QA-Tree",
+        "--brados-core",
+        "BradOSTests",
+        "Never edit",
+        "evidence",
+    ] {
+        assert!(vm.contains(text), "{text}");
+    }
+    assert!(!vm.contains("Publish only"));
+}
+
+#[test]
 fn vm_repairs_never_reuse_a_dead_channel() {
     let old = Binding::new(1, "old".into(), "turn".into()).unwrap();
     let mut prompt = json!({"allowed_paths":["ios"], "task":{"paths":["ios/App.swift"]}});
@@ -226,7 +325,18 @@ fn vm_repairs_never_reuse_a_dead_channel() {
     );
     assert_eq!(worker_thread(&mut prompt, Some(&old), false, true), None);
     assert_eq!(prompt["allowed_paths"], json!(["ios"]));
+    assert!(prompt["journey_preflight"].is_null());
     assert_eq!(worker_thread(&mut prompt, None, true, false), None);
+    let quick = prompt["journey_preflight"].as_str().unwrap();
+    for rule in [
+        "optional",
+        "-typecheck",
+        "-module-cache-path",
+        "factory-vm",
+        "never counts as QA",
+    ] {
+        assert!(quick.contains(rule));
+    }
     assert_eq!(prompt["allowed_paths"], json!(["ios/App.swift"]));
     assert!(prompt["scope"].as_str().unwrap().contains("--no-renames"));
     assert!(prompt["repair"].is_null());
@@ -650,7 +760,9 @@ impl Service {
             && tooling_checks(&state.issues[&issue], attempt)
             && !state.recheck_parent(attempt.parent)
             && !refill::required(&state, attempt.parent);
-        let native = profile == Some("code") && !tools_only && spec.kind == Kind::Code;
+        let check_vm = native_check(&spec, profile, refresh);
+        let native =
+            check_vm || (profile == Some("code") && !tools_only && spec.kind == Kind::Code);
         if profile.is_some() {
             if let Err(reason) =
                 handoff::ready(&Path::new(identity::ROOT).join("bin"), tools_only, native)
@@ -669,8 +781,12 @@ impl Service {
             }
             match vm::Lease::reserve() {
                 Ok(pair) => {
-                    prompt["local_vm"] =
-                        json!(include_str!("../../../../../factory/prompts/local-vm.md"));
+                    if check_vm {
+                        instructions.push_str("\n\nFor this Check use the read-only local_vm instructions. Code repair and publication directions do not apply.");
+                    } else {
+                        prompt["local_vm"] =
+                            json!(include_str!("../../../../../factory/prompts/local-vm.md"));
+                    }
                     Some(pair)
                 }
                 Err(_) => {
@@ -715,6 +831,16 @@ impl Service {
                 )?
                 .unwrap_or_else(|| continuation::NO_DETAIL.into());
             prompt = continuation::assignment(&state, attempt, &problem);
+            if profile.is_some() && matches!(spec.kind, Kind::Code | Kind::Check) {
+                checkpoint::assess(
+                    &Path::new(identity::ROOT).join("private"),
+                    Path::new("/private/tmp"),
+                    &state,
+                    run,
+                    &mut prompt,
+                    |n| self.db.assigned_head(n).ok(),
+                );
+            }
         } else if refresh {
             prompt = refresh_assignment(&prompt);
         } else if state.recheck_parent(attempt.parent) {
@@ -729,7 +855,9 @@ impl Service {
                     Report::Blocked("Conflict resolution requires an isolated Code worker".into()),
                 );
             }
-            conflict::configure(&state, attempt, &mut prompt, &x);
+            conflict::configure(&state, attempt, &mut prompt, &x, |n| {
+                self.db.question(n).ok().flatten()
+            });
             instructions.push_str("\n\n");
             instructions.push_str(include_str!("../../../../../factory/prompts/conflict.md"));
         }
@@ -739,6 +867,26 @@ impl Service {
             reports::attach(&state, attempt, &mut prompt, |n| {
                 self.db.report_for(n).ok()?.map(|(h, v, _)| (h, v))
             });
+        }
+        if profile.is_some()
+            && state.project == "brados-live"
+            && !refresh
+            && matches!(spec.kind, Kind::Code | Kind::Check)
+        {
+            match checkpoint::attach(
+                &Path::new(identity::ROOT).join("private"),
+                Path::new("/private/tmp"),
+                &state,
+                run,
+                &mut prompt,
+                |n| self.db.assigned_head(n).ok(),
+            ) {
+                Ok(()) => instructions.push_str(checkpoint::INSTRUCTIONS),
+                Err(e) => eprintln!(
+                    "worker {run} using private mktemp without checkpoint registration ({:?})",
+                    e.kind()
+                ),
+            }
         }
         let result = self.socket.as_mut().ok_or("disconnected")?.launch(
             profile,

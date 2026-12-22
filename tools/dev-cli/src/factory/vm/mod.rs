@@ -11,8 +11,10 @@ use std::{
     time::{Duration, Instant},
 };
 mod broker;
+mod core_retry;
 mod guest;
 mod host;
+mod preflight;
 mod qualification;
 pub(crate) use broker::Lease;
 pub(crate) use qualification::qualified;
@@ -138,12 +140,26 @@ fn older_guest_cannot_satisfy_hosted_request() {
     .is_ok());
     assert!(check_hosted(b"import XCTest", "").is_ok());
 }
-fn save(dir: &Path, reply: &[u8], source: &str, core: bool) -> io::Result<()> {
+fn save(
+    dir: &Path,
+    reply: &[u8],
+    source: &str,
+    fresh_core: Option<&str>,
+    retained: Option<&core_retry::Retained>,
+) -> io::Result<()> {
     let evidence: Evidence = serde_json::from_slice(reply)?;
     fs::create_dir(dir)?;
     fs::write(dir.join("source.txt"), source)?;
+    fs::write(dir.join("services.txt"), preflight::SERVICES)?;
     fs::write(dir.join("journey.log"), &evidence.log)?;
-    if let Some(summary) = evidence.core.as_deref() {
+    if let Some(previous) = retained {
+        require(
+            evidence.core.is_none(),
+            "unexpected guest core result on UI-only retry",
+        )?;
+        fs::write(dir.join("core-reused-from.txt"), &previous.source)?;
+        fs::write(dir.join("core.log"), &previous.core)?;
+    } else if let Some(summary) = evidence.core.as_deref() {
         fs::write(dir.join("core.log"), summary)?;
     }
     for (i, encoded) in evidence.images.iter().enumerate() {
@@ -152,23 +168,36 @@ fn save(dir: &Path, reply: &[u8], source: &str, core: bool) -> io::Result<()> {
         fs::write(dir.join(format!("screen-{i}.png")), png)?;
     }
     println!("{} screenshots in {}", evidence.images.len(), dir.display());
-    require(
-        evidence.passed
-            && !evidence.images.is_empty()
-            && (!core || evidence.core.is_some_and(|log| !log.trim().is_empty())),
-        "QA failed, inspect journey.log",
-    )
+    if let Some(lease) = fresh_core {
+        core_retry::record(dir, lease, source, &evidence)?;
+    }
+    if !evidence.passed
+        || evidence.images.is_empty()
+        || (fresh_core.is_some() && !evidence.core.is_some_and(|log| !log.trim().is_empty()))
+    {
+        return Err(preflight::failure(&evidence.log));
+    }
+    Ok(())
 }
 pub fn client(args: Vec<String>) -> io::Result<()> {
     if args == ["--guest"] {
         return guest::main();
     }
-    let (test, dest, core) = match args.as_slice() {
-        [test, dest] => (test, dest, false),
-        [test, dest, flag] if flag == "--brados-core" => (test, dest, true),
+    println!("{}", preflight::SERVICES);
+    let (test, dest, core, prior) = match args.as_slice() {
+        [flag, test] if flag == "--preflight" => {
+            preflight::check(&fs::read(test)?)?;
+            println!("No known literal fixture mismatches. No VM or tests ran.");
+            return Ok(());
+        }
+        [test, dest] => (test, dest, false, None),
+        [test, dest, flag] if flag == "--brados-core" => (test, dest, true, None),
+        [test, dest, flag, reuse, prior] if flag == "--brados-core" && reuse == "--reuse-core" => {
+            (test, dest, true, Some(prior))
+        }
         _ => {
             return Err(Error::other(
-                "usage: factory-vm Journey.swift NEW_EVIDENCE_DIRECTORY [--brados-core]",
+                "usage: factory-vm --preflight Journey.swift | factory-vm Journey.swift NEW_EVIDENCE_DIRECTORY [--brados-core [--reuse-core PRIOR_DIRECTORY]]",
             ))
         }
     };
@@ -178,6 +207,9 @@ pub fn client(args: Vec<String>) -> io::Result<()> {
         (1..=MAX_TEST).contains(&swift.len()) && !Path::new(dest).exists(),
         "empty/oversize journey or output already exists",
     )?;
+    if let Err(e) = preflight::check(&swift) {
+        eprintln!("Fixture warning (may be deliberate for adverse tests): {e}");
+    }
     let git = || {
         let mut c = Command::new("/usr/bin/git");
         c.env_remove(ENV);
@@ -185,28 +217,51 @@ pub fn client(args: Vec<String>) -> io::Result<()> {
     };
     let tree = String::from_utf8(output(git().arg("write-tree"))?).map_err(Error::other)?;
     let tree = tree.trim();
-    let mut archive = git();
-    archive.args([
-        "archive",
-        "--format=tar.gz",
-        tree,
-        "--",
-        "ios/BradOS",
-        "packages/functions",
-        "scripts/otel-collector",
-        "package.json",
-        "package-lock.json",
-        "tsconfig.json",
-    ]);
-    if core {
+    let archive = |core: bool| -> io::Result<Vec<u8>> {
+        let mut archive = git();
         archive.args([
-            ".nvmrc",
-            "scripts/check-node-version.js",
-            "scripts/factory-worker-test",
+            "archive",
+            "--format=tar.gz",
+            // A bare tree has no commit timestamp. Git otherwise embeds the
+            // current time, invalidating identical inputs on every call.
+            "--mtime=2000-01-01T00:00:00Z",
+            tree,
+            "--",
+            "ios/BradOS",
+            "packages/functions",
+            "scripts/otel-collector",
+            "package.json",
+            "package-lock.json",
+            "tsconfig.json",
         ]);
-    }
-    let archive = output(&mut archive)?;
-    require(archive.len() <= MAX_SOURCE, "archive too large")?;
+        if core {
+            archive.args([
+                ".nvmrc",
+                "scripts/check-node-version.js",
+                "scripts/factory-worker-test",
+            ]);
+        }
+        let archive = output(&mut archive)?;
+        require(archive.len() <= MAX_SOURCE, "archive too large")?;
+        Ok(archive)
+    };
+    let full = archive(core)?;
+    let retained = prior.and_then(|dir| match core_retry::load(Path::new(dir), &lease, tree, &hex(&full)) {
+        Ok(proof) => {
+            println!("Reusing only BradOSCore from {dir}. Running fresh UI and any requested hosted tests.");
+            println!("Workout request counts require a fresh --brados-core.");
+            Some(proof)
+        }
+        Err(e) => {
+            println!("Running fresh BradOSCore because prior evidence is unavailable or stale ({e}).");
+            None
+        }
+    });
+    let archive = if retained.is_some() {
+        archive(false)?
+    } else {
+        full
+    };
     let mut file = tempfile::NamedTempFile::new_in(".")?;
     file.write_all(&(swift.len() as u32).to_be_bytes())?;
     file.write_all(&swift)?;
@@ -217,20 +272,19 @@ pub fn client(args: Vec<String>) -> io::Result<()> {
         hex(&archive)
     );
     let reply = request(&lease, file.path())?;
+    let unchanged = output(git().arg("write-tree"))? == format!("{tree}\n").as_bytes();
     let result = save(
         Path::new(dest),
         &reply,
         &format!("{tree}\n{}\n{}\n", hex(&swift), hex(&archive)),
-        core,
+        (unchanged && core && retained.is_none()).then_some(lease.as_str()),
+        retained.as_ref(),
     );
     if result.is_ok() && hosted_requested(&swift) {
         let evidence: Evidence = serde_json::from_slice(&reply).map_err(Error::other)?;
         check_hosted(&swift, &evidence.log)?;
     }
-    require(
-        output(git().arg("write-tree"))? == format!("{tree}\n").as_bytes(),
-        "index changed during QA",
-    )?;
+    require(unchanged, "index changed during QA")?;
     result
 }
 
@@ -303,13 +357,14 @@ echo "$@" >> operations
 case "$1:$3" in
 run:*) exec /bin/sleep 30 ;;
 exec:*/factory-vm)
+  archive=$(find . -name source.tar.gz -print -quit)
   if test -e expect-core; then
-    archive=$(find . -name source.tar.gz -print -quit)
     for f in .nvmrc scripts/check-node-version.js scripts/factory-worker-test; do
       tar tf "$archive" | grep -Fxq "$f" || exit 1
     done
-    echo '{"passed":true,"log":"guest","images":["iVBORw0KGgo="],"core":"swift passed"}'
+    echo '{"passed":false,"log":"journey result Err(UI tests: exit status: 65)","images":["iVBORw0KGgo="],"core":"✔ Test run with 476 tests in 64 suites passed after 0.429 seconds."}'
   else
+    if tar tf "$archive" | grep -Fxq .nvmrc; then exit 2; fi
     echo '{"passed":true,"log":"guest","images":["iVBORw0KGgo="]}'
   fi ;;
 esac
@@ -378,10 +433,10 @@ esac
         assert!(ops.ends_with("delete factory-qa-1\n"));
         fs::write(root.join("expect-core"), "test").unwrap();
         assert!(call().success());
-        assert_eq!(
-            fs::read_to_string(worker.join("second/core.log")).unwrap(),
-            "swift passed"
-        );
+        assert!(worker.join("second/core.receipt").is_file());
+        assert!(fs::read_to_string(worker.join("second/core.log"))
+            .unwrap()
+            .contains("476 tests"));
         assert_eq!(
             fs::read_to_string(worker.join("proof/source.txt"))
                 .unwrap()
@@ -392,6 +447,28 @@ esac
                 .lines()
                 .next()
         );
+        // Repair only the external test and request a new guest. Neither
+        // the original failing UI result nor any screenshots travel with core.
+        fs::remove_file(root.join("expect-core")).unwrap();
+        fs::write(worker.join("Journey.swift"), "changed XCTest").unwrap();
+        assert!(call().success());
+        let read = |path: &str| fs::read_to_string(worker.join(path)).unwrap();
+        assert_eq!(read("third/core.log"), read("second/core.log"));
+        assert_eq!(
+            read("third/core-reused-from.txt"),
+            read("second/source.txt")
+        );
+        assert_ne!(read("third/source.txt"), read("second/source.txt"));
+        assert_eq!(read("third/journey.log"), "guest");
+        assert!(read("third/services.txt").contains("demo-brad-factory"));
+        assert!(!worker.join("third/core.receipt").exists());
+        // Tree change forces the full core archive and exposes a new failure.
+        fs::write(worker.join("ios/BradOS/app"), "app change").unwrap();
+        git(&["add", "ios/BradOS/app"]);
+        fs::write(root.join("expect-core"), "test").unwrap();
+        assert!(call().success());
+        assert!(worker.join("fourth/core.receipt").is_file());
+        assert!(!worker.join("fourth/core-reused-from.txt").exists());
         fs::remove_file(tart).unwrap();
         let file = root.join("bad");
         fs::write(&file, b"\0\0\0\x01st").unwrap();
@@ -400,13 +477,25 @@ esac
     #[test]
     fn isolated_client() {
         if std::env::var_os("BRAD_TEST_VM_CLIENT").is_some() {
-            if Path::new("proof").exists() {
-                client(vec![
+            if Path::new("second").exists() {
+                let changed = Path::new("third").exists();
+                let dest = if changed { "fourth" } else { "third" };
+                let result = client(vec![
+                    "Journey.swift".into(),
+                    dest.into(),
+                    "--brados-core".into(),
+                    "--reuse-core".into(),
+                    "second".into(),
+                ]);
+                assert_eq!(result.is_err(), changed);
+            } else if Path::new("proof").exists() {
+                let error = client(vec![
                     "Journey.swift".into(),
                     "second".into(),
                     "--brados-core".into(),
                 ])
-                .unwrap();
+                .unwrap_err();
+                assert!(error.to_string().contains("XCTest"));
             } else {
                 client(vec!["Journey.swift".into(), "proof".into()]).unwrap();
             }
@@ -414,6 +503,9 @@ esac
     }
     #[test]
     fn malformed_evidence_and_requests() {
+        let save = |dir: &Path, reply: &[u8], source: &str, core: bool| {
+            super::save(dir, reply, source, core.then_some("lease"), None)
+        };
         let dir = tempfile::tempdir().unwrap();
         for (i, s) in [
             "{}",

@@ -502,9 +502,9 @@ fn repair(
          Verify its HEAD matches the assigned head. Preserve it and reapply only the scoped repair \
          in a fresh private clone. Reproduce CI with the workflow emulator configuration. \
          Use only the new local_vm and fresh evidence. Retain the existing PR and use the exact \
-         assigned issue head as sole parent. If the base moved, also run guest QA against the exact \
-         clean integration merge before publication. Never publish a merge commit.",
-        saved.path,saved.tree
+         assigned issue head as sole parent. Integration advancing alone requires no repeat QA. \
+         Never publish a merge commit.",
+        saved.path, saved.tree
     );
     Some(Envelope {
         at: s.now,

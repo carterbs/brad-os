@@ -13,3 +13,8 @@ QA-Tree: <40 lowercase hex characters from git write-tree>
 QA-Tests: <commands and outcomes>
 QA-Review: <self-review findings and repairs>
 QA-UI: <observations and evidence reference, or N/A with justification for non-UI work>
+
+Use journey_preflight before a guest run. For a selector or fixture repair, keep your app changes, original core.receipt, screenshots and logs. Follow the same-turn --reuse-core rules in journey_preflight. Read services.txt and capture the actual failing XCTest or fixture response if blocked.
+
+Only for Code before first publication, if a specific pending change on another issue is required and you cannot proceed independently, preserve the candidate and return the following line with actual values. Never use it for a routine retry, review, post-publication repair or an unrelated failure.
+DOT: WAIT_FOR <issue-number> <40-char-lowercase-commit-sha> <why this exact change is required>
