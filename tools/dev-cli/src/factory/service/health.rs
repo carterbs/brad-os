@@ -67,12 +67,32 @@ pub(super) enum Fault {
     Github,
     GithubLimit,
     GithubTimeout,
+    GithubAuthentication,
+    GithubForbidden,
+    GithubNotFoundOrHidden,
+    GithubSourceMissing,
+    GithubRateLimited,
+    GithubUnavailable,
+    GithubUnknown,
     Stalled,
     NoCompletion,
     ExecutorError,
     RefreshFailed,
 }
 impl Fault {
+    pub(super) fn github(error: &str) -> Self {
+        match error {
+            github::GH_LIMIT => Self::GithubLimit,
+            github::GH_TIMEOUT => Self::GithubTimeout,
+            github::GH_AUTH => Self::GithubAuthentication,
+            github::GH_DENIED => Self::GithubForbidden,
+            github::GH_HIDDEN => Self::GithubNotFoundOrHidden,
+            github::GH_MISSING => Self::GithubSourceMissing,
+            github::GH_RATE => Self::GithubRateLimited,
+            github::GH_DOWN => Self::GithubUnavailable,
+            _ => Self::GithubUnknown,
+        }
+    }
     pub(super) fn classify(message: &str) -> Self {
         use super::codex::socket::*;
         match message {
@@ -178,6 +198,17 @@ impl Monitor {
             .get(key)
             .is_none_or(|i| !i.isolated || at < i.at || at - i.at >= PROBE)
     }
+    // Persist the probe deadline across restarts. A check never pauses peers.
+    pub(super) fn check_due(&self, key: &str, at: u64) -> bool {
+        self.state.issues.get(key).is_none_or(|i| {
+            let wait = match i.strikes {
+                0 | 1 => 30,
+                2 => 90,
+                _ => 600,
+            };
+            at < i.at || at - i.at >= wait
+        })
+    }
     pub(super) fn admit(&self, at: u64) -> bool {
         !self
             .state
@@ -201,6 +232,9 @@ impl Monitor {
         let shared = matches!(key, "provider" | "notifications" | "launch" | "protection");
         let (strikes, isolated, pause) =
             recovery_step(old.map_or(0, |i| i.strikes), false, limit, shared);
+        let repeated = key.starts_with("poll/")
+            && key.ends_with("/check")
+            && old.is_some_and(|i| i.isolated && i.fault == fault);
         let since = old.map_or(at, |i| i.since);
         self.state.issues.insert(
             key.to_string(),
@@ -213,7 +247,7 @@ impl Monitor {
                 pause,
             },
         );
-        self.save(Some((at, key, &format!("{fault:?}"), strikes)))
+        self.save((!repeated).then_some((at, key, &format!("{fault:?}"), strikes)))
     }
     pub(super) fn clear(&mut self, key: &str, at: u64) -> Result<(), String> {
         if self.state.issues.remove(key).is_some() {

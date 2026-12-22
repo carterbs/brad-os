@@ -164,6 +164,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         )?;
                         let mut recent = failures::list(Path::new(path), &db, json!({"limit": 5}))?;
                         result["executor"] = recent["executor"].take();
+                        failures::check_blockers(&db, &mut result)?;
                         result["scheduler"] = recent["scheduler"].take();
                         let qa = write::qa::queue(&db, json!({}))?;
                         if qa["version"] == result["version"] {
