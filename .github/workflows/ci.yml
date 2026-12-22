@@ -54,9 +54,8 @@ jobs:
         env:
           PROPTEST_RNG_SEED: "6182026"
         run: |
-          cargo test --locked -p dev-cli --lib factory
-          cargo test --locked -p dev-cli --test factory_scheduler
-          cargo test --locked -p dev-cli --bin factory-worktree-check
+          # The entire library runs once. Tooling covers the remaining targets.
+          cargo test --locked -p dev-cli --lib --bin factory-worktree-check
 
   factory-protocol:
     runs-on: ubuntu-latest
@@ -75,7 +74,9 @@ jobs:
       - name: Check factory dashboard projections
         run: python3 -B -m unittest discover -s factory/dashboard
       - name: Check specification and implementation bindings
-        run: cargo test --locked -p dev-cli --test factory_contract
+        env:
+          PROPTEST_RNG_SEED: "6182026"
+        run: cargo test --locked -p dev-cli --test factory_contract --test factory_scheduler
       - name: Check pinned Codex App Server schema and worker signals
         run: |
           version="$(cat tools/dev-cli/src/factory/codex/CODEX_VERSION)"
@@ -115,6 +116,8 @@ jobs:
 
   factory-mutants:
     runs-on: ubuntu-latest
+    env:
+      FACTORY_SEED_DEPENDENCIES: "1"
     timeout-minutes: 30
     permissions:
       contents: read
@@ -186,7 +189,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --prefer-offline
 
       - name: Run validation
         run: npm run validate
@@ -212,7 +215,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Test development tools and architecture guardrails
-        run: cargo test -p dev-cli -p arch-lint
+        run: |
+          # factory-runtime runs all dev-cli library tests in parallel.
+          cargo test --locked -p arch-lint
+          cargo test --locked -p dev-cli --bins --examples --test '*'
+          cargo test --locked -p dev-cli --doc
 
   cloud-run-container:
     name: Production Cloud Run container
@@ -256,8 +263,10 @@ jobs:
       - name: Install Firebase CLI
         run: npm install --global --prefer-offline firebase-tools@15.4.0
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --prefer-offline
       - name: Test disposable emulator
         env:
+          # Only the disposable emulator's Rust launcher uses this profile.
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
           BRAD_IT_EMULATOR_PROJECT: demo-brad-os
         run: npm run test:integration:emulator
