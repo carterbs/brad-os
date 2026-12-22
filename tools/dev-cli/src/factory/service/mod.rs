@@ -21,6 +21,7 @@ mod checkpoint;
 pub(in crate::factory) mod conflict;
 pub(in crate::factory) mod continuation;
 pub(in crate::factory) mod decisions;
+mod grants;
 pub use decisions::{decision_kind, recovery_route, SCOPE as CONFLICT_SCOPE};
 
 /// A new stop after a rebuild deserves attention even if the cause has changed.
@@ -421,6 +422,7 @@ pub struct Service {
     polls: BTreeMap<String, Instant>,
     merge_enabled: bool,
     cache: checkpoint::cache::Reaper,
+    renewal: grants::Renewal,
     vm_leases: BTreeMap<u64, vm::Lease>,
     _lock: ExecutorLock,
 }
@@ -536,6 +538,7 @@ impl Service {
             polls: BTreeMap::new(),
             merge_enabled,
             cache: Default::default(),
+            renewal: Default::default(),
             vm_leases: BTreeMap::new(),
             _lock: lock,
         };
@@ -640,10 +643,7 @@ impl Service {
                     && self.merge_enabled
                     && self.agents.endpoint == identity::ENDPOINT,
                 |p| github::get(p, deadline),
-                || {
-                    identity::check_profiles(Path::new(identity::ROOT))
-                        .and_then(|_| identity::provision("integration"))
-                },
+                || identity::provision("integration").map(|_| ()),
                 merge::execute,
             ) {
                 return self.report(run, report);
@@ -754,10 +754,10 @@ impl Service {
         };
         let profile = if artifact.is_none() && self.agents.endpoint == identity::ENDPOINT {
             let role = identity::profile(if refresh { Kind::Check } else { spec.kind });
-            if let Err(error) = identity::check_profiles(Path::new(identity::ROOT))
-                .and_then(|_| identity::provision(role))
-            {
-                return self.report(run, Report::Blocked(error));
+            match identity::provision(role) {
+                Ok(expires) if role == "code" => self.renewal.record(expires),
+                Ok(_) => (),
+                Err(error) => return self.report(run, Report::Blocked(error)),
             }
             Some(role)
         } else {
@@ -1163,6 +1163,7 @@ impl Service {
         // A stopped VM lease has been dropped before touching any outputs.
         if self.agents.endpoint == identity::ENDPOINT && state.project == "brados-live" {
             self.cache.tick(&state, &self.vm_leases);
+            self.renew_code(&state, now()?, identity::provision);
         }
         let at = now()?;
         for (&id, run) in &state.runs {
