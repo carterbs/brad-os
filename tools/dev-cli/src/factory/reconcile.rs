@@ -432,6 +432,8 @@ trait Remote {
     fn verify(&self, _: &Request) -> Result<(), String> {
         Ok(())
     }
+    // For a conflict proposal the adapter must prove that any new base
+    // descends from the assigned one under the permitted branch policy.
     fn observe(&self, r: &Request) -> Result<(String, String), String>;
     fn publish(&mut self, r: &Request) -> Result<(), String>;
 }
@@ -479,13 +481,17 @@ fn execute(db: &mut Store, r: &Request, remote: &mut impl Remote) -> Result<Clai
         )?;
     }
     if tip == r.publication_parent() {
-        require(base == r.base, "stale integration")?;
+        require(
+            base == r.base || r.resolution.is_some(),
+            "stale integration",
+        )?;
         remote.verify(r)?;
         if !claimed {
             db.ingest(&r.envelope(None, &s))?;
         }
+        let (confirmed, current) = remote.observe(r)?;
         require(
-            remote.observe(r)? == (r.publication_parent().to_owned(), r.base.clone()),
+            confirmed == r.publication_parent() && (current == r.base || r.resolution.is_some()),
             "remote changed",
         )?;
         remote.publish(r)?;

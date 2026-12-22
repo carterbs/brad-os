@@ -229,6 +229,7 @@ fn worker_thread<'a>(
     refresh: bool,
 ) -> Option<&'a str> {
     if reserved {
+        prompt["watch_qa"] = json!(include_str!("../../../../../factory/prompts/watch.md"));
         prompt["journey_preflight"] = json!(include_str!(
             "../../../../../factory/prompts/journey-preflight.md"
         ));

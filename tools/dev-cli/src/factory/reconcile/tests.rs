@@ -1373,7 +1373,8 @@ fn conflict_proposal_replays_lost_host_response_and_keeps_review_required() {
     r.version = db.snapshot().unwrap().version;
     let mut remote = Fake {
         tip: r.head.clone(),
-        integration: r.base.clone(),
+        // The adapter has verified a descendant of the tested base.
+        integration: "9".repeat(40),
         pushes: 0,
         lose: true,
     };
@@ -1395,7 +1396,7 @@ fn conflict_proposal_replays_lost_host_response_and_keeps_review_required() {
     );
     assert_eq!(
         execute(&mut db, &r, &mut remote).unwrap().observed_base,
-        Some(r.base)
+        Some("9".repeat(40))
     );
     assert_eq!(remote.pushes, 1);
     let after = db.snapshot().unwrap();

@@ -30,9 +30,9 @@ pub(super) fn supported_checks(checks: &BTreeSet<String>) -> bool {
     !checks.is_empty() && checks.iter().all(|name| CHECKS.contains(&name.as_str()))
 }
 
-fn baseline(p: &Value) -> bool {
+fn baseline(p: &Value, branch: &str) -> bool {
     let required = &p["required_status_checks"];
-    required["strict"] == true
+    (required["strict"] == true || (branch == INTEGRATION && required["strict"] == false))
         && p["enforce_admins"]["enabled"] == true
         && p["allow_force_pushes"]["enabled"] == false
         && p["allow_deletions"]["enabled"] == false
@@ -257,7 +257,12 @@ pub(super) fn current_base(head: &str, fetch: impl FnMut(&str) -> Option<Value>)
     let tip = api.tip(INTEGRATION)?;
     match api.relation(&tip, head)? {
         "ahead" => Some(true),
-        "diverged" => Some(false),
+        // GitHub determines actual conflicts on the PR. A branch that
+        // diverged from a newer tip needs no synthetic merge commit.
+        "diverged" => {
+            let protection = api.read("branches/integration/protection")?;
+            Some(!protection["required_status_checks"]["strict"].as_bool()?)
+        }
         _ => None,
     }
 }
@@ -405,6 +410,12 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
     fn contains(&mut self, tip: &str, commit: &str) -> bool {
         matches!(self.relation(commit, tip), Some("ahead" | "identical"))
     }
+    // A resolved proposal retains the exact second parent that the worker
+    // tested. Only the protected base may move forward. The PR gate still
+    // checks the resulting issue tip, mergeability and each required check.
+    fn proposal_base(&mut self, required: &Value, assigned: &str, current: &str) -> bool {
+        assigned == current || (required["strict"] == false && self.contains(current, assigned))
+    }
     fn pr(&mut self, issue: u64, head: &str, known: Option<&str>) -> Option<Value> {
         let branch = format!("factory/issue-{issue}");
         let number = if let Some(id) = known {
@@ -431,10 +442,15 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
             .then_some(pr)
     }
 
-    // Only classic, strict protection with an explicit GitHub App for each
+    // Only classic protection with an explicit GitHub App for each
     // required check is supported. A similarly named untrusted check cannot
     // stand in for the protected context. Ambiguous pagination fails closed.
-    fn checks(&mut self, head: &str, policy: &Policy) -> Option<Result<BTreeSet<String>, String>> {
+    fn checks(
+        &mut self,
+        head: &str,
+        policy: &Policy,
+        diverged: Option<&str>,
+    ) -> Option<Result<BTreeSet<String>, String>> {
         let branch = self.base.replace('/', "%2F");
         let protection = if self.repo == BRADOS {
             if self.base != INTEGRATION {
@@ -445,8 +461,16 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
             self.read(&format!("branches/{branch}/protection"))?
         };
         let required = &protection["required_status_checks"];
-        if required["strict"] != true || protection["enforce_admins"]["enabled"] != true {
+        let strict = required["strict"].as_bool()?;
+        if (!strict && (self.repo != BRADOS || self.base != INTEGRATION))
+            || protection["enforce_admins"]["enabled"] != true
+        {
             return None;
+        }
+        if let Some(base) = diverged.filter(|_| strict) {
+            return Some(Err(format!(
+                "issue branch needs update against base {base}"
+            )));
         }
         let results = self.read(&format!(
             "commits/{head}/check-runs?filter=latest&per_page=100"
@@ -497,7 +521,7 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
         if pr["state"] == "closed" && pr["merged"] == false {
             return Some(Receipt::PrClosed);
         }
-        let base = oid(&pr["base"]["sha"])?;
+        let reported = oid(&pr["base"]["sha"])?;
         if pr["state"] != "open"
             || pr["draft"] != false
             || pr["merged"] != false
@@ -505,16 +529,36 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
         {
             return None;
         }
-        match self.relation(base, head)? {
-            "behind" | "diverged" if self.tip(self.base)? == base => {
+        // GitHub can report the base at the last PR comparison. Read the
+        // authoritative ref, prove any advance, and re-read it after checks.
+        let base = self.tip(self.base)?;
+        let integration = self.repo == BRADOS && self.base == INTEGRATION;
+        if reported != base && (!integration || !self.contains(&base, reported)) {
+            return None;
+        }
+        let diverged = match self.relation(&base, head)? {
+            "diverged" => Some(base.as_str()),
+            "ahead" => None,
+            "behind" => {
                 return Some(Receipt::Failed(format!(
                     "issue branch needs update against base {base}"
-                )));
+                )))
             }
-            "ahead" => {}
             _ => return None,
+        };
+        // GitHub cannot schedule pull_request checks on an unmergeable
+        // candidate. Report a confirmed conflict even if no checks exist.
+        if diverged.is_some() && integration {
+            if pr["mergeable_state"] == "dirty" && pr["mergeable"] == false {
+                return (self.tip(self.base)? == base).then(|| {
+                    Receipt::Failed(format!("issue branch conflicts with integration {base}"))
+                });
+            }
+            if pr["mergeable"] != true {
+                return None;
+            }
         }
-        let checks = self.checks(head, policy)?;
+        let checks = self.checks(head, policy, diverged)?;
         if self.tip(self.base)? != base {
             return None;
         }
@@ -711,9 +755,15 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
                     return Some(Receipt::PrClosed);
                 }
                 if record["merged"] == false && record["state"] == "open" {
-                    let current = oid(&record["base"]["sha"])?;
-                    return (current != base && self.tip(self.base)? == current)
-                        .then_some(Receipt::BaseChanged);
+                    let reported = oid(&record["base"]["sha"])?;
+                    let current = self.tip(self.base)?;
+                    return (&current != base
+                        && (current == reported
+                            || (self.repo == BRADOS
+                                && self.base == INTEGRATION
+                                && self.contains(&current, reported)
+                                && self.contains(&current, base))))
+                    .then_some(Receipt::BaseChanged);
                 }
                 if record["merged"] != true || record["state"] != "closed" {
                     return None;
@@ -722,7 +772,12 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
                 let parents = self.parents(sha)?;
                 match parents.as_slice() {
                     [first] if first == base => {}
-                    [first, second] if first == base && second == head => {}
+                    [first, second]
+                        if second == head
+                            && (first == base
+                                || (self.repo == BRADOS
+                                    && self.base == INTEGRATION
+                                    && self.contains(first, base))) => {}
                     _ => return None,
                 }
                 let main = self.tip(self.base)?;
@@ -762,6 +817,9 @@ pub(super) fn reconciliation_refs(
     }
     let head = api.tip(&format!("factory/issue-{}", r.issue))?;
     let base = api.tip(INTEGRATION)?;
+    if r.resolution.is_some() && !api.proposal_base(required, &r.base, &base) {
+        return None;
+    }
     let list = api.read(&format!(
         "pulls?state=all&head=carterbs%3Afactory%2Fissue-{}&per_page=2",
         r.issue
@@ -1356,6 +1414,83 @@ mod integration_delivery {
         })
     }
 
+    // PR.base can lag the protected ref even when GitHub has recomputed
+    // mergeability. The issue and its five check results stay on b.
+    fn advanced(path: &str, mode: &str) -> Option<Value> {
+        let current = sha('d');
+        if path.ends_with("/git/ref/heads/integration") {
+            return Some(
+                json!({"ref":"refs/heads/integration","object":{"type":"commit","sha":current}}),
+            );
+        }
+        if path.ends_with(&format!("compare/{}...{}", sha('a'), current)) {
+            return Some(
+                json!({"status":if mode=="rewrite" {"diverged"}else{"ahead"},"merge_base_commit":{"sha":sha('a')}}),
+            );
+        }
+        if path.ends_with(&format!("compare/{current}...{}", sha('b'))) {
+            return Some(json!({"status":"diverged","merge_base_commit":{"sha":sha('a')}}));
+        }
+        if mode == "dirty" && path.contains("check-runs?") {
+            return None;
+        }
+        let mut v = fixture(path, INTEGRATION, false)?;
+        if path.ends_with("branches/integration/protection") {
+            v["required_status_checks"]["strict"] = json!(mode == "strict");
+        } else if path.ends_with("pulls/7") {
+            v["mergeable"] = json!(mode != "dirty");
+            if matches!(mode, "blocked" | "dirty" | "unknown") {
+                v["mergeable_state"] = json!(mode);
+            }
+            if mode == "other" {
+                v["head"]["sha"] = json!(sha('d'));
+            }
+        } else if path.contains("check-runs?") && mode == "failed" {
+            v["check_runs"][1]["conclusion"] = json!("failure");
+        }
+        Some(v)
+    }
+
+    #[test]
+    fn resolution_accepts_only_protected_integration_descendants() {
+        let current = sha('d');
+        let original = sha('a');
+        for (mode, ok) in [("clean", true), ("rewrite", false), ("strict", false)] {
+            let mut f = |path: &str| advanced(path, mode);
+            let required = protection::pair(&mut f).unwrap().0;
+            let mut api = Api {
+                repo: BRADOS,
+                base: INTEGRATION,
+                fetch: f,
+            };
+            assert_eq!(
+                api.proposal_base(&required["required_status_checks"], &original, &current),
+                ok
+            );
+            assert!(api.proposal_base(&required["required_status_checks"], &original, &original));
+        }
+    }
+
+    #[test]
+    fn open_pr_without_refresh_only_when_protection_allows_it() {
+        assert_eq!(
+            current_base(&sha('b'), |p| advanced(p, "clean")),
+            Some(true)
+        );
+        assert_eq!(
+            current_base(&sha('b'), |p| advanced(p, "strict")),
+            Some(false)
+        );
+        assert_eq!(
+            current_base(&sha('b'), |p| if p.contains("protection") {
+                None
+            } else {
+                advanced(p, "clean")
+            }),
+            None
+        );
+    }
+
     #[test]
     fn divergent_integration_pr_and_merge_leave_main_and_testflight_untouched() {
         let p = Policy {
@@ -1416,7 +1551,64 @@ mod integration_delivery {
                     None
                 );
             }
+            if n == 3 {
+                let poll = |mode| {
+                    inspect(BRADOS, INTEGRATION, &p, &s, effect, |path| {
+                        advanced(path, mode)
+                    })
+                    .unwrap()
+                };
+                assert!(
+                    matches!(poll("clean"), Some(Receipt::Evidence {base, ..}) if base==sha('d'))
+                );
+                for mode in ["other", "unknown", "blocked", "rewrite"] {
+                    assert_eq!(poll(mode), None, "{mode}");
+                }
+                for mode in ["failed", "dirty", "strict"] {
+                    assert!(matches!(poll(mode), Some(Receipt::Failed(_))), "{mode}");
+                }
+                let moved = provider(
+                    &s,
+                    Apply {
+                        key: key.clone(),
+                        result: poll("clean").unwrap(),
+                    },
+                )
+                .state;
+                let op = moved.pending.values().next().unwrap();
+                assert!(
+                    revalidate(BRADOS, INTEGRATION, &p, &moved, op, |path| advanced(
+                        path, "clean"
+                    ))
+                    .is_ok()
+                );
+                for mode in ["failed", "dirty", "blocked", "rewrite", "other"] {
+                    assert!(
+                        revalidate(BRADOS, INTEGRATION, &p, &moved, op, |path| advanced(
+                            path, mode
+                        ))
+                        .is_err()
+                    );
+                }
+            }
             if n == 4 {
+                for mode in ["clean", "rewrite"] {
+                    let receipt = inspect(BRADOS, INTEGRATION, &p, &s, effect, |path| {
+                        if path.contains("/compare/") {
+                            return advanced(path, mode);
+                        }
+                        let mut v = fixture(path, INTEGRATION, true)?;
+                        if path.contains("git/commits/") {
+                            v["parents"][0]["sha"] = json!(sha('d'));
+                        }
+                        Some(v)
+                    })
+                    .unwrap();
+                    assert_eq!(
+                        receipt,
+                        (mode == "clean").then(|| Receipt::Merged(sha('c')))
+                    );
+                }
                 revalidate(BRADOS, INTEGRATION, &p, &s, effect, |path| {
                     fixture(path, INTEGRATION, false)
                 })

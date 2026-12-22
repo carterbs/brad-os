@@ -2,6 +2,8 @@
 //! attachments, is worker evidence and has no authority over release gates.
 use super::*;
 use std::thread::sleep;
+mod meals;
+mod watch;
 
 const APP: &str = "com.bradcarter.brad-os";
 fn cmd(name: &str, args: &[&str]) -> Command {
@@ -208,7 +210,12 @@ fn services() -> io::Result<()> {
         ("APP_CHECK_BYPASS", "true"),
         ("FIRESTORE_EMULATOR_HOST", "127.0.0.1:18223"),
     ]);
-    if Path::new("core.log").try_exists()? {
+    meals::configure(&mut api)?;
+    if Path::new("core.log").try_exists()?
+        || fs::read_to_string("Journey/Checks/Journey.swift")?
+            .lines()
+            .any(|line| line == "// factory-vm: Meals")
+    {
         // Keep backend request counts independent of the truncated build log.
         let log = File::create("api.log")?;
         api.stdin(Stdio::null())
@@ -274,8 +281,12 @@ fn journey(share: &str) -> io::Result<()> {
     ))?)
     .map_err(Error::other)?;
     let id = device.trim();
+    let pair = watch::Pair::create(id)?;
     let dest = format!("platform=iOS Simulator,id={id}");
     logged(cmd("xcrun", &["simctl", "boot", id]), false)?;
+    if let Some(pair) = &pair {
+        pair.boot()?;
+    }
     services().map_err(|e| Error::new(e.kind(), format!("start synthetic services: {e}")))?;
     logged(
         cmd(
@@ -329,11 +340,36 @@ fn journey(share: &str) -> io::Result<()> {
         ("SIMCTL_CHILD_BRAD_OS_SKIP_SYSTEM_PROMPTS", "1"),
     ]);
     logged(launch, false)?;
+    if let Some(pair) = &pair {
+        pair.launch()?;
+    }
     sleep(Duration::from_secs(8));
     logged(
         cmd("xcrun", &["simctl", "io", id, "screenshot", "initial.png"]),
         false,
     )?;
+    if let Some(pair) = &pair {
+        // Both processes drive only their own simulator. Their two app
+        // instances communicate through the real WatchConnectivity session.
+        std::thread::scope(|scope| {
+            let watch = scope.spawn(|| pair.tests());
+            let phone = phone_tests(&dest);
+            let watch = watch
+                .join()
+                .map_err(|_| Error::other("Watch test runner interrupted"))?;
+            phone?;
+            watch?;
+            pair.verify()
+        })?;
+    } else {
+        phone_tests(&dest)?;
+    }
+    if hosted_requested(&fs::read(format!("{share}/job/Journey.swift"))?) {
+        app_tests(id)?;
+    }
+    Ok(())
+}
+fn phone_tests(dest: &str) -> io::Result<()> {
     let result = logged(
         cmd(
             "xcodebuild",
@@ -344,7 +380,7 @@ fn journey(share: &str) -> io::Result<()> {
                 "-scheme",
                 "Journey",
                 "-destination",
-                &dest,
+                dest,
                 "-parallel-testing-enabled",
                 "NO",
                 "-derivedDataPath",
@@ -376,11 +412,7 @@ fn journey(share: &str) -> io::Result<()> {
     );
     // The first failing step is the useful one, even if it left no bundle.
     result?;
-    export?;
-    if hosted_requested(&fs::read(format!("{share}/job/Journey.swift"))?) {
-        app_tests(id)?;
-    }
-    Ok(())
+    export
 }
 
 // Use the generated project with its test host. No arguments or test paths
@@ -490,6 +522,36 @@ fn completion_counts(file: File) -> io::Result<String> {
     Ok(serde_json::to_string(&counts)?)
 }
 
+// Return only status codes, never synthetic messages or request payloads.
+fn critique_statuses(file: File) -> io::Result<Vec<u16>> {
+    use std::io::BufRead;
+    let mut statuses = Vec::new();
+    for line in io::BufReader::new(file.take(8 << 20)).lines() {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line?) else {
+            continue;
+        };
+        if v["message"] == "HTTP request completed"
+            && v["environment"] == "dev"
+            && v["method"] == "POST"
+            && v["path"]
+                .as_str()
+                .and_then(|path| {
+                    path.strip_prefix("/api/dev/mealplans/")?
+                        .strip_suffix("/critique")
+                })
+                .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+        {
+            if let Some(code @ 100..=599) = v["status"].as_u64() {
+                statuses.push(code as u16);
+                if statuses.len() == 128 {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(statuses)
+}
+
 fn image(path: &Path) -> io::Result<String> {
     let mut c = cmd("sips", &["-s", "format", "png", "-Z", "1200"]);
     c.arg(path).args(["--out", "scaled.png"]);
@@ -514,21 +576,31 @@ fn run(share: &str, work: &str, writer: impl Write) -> io::Result<()> {
         images.push(first);
     }
     let before = images.len();
-    let mut files: Vec<_> = fs::read_dir("images")
+    let paired = Path::new("Watch/project.yml").is_file();
+    let mut counts = [0usize; 2];
+    for (i, folder) in ["images", "watch-images"]
         .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| matches!(e, "png" | "jpg" | "jpeg" | "heic"))
-        })
-        .collect();
-    files.sort();
-    for path in files.iter().take(7) {
-        if let Ok(pic) = image(path) {
-            images.push(pic)
+        .take(if paired { 2 } else { 1 })
+        .enumerate()
+    {
+        let mut files: Vec<_> = fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| matches!(e, "png" | "jpg" | "jpeg" | "heic"))
+            })
+            .collect();
+        files.sort();
+        let limit = if paired { [4, 3][i] } else { 7 };
+        for path in files.iter().take(limit) {
+            if let Ok(pic) = image(path) {
+                counts[i] += 1;
+                images.push(pic)
+            }
         }
     }
     let mut log = format!("journey result {result:?}\n");
@@ -551,11 +623,24 @@ fn run(share: &str, work: &str, writer: impl Write) -> io::Result<()> {
         log.push_str("\nUI attachments\n");
         log.push_str(&tail(attachments)?);
     }
+    if paired {
+        log.push_str(&format!("\nPaired screenshots, after {before} startup image(s), {} iPhone then {} Watch. Both require .keepAlways attachments.\n",counts[0],counts[1]));
+        if let Ok(watch) = File::open("watch.log") {
+            log.push_str("\nWatch UI tests\n");
+            log.push_str(&tail(watch)?);
+        }
+    }
     if let Ok(hosted) = File::open("hosted.log") {
         log.push_str("\nBradOSTests hosted suite\n");
         log.push_str(&tail(hosted)?);
     }
     if let Ok(api) = File::open("api.log") {
+        let statuses = critique_statuses(File::open("api.log")?)?;
+        if !statuses.is_empty() {
+            log.push_str(&format!(
+                "\nSynthetic meal critique POST statuses: {statuses:?}\n"
+            ));
+        }
         log.push_str(&format!(
             "\nWorkout completion requests [total,successful]: {}\n",
             completion_counts(api)?
@@ -563,7 +648,7 @@ fn run(share: &str, work: &str, writer: impl Write) -> io::Result<()> {
     }
     let evidence = Evidence {
         core: File::open("core.log").ok().map(tail).transpose()?,
-        passed: result.is_ok() && images.len() > before,
+        passed: result.is_ok() && counts[0] > 0 && (!paired || counts[1] > 0),
         log,
         images,
     };
@@ -575,6 +660,28 @@ fn run(share: &str, work: &str, writer: impl Write) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn critique_diagnostics_only_report_eligible_dev_statuses() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("requests");
+        let mut f = File::create(&path).unwrap();
+        writeln!(f, "partial").unwrap();
+        for (method, env, id, status) in [
+            ("POST", "dev", "first", 202),
+            ("POST", "dev", "second", 409),
+            ("GET", "dev", "first", 200),
+            ("POST", "prod", "third", 200),
+            ("POST", "dev", "bad/path", 200),
+            ("POST", "dev", "fourth", 0),
+        ] {
+            writeln!(f,"{}",serde_json::json!({"message":"HTTP request completed","environment":env,"method":method,"path":format!("/api/dev/mealplans/{id}/critique"),"status":status,"body":"private text"})).unwrap();
+        }
+        assert_eq!(
+            critique_statuses(File::open(path).unwrap()).unwrap(),
+            vec![202, 409]
+        );
+    }
 
     #[test]
     fn counts_original_synthetic_workout_and_exposes_duplicates() {
@@ -645,7 +752,24 @@ mod tests {
             run(root.join("share").to_str().unwrap(), "work", &mut buffer).unwrap();
             let evidence: Evidence = serde_json::from_slice(&buffer).unwrap();
             assert!(evidence.passed, "{}", evidence.log);
-            assert_eq!(evidence.images.len(), 2);
+            assert_eq!(evidence.images.len(), 3);
+            for text in [
+                "simctl install wrist dd/Build/Products/Debug-watchsimulator/Brad OS Watch.app",
+                "simctl get_app_container wrist com.bradcarter.brad-os.watchkitapp app",
+                "simctl launch wrist com.bradcarter.brad-os.watchkitapp",
+                "platform=watchOS Simulator,id=wrist",
+                "1 iPhone then 1 Watch",
+                "watch.xcresult passed 72 tests on wrist",
+                "journey.xcresult passed 72 tests on dummy",
+            ] {
+                assert!(evidence.log.contains(text), "{text}: {}", evidence.log);
+            }
+            let pair = watch::Pair::create("dummy").unwrap().unwrap();
+            fs::write("wrong-watch-device", "").unwrap();
+            assert!(pair.verify().is_err());
+            fs::remove_file("wrong-watch-device").unwrap();
+            fs::write("Journey/Checks/Journey.swift", "import XCTest").unwrap();
+            assert!(watch::Pair::create("dummy").unwrap().is_none());
             assert!(evidence.log.contains("-only-testing:BradOSTests"));
             assert!(evidence
                 .log
@@ -720,6 +844,7 @@ mod tests {
             "share/kit",
             "fixture/ios/BradOS/BradOS",
             "fixture/images",
+            "fixture/watch-images",
             "fixture/scripts",
             "fixture/jdk/bin",
             "fixture/bin",
@@ -733,13 +858,14 @@ mod tests {
             "share/kit/Package.resolved",
             "fixture/package-lock.json",
             "fixture/images/test.png",
+            "fixture/watch-images/test.png",
             "fixture/.nvmrc",
         ] {
             fs::write(root.join(file), "input").unwrap();
         }
         fs::write(
             root.join("share/job/Journey.swift"),
-            "// factory-vm: BradOSTests\n",
+            "// factory-vm: BradOSTests\n// factory-vm: Watch\n",
         )
         .unwrap();
         fs::write(fixture.join(LOCK), "input").unwrap();
@@ -767,10 +893,19 @@ mod tests {
                 "xcrun" => {
                     r#"
 case "$1 $2" in
-  "simctl create") echo dummy;;
+  "simctl create") if test "$3" = "Factory Watch"; then echo wrist; else echo dummy; fi;;
+  "simctl pair") test "$3 $4" = "wrist dummy" || exit 1; echo pair;;
+  "simctl list") echo '{"pairs":{"pair":{"watch":{"udid":"wrist","state":"Booted"},"phone":{"udid":"dummy","state":"Booted"},"state":"(active, connected)"}}}';;
   "xcresulttool export") echo "$@";;
   "xcresulttool get")
-    test "$*" = "xcresulttool get test-results summary --path hosted.xcresult" || exit 1
+    case "$6" in
+      watch.xcresult) if test ! -e wrong-watch-device; then
+        echo '{"result":"Passed","totalTestCount":72,"passedTests":72,"failedTests":0,"skippedTests":0,"devicesAndConfigurations":[{"device":{"deviceId":"wrist"}}]}'
+        exit 0
+      fi;;
+      journey.xcresult|hosted.xcresult) ;;
+      *) exit 1 ;;
+    esac
     if test -e malformed-hosted; then echo invalid
     elif test -e empty-hosted; then echo '{"result":"Passed","totalTestCount":0,"passedTests":0,"failedTests":0,"skippedTests":0,"devicesAndConfigurations":[{"device":{"deviceId":"dummy"}}]}'
     else echo '{"result":"Passed","totalTestCount":72,"passedTests":72,"failedTests":0,"skippedTests":0,"devicesAndConfigurations":[{"device":{"deviceId":"dummy"}}]}'

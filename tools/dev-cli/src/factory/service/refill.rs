@@ -94,6 +94,9 @@ mod tests {
                         json!([])
                     });
                 }
+                if p.ends_with("branches/integration/protection") {
+                    return Some(json!({"required_status_checks":{"strict":true}}));
+                }
                 if p.ends_with("/heads/integration") {
                     return Some(
                         json!({"ref":"refs/heads/integration","object":{"type":"commit","sha":tip}}),
@@ -850,7 +853,7 @@ fn select(
                 }
                 continue;
             }
-            // A moved integration tip invalidates validation, never the task.
+            // Legacy refresh assignments can explicitly require a new base.
             // Re-enter the read-only role with the original trusted guidance.
             if t.spec.kind == Kind::Code && refresh(s, s.runs[&n].parent) {
                 let parts = q.split_whitespace().collect::<Vec<_>>();
@@ -1277,6 +1280,8 @@ pub fn replay_refresh(moved: bool) -> bool {
                 Some(json!([{}]))
             } else if p.contains("matching-refs/heads/factory/task-") || p.contains("pulls?") {
                 Some(json!([]))
+            } else if p.ends_with("branches/integration/protection") {
+                Some(json!({"required_status_checks":{"strict":true}}))
             } else if p.ends_with("/heads/integration") {
                 Some(json!({"ref":"refs/heads/integration","object":{"type":"commit","sha":tip}}))
             } else if p.ends_with("/heads/factory/issue-1") {

@@ -251,7 +251,7 @@ pub(in crate::factory) fn choose(
             {
                 continue;
             }
-            // A base advance invalidates results, not the agreed technique.
+            // Carry the agreed verification method through conflict repairs.
             x.verification_method = old.verification_method;
         }
         let reason = format!("{PREFIX}{}", serde_json::to_string(&x).ok()?);
