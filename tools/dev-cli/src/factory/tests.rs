@@ -502,3 +502,37 @@ fn attention_clears_on_loss_of_running_status_without_releasing_live_claims() {
         assert!(decide(&after, &input(&after, waiting.clone()), &policy()).is_err());
     }
 }
+
+#[test]
+fn missing_prerequisite_waits_for_an_explicit_foreman_decision() {
+    for reason in [service::decisions::MISSING, service::decisions::CHOICE] {
+        let mut s = setup(plan());
+        let key = s.runs[&2].key.clone();
+        observe(&mut s, 2, Report::Blocked(reason.into()));
+        assert!(!s.fits_recovery(&policy(), 1, &s.issues[&1].tasks[&key].spec));
+        let mut request = input(
+            &s,
+            Command::Resolve {
+                issue: 1,
+                key: Some(key.clone()),
+                reason: "Use the existing approved route".into(),
+            },
+        );
+        request.actor = Actor::Dot;
+        let next = decide(&s, &request, &policy()).unwrap().state;
+        assert!(!service::decisions::pending(&next.issues[&1]));
+        assert_eq!(next.feedback[&2], "Use the existing approved route");
+    }
+}
+
+#[test]
+fn unsupported_conflict_requests_a_scope_decision_without_launching_a_writer() {
+    let mut s = setup(plan());
+    candidate(&mut s);
+    receipt(&mut s, Receipt::PullRequest("7".into()));
+    let why = "Conflict scope review required: combined file has two owners";
+    receipt(&mut s, Receipt::Failed(why.into()));
+    assert_eq!(s.issues[&1].phase, Phase::Blocked(why.into()));
+    assert!(s.pending.is_empty() && s.claims().is_empty());
+    assert_eq!(s.issues[&1].pr.as_deref(), Some("7"));
+}

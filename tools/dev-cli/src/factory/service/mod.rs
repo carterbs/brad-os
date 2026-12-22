@@ -19,7 +19,17 @@ use health::{Fault, Monitor};
 pub(super) mod backlog;
 mod checkpoint;
 pub(in crate::factory) mod conflict;
-mod continuation;
+pub(in crate::factory) mod continuation;
+pub(in crate::factory) mod decisions;
+pub use decisions::{decision_kind, recovery_route, SCOPE as CONFLICT_SCOPE};
+
+/// A new stop after a rebuild deserves attention even if the cause has changed.
+pub fn stopped_after_redo(state: &Snapshot, run: u64) -> bool {
+    state
+        .runs
+        .get(&run)
+        .is_some_and(|r| continuation::already_redone(state, r))
+}
 mod handoff;
 mod merge;
 mod observe;
@@ -888,6 +898,7 @@ impl Service {
                 ),
             }
         }
+        instructions.push_str(decisions::GUIDANCE);
         let result = self.socket.as_mut().ok_or("disconnected")?.launch(
             profile,
             reserved.as_ref().map(|(lease, _)| lease.credential()),

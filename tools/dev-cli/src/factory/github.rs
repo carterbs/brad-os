@@ -550,11 +550,19 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
         // candidate. Report a confirmed conflict even if no checks exist.
         if diverged.is_some() && integration {
             if pr["mergeable_state"] == "dirty" && pr["mergeable"] == false {
-                return (self.tip(self.base)? == base).then(|| {
-                    Receipt::Failed(format!("issue branch conflicts with integration {base}"))
-                });
+                // A stale GitHub comparison cannot identify the conflicted
+                // parents. Wait for an exact result before choosing a worker.
+                if reported != base {
+                    return None;
+                }
+                let history = self.read(&format!("compare/{base}...{head}"))?;
+                let reason = gate_conflict(policy, state, issue, i, &base, &history);
+                return (self.tip(self.base)? == base
+                    && self.tip(&format!("factory/issue-{issue}"))? == head)
+                    .then_some(Receipt::Failed(reason));
             }
-            if pr["mergeable"] != true {
+            if pr["mergeable"] != true || super::service::recovery_route("clean_advance") != "gate"
+            {
                 return None;
             }
         }
@@ -1429,7 +1437,10 @@ mod integration_delivery {
             );
         }
         if path.ends_with(&format!("compare/{current}...{}", sha('b'))) {
-            return Some(json!({"status":"diverged","merge_base_commit":{"sha":sha('a')}}));
+            return Some(
+                json!({"status":"diverged","merge_base_commit":{"sha":sha('a')},
+            "files":[{"filename":"src/a.rs","status":"modified"}]}),
+            );
         }
         if mode == "dirty" && path.contains("check-runs?") {
             return None;
@@ -1438,6 +1449,9 @@ mod integration_delivery {
         if path.ends_with("branches/integration/protection") {
             v["required_status_checks"]["strict"] = json!(mode == "strict");
         } else if path.ends_with("pulls/7") {
+            if mode == "dirty" {
+                v["base"]["sha"] = json!(current);
+            }
             v["mergeable"] = json!(mode != "dirty");
             if matches!(mode, "blocked" | "dirty" | "unknown") {
                 v["mergeable_state"] = json!(mode);
@@ -1567,6 +1581,125 @@ mod integration_delivery {
                 for mode in ["failed", "dirty", "strict"] {
                     assert!(matches!(poll(mode), Some(Receipt::Failed(_))), "{mode}");
                 }
+                // Apply the actual dirty gate receipt through the reducer and
+                // exercise proposal launch on the former Code owner's lineage.
+                let mut live = s.clone();
+                live.strict_priority = true;
+                let dirty = inspect(BRADOS, INTEGRATION, &p, &live, effect, |path| {
+                    advanced(path, "dirty")
+                })
+                .unwrap()
+                .unwrap();
+                let assigned = provider(
+                    &live,
+                    Apply {
+                        key: key.clone(),
+                        result: dirty,
+                    },
+                )
+                .state;
+                let r = &assigned.runs[&3];
+                assert_eq!(r.parent, Some(2));
+                let proposal = service::conflict::target(&assigned, r)
+                    .expect("dirty gate must issue proposal");
+                assert_eq!(proposal.tip, sha('b'));
+                assert_eq!(proposal.base, sha('d'));
+                let mut prompt = json!({});
+                service::conflict::configure(&assigned, r, &mut prompt, &proposal, |_| None);
+                assert!(prompt["feedback"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Never push the issue branch"));
+                assert_eq!(prompt["allowed_paths"], json!(["src"]));
+                assert_eq!(assigned.issues[&1].head, sha('b'));
+                assert_eq!(assigned.issues[&1].pr.as_deref(), Some("7"));
+                assert!(matches!(
+                    assigned.pending.values().next(),
+                    Some(Effect::Launch { run: 3, .. })
+                ));
+                let denied = inspect(BRADOS, INTEGRATION, &p, &live, effect, |path| {
+                    let mut result = advanced(path, "dirty")?;
+                    if result["status"] == "diverged" {
+                        result["files"][0]["filename"] = json!("unapproved/change.rs");
+                    }
+                    Some(result)
+                })
+                .unwrap();
+                assert!(
+                    matches!(denied,Some(Receipt::Failed(ref msg)) if msg.starts_with("Conflict scope review required: "))
+                );
+                let held = provider(
+                    &live,
+                    Apply {
+                        key: key.clone(),
+                        result: denied.unwrap(),
+                    },
+                )
+                .state;
+                assert!(matches!(held.issues[&1].phase, Phase::Blocked(_)));
+                assert!(held.pending.is_empty());
+                assert_eq!(held.runs.len(), live.runs.len());
+                let mut multi = live.clone();
+                let tasks = &mut multi.issues.get_mut(&1).unwrap().tasks;
+                let mut check = tasks["a"].clone();
+                check.spec.kind = Kind::Check;
+                check.spec.key = "proof".into();
+                check.spec.deps.insert("a".into());
+                tasks.insert("proof".into(), check);
+                let multi_receipt = |snapshot: &Snapshot| {
+                    inspect(BRADOS, INTEGRATION, &p, snapshot, effect, |path| {
+                        advanced(path, "dirty")
+                    })
+                    .unwrap()
+                    .unwrap()
+                };
+                assert!(
+                    matches!(multi_receipt(&multi),Receipt::Failed(reason) if reason.starts_with("Conflict proposal v1"))
+                );
+                let other = multi
+                    .issues
+                    .get_mut(&1)
+                    .unwrap()
+                    .tasks
+                    .get_mut("proof")
+                    .unwrap();
+                other.spec.deps.clear();
+                assert!(
+                    matches!(multi_receipt(&multi),Receipt::Failed(reason) if reason.starts_with(service::decisions::SCOPE))
+                );
+                multi
+                    .issues
+                    .get_mut(&1)
+                    .unwrap()
+                    .tasks
+                    .get_mut("proof")
+                    .unwrap()
+                    .spec
+                    .kind = Kind::Code;
+                assert!(
+                    matches!(multi_receipt(&multi),Receipt::Failed(reason) if reason.starts_with(service::decisions::SCOPE))
+                );
+                let mut exhausted = live.clone();
+                exhausted
+                    .issues
+                    .get_mut(&1)
+                    .unwrap()
+                    .tasks
+                    .get_mut("a")
+                    .unwrap()
+                    .repairs = p.repair_limit;
+                assert!(
+                    matches!(multi_receipt(&exhausted),Receipt::Failed(reason) if reason.starts_with(service::decisions::SCOPE) && reason.contains("repair budget"))
+                );
+                let stale = inspect(BRADOS, INTEGRATION, &p, &live, effect, |path| {
+                    let mut result = advanced(path, "dirty")?;
+                    if path.ends_with("pulls/7") {
+                        result["base"]["sha"] = json!(sha('a'));
+                    }
+                    Some(result)
+                })
+                .unwrap();
+                assert_eq!(stale, None);
                 let moved = provider(
                     &s,
                     Apply {
@@ -1887,7 +2020,104 @@ pub(super) fn repair_ready(
             .is_some_and(|v| v.as_array().is_some_and(Vec::is_empty))
 }
 
-// Identify a diverged branch without granting permission to change it.
+// Reconciliation independently requires every path in the resulting
+// delta and every conflict to belong to one approved, dependency-free
+// Code task. Verify the observable issue-side delta before spending a VM.
+fn conflict_scope<'a>(
+    i: &'a super::Issue,
+    history: &Value,
+) -> Result<&'a super::Task, &'static str> {
+    let mut writers = i.tasks.values().filter(|t| t.spec.kind == Kind::Code);
+    let owner = writers.next().ok_or("no approved implementation owner")?;
+    if writers.next().is_some() || !owner.spec.deps.is_empty() || owner.spec.paths.is_empty() {
+        return Err("the repair requires a single implementation owner with independent scope");
+    }
+    let files = history["files"]
+        .as_array()
+        .ok_or("missing issue file comparison")?;
+    if history["status"] != "diverged"
+        || oid(&history["merge_base_commit"]["sha"]).is_none()
+        || files.is_empty()
+        || files.len() >= 300
+    {
+        return Err("incomplete comparison or changed history");
+    }
+    let allowed = |path: &str| {
+        !path.contains(['\\', ':'])
+            && !path.chars().any(char::is_control)
+            && path.split('/').all(|v| {
+                !v.is_empty() && !matches!(v, "." | "..") && !v.eq_ignore_ascii_case(".git")
+            })
+            && owner
+                .spec
+                .paths
+                .iter()
+                .any(|p| std::path::Path::new(path).starts_with(p))
+    };
+    for f in files {
+        if !f["filename"].as_str().is_some_and(allowed)
+            || ((f["status"] == "renamed" || f.get("previous_filename").is_some())
+                && !f["previous_filename"].as_str().is_some_and(allowed))
+        {
+            return Err("issue changes extend beyond the implementation task's approved paths");
+        }
+    }
+    Ok(owner)
+}
+
+fn gate_conflict(
+    policy: &Policy,
+    s: &Snapshot,
+    id: u64,
+    i: &super::Issue,
+    base: &str,
+    history: &Value,
+) -> String {
+    let hold = |why: &str| {
+        format!(
+            "{}issue {id} against integration {base}. {why}",
+            super::service::decisions::SCOPE
+        )
+    };
+    let owner = match conflict_scope(i, history) {
+        Ok(t) => t,
+        Err(e) => return hold(e),
+    };
+    if owner.repairs >= policy.repair_limit {
+        return hold("the implementation task has exhausted its repair budget");
+    }
+    // Gate failure invalidates the selected task and all descendants.
+    // Reconciliation cannot publish with unrelated satisfied nodes left.
+    let mut affected = BTreeSet::from([&owner.spec.key]);
+    loop {
+        let before = affected.len();
+        for (key, t) in &i.tasks {
+            if t.spec.deps.iter().any(|dep| affected.contains(dep)) {
+                affected.insert(key);
+            }
+        }
+        if before == affected.len() {
+            break;
+        }
+    }
+    if super::service::recovery_route("conflict") != "worker"
+        || !s.strict_priority
+        || i.intent.artifact.is_some()
+        || affected.len() != i.tasks.len()
+        || !matches!(owner.status,Status::Satisfied(n) if owner.last==Some(n)
+            && s.runs.get(&n).is_some_and(|r|r.key==owner.spec.key && r.issue==id && r.revision==i.revision
+                && r.stopped.is_some() && r.quarantine.is_none() && !s.attention.contains(&n) && !s.recovering.contains(&n)))
+    {
+        return hold("no current, settled implementation task owns the full repair");
+    }
+    super::service::conflict::feedback(&super::reconcile::Resolution {
+        tip: i.head.clone(),
+        base: base.into(),
+        prior: None,
+        verification_method: None,
+    })
+}
+
 // A tip ahead of the journal must be one stopped ancestor's single child.
 pub(super) fn conflict_target(
     s: &Snapshot,
@@ -1902,30 +2132,36 @@ pub(super) fn conflict_target(
         fetch: &mut fetch,
     };
     let tip = api.tip(&format!("factory/issue-{id}"))?;
-    let base = api.tip(INTEGRATION)?;
-    let history = api.read(&format!("compare/{base}...{tip}"))?;
-    let files = history["files"].as_array()?;
-    let scope = &i
-        .tasks
-        .values()
-        .find(|t| t.spec.kind == Kind::Code)?
-        .spec
-        .paths;
-    let in_scope = |name: &str| {
-        scope
-            .iter()
-            .any(|path| std::path::Path::new(name).starts_with(path))
+    let current = api.tip(INTEGRATION)?;
+    // An interrupted proposal already has authorized parents. Keep them,
+    // including for pre-PR proposals, only while protection allows it.
+    let retry = super::service::conflict::interrupted(s, i, r);
+    let base = if let Some(old) = &retry {
+        let protection = api.read("branches/integration/protection")?;
+        if old.tip != tip
+            || !baseline(&protection, INTEGRATION)
+            || !api.proposal_base(&protection["required_status_checks"], &old.base, &current)
+        {
+            return None;
+        }
+        old.base.clone()
+    } else {
+        current.clone()
     };
-    if history["status"] != "diverged"
-        || oid(&history["merge_base_commit"]["sha"]).is_none()
-        || files.is_empty()
-        || files.len() >= 300
-        || files.iter().any(|f| {
-            !f["filename"].as_str().is_some_and(in_scope)
-                || (f["status"] == "renamed"
-                    && !f["previous_filename"].as_str().is_some_and(in_scope))
-        })
-    {
+    let history = api.read(&format!("compare/{base}...{tip}"))?;
+    conflict_scope(i, &history).ok()?;
+    if let Some(number) = i.pr.as_deref() {
+        let pr = api.pr(id, &tip, Some(number))?;
+        if pr["state"] != "open"
+            || pr["draft"] != false
+            || pr["merged"] != false
+            || pr["base"]["sha"] != current
+            || pr["mergeable"] != false
+            || pr["mergeable_state"] != "dirty"
+        {
+            return None;
+        }
+    } else if retry.is_none() {
         return None;
     }
     let prior = if tip == i.head {
@@ -1949,19 +2185,24 @@ pub(super) fn conflict_target(
             })
             .filter(|n| super::service::conflict::ancestor(s, r, *n));
         let n = ids.next()?;
-        if ids.next().is_some() {
+        if ids.next().is_some()
+            || super::service::conflict::assessed(s, r).is_some_and(|writer| writer != n)
+        {
             return None;
         }
         Some(n)
     };
-    if pr_needed(id, &tip, i.pr.as_deref(), fetch)? != i.pr.is_none() {
+    if api.tip(INTEGRATION)? != current
+        || retry.as_ref().is_some_and(|old| old.prior != prior)
+        || pr_needed(id, &tip, i.pr.as_deref(), fetch)? != i.pr.is_none()
+    {
         return None;
     }
     Some(super::reconcile::Resolution {
         tip,
         base,
         prior,
-        verification_method: None,
+        verification_method: retry.and_then(|old| old.verification_method),
     })
 }
 
@@ -2017,12 +2258,18 @@ fn proposal_pins_the_reported_branch_tree_and_both_tests() {
     let old = s.runs.get_mut(&2).unwrap();
     old.phase = RunPhase::Stopped("blocked".into());
     let mut worker = old.clone();
+    s.issues.get_mut(&id).unwrap().pr = Some("7".into());
     worker.parent = Some(2);
     for bad in [
         "",
         "same",
         "outside",
         "rename",
+        "clean",
+        "draft",
+        "no-pr",
+        "stale-base",
+        "stale-tip",
         "unowned",
         "unknown",
         "wrong-tip",
@@ -2076,7 +2323,19 @@ fn proposal_pins_the_reported_branch_tree_and_both_tests() {
                 return Some(row(branch, val));
             }
             if path.contains("/pulls?") {
-                return Some(json!([]));
+                return Some(if bad == "no-pr" {
+                    json!([])
+                } else {
+                    json!([{"number":7}])
+                });
+            }
+            if path.ends_with("/pulls/7") {
+                return Some(
+                    json!({"number":7,"state":"open","merged":false,"draft":bad=="draft",
+                    "mergeable":bad=="clean","mergeable_state":if bad=="clean"{"clean"}else{"dirty"},
+                    "head":{"sha":if bad=="stale-tip"{&original}else{&head},"ref":format!("factory/issue-{id}"),"repo":{"full_name":BRADOS}},
+                    "base":{"sha":if bad=="stale-base"{&original}else{&base},"ref":INTEGRATION,"repo":{"full_name":BRADOS}}}),
+                );
             }
             if path.ends_with(&format!("/git/commits/{head}")) {
                 return Some(json!({"sha":head,"parents":[{"sha":&original}]}));
@@ -2099,7 +2358,19 @@ fn proposal_pins_the_reported_branch_tree_and_both_tests() {
             None
         };
         let t = conflict_target(&s, id, &s.issues[&id], &worker, read);
-        if matches!(bad, "unknown" | "unowned" | "outside" | "dup" | "rename") {
+        if matches!(
+            bad,
+            "unknown"
+                | "unowned"
+                | "outside"
+                | "dup"
+                | "rename"
+                | "clean"
+                | "draft"
+                | "no-pr"
+                | "stale-base"
+                | "stale-tip"
+        ) {
             assert!(t.is_none(), "{bad}");
             continue;
         }
@@ -2135,6 +2406,90 @@ fn proposal_pins_the_reported_branch_tree_and_both_tests() {
             proposal_refs(&r, &a, &mut api).is_some(),
             matches!(bad, "" | "same"),
             "{bad}"
+        );
+    }
+}
+
+#[test]
+fn resume_pinned_pre_pr_proposal_only_after_confirmed_interruption() {
+    use crate::factory::{reconcile::Resolution, service::conflict};
+    use serde_json::json;
+    let mut s = self::tests::check();
+    let mut worker = s.runs[&2].clone();
+    worker.parent = Some(2);
+    let id = worker.issue;
+    let tip = "a".repeat(40);
+    let base = "b".repeat(40);
+    let current = "c".repeat(40);
+    let target = Resolution {
+        tip: tip.clone(),
+        base: base.clone(),
+        prior: None,
+        verification_method: Some("Keep the tested widget journey".into()),
+    };
+    s.feedback.insert(2, conflict::feedback(&target));
+    for mode in [
+        "unchanged",
+        "advanced",
+        "strict",
+        "rewritten",
+        "held",
+        "new",
+        "unexpected-pr",
+        "changed-tip",
+    ] {
+        let current = if mode == "unchanged" { &base } else { &current };
+        let issue = s.issues.get_mut(&id).unwrap();
+        issue.head = tip.clone();
+        let task = issue.tasks.get_mut(&worker.key).unwrap();
+        task.status = Status::Blocked(
+            if mode == "held" {
+                "Intent conflict"
+            } else {
+                "Factory simulator lease lost before publication"
+            }
+            .into(),
+        );
+        worker.parent = (mode != "new").then_some(2);
+        let result = conflict_target(&s, id, &s.issues[&id], &worker, |path| {
+            if let Some((_, branch)) = path.split_once("git/ref/heads/") {
+                let sha = if branch == INTEGRATION || mode == "changed-tip" {
+                    current
+                } else {
+                    &tip
+                };
+                return Some(
+                    json!({"ref":format!("refs/heads/{branch}"),"object":{"type":"commit","sha":sha}}),
+                );
+            }
+            if path.ends_with("branches/integration/protection") {
+                let mut p = fixture_protection(path)?;
+                p["required_status_checks"]["strict"] = json!(mode == "strict");
+                return Some(p);
+            }
+            if path.ends_with(&format!("compare/{base}...{current}")) {
+                return Some(
+                    json!({"status":if mode=="rewritten"{"diverged"}else{"ahead"},"merge_base_commit":{"sha":base}}),
+                );
+            }
+            if path.ends_with(&format!("compare/{base}...{tip}")) {
+                return Some(
+                    json!({"status":"diverged","merge_base_commit":{"sha":"d".repeat(40)},"files":[{"filename":"src/widget.swift"}]}),
+                );
+            }
+            if path.contains("/pulls?") {
+                return Some(if mode == "unexpected-pr" {
+                    json!([{"number":7}])
+                } else {
+                    json!([])
+                });
+            }
+            None
+        });
+        assert_eq!(
+            result,
+            matches!(mode, "unchanged" | "advanced").then(|| target.clone()),
+            "{mode}"
         );
     }
 }

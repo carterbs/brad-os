@@ -396,6 +396,13 @@ impl Snapshot {
                     self.events.push(format!("Dot: issue {issue} PR closed"));
                 }
             }
+            (Gate { issue, .. }, Failed(reason))
+                if reason.starts_with(service::decisions::SCOPE) =>
+            {
+                self.get(issue)?.phase = Phase::Blocked(reason);
+                self.events
+                    .push(format!("Dot: issue {issue} conflict scope decision"));
+            }
             (Gate { issue, .. }, Failed(reason)) => {
                 let i = self.get(issue)?;
                 let key = i

@@ -103,6 +103,10 @@ The event envelope carries a stable ID, project, sequence, type, entity revision
 | --- | --- |
 | Task progress, normal merge, release started | Record locally. Suppress routine interruptions. |
 | Blocked task, unknown worker, release failure | Dot investigates and resolves within agreed intent. |
+| Confirmed merge conflict | The implementation worker resolves compatible changes in its scope and retests the new head. Ask the foreman about incompatible intent or missing authority. A clean advance only refreshes the protected gate. |
+| Promotion conflict | Hold TestFlight. Use the reported frozen and main commits for a private worker repair. The batch controller does not launch a worker or permit a product-tree override. Require protected integration and fresh candidate QA before delivery. |
+| Missing prerequisite | Return `DOT: PREREQUISITE: ...` with evidence and the smallest proposal. The foreman decides whether to pursue it. Expanding scope requires owner approval. |
+| Missing unpublished work | Require a stopped owner, evidence of a missing job, an independent assessment and current ref checks. Permit one redo per task revision. Foremen can read `get_blockers.recovery_notices` and `get_usage.delivery.lost_unpublished_redos`. A stopped successor is flagged separately. |
 | Changed product scope | Dot requests an explicit owner decision. |
 | Release available | Dot normally sends build number, highlights and TestFlight access details. Avoid duplicate announcements. |
 | Idle or new proposal | Dot may consolidate for a later conversation. Never auto-create issues. |

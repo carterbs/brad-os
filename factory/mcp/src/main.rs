@@ -153,12 +153,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         if row["kind"] == "Blocked" {
                             if let Some(run) = row["run"].as_u64() {
                                 if let Some(question) = db.question(run)? {
-                                    row["question"] = json!(question);
+                                    read::attach_question(row, &question);
                                 }
                             }
                         }
                     }
                     if recovery && dot {
+                        result["recovery_notices"] = db.lost_work_notices(
+                            result["version"].as_u64().ok_or("missing version")?,
+                        )?;
                         let mut recent = failures::list(Path::new(path), &db, json!({"limit": 5}))?;
                         result["executor"] = recent["executor"].take();
                         result["scheduler"] = recent["scheduler"].take();

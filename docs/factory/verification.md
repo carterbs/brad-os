@@ -30,7 +30,8 @@ TLC 2.19 (5a47802), OpenJDK 21.0.13, breadth-first exploration with one worker p
 | Admission | 2,304 | 1,152 | 1 | Exact launch order matched |
 | RoleDispatch | 375 | 45 | 9 | All 15 task and attempt combinations matched |
 | Attention | 80 | 40 | 1 | Wait, clear, recovery and claim ownership matched |
-| TaskRecovery | 5,120 | 2,560 | 1 | Rejection, same-task recovery and fresh planning matched |
+| TaskRecovery | 6,144 | 3,072 | 1 | Rejection, same-task recovery and fresh planning matched |
+| WorkerRecovery | 654 | 327 | 4 | 25 recovery routes and 64 protected promotion gate combinations matched |
 | Adoption | 705 | 353 | 5 | Held publication safety and conditional progress |
 | Reconcile | 3,108 | 1,552 | 5 | Ordinary and retained issue publication and confirmation safety |
 | Foreman | 256 | 128 | 1 | Dot admission matched the Rust reducer |
@@ -51,6 +52,10 @@ TLC 2.19 (5a47802), OpenJDK 21.0.13, breadth-first exploration with one worker p
 [Delivery](../../formal/factory/Delivery.tla) permits two patch revisions on each of two issue branches and a batch threshold of two. A branch position represents a commit. The model retains parent witnesses, stale head and base evidence, first-parent order, frozen and tested revisions, uploads and tester access. Demand and quiet expiry share one early trigger. This model retains more history than the Rust abstraction, so their state counts differ.
 
 ## Foreman escalation
+
+[WorkerRecovery](../../formal/factory/WorkerRecovery.tla) hands issue and TestFlight promotion conflicts to workers. Incompatible intent stops for a foreman decision. Missing prerequisites can surface at every modeled stage. Scope expansion requires a fresh Dot command and an owner decision under TaskRecovery. Only confirmed loss of unpublished work allows a single redo with a metric and foreman notice. The model assumes trusted observations and fair dispatch. It makes no guarantee about when a worker or owner responds.
+
+The [comparison](../../tools/dev-cli/examples/verify_factory/worker_recovery.rs) replays routing and promotion PR checks. IssueGate also verifies that a clean base advance retains the same worker result and refreshes only hosted evidence. Delivery checks the frozen release ledger separately. CI requires counterexamples for silent rework, missing owner approval and promotion with stale candidate QA. These checks exercise no live services.
 
 [Reconcile](../../formal/factory/Reconcile.tla) distinguishes ordinary publication, verified recovery of an earlier worker tip and an unverified divergence. Each mode has 512 initial or moved-base states. Only the two authorized modes add eight claim and confirmation states each. [UnsafeRecheck](../../formal/factory/UnsafeRecheck.cfg) bypasses the extra proof and must fail Safety on the second state. The Rust fixture checks the blocked ancestry, identical scoped merge trees, ambiguous publication, preserved hold and fresh Code assignment. Set both `FACTORY_MCP_BIN` and `BRAD_TEST_RECONCILER` to the corresponding debug binaries when running `cargo test --locked -p dev-cli --lib factory::reconcile` to exercise the stdio resolution and receipt against a disposable database.
 

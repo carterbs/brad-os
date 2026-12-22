@@ -41,7 +41,7 @@ struct Locator {
     directory_id: Option<(u64, u64)>,
 }
 
-fn read(private: &Path, jobs: &Path, id: u64, old: &Run) -> Option<PathBuf> {
+fn record(private: &Path, jobs: &Path, id: u64, old: &Run) -> Option<Locator> {
     let path = private.join("checkpoints").join(format!("{id}.json"));
     let meta = path.symlink_metadata().ok()?;
     let owner = private.metadata().ok()?.uid();
@@ -61,6 +61,12 @@ fn read(private: &Path, jobs: &Path, id: u64, old: &Run) -> Option<PathBuf> {
     {
         return None;
     }
+    Some(record)
+}
+
+fn read(private: &Path, jobs: &Path, id: u64, old: &Run) -> Option<PathBuf> {
+    let record = record(private, jobs, id, old)?;
+    let owner = private.metadata().ok()?.uid();
     let meta = record.job.symlink_metadata().ok()?;
     (meta.is_dir()
         && meta.uid() == owner
@@ -69,6 +75,50 @@ fn read(private: &Path, jobs: &Path, id: u64, old: &Run) -> Option<PathBuf> {
             .directory_id
             .is_none_or(|id| id == (meta.dev(), meta.ino())))
     .then_some(record.job)
+}
+
+// Missing metadata is unknown, not loss. The host must have allocated
+// this directory, and the job itself must now be definitively absent.
+// A previous attempt can still hold the implementation despite a missing
+// latest job. Keep the normal checkpoint path available in that case.
+pub(super) fn missing_job(private: &Path, jobs: &Path, s: &Snapshot, id: u64) -> bool {
+    let Some(writer) = s.runs.get(&id) else {
+        return false;
+    };
+    if check_registry(private).is_err()
+        || !jobs.symlink_metadata().is_ok_and(|m| m.is_dir())
+        || !s.issues.get(&writer.issue).is_some_and(|i| {
+            i.revision == writer.revision
+                && i.tasks
+                    .get(&writer.key)
+                    .is_some_and(|t| t.spec.kind == Kind::Code)
+        })
+        || continuation::reviewing(s, writer)
+        || writer.stopped.is_none()
+        || !matches!(&writer.phase, RunPhase::Stopped(reason) if reason != "Submitted")
+    {
+        return false;
+    }
+    s.runs.range(..=id).all(|(&n, r)| {
+        if r.issue != writer.issue
+            || r.revision != writer.revision
+            || r.key != writer.key
+            || continuation::reviewing(s, r)
+            || matches!(&r.phase, RunPhase::Stopped(reason) if reason == "Submitted")
+        {
+            return true;
+        }
+        r.stopped.is_some()
+            && r.quarantine.is_none()
+            && !s.attention.contains(&n)
+            && record(private, jobs, n, r).is_some_and(|entry| {
+                entry.directory_id.is_some()
+                    && entry
+                        .job
+                        .symlink_metadata()
+                        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+            })
+    })
 }
 
 fn history(
@@ -163,6 +213,12 @@ pub(super) fn assess(
     if check_registry(private).is_err() {
         return;
     }
+    if let Some(n) =
+        continuation::original(s, &s.runs[&id]).filter(|&n| missing_job(private, jobs, s, n))
+    {
+        prompt["missing_private_job"] = json!({"run":n,
+            "assessment":"The host confirmed the stopped writer's registered job directory is absent. Check current integration, issue and task history, alternate locations, prior reports and PRs. Choose redo_unpublished only for missing unpublished Code with no surviving implementation, candidate commit, unresolved publication or safety concern. Use the approved task and current head. Escalate any uncertainty. Never authorize a release or remote write."});
+    }
     let (prior, _) = history(private, jobs, s, id, head);
     if !prior.is_empty() {
         prompt["untrusted_checkpoints"] = json!(prior);
@@ -254,6 +310,38 @@ mod tests {
         assert_eq!(p["allowed_paths"], json!([]));
         assert_eq!(p["head"], "b".repeat(40));
         p["checkpoint"].clone()
+    }
+
+    #[test]
+    fn absence_requires_a_registered_current_job_and_no_other_retained_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut s = assignment();
+        let prior = launch(root, &s, 2);
+        retry(&mut s, 2);
+        let last = launch(root, &s, 3);
+        retry(&mut s, 3);
+        let missing = |s: &Snapshot| missing_job(root, root, s, 3);
+        assert!(!missing(&s));
+        let path = Path::new(last["job"].as_str().unwrap());
+        fs::remove_dir(path).unwrap();
+        assert!(!missing(&s), "another attempt is still retained");
+        fs::remove_dir(prior["job"].as_str().unwrap()).unwrap();
+        assert!(missing(&s));
+        let mut assessment = json!({"allowed_paths":[]});
+        assess(root, root, &s, 4, &mut assessment, |_| None);
+        assert_eq!(assessment["missing_private_job"]["run"], 3);
+        assert_eq!(assessment["allowed_paths"], json!([]));
+        symlink(root, path).unwrap();
+        assert!(!missing(&s));
+        fs::remove_file(path).unwrap();
+        let record = root.join("checkpoints/3.json");
+        let mut item: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+        item["directory_id"] = Value::Null;
+        fs::write(&record, item.to_string()).unwrap();
+        assert!(!missing(&s), "a legacy locator does not prove loss");
+        fs::remove_file(&record).unwrap();
+        assert!(!missing(&s));
     }
 
     #[test]

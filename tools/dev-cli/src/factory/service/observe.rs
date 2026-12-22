@@ -205,7 +205,7 @@ impl Service {
                         Kind::Review | Kind::Check
                     ) =>
                 {
-                    let message="Provider safety flag stopped this verification. No result accepted. Review the failed turn with the owner before any further action. Do not automatically retry.";
+                    let message="Provider safety flag: the model provider flagged possible cybersecurity risk during verification. No review result was accepted. Review the stopped turn with the owner before further action. Do not automatically retry.";
                     if self.db.question(run)?.is_none() {
                         self.db.record_question(run, message)?;
                     }
@@ -280,9 +280,21 @@ impl Service {
                     } else {
                         Report::Blocked("Conflict proposals require host verification".into())
                     };
+                    if review && matches!(outcome, Report::Blocked(_)) {
+                        if let Some(special) = self
+                            .db
+                            .question(run)?
+                            .as_deref()
+                            .and_then(decisions::report)
+                        {
+                            outcome = special;
+                        }
+                    }
                     if !review && matches!(outcome, Report::Blocked(_)) {
                         if let Some(question) = proof.or_else(|| foreman_question(text)) {
-                            if kind == Kind::Code
+                            if let Some(special) = decisions::report(&question) {
+                                outcome = special;
+                            } else if kind == Kind::Code
                                 && !refresh
                                 && !tooling_checks(issue, attempt)
                                 && conflict::target(&state, attempt).is_some_and(|x| {
