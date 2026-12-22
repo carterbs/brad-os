@@ -45,6 +45,20 @@ fn output(command: &mut Command) -> io::Result<Vec<u8>> {
     require(out.status.success(), "command failed")?;
     Ok(out.stdout)
 }
+// Git diagnostics intentionally include only the known stage and status, never
+// command output or environment values (which may contain credentials).
+fn git_output(command: &mut Command, stage: &str) -> io::Result<Vec<u8>> {
+    let out = command
+        .output()
+        .map_err(|e| Error::other(format!("{stage}: could not execute Git ({:?})", e.kind())))?;
+    if !out.status.success() {
+        return Err(Error::other(format!(
+            "{stage}: Git failed ({})",
+            out.status
+        )));
+    }
+    Ok(out.stdout)
+}
 fn hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -146,10 +160,17 @@ fn save(
     source: &str,
     fresh_core: Option<&str>,
     retained: Option<&core_retry::Retained>,
+    unverified: Option<&str>,
 ) -> io::Result<()> {
     let evidence: Evidence = serde_json::from_slice(reply)?;
     fs::create_dir(dir)?;
-    fs::write(dir.join("source.txt"), source)?;
+    if let Some(reason) = unverified {
+        fs::write(dir.join("unverified.txt"), reason)?;
+        // Do not create the source identity receipt used by normal worker QA.
+        fs::write(dir.join("requested-source.txt"), source)?;
+    } else {
+        fs::write(dir.join("source.txt"), source)?;
+    }
     fs::write(dir.join("services.txt"), preflight::SERVICES)?;
     fs::write(dir.join("journey.log"), &evidence.log)?;
     if let Some(previous) = retained {
@@ -168,6 +189,9 @@ fn save(
         fs::write(dir.join(format!("screen-{i}.png")), png)?;
     }
     println!("{} screenshots in {}", evidence.images.len(), dir.display());
+    if let Some(reason) = unverified {
+        return Err(Error::other(reason));
+    }
     if let Some(lease) = fresh_core {
         core_retry::record(dir, lease, source, &evidence)?;
     }
@@ -215,7 +239,11 @@ pub fn client(args: Vec<String>) -> io::Result<()> {
         c.env_remove(ENV);
         c
     };
-    let tree = String::from_utf8(output(git().arg("write-tree"))?).map_err(Error::other)?;
+    let tree = String::from_utf8(git_output(
+        git().arg("write-tree"),
+        "pre-request staged-tree read",
+    )?)
+    .map_err(|_| Error::other("pre-request staged-tree read: non-UTF-8 Git output"))?;
     let tree = tree.trim();
     let archive = |core: bool| -> io::Result<Vec<u8>> {
         let mut archive = git();
@@ -241,7 +269,7 @@ pub fn client(args: Vec<String>) -> io::Result<()> {
                 "scripts/factory-worker-test",
             ]);
         }
-        let archive = output(&mut archive)?;
+        let archive = git_output(&mut archive, "pre-request source archive")?;
         require(archive.len() <= MAX_SOURCE, "archive too large")?;
         Ok(archive)
     };
@@ -272,20 +300,56 @@ pub fn client(args: Vec<String>) -> io::Result<()> {
         hex(&archive)
     );
     let reply = request(&lease, file.path())?;
-    let unchanged = output(git().arg("write-tree"))? == format!("{tree}\n").as_bytes();
-    let result = save(
+    let checked_tree = git_output(git().arg("write-tree"), "post-request staged-tree read");
+    let result = save_checked(
         Path::new(dest),
         &reply,
         &format!("{tree}\n{}\n{}\n", hex(&swift), hex(&archive)),
-        (unchanged && core && retained.is_none()).then_some(lease.as_str()),
+        (core && retained.is_none()).then_some(lease.as_str()),
         retained.as_ref(),
+        tree,
+        checked_tree,
     );
     if result.is_ok() && hosted_requested(&swift) {
         let evidence: Evidence = serde_json::from_slice(&reply).map_err(Error::other)?;
         check_hosted(&swift, &evidence.log)?;
     }
-    require(unchanged, "index changed during QA")?;
     result
+}
+
+// Preserve guest diagnostics even when the index cannot be re-read or moved,
+// but never produce the verified source or reusable core receipts in that case.
+fn save_checked(
+    dir: &Path,
+    reply: &[u8],
+    source: &str,
+    fresh_core: Option<&str>,
+    retained: Option<&core_retry::Retained>,
+    tree: &str,
+    checked_tree: io::Result<Vec<u8>>,
+) -> io::Result<()> {
+    let unverified = match checked_tree {
+        Ok(actual) if actual == format!("{tree}\n").as_bytes() => None,
+        Ok(_) => {
+            Some("UNVERIFIED: index changed during QA; guest evidence is diagnostic only".into())
+        }
+        Err(e) => Some(format!(
+            "UNVERIFIED: {e}; guest evidence is diagnostic only"
+        )),
+    };
+    // Even if the guest reported pass, unverified evidence cannot be accepted.
+    save(
+        dir,
+        reply,
+        source,
+        if unverified.is_none() {
+            fresh_core
+        } else {
+            None
+        },
+        if unverified.is_none() { retained } else { None },
+        unverified.as_deref(),
+    )
 }
 
 #[cfg(test)]
@@ -434,9 +498,11 @@ esac
         fs::write(root.join("expect-core"), "test").unwrap();
         assert!(call().success());
         assert!(worker.join("second/core.receipt").is_file());
-        assert!(fs::read_to_string(worker.join("second/core.log"))
-            .unwrap()
-            .contains("476 tests"));
+        assert!(
+            fs::read_to_string(worker.join("second/core.log"))
+                .unwrap()
+                .contains("476 tests")
+        );
         assert_eq!(
             fs::read_to_string(worker.join("proof/source.txt"))
                 .unwrap()
@@ -502,9 +568,79 @@ esac
         }
     }
     #[test]
+    fn git_diagnostics_report_stage_and_status_not_command_output() {
+        let error = git_output(
+            Command::new("/bin/sh").args(["-c", "echo private-fixture-output >&2; exit 69"]),
+            "post-request staged-tree read",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("post-request staged-tree read"));
+        assert!(error.contains("69"));
+        assert!(!error.contains("private-fixture-output"));
+    }
+
+    #[test]
+    fn unverified_tree_preserves_guest_diagnostics_without_qa_credit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let reply = br#"{"passed":true,"log":"guest success","images":["iVBORw0KGgo="],"core":"tests passed"}"#;
+        let tree = "tree";
+        let source = "tree\njourney\narchive\n";
+        for (name, checked_tree) in [
+            ("changed", Ok(b"other\n".to_vec())),
+            (
+                "failed",
+                Err(Error::other(
+                    "post-request staged-tree read: Git failed (exit status: 69)",
+                )),
+            ),
+        ] {
+            let dir = tmp.path().join(name);
+            let err = save_checked(
+                &dir,
+                reply,
+                source,
+                Some("fixture"),
+                None,
+                tree,
+                checked_tree,
+            )
+            .unwrap_err();
+            assert!(err.to_string().contains("UNVERIFIED"));
+            assert!(dir.join("unverified.txt").is_file());
+            assert_eq!(
+                fs::read_to_string(dir.join("requested-source.txt")).unwrap(),
+                source
+            );
+            assert_eq!(
+                fs::read_to_string(dir.join("journey.log")).unwrap(),
+                "guest success"
+            );
+            assert!(dir.join("screen-0.png").is_file());
+            assert!(!dir.join("source.txt").exists());
+            assert!(!dir.join("core.receipt").exists());
+        }
+        let dir = tmp.path().join("exact");
+        assert!(
+            save_checked(
+                &dir,
+                reply,
+                source,
+                None,
+                None,
+                tree,
+                Ok(b"tree\n".to_vec())
+            )
+            .is_ok()
+        );
+        assert_eq!(fs::read_to_string(dir.join("source.txt")).unwrap(), source);
+        assert!(!dir.join("unverified.txt").exists());
+    }
+
+    #[test]
     fn malformed_evidence_and_requests() {
         let save = |dir: &Path, reply: &[u8], source: &str, core: bool| {
-            super::save(dir, reply, source, core.then_some("lease"), None)
+            super::save(dir, reply, source, core.then_some("lease"), None, None)
         };
         let dir = tempfile::tempdir().unwrap();
         for (i, s) in [
@@ -515,13 +651,15 @@ esac
         .iter()
         .enumerate()
         {
-            assert!(save(
-                &dir.path().join(i.to_string()),
-                s.as_bytes(),
-                "source",
-                false
-            )
-            .is_err());
+            assert!(
+                save(
+                    &dir.path().join(i.to_string()),
+                    s.as_bytes(),
+                    "source",
+                    false
+                )
+                .is_err()
+            );
         }
         let legacy = br#"{"passed":true,"log":"guest","images":["iVBORw0KGgo="]}"#;
         assert!(save(&dir.path().join("missing-core"), legacy, "tree", true).is_err());
