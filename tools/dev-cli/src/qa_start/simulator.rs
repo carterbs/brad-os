@@ -21,7 +21,6 @@ fn ios_section_re() -> io::Result<Regex> {
 pub fn parse_available_simulators(raw: &str) -> Vec<SimulatorCandidate> {
     let mut candidates = Vec::new();
     let mut in_ios = false;
-    let mut saw_ios_header = false;
 
     let re = match ios_section_re() {
         Ok(re) => re,
@@ -29,18 +28,8 @@ pub fn parse_available_simulators(raw: &str) -> Vec<SimulatorCandidate> {
     };
 
     for line in raw.lines() {
-        if line.starts_with("-- iOS") {
-            if !saw_ios_header {
-                saw_ios_header = true;
-                in_ios = true;
-            } else {
-                in_ios = false;
-            }
-            continue;
-        }
-
         if line.starts_with("--") {
-            in_ios = false;
+            in_ios = line.starts_with("-- iOS ");
             continue;
         }
 
@@ -231,6 +220,81 @@ mod tests {
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0].name, "iPhone 15");
         assert_eq!(parsed[0].udid, "00000000-AAAA-AAAA-AAAA-AAAAAAAAAAAA");
+    }
+
+    #[test]
+    fn leases_exact_device_on_later_ios_runtime_without_crossing_platforms() {
+        let devices = r#"== Devices ==
+-- iOS 26.5 --
+    iPhone Pro (00000000-AAAA-AAAA-AAAA-AAAAAAAAAAAA) (Shutdown)
+-- iOS 27.3 --
+    iPhone Pro (00000000-BBBB-BBBB-BBBB-BBBBBBBBBBBB) (Booted)
+-- watchOS 27.3 --
+    Apple Watch (00000000-CCCC-CCCC-CCCC-CCCCCCCCCCCC) (Shutdown)
+-- tvOS 27.3 --
+    Apple TV (00000000-DDDD-DDDD-DDDD-DDDDDDDDDDDD) (Shutdown)
+-- iOS 27.4 --
+    iPad Pro (00000000-EEEE-EEEE-EEEE-EEEEEEEEEEEE) (Shutdown)
+-- Unavailable: iOS 25.0 --
+    iPhone Pro (00000000-FFFF-FFFF-FFFF-FFFFFFFFFFFF) (Unavailable)
+"#;
+        let second = "00000000-BBBB-BBBB-BBBB-BBBBBBBBBBBB";
+        let ids: Vec<_> = parse_available_simulators(devices)
+            .into_iter()
+            .map(|device| device.udid)
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "00000000-AAAA-AAAA-AAAA-AAAAAAAAAAAA",
+                second,
+                "00000000-EEEE-EEEE-EEEE-EEEEEEEEEEEE",
+            ]
+        );
+        let dir = tempdir().unwrap();
+        let (_, selected, lock) =
+            choose_simulator(Some(second), devices, dir.path(), "first").unwrap();
+        assert_eq!(selected, second);
+        assert!(choose_simulator(Some(second), devices, dir.path(), "other").is_err());
+        assert!(unlock_lock_by_session(dir.path(), "other")
+            .unwrap()
+            .is_empty());
+        assert!(claim_lock_dir_exists(Path::new(&lock)));
+        unlock_lock_by_session(dir.path(), "first").unwrap();
+        assert!(!Path::new(&lock).exists());
+    }
+
+    #[test]
+    fn five_parallel_iphone_leases_are_exclusive_across_runtimes() {
+        let devices = "-- iOS 26.5 --\n iPhone A (AA)\n iPhone B (BB)\n\
+                       -- watchOS 26.5 --\n Apple Watch (FF)\n\
+                       -- iOS 27.3 --\n iPhone C (CC)\n iPhone D (DD)\n iPhone E (EE)";
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let mut ids = std::thread::scope(|scope| {
+            let clients: Vec<_> = (0..5)
+                .map(|n| {
+                    scope.spawn(move || {
+                        choose_simulator(None, devices, root, &format!("client-{n}"))
+                            .unwrap()
+                            .1
+                    })
+                })
+                .collect();
+            clients
+                .into_iter()
+                .map(|c| c.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        let released = ids[2].clone();
+        ids.sort();
+        assert_eq!(ids, ["AA", "BB", "CC", "DD", "EE"]);
+        assert!(choose_simulator(None, devices, root, "extra").is_err());
+        unlock_lock_by_session(root, "client-2").unwrap();
+        assert_eq!(
+            choose_simulator(None, devices, root, "extra").unwrap().1,
+            released
+        );
     }
 
     #[test]
