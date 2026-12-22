@@ -1765,7 +1765,12 @@ pub(super) fn conflict_target(
     if pr_needed(id, &tip, i.pr.as_deref(), fetch)? != i.pr.is_none() {
         return None;
     }
-    Some(super::reconcile::Resolution { tip, base, prior })
+    Some(super::reconcile::Resolution {
+        tip,
+        base,
+        prior,
+        verification_method: None,
+    })
 }
 
 fn proposal_refs(

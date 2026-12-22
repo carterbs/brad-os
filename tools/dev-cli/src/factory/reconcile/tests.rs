@@ -1131,6 +1131,7 @@ fn conflict_proposal_replays_lost_host_response_and_keeps_review_required() {
     stop(&mut db, 3, "Recovery assessment needs attention");
     let s = db.snapshot().unwrap();
     let x = Resolution {
+        verification_method: Some("Use a fixed calendar and real UI taps.".into()),
         tip: r.head.clone(),
         base: r.base.clone(),
         prior: None,
@@ -1168,6 +1169,31 @@ fn conflict_proposal_replays_lost_host_response_and_keeps_review_required() {
         .contains("Never push the issue branch"));
     assert!(prompt["scope"].is_null() && prompt["repair"].is_null());
     assert_eq!(prompt["allowed_paths"], serde_json::json!(["src"]));
+    assert_eq!(
+        prompt["conflict"]["verification_method"],
+        "Use a fixed calendar and real UI taps."
+    );
+    let mut legacy = serde_json::to_value(&x).unwrap();
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("verification_method");
+    let plain: Resolution = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&plain).unwrap(), legacy);
+    assert!(plain.verification_method.is_none());
+    for text in ["".to_owned(), "x".repeat(2049)] {
+        let mut wrong = assigned.clone();
+        let mut changed = x.clone();
+        changed.verification_method = Some(text);
+        wrong.feedback.insert(
+            3,
+            format!(
+                "Conflict proposal v1\n{}",
+                serde_json::to_string(&changed).unwrap()
+            ),
+        );
+        assert!(service::conflict::target(&wrong, &wrong.runs[&4]).is_none());
+    }
     stop(&mut db, 4, "proposed");
     let stopped = db.snapshot().unwrap();
     assert!(pick(&stopped).is_none());
@@ -1205,7 +1231,14 @@ fn conflict_proposal_replays_lost_host_response_and_keeps_review_required() {
         ..x.clone()
     };
     assert_ne!(moved.base, x.base);
-    let retry = again(&stopped, moved.clone()).expect("changed integration must reopen QA");
+    let retry = again(
+        &stopped,
+        Resolution {
+            verification_method: None,
+            ..moved.clone()
+        },
+    )
+    .expect("changed integration must reopen QA");
     let fresh = decide(&stopped, &retry, &policy()).unwrap().state;
     assert_eq!(
         service::conflict::target(&fresh, &fresh.runs[&5]),
@@ -1245,6 +1278,14 @@ fn conflict_proposal_replays_lost_host_response_and_keeps_review_required() {
         pushes: 0,
         lose: true,
     };
+    let mut removed = r.clone();
+    removed
+        .resolution
+        .as_mut()
+        .unwrap()
+        .target
+        .verification_method = None;
+    assert!(execute(&mut db, &removed, &mut remote).is_err());
     let mut forged = r.clone();
     forged.resolution.as_mut().unwrap().target.tip = "f".repeat(40);
     assert!(execute(&mut db, &forged, &mut remote).is_err());

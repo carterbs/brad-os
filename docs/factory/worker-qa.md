@@ -6,6 +6,8 @@ The worker owns repairs and repeat verification. An Inspector is optional for an
 
 ## Five workers and two local Macs
 
+The foreman can include an optional `verification_method` of up to 2048 bytes in a conflict proposal. The host binds it to the resolution and carries it across integration advances for the same issue, task and tip. The implementor must still supply fresh evidence for every required scenario on the combined tree.
+
 The private executor supports five concurrent assignments. Only a native QA request occupies one of two exclusive slots. Other work proceeds while both slots are busy. A request waits up to 20 minutes for a clean slot. There is no global simulator claim for new plans. Existing claims and blocked candidates retain their original rules.
 
 The implementor owns routine testing, UI verification and repair. An explicitly assigned native Check can use the same disposable guest with read-only GitHub access and a fresh lease. It runs on the clean assigned tree, reports independent observations and cannot publish. Planning, artifact, assessment and refresh assignments receive no guest lease.

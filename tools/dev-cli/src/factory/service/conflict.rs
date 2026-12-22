@@ -7,12 +7,21 @@ const PREFIX: &str = "Conflict proposal v1\n";
 pub(in crate::factory) fn target(s: &Snapshot, r: &Run) -> Option<Resolution> {
     let v = s.feedback.get(&r.parent?)?.strip_prefix(PREFIX)?;
     let x: Resolution = serde_json::from_str(v).ok()?;
-    (github::valid_sha(&x.tip) && github::valid_sha(&x.base) && x.tip != x.base).then_some(x)
+    (github::valid_sha(&x.tip)
+        && github::valid_sha(&x.base)
+        && x.tip != x.base
+        && x.verification_method
+            .as_ref()
+            .is_none_or(|v| !v.trim().is_empty() && v.len() <= 2048))
+    .then_some(x)
 }
 pub(in crate::factory) fn configure(s: &Snapshot, r: &Run, prompt: &mut Value, x: &Resolution) {
     let i = &s.issues[&r.issue];
     prompt["feedback"] = json!(include_str!("../../../../../factory/prompts/conflict.md"));
     prompt["conflict"] = json!({"issue_tip":x.tip,"integration":x.base,"downstream_requirements":i.tasks.values().filter(|t|t.spec.kind!=Kind::Code).map(|t|&t.spec).collect::<Vec<_>>()});
+    if let Some(method) = &x.verification_method {
+        prompt["conflict"]["verification_method"] = json!(method);
+    }
     prompt["allowed_paths"] = json!(i.tasks[&r.key].spec.paths);
     prompt.as_object_mut().unwrap().remove("scope");
     prompt.as_object_mut().unwrap().remove("repair");
@@ -111,13 +120,15 @@ pub(in crate::factory) fn choose(
     eligible.sort();
     for (_, n, id, key, last) in eligible {
         let i = &s.issues[&id];
-        let Some(x) = remote(id, i, &s.runs[&n]) else {
+        let Some(mut x) = remote(id, i, &s.runs[&n]) else {
             continue;
         };
         if let Some(old) = target(s, &s.runs[&n]) {
             if old.base == x.base || old.tip != x.tip || old.prior != x.prior {
                 continue;
             }
+            // A base advance invalidates results, not the agreed technique.
+            x.verification_method = old.verification_method;
         }
         let reason = format!("{PREFIX}{}", serde_json::to_string(&x).ok()?);
         let (actor, command) = if last == n {

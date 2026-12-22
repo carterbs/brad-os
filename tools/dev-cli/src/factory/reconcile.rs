@@ -32,6 +32,10 @@ pub struct Resolution {
     pub tip: String,
     pub base: String,
     pub prior: Option<u64>,
+    // Keep old serialized receipts byte-compatible. This is guidance for
+    // fresh tests, never a substitute for the new tree's results.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_method: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
