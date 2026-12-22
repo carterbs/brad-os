@@ -1042,6 +1042,12 @@ impl Service {
     }
 
     fn poll_github(&mut self) -> Result<(), String> {
+        self.poll_using(github::poll)
+    }
+    fn poll_using(
+        &mut self,
+        poll: impl Fn(&str, &str, &Policy, &Snapshot, &Effect) -> Result<Option<Receipt>, String>,
+    ) -> Result<(), String> {
         let state = self.db.snapshot()?;
         self.polls.retain(|k, _| state.pending.contains_key(k));
         // Service the oldest due poll first. A slow remote cannot consume
@@ -1066,6 +1072,9 @@ impl Service {
             // A concurrent publication can advance the head between the
             // terminal read, inbox commit and this check, including on restart.
             if let Effect::Check { run, parent } = &effect {
+                if !self.health.check_due(&format!("poll/{key}"), now()?) {
+                    continue;
+                }
                 let r = &state.runs[run];
                 let task = &state.issues[&r.issue].tasks[&r.key];
                 if matches!(task.spec.kind, Kind::Check | Kind::Review)
@@ -1080,7 +1089,7 @@ impl Service {
                     continue;
                 }
             }
-            let receipt = github::poll(
+            let receipt = poll(
                 &self.agents.repo,
                 &self.agents.base,
                 &self.policy,
@@ -1100,9 +1109,10 @@ impl Service {
                     v
                 }
                 Err(e) => {
-                    let fault = match e.as_str() {
-                        github::GH_LIMIT => Fault::GithubLimit,
-                        github::GH_TIMEOUT => Fault::GithubTimeout,
+                    let fault = match &effect {
+                        Effect::Check { .. } => Fault::github(&e),
+                        _ if e == github::GH_LIMIT => Fault::GithubLimit,
+                        _ if e == github::GH_TIMEOUT => Fault::GithubTimeout,
                         _ => Fault::Github,
                     };
                     self.health.fail(&format!("poll/{key}"), fault, now()?)?;
@@ -1313,6 +1323,21 @@ pub(super) mod tests {
         run: u64,
         read_back: bool,
     ) {
+        let call = if read_back {
+            json!({"name":"live_get_request","arguments":{"request_id":format!("fixture-recovery-{run}")}})
+        } else {
+            json!({"name":"live_resolve_stopped_task","arguments":{
+                "request_id":format!("fixture-recovery-{run}"),"expected_version":version,"issue":1,"task":"a","run":run,
+                "rationale":"fixed","options":["Use local data","Try an empty fixture"]}})
+        };
+        let receipt = call_mcp(root, call);
+        assert_eq!(
+            receipt["status"],
+            if read_back { "applied" } else { "queued" }
+        );
+    }
+
+    fn call_mcp(root: &Path, call: Value) -> Value {
         use std::{
             io::Write,
             process::{Command as Process, Stdio},
@@ -1344,13 +1369,6 @@ pub(super) mod tests {
             .spawn()
             .unwrap();
         let mut stdin = child.stdin.take().unwrap();
-        let call = if read_back {
-            json!({"name":"live_get_request","arguments":{"request_id":format!("fixture-recovery-{run}")}})
-        } else {
-            json!({"name":"live_resolve_stopped_task","arguments":{
-                "request_id":format!("fixture-recovery-{run}"),"expected_version":version,"issue":1,"task":"a","run":run,
-                "rationale":"fixed","options":["Use local data","Try an empty fixture"]}})
-        };
         for message in [
             json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}}),
             json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
@@ -1372,12 +1390,130 @@ pub(super) mod tests {
         assert_eq!(frame["result"]["isError"], false, "{frame}");
         let receipt: Value =
             serde_json::from_str(frame["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(
-            receipt["status"],
-            if read_back { "applied" } else { "queued" }
-        );
+        receipt
     }
 
+    #[test]
+    fn check_alarm_is_local_and_recoverable() {
+        check_alarm(false)
+    }
+    #[test]
+    #[ignore = "requires FACTORY_MCP_BIN, offline fixture"]
+    fn check_alarm_stdio() {
+        check_alarm(true)
+    }
+    fn check_alarm(mcp: bool) {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("factory.db");
+        drop(Store::open(&path, policy()).unwrap());
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../factory/agents.toml");
+        let mut host = Service::open(
+            &path,
+            policy(),
+            fixture_agents(&manifest),
+            tmp.path(),
+            None,
+            false,
+        )
+        .unwrap();
+        for id in [1, 2] {
+            let mut input = agree(id);
+            input.at = now().unwrap();
+            host.db.apply(&input).unwrap();
+            for report in [Report::Plan(fixtures::plan()), Report::Submitted] {
+                let (_, Effect::Launch { run, .. }) = host.db.service_claim().unwrap().unwrap()
+                else {
+                    panic!()
+                };
+                host.report(run, report).unwrap();
+            }
+            assert!(matches!(
+                host.db.service_claim().unwrap(),
+                Some((_, Effect::Check { .. }))
+            ));
+        }
+        let s = host.db.snapshot().unwrap();
+        let key = s
+            .pending
+            .iter()
+            .find(|(_, e)| matches!(e, Effect::Check { run: 2, .. }))
+            .unwrap()
+            .0
+            .clone();
+        let scope = format!("poll/{key}");
+        host.poll_using(|_, _, _, _, _| Err(github::GH_MISSING.into()))
+            .unwrap();
+        host.polls.clear();
+        host.poll_using(|_, _, _, _, e| {
+            assert!(matches!(e, Effect::Check { run: 4, .. }));
+            Ok(Some(Receipt::Verified {
+                candidate: Some("b".repeat(40)),
+            }))
+        })
+        .unwrap();
+        assert!(matches!(
+            host.db.snapshot().unwrap().issues[&2].tasks["a"].status,
+            Status::Integrating(4)
+        ));
+        let at = now().unwrap() - 1200;
+        for n in 1..=5 {
+            host.health
+                .fail(&scope, Fault::GithubSourceMissing, at + n)
+                .unwrap();
+        }
+        host.health = Monitor::open(&path).unwrap();
+        assert!(!host.health.check_due(&scope, at + 604));
+        assert!(host.health.check_due(&scope, at + 605));
+        let history = health::inspect(&path, None, 10).unwrap();
+        assert_eq!(history["records"].as_array().unwrap().len(), 3);
+        let blockers = || {
+            call_mcp(
+                tmp.path(),
+                json!({"name":"live_get_blockers","arguments":{}}),
+            )["blockers"]
+                .clone()
+        };
+        if mcp {
+            let rows = blockers();
+            assert_eq!(rows.as_array().unwrap().len(), 1, "{rows}");
+            assert_eq!(rows[0]["operation"], key);
+            assert_eq!(rows[0]["ref"], "refs/heads/factory/task-1-2");
+            assert_eq!(rows[0]["fault"], "GithubSourceMissing");
+            for (error, expected) in [
+                (github::GH_AUTH, "GithubAuthentication"),
+                (github::GH_DENIED, "GithubForbidden"),
+                (github::GH_HIDDEN, "GithubNotFoundOrHidden"),
+                (github::GH_RATE, "GithubRateLimited"),
+                (github::GH_DOWN, "GithubUnavailable"),
+                (github::GH_TIMEOUT, "GithubTimeout"),
+                (github::GH_LIMIT, "GithubLimit"),
+                ("opaque", "GithubUnknown"),
+            ] {
+                host.health
+                    .fail(&scope, Fault::github(error), at + 6)
+                    .unwrap();
+                let row = &blockers()[0];
+                assert_eq!(row["fault"], expected);
+                assert!(row["action"].is_string());
+            }
+        }
+        host.poll_using(|_, _, _, _, _| {
+            Ok(Some(Receipt::Verified {
+                candidate: Some("c".repeat(40)),
+            }))
+        })
+        .unwrap();
+        assert!(!host.db.snapshot().unwrap().pending.contains_key(&key));
+        assert_eq!(
+            health::inspect(&path, None, 1).unwrap()["records"][0]["kind"],
+            "Recovered"
+        );
+        host.health.fail(&scope, Fault::GithubLimit, at).unwrap();
+        if mcp {
+            assert_eq!(blockers(), json!([]));
+        }
+        host.db.verify_replay().unwrap();
+    }
     fn recovery_roundtrip(mcp: bool) {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("factory.db");

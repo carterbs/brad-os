@@ -83,3 +83,54 @@ mod tests {
         );
     }
 }
+
+/// Only the live recovery view may join operational health to current claims.
+/// A historical alarm never grants scheduler authority.
+pub fn check_blockers(db: &Store, result: &mut Value) -> Result<(), String> {
+    use dev_cli::factory::{Effect, Kind, Status};
+    let state = db.snapshot()?;
+    if result["version"] != state.version {
+        return Err("factory changed during blocker read; refresh".into());
+    }
+    for (key, effect) in db.service_outstanding()? {
+        let Effect::Check { run, parent } = &effect else {
+            continue;
+        };
+        let alarm = &result["executor"]["active"][format!("poll/{key}")];
+        if alarm["isolated"] != true || state.pending.get(&key) != Some(&effect) {
+            continue;
+        }
+        let Some(r) = state.runs.get(run) else {
+            continue;
+        };
+        let Some(i) = state.issues.get(&r.issue) else {
+            continue;
+        };
+        let Some(t) = i.tasks.get(&r.key) else {
+            continue;
+        };
+        if &i.head != parent
+            || r.revision != i.revision
+            || r.stopped.is_none()
+            || t.status != Status::Checking(*run)
+        {
+            continue;
+        }
+        let fault = alarm["fault"].as_str().unwrap_or("GithubUnknown");
+        let action=match fault{
+            "GithubSourceMissing"=>"Hold. Compare retained publication evidence with protected integration before any owner decision. Do not recreate refs.",
+            "GithubAuthentication"|"GithubForbidden"=>"Hold. Verify the factory read profile and repository installation access.",
+            "GithubNotFoundOrHidden"=>"Hold. Verify repository visibility and exact source independently. A 404 does not establish absence.",
+            "GithubTimeout"|"GithubRateLimited"|"GithubUnavailable"=>"Preserve the claim. Await the next automatic read-only probe.",
+            _=>"Hold. Reconcile provider evidence before any write."
+        };
+        let row = json!({"kind":"CheckPoll","issue":r.issue,"task":r.key,"run":run,"head":parent,"operation":key,
+            "ref":(t.spec.kind==Kind::Code).then(||format!("refs/heads/factory/task-{}-{run}",r.issue)),
+            "predecessor_run":r.parent,"fault":fault,"since":alarm["since"],"last_probe":alarm["at"],"action":action});
+        result["blockers"]
+            .as_array_mut()
+            .ok_or("invalid blockers")?
+            .push(row);
+    }
+    Ok(())
+}

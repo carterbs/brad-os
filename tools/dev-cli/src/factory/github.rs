@@ -72,22 +72,92 @@ pub fn poll(
     effect: &Effect,
 ) -> Result<Option<Receipt>, String> {
     let deadline = Instant::now() + Duration::from_secs(45);
-    let mut fault = None;
-    let receipt = inspect(repo, base, policy, state, effect, |path| match checked_get(
-        path, deadline,
-    ) {
-        Ok(v) => Some(v),
-        Err(e) => {
-            fault = Some(e);
-            None
-        }
-    })?;
-    match (receipt, fault) {
-        (None, Some(e)) => Err(e.into()),
-        (value, _) => Ok(value),
-    }
+    poll_with(repo, base, policy, state, effect, |path| {
+        checked_get(path, deadline)
+    })
 }
 
+fn poll_with(
+    repo: &str,
+    base: &str,
+    policy: &Policy,
+    state: &Snapshot,
+    effect: &Effect,
+    mut get: impl FnMut(&str) -> Result<Value, &'static str>,
+) -> Result<Option<Receipt>, String> {
+    let Effect::Check { run, parent } = effect else {
+        let mut failure = None;
+        let receipt = inspect(repo, base, policy, state, effect, |path| {
+            get(path).map_err(|e| failure = Some(e)).ok()
+        })?;
+        return match (receipt, failure) {
+            (None, Some(e)) => Err(e.into()),
+            (value, _) => Ok(value),
+        };
+    };
+    let mut fault = None;
+    let mut missing = Vec::new();
+    let mut source_seen = false;
+    let receipt = inspect(repo, base, policy, state, effect, |path| {
+        // Only an ambiguous task-ref miss may enter the existing predecessor
+        // lookup. Never accept fallback evidence after an auth or transport error.
+        if fault.is_some() {
+            return None;
+        }
+        match get(path) {
+            Ok(v) => {
+                source_seen |= path.contains("/git/ref/heads/factory/task-");
+                Some(v)
+            }
+            Err(GH_HIDDEN) if path.contains("/git/ref/heads/factory/task-") => {
+                missing.push(path.to_owned());
+                None
+            }
+            Err(e) => {
+                fault = Some(e);
+                None
+            }
+        }
+    })?;
+    if let Some(e) = fault {
+        return Err(e.into());
+    }
+    if receipt.is_none() && !source_seen && !missing.is_empty() {
+        // A 404 alone cannot distinguish an unpublished ref from denied access.
+        // Require positive visibility of the exact issue head and an explicit
+        // empty matching-ref result for every failed source lookup.
+        let issue = state.runs[run].issue;
+        let name = format!("factory/issue-{issue}");
+        let control = get(&format!("repos/{repo}/git/ref/heads/{name}"))?;
+        if control["ref"] != format!("refs/heads/{name}")
+            || control["object"]["type"] != "commit"
+            || control["object"]["sha"] != *parent
+            || !valid_sha(parent)
+        {
+            return Err(GH_HIDDEN.into());
+        }
+        for path in missing {
+            if !get(&path.replace("/git/ref/", "/git/matching-refs/"))?
+                .as_array()
+                .is_some_and(Vec::is_empty)
+            {
+                return Err(GH_HIDDEN.into());
+            }
+        }
+        return Err(GH_MISSING.into());
+    }
+    if receipt.is_none() && state.pending.values().any(|e| e == effect) {
+        return Err("inconclusive GitHub check".into());
+    }
+    Ok(receipt)
+}
+
+pub(super) const GH_AUTH: &str = "GitHub authentication rejected";
+pub(super) const GH_DENIED: &str = "GitHub forbidden";
+pub(super) const GH_HIDDEN: &str = "GitHub not found or inaccessible";
+pub(super) const GH_MISSING: &str = "GitHub source ref absent";
+pub(super) const GH_RATE: &str = "GitHub rate limited";
+pub(super) const GH_DOWN: &str = "GitHub unavailable";
 pub(super) fn get(path: &str, deadline: Instant) -> Option<Value> {
     checked_get(path, deadline).ok()
 }
@@ -99,7 +169,15 @@ fn checked_get(path: &str, deadline: Instant) -> Result<Value, &'static str> {
     }
     const MAX: u64 = 4 * 1024 * 1024;
     let mut child = Command::new("gh")
-        .args(["api", "--hostname", "github.com", "--method", "GET", path])
+        .args([
+            "api",
+            "--hostname",
+            "github.com",
+            "--method",
+            "GET",
+            path,
+            "--include",
+        ])
         .env("GH_PROMPT_DISABLED", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -131,10 +209,44 @@ fn checked_get(path: &str, deadline: Instant) -> Result<Value, &'static str> {
     let bytes = rx
         .recv_timeout(deadline.saturating_duration_since(Instant::now()))
         .map_err(|_| GH_TIMEOUT)??;
-    if !result {
+    decode(result, &bytes)
+}
+
+fn decode(success: bool, bytes: &[u8]) -> Result<Value, &'static str> {
+    let mut body = bytes;
+    if bytes.starts_with(b"HTTP/") {
+        let end = bytes
+            .windows(4)
+            .position(|v| v == b"\r\n\r\n")
+            .ok_or("invalid GitHub headers")?;
+        let headers = std::str::from_utf8(&bytes[..end]).map_err(|_| "invalid GitHub headers")?;
+        let status = headers
+            .split_whitespace()
+            .nth(1)
+            .and_then(|v| v.parse::<u16>().ok());
+        let limited = headers.lines().any(|l| {
+            l.split_once(':').is_some_and(|(k, v)| {
+                k.eq_ignore_ascii_case("retry-after")
+                    || (k.eq_ignore_ascii_case("x-ratelimit-remaining") && v.trim() == "0")
+            })
+        });
+        body = &bytes[end + 4..];
+        match status {
+            Some(200..=299) => (),
+            Some(401) => return Err(GH_AUTH),
+            Some(429) => return Err(GH_RATE),
+            Some(403) if limited => return Err(GH_RATE),
+            Some(403) => return Err(GH_DENIED),
+            Some(404) => return Err(GH_HIDDEN),
+            Some(408) => return Err(GH_TIMEOUT),
+            Some(500..=599) => return Err(GH_DOWN),
+            _ => return Err("unexpected GitHub status"),
+        }
+    }
+    if !success {
         return Err("GitHub request failed");
     }
-    serde_json::from_slice(&bytes).map_err(|_| "invalid GitHub response")
+    serde_json::from_slice(body).map_err(|_| "invalid GitHub response")
 }
 
 fn valid_component(s: &str) -> bool {
@@ -986,6 +1098,72 @@ pub(super) mod tests {
     }
     fn observe(s: &Snapshot, f: impl FnMut(&str) -> Option<Value>) -> Option<Receipt> {
         inspect("org/name", "main", &policy(), s, only(s), f).unwrap()
+    }
+    #[test]
+    fn check_faults_are_sanitized_and_absence_needs_independent_evidence() {
+        for (status, expected) in [
+            ("401", GH_AUTH),
+            ("403", GH_DENIED),
+            ("403\r\nX-RateLimit-Remaining: 0", GH_RATE),
+            ("404", GH_HIDDEN),
+            ("408", GH_TIMEOUT),
+            ("429", GH_RATE),
+            ("503", GH_DOWN),
+            ("302", "unexpected GitHub status"),
+        ] {
+            assert_eq!(
+                decode(
+                    false,
+                    format!("HTTP/2.0 {status}\r\n\r\nprivate").as_bytes()
+                ),
+                Err(expected)
+            );
+        }
+        assert_eq!(decode(true, b"HTTP/2.0 200 OK\r\n\r\n[]"), Ok(json!([])));
+        assert!(decode(false, b"private").is_err());
+        let s = check();
+        let poll = |control: Result<Value, &'static str>, matches: Result<Value, &'static str>| {
+            poll_with("org/name", "main", &policy(), &s, only(&s), |path| {
+                if path.contains("issue-") {
+                    control.clone()
+                } else if path.contains("matching-refs") {
+                    matches.clone()
+                } else {
+                    Err(GH_HIDDEN)
+                }
+            })
+        };
+        let visible = Ok(
+            json!({"ref":"refs/heads/factory/issue-1","object":{"type":"commit","sha":sha('a')}}),
+        );
+        assert_eq!(poll(visible.clone(), Ok(json!([]))), Err(GH_MISSING.into()));
+        assert_eq!(
+            poll(visible.clone(), Ok(json!([{}]))),
+            Err(GH_HIDDEN.into())
+        );
+        assert_eq!(poll(visible.clone(), Err(GH_DENIED)), Err(GH_DENIED.into()));
+        assert_eq!(poll(Ok(json!({})), Ok(json!([]))), Err(GH_HIDDEN.into()));
+        assert_eq!(poll(Err(GH_HIDDEN), Ok(json!([]))), Err(GH_HIDDEN.into()));
+        assert_eq!(
+            poll_with("org/name", "main", &policy(), &s, only(&s), |p| api(p)
+                .ok_or(GH_DOWN)),
+            Ok(Some(Receipt::Verified {
+                candidate: Some(sha('b'))
+            }))
+        );
+        let mut stale = s.clone();
+        stale.pending.clear();
+        assert_eq!(
+            poll_with(
+                "org/name",
+                "main",
+                &policy(),
+                &stale,
+                only(&s),
+                |_| panic!()
+            ),
+            Ok(None)
+        );
     }
     #[test]
     fn published_on_intermediate_parent_cannot_poll_forever() {
