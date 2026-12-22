@@ -8,7 +8,9 @@ The worker owns repairs and repeat verification. An Inspector is optional for an
 
 The private executor supports five concurrent assignments. Only a native QA request occupies one of two exclusive slots. Other work proceeds while both slots are busy. A request waits up to 20 minutes for a clean slot. There is no global simulator claim for new plans. Existing claims and blocked candidates retain their original rules.
 
-When the assignment includes local_vm, stage your changes and run the following from the worktree. Supply a standalone Swift XCTestCase outside the staged tree. Use XCUIApplication(bundleIdentifier: "com.bradcarter.brad-os"), activate the installed app and check an actual interaction. Capture named XCTAttachment screenshots with lifetime .keepAlways. Follow the launch environment in the assignment when relaunching.
+The implementor owns routine testing, UI verification and repair. An explicitly assigned native Check can use the same disposable guest with read-only GitHub access and a fresh lease. It runs on the clean assigned tree, reports independent observations and cannot publish. Planning, artifact, assessment and refresh assignments receive no guest lease.
+
+For a Code assignment with local_vm, stage your changes and run the following from the worktree. Supply a standalone Swift XCTestCase outside the staged tree. Use XCUIApplication(bundleIdentifier: "com.bradcarter.brad-os"), activate the installed app and check an actual interaction. Capture named XCTAttachment screenshots with lifetime .keepAlways. Follow the launch environment in the assignment when relaunching.
 
 ```sh
 /Users/bradcarter/.local/share/brados-factory/live/bin/factory-vm Journey.swift proof-1

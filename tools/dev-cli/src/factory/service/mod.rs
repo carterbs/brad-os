@@ -50,6 +50,8 @@ fn live_guidance(role: Role) -> &'static str {
 #[test]
 fn live_roles_and_refresh_keep_the_seed_read_only() {
     assert!(live_guidance(Role::Planner).contains("two exclusive"));
+    assert!(live_guidance(Role::Planner)
+        .contains("Do not create a Check to repeat routine Code verification"));
     assert!(live_guidance(Role::Worker).contains("QA-Tree"));
     assert!(live_guidance(Role::Inspector).contains("named concrete risk"));
     assert!(live_guidance(Role::Integrator).contains("No routine Integrator"));
@@ -191,6 +193,32 @@ fn route_tools(prompt: &mut Value) {
     prompt["verification"]=json!("Build tooling only. Run all approved tooling checks, preserve baseline evidence, npm run validate, normal hooks and protected CI. Record QA-Tree, QA-Tests, QA-Review and QA-UI with an explanation of why no UI is affected. Do not launch the app or request screenshots. If any approved requirement needs native QA, stop and report it.");
 }
 
+// Only Check tasks asking for executable native verification borrow the
+// simulator broker. The read profile and the evidence schema stay unchanged.
+fn native_check(spec: &Spec, profile: Option<&str>, refresh: bool) -> bool {
+    !refresh
+        && profile == Some("read")
+        && spec.kind == Kind::Check
+        && [&spec.objective, &spec.evidence]
+            .into_iter()
+            .chain(&spec.criteria)
+            .any(|s| {
+                let text = s.to_ascii_lowercase();
+                [
+                    "simulator",
+                    "xcuitest",
+                    "xctest",
+                    "bradostests",
+                    "factory-vm",
+                    "locked-mac-qa",
+                    "swift test",
+                    "mac_qa",
+                ]
+                .iter()
+                .any(|k| text.contains(k))
+            })
+}
+
 // App Server can retain the previous shell environment on thread/resume.
 // A lease belongs only to the new turn and dies when that turn stops.
 fn worker_thread<'a>(
@@ -199,6 +227,13 @@ fn worker_thread<'a>(
     reserved: bool,
     refresh: bool,
 ) -> Option<&'a str> {
+    if reserved && prompt["task"]["kind"] == "Check" {
+        prompt["local_vm"] = json!(include_str!(
+            "../../../../../factory/prompts/native-check.md"
+        ));
+        prompt["allowed_paths"] = json!([]);
+        return None;
+    }
     if reserved {
         qa_route::apply(prompt);
         // The project-wide planner allowlist can include files the current
@@ -214,6 +249,59 @@ fn worker_thread<'a>(
     } else {
         prior.map(Binding::thread)
     }
+}
+
+#[test]
+fn only_assigned_native_checks_get_read_only_vm() {
+    let mut task = fixtures::spec();
+    task.kind = Kind::Check;
+    task.objective = "Inspect the implementation.".into();
+    task.evidence = "Source inspection only.".into();
+    task.criteria.clear();
+    assert!(!native_check(&task, Some("read"), false));
+    task.criteria
+        .insert("Confirm backgrounding on the simulator".into());
+    assert!(native_check(&task, Some("read"), false));
+    for role in [None, Some("code"), Some("integration")] {
+        assert!(!native_check(&task, role, false));
+    }
+    assert!(!native_check(&task, Some("read"), true));
+    for kind in [Kind::Planning, Kind::Code, Kind::Integration, Kind::Review] {
+        task.kind = kind;
+        assert!(!native_check(&task, Some("read"), false));
+    }
+    task.kind = Kind::Check;
+    task.criteria.clear();
+    task.evidence = "Run BradOSTests in isolation".into();
+    assert!(native_check(&task, Some("read"), false));
+    task.evidence.clear();
+    task.objective = "Run XCTest".into();
+    assert!(native_check(&task, Some("read"), false));
+}
+
+#[test]
+fn native_check_preserves_evidence_and_never_inherits_publication() {
+    let prior = Binding::new(7, "old".into(), "turn".into()).unwrap();
+    let mut p = json!({"allowed_paths":["ios"],"task":{"kind":"Check","paths":["ios/A.swift"],"evidence":"exercise relaunch"}});
+    let task = p["task"].clone();
+    assert_eq!(worker_thread(&mut p, Some(&prior), true, false), None);
+    assert_eq!(p["task"], task);
+    assert_eq!(p["allowed_paths"], json!([]));
+    for k in ["scope", "repair", "mac_qa"] {
+        assert!(p[k].is_null());
+    }
+    let vm = p["local_vm"].as_str().unwrap();
+    for text in [
+        "factory-vm",
+        "QA-Tree",
+        "--brados-core",
+        "BradOSTests",
+        "Never edit",
+        "evidence",
+    ] {
+        assert!(vm.contains(text), "{text}");
+    }
+    assert!(!vm.contains("Publish only"));
 }
 
 #[test]
@@ -650,7 +738,9 @@ impl Service {
             && tooling_checks(&state.issues[&issue], attempt)
             && !state.recheck_parent(attempt.parent)
             && !refill::required(&state, attempt.parent);
-        let native = profile == Some("code") && !tools_only && spec.kind == Kind::Code;
+        let check_vm = native_check(&spec, profile, refresh);
+        let native =
+            check_vm || (profile == Some("code") && !tools_only && spec.kind == Kind::Code);
         if profile.is_some() {
             if let Err(reason) =
                 handoff::ready(&Path::new(identity::ROOT).join("bin"), tools_only, native)
@@ -669,8 +759,12 @@ impl Service {
             }
             match vm::Lease::reserve() {
                 Ok(pair) => {
-                    prompt["local_vm"] =
-                        json!(include_str!("../../../../../factory/prompts/local-vm.md"));
+                    if check_vm {
+                        instructions.push_str("\n\nFor this Check use the read-only local_vm instructions. Code repair and publication directions do not apply.");
+                    } else {
+                        prompt["local_vm"] =
+                            json!(include_str!("../../../../../factory/prompts/local-vm.md"));
+                    }
                     Some(pair)
                 }
                 Err(_) => {

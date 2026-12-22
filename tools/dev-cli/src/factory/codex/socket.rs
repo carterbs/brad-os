@@ -295,8 +295,8 @@ impl Socket {
             params["config"]["shell_environment_policy"] = json!({"inherit":"all","set":{"GH_CONFIG_DIR":format!("{}/{name}",identity::ROOT)}});
         }
         if let Some(credential) = vm {
-            if profile != Some("code") || artifact.is_some() {
-                return Err("VM requires Code profile".into());
+            if !matches!(profile, Some("code" | "read")) || artifact.is_some() || resume.is_some() {
+                return Err("VM requires a fresh Code or read-only verification turn".into());
             }
             params["config"]["shell_environment_policy"]["set"]["BRAD_VM_LEASE"] =
                 json!(credential);
@@ -665,14 +665,47 @@ pub(in crate::factory) mod tests {
     }
 
     #[test]
+    fn lease_cannot_reach_integrator_or_resumed_thread() {
+        let (socket, server) = serve(|ws| {
+            init(ws);
+        });
+        let mut s = socket.unwrap();
+        for (profile, previous) in [
+            (None, None),
+            (Some("integration"), None),
+            (Some("read"), Some("old")),
+            (Some("code"), Some("old")),
+        ] {
+            let err = s
+                .launch(
+                    profile,
+                    Some("lab"),
+                    None,
+                    "worker",
+                    "medium",
+                    "/worker",
+                    "instructions",
+                    "prompt",
+                    json!({}),
+                    previous,
+                )
+                .unwrap_err();
+            assert!(err.contains("fresh Code"));
+        }
+        server.join().unwrap();
+    }
+
+    #[test]
     fn live_requires_exact_workspace_profile() {
         for (name, network, extends, extra, ok) in [
+            ("read", true, ":workspace", false, true),
             ("code", true, ":workspace", false, true),
             ("other", true, ":workspace", false, false),
             ("code", false, ":workspace", false, false),
             ("code", true, ":read-only", false, false),
             ("code", true, ":workspace", true, false),
         ] {
+            let requested = if name == "read" { "read" } else { "code" };
             let (socket, server) = serve(move |ws| {
                 init(ws);
                 let r = take(ws, "thread/start");
@@ -681,10 +714,10 @@ pub(in crate::factory) mod tests {
                     r["params"]["config"]["shell_environment_policy"]["set"]["BRAD_VM_LEASE"],
                     "lab"
                 );
-                assert_eq!(r["params"]["config"]["default_permissions"], "code");
+                assert_eq!(r["params"]["config"]["default_permissions"], requested);
                 assert_eq!(
                     r["params"]["config"]["shell_environment_policy"]["set"],
-                    json!({"GH_CONFIG_DIR":format!("{}/code",identity::ROOT),"BRAD_VM_LEASE":"lab"})
+                    json!({"GH_CONFIG_DIR":format!("{}/{requested}",identity::ROOT),"BRAD_VM_LEASE":"lab"})
                 );
                 let mut t = settings();
                 t["cwd"] = json!("/worker");
@@ -698,7 +731,7 @@ pub(in crate::factory) mod tests {
                 }
             });
             let result = socket.unwrap().launch(
-                Some("code"),
+                Some(requested),
                 Some("lab"),
                 None,
                 "worker",
