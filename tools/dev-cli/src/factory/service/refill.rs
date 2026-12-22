@@ -1092,6 +1092,13 @@ pub(super) fn refill(
             if db.assigned_head(n).ok()? != i.head {
                 return None;
             }
+            if !continuation::reviewing(s, r) {
+                // Prove ancestry from the worker's actual base, plus
+                // absence of every issue and task ref, before reassessment.
+                return github::private_base(id, backlog::base(s, r.parent)?, |path| {
+                    github::get(path, deadline)
+                });
+            }
             github::resume_base(id, i, continuation::original(s, r)?, |path| {
                 github::get(path, deadline)
             })
