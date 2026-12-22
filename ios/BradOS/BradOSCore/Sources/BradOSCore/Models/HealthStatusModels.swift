@@ -133,6 +133,11 @@ public struct HealthSyncReport: Equatable {
         HealthSyncMetric.allCases.contains { outcome(for: $0)?.isProblem == true }
     }
 
+    /// A partial failure must remain eligible for the next foreground retry.
+    public var canAdvanceLastSync: Bool {
+        hasAnyOutcome && !hasProblems
+    }
+
     public var summary: String {
         HealthSyncMetric.allCases.compactMap { metric in
             outcome(for: metric).map { "\(metric.title): \($0.statusText)" }

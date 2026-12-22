@@ -141,25 +141,19 @@ struct TodayFocusView: View {
     }
 
     func isToday(_ dayIndex: Int) -> Bool {
-        selection.isToday(dayIndex)
+        dayIndex == todayDayIndex
     }
 }
 
 struct TodayFocusSelectionState {
-    let todayDayIndex: Int
     private(set) var selectedDayIndex: Int
 
     init(todayDayIndex: Int) {
-        self.todayDayIndex = todayDayIndex
         self.selectedDayIndex = todayDayIndex
     }
 
     mutating func select(dayIndex: Int) {
         selectedDayIndex = dayIndex
-    }
-
-    func isToday(_ dayIndex: Int) -> Bool {
-        dayIndex == todayDayIndex
     }
 }
 
