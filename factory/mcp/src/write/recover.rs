@@ -17,6 +17,18 @@ impl Registry {
         let key = string(&mut args, "task", true)?;
         let run = number(&mut args, "run")?;
         let action = match name {
+            "resolve_stopped_task" if args.get("retry_once").is_some() => {
+                let mut retry = take(&mut args, "retry_once")?;
+                let action = Recovery::RetryOnce {
+                    revision: number(&mut retry, "revision")?,
+                    digest: string(&mut retry, "digest", true)?,
+                    head: string(&mut retry, "head", true)?,
+                    readiness: string(&mut retry, "readiness", false)?,
+                    rationale: string(&mut args, "rationale", false)?,
+                };
+                end(retry)?;
+                action
+            }
             "resolve_stopped_task" => Recovery::Guide {
                 rationale: string(&mut args, "rationale", false)?,
                 options: if args.get("options").is_some() {
@@ -64,6 +76,9 @@ impl Registry {
                     }
                 }
                 state.recovery_command(issue, key, run, action)?;
+                if let Recovery::RetryOnce { head, .. } = action {
+                    db.check_retry_launch(&state, run, head)?;
+                }
             }
         }
         enqueue(db, id, version, command)

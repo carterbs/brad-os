@@ -45,8 +45,10 @@ pub fn recovery() -> [Value; 2] {
     let digest = json!({"type":"string","pattern":"^[0-9a-f]{64}$"});
     [
         command("resolve_stopped_task",
-            "Resume only the exact stopped blocked task from get_blockers. Give a rationale and optionally two distinct suggestions. No change to approved scope or live provider approvals.",
+            "Resume only the exact stopped blocked task from get_blockers. For exhausted Code retries only, supply retry_once after independently verifying readiness, without options. Otherwise optionally give two suggestions. No change to approved scope or live provider approvals.",
             json!({"issue":number(),"task":identifier(),"run":number(),"rationale":text(),
+                   "retry_once":{"type":"object","additionalProperties":false,"required":["revision","digest","head","readiness"],
+                     "properties":{"revision":number(),"digest":digest,"head":identifier(),"readiness":text()}},
                    "options":{"type":"array","minItems":2,"maxItems":2,"uniqueItems":true,"items":text()}}),
             &["issue","task","run","rationale"]),
         command("revise_blocked_issue",

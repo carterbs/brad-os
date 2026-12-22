@@ -141,9 +141,7 @@ impl Registry {
                 .decisions
                 .iter()
                 .any(|d| d.proposal.as_ref() == Some(&proposal) || d.decision == decision)
-            || s.issues
-                .values()
-                .any(|i| i.decision == decision || i.previous_decisions.contains(&decision))
+            || s.consumed(&decision)
         {
             return Err("proposal or decision unavailable".into());
         }
