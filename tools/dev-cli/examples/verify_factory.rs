@@ -33,7 +33,7 @@ use std::{
     env,
     error::Error,
     fs,
-    panic::{AssertUnwindSafe, catch_unwind},
+    panic::{catch_unwind, AssertUnwindSafe},
     path::{Path, PathBuf},
     process::{Command, ExitStatus},
     sync::{
@@ -50,6 +50,7 @@ const TLC_CONCURRENCY: usize = 4;
 struct TlcCase {
     name: &'static str,
     distinct: usize,
+    dump_vectors: bool,
 }
 
 macro_rules! tlc_case {
@@ -57,15 +58,26 @@ macro_rules! tlc_case {
         TlcCase {
             name: $name,
             distinct: $distinct,
+            dump_vectors: false,
+        }
+    };
+}
+
+macro_rules! tlc_refinement_case {
+    ($name:literal, $distinct:literal) => {
+        TlcCase {
+            name: $name,
+            distinct: $distinct,
+            dump_vectors: true,
         }
     };
 }
 
 const CASES: &[TlcCase] = &[
-    tlc_case!("Admission", 1152),
-    tlc_case!("Artifacts", 4104),
+    tlc_refinement_case!("Admission", 1152),
+    tlc_refinement_case!("Artifacts", 4104),
     tlc_case!("WorkerQA", 111),
-    tlc_case!("QaRepair", 192),
+    tlc_refinement_case!("QaRepair", 192),
     tlc_case!("UnsafeQaRepair", 0),
     tlc_case!("WorkerPool", 16),
     tlc_case!("GuestQueue", 6),
@@ -74,22 +86,22 @@ const CASES: &[TlcCase] = &[
     tlc_case!("MacSlots", 608),
     tlc_case!("DirtyMac", 0),
     tlc_case!("StaleQA", 0),
-    tlc_case!("RoleDispatch", 45),
-    tlc_case!("Attention", 40),
-    tlc_case!("Wake", 46080),
-    tlc_case!("Foreman", 128),
-    tlc_case!("TaskRecovery", 3072),
+    tlc_refinement_case!("RoleDispatch", 45),
+    tlc_refinement_case!("Attention", 40),
+    tlc_refinement_case!("Wake", 46080),
+    tlc_refinement_case!("Foreman", 128),
+    tlc_refinement_case!("TaskRecovery", 3072),
     tlc_case!("Reconcile", 1552),
     tlc_case!("UnsafeRecheck", 0),
     tlc_case!("Adoption", 353),
     tlc_case!("Stranded", 0),
-    tlc_case!("FactoryService", 84),
+    tlc_refinement_case!("FactoryService", 84),
     tlc_case!("UnsafeService", 0),
     tlc_case!("PromptRotation", 112),
     tlc_case!("UnsafePromptRotation", 0),
-    tlc_case!("IssueGate", 43),
-    tlc_case!("CodexRead", 2880),
-    tlc_case!("CodexSignals", 316),
+    tlc_refinement_case!("IssueGate", 43),
+    tlc_refinement_case!("CodexRead", 2880),
+    tlc_refinement_case!("CodexSignals", 316),
     tlc_case!("OwnershipDeadline", 123),
     tlc_case!("MissedDeadline", 0),
     tlc_case!("Continuation", 40),
@@ -100,7 +112,7 @@ const CASES: &[TlcCase] = &[
     tlc_case!("FailureJournal", 300),
     tlc_case!("LostFailure", 0),
     tlc_case!("ErasedFailure", 0),
-    tlc_case!("ExecutorProgress", 246),
+    tlc_refinement_case!("ExecutorProgress", 246),
     tlc_case!("Orphan", 0),
     tlc_case!("Stale", 0),
     tlc_case!("RefillProgress", 7296),
@@ -110,7 +122,7 @@ const CASES: &[TlcCase] = &[
     tlc_case!("FloorProgress", 632),
     tlc_case!("NoWatchdog", 0),
     tlc_case!("FalseGreen", 0),
-    tlc_case!("FaultRecovery", 74),
+    tlc_refinement_case!("FaultRecovery", 74),
     tlc_case!("SilentFault", 0),
     tlc_case!("UnsafeAdmission", 0),
     tlc_case!("FrozenProbe", 0),
@@ -170,17 +182,15 @@ where
                 let sender = sender.clone();
                 let next = &next;
                 let run = &run;
-                scope.spawn(move || {
-                    loop {
-                        let index = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(item) = items.get(index) else {
-                            break;
-                        };
-                        let result = catch_unwind(AssertUnwindSafe(|| run(item)))
-                            .unwrap_or_else(|_| Err("verification worker panicked".to_string()));
-                        if sender.send((index, result)).is_err() {
-                            break;
-                        }
+                scope.spawn(move || loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = items.get(index) else {
+                        break;
+                    };
+                    let result = catch_unwind(AssertUnwindSafe(|| run(item)))
+                        .unwrap_or_else(|_| Err("verification worker panicked".to_string()));
+                    if sender.send((index, result)).is_err() {
+                        break;
                     }
                 })
             })
@@ -391,28 +401,25 @@ fn prepare_case(case: TlcCase, root: &Path, temp: &Path) -> Result<TlcWorkspace,
     })
 }
 
+fn tlc_args<'a>(case: TlcCase, config: &'a str, spec: &'a str) -> Vec<&'a str> {
+    let mut args = vec!["tlc2.TLC", "-workers", "1", "-fp", "0", "-seed", "42"];
+    if case.dump_vectors {
+        args.extend(["-dump", "vectors"]);
+    }
+    args.extend(["-config", config, spec]);
+    args
+}
+
 fn run_case(case: TlcCase, root: &Path, jar: &Path, temp: &Path) -> Result<TlcOutput, String> {
     let workspace = prepare_case(case, root, temp)?;
     let java_temp = workspace.directory.join("java-tmp");
+    let args = tlc_args(case, &workspace.config, workspace.spec);
     let output = Command::new("java")
         .current_dir(&workspace.directory)
         .arg(format!("-Djava.io.tmpdir={}", java_temp.display()))
         .args(["-XX:+UseParallelGC", "-Xmx1g", "-cp"])
         .arg(jar)
-        .args([
-            "tlc2.TLC",
-            "-workers",
-            "1",
-            "-fp",
-            "0",
-            "-seed",
-            "42",
-            "-dump",
-            "vectors",
-            "-config",
-            &workspace.config,
-            workspace.spec,
-        ])
+        .args(args)
         .output()
         .map_err(|error| format!("{}: {error}", case.name))?;
     let log = String::from_utf8(output.stdout)
@@ -566,14 +573,79 @@ fn main() -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Barrier;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Barrier;
 
     #[test]
     fn case_inventory_is_preserved() {
         assert_eq!(CASES.len(), 59);
         let mut names = std::collections::HashSet::new();
         assert!(CASES.iter().all(|case| names.insert(case.name)));
+    }
+
+    #[test]
+    fn tlc_arguments_dump_vectors_only_for_rust_refinements() {
+        assert_eq!(
+            tlc_args(tlc_refinement_case!("Refined", 1), "model.cfg", "Model.tla"),
+            vec![
+                "tlc2.TLC",
+                "-workers",
+                "1",
+                "-fp",
+                "0",
+                "-seed",
+                "42",
+                "-dump",
+                "vectors",
+                "-config",
+                "model.cfg",
+                "Model.tla",
+            ]
+        );
+        assert_eq!(
+            tlc_args(tlc_case!("Safety", 1), "model.cfg", "Model.tla"),
+            vec![
+                "tlc2.TLC",
+                "-workers",
+                "1",
+                "-fp",
+                "0",
+                "-seed",
+                "42",
+                "-config",
+                "model.cfg",
+                "Model.tla",
+            ]
+        );
+    }
+
+    #[test]
+    fn only_rust_refinement_cases_write_vector_dumps() {
+        let actual = CASES
+            .iter()
+            .filter(|case| case.dump_vectors)
+            .map(|case| case.name)
+            .collect::<std::collections::HashSet<_>>();
+        let expected = [
+            "Admission",
+            "Artifacts",
+            "QaRepair",
+            "RoleDispatch",
+            "Attention",
+            "Wake",
+            "Foreman",
+            "TaskRecovery",
+            "FactoryService",
+            "IssueGate",
+            "CodexRead",
+            "CodexSignals",
+            "FaultRecovery",
+            "ExecutorProgress",
+        ]
+        .into_iter()
+        .collect::<std::collections::HashSet<_>>();
+
+        assert_eq!(actual, expected);
     }
 
     #[test]
