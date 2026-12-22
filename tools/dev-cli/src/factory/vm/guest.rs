@@ -17,16 +17,76 @@ fn cmd(name: &str, args: &[&str]) -> Command {
     c
 }
 fn logged(mut c: Command, background: bool) -> io::Result<()> {
-    let log = File::options().create(true).append(true).open("qa.log")?;
+    // The attachment exporter can print hundreds of hierarchy filenames.
+    // Never let them evict the test failure from the bounded result.
+    let name = Path::new(c.get_program())
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let first = c.get_args().next().and_then(|s| s.to_str());
+    let (step, file) = match (name.as_str(), first) {
+        ("xcrun", Some("xcresulttool")) => ("export UI attachments", "attachments.log"),
+        ("xcrun", Some("simctl")) => ("simulator setup", "qa.log"),
+        ("xcodebuild", Some("test")) => ("UI tests", "qa.log"),
+        ("xcodebuild", _) => ("build app", "qa.log"),
+        _ => (name.as_str(), "qa.log"),
+    };
+    let log = File::options().create(true).append(true).open(file)?;
     let mut child = c
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log)
-        .spawn()?;
+        .spawn()
+        .map_err(|e| Error::new(e.kind(), format!("{step}: {e}")))?;
     if !background {
-        require(child.wait()?.success(), "guest command failed")?;
+        let status = child.wait()?;
+        if !status.success() {
+            return Err(Error::other(format!("{step}: {status}")));
+        }
     }
     Ok(())
+}
+// SHA-256 of BradOS project.yml at 2f5cc72 and 71b9491^, before the
+// project first tracked Package.resolved. Both used the 0.63.2 range.
+// Only the offline simulator supports these historical manifests.
+const SWIFTLINT_REVISION: &str = "ef7d692fc6706e8f5628e26bcafaefa445c58a97";
+const LEGACY_PROJECTS: &[&str] = &[
+    "3cc8ff68b9f4c082c38aedea1d7acf4397cbcb43255d03bc0d5a793f924c19f4",
+    "462e2a37e6dde5cc4c34127771e86bc817d948794eed783648e8050c90d1f19d",
+];
+fn swift_pins(root: &Path, kit: &Path, legacy: &[&str]) -> io::Result<Vec<u8>> {
+    let pins = fs::read(kit.join("Package.resolved"))?;
+    let lock = root.join(LOCK);
+    if lock.symlink_metadata().is_ok() {
+        require(
+            fs::read(lock)? == pins,
+            "dependency pins changed, refresh offline kit",
+        )?;
+        return Ok(pins);
+    }
+    require(
+        !lock.try_exists()?
+            && legacy.contains(&hex(&fs::read(root.join("ios/BradOS/project.yml"))?).as_str()),
+        "missing Package.resolved for an unknown project, refresh offline kit",
+    )?;
+    // The version requirement needs the release tag as well as the
+    // immutable commit. Preserve all network locations and revisions.
+    let mut data: serde_json::Value = serde_json::from_slice(&pins)?;
+    let plugin = data["pins"]
+        .as_array_mut()
+        .and_then(|items| {
+            items
+                .iter_mut()
+                .find(|p| p["identity"] == "swiftlintplugins")
+        })
+        .ok_or(Error::other("missing offline SwiftLint pin"))?;
+    require(
+        plugin["state"]["revision"] == SWIFTLINT_REVISION && plugin["state"]["version"].is_null(),
+        "unexpected offline SwiftLint pin",
+    )?;
+    plugin["state"]["version"] = serde_json::json!("0.65.1");
+    Ok(serde_json::to_vec(&data)?)
 }
 fn prepare(share: &str) -> io::Result<()> {
     logged(cmd("tar", &["xf", &format!("{share}/kit/kit.tar")]), false)?;
@@ -34,16 +94,19 @@ fn prepare(share: &str) -> io::Result<()> {
         cmd("tar", &["xf", &format!("{share}/job/source.tar.gz")]),
         false,
     )?;
-    for file in ["package-lock.json", LOCK] {
-        require(
-            fs::read(file)?
-                == fs::read(
-                    Path::new(share)
-                        .join("kit")
-                        .join(Path::new(file).file_name().unwrap()),
-                )?,
-            "dependency pins changed, refresh offline kit",
-        )?;
+    require(
+        fs::read("package-lock.json")
+            .map_err(|e| Error::new(e.kind(), format!("source package-lock.json: {e}")))?
+            == fs::read(Path::new(share).join("kit/package-lock.json"))?,
+        "dependency pins changed, refresh offline kit",
+    )?;
+    let pins = swift_pins(
+        Path::new("."),
+        &Path::new(share).join("kit"),
+        LEGACY_PROJECTS,
+    )?;
+    if !Path::new(LOCK).try_exists()? {
+        fs::write("offline-pins.log","Source has no Package.resolved. Testing the archived project with the offline kit and SwiftLintPlugins 0.65.1.\n")?;
     }
     require(
         !Path::new("ios/BradOS/BradOS/GoogleService-Info.plist").exists(),
@@ -53,7 +116,6 @@ fn prepare(share: &str) -> io::Result<()> {
         "ios/BradOS/BradOS/GoogleService-Info.plist",
         include_bytes!("../../qa_start/synthetic.plist"),
     )?;
-    let pins = fs::read(LOCK)?;
     let mut generate = cmd(
         std::env::current_dir()?
             .join("bin/xcodegen")
@@ -68,7 +130,7 @@ fn prepare(share: &str) -> io::Result<()> {
     let git = |args: &[&str]| {
         output(cmd("git", &["-C", "SourcePackages/checkouts/SwiftLintPlugins"]).args(args))
     };
-    let fingerprint = "ef7d692fc6706e8f5628e26bcafaefa445c58a97";
+    let fingerprint = SWIFTLINT_REVISION;
     require(
         git(&["rev-parse", "HEAD"])? == format!("{fingerprint}\n").as_bytes()
             && git(&["status", "--porcelain"])?.is_empty(),
@@ -178,7 +240,7 @@ fn services() -> io::Result<()> {
     Err(Error::other("guest service readiness timeout"))
 }
 fn journey(share: &str) -> io::Result<()> {
-    prepare(share)?;
+    prepare(share).map_err(|e| Error::new(e.kind(), format!("prepare offline inputs: {e}")))?;
     // Only the opt-in archive includes the wrapper. Run it inside this
     // disposable guest, before starting any backend or simulator processes.
     if Path::new(".nvmrc").try_exists()? {
@@ -214,7 +276,7 @@ fn journey(share: &str) -> io::Result<()> {
     let id = device.trim();
     let dest = format!("platform=iOS Simulator,id={id}");
     logged(cmd("xcrun", &["simctl", "boot", id]), false)?;
-    services()?;
+    services().map_err(|e| Error::new(e.kind(), format!("start synthetic services: {e}")))?;
     logged(
         cmd(
             "xcodebuild",
@@ -297,7 +359,7 @@ fn journey(share: &str) -> io::Result<()> {
         ),
         false,
     );
-    logged(
+    let export = logged(
         cmd(
             "xcrun",
             &[
@@ -311,8 +373,10 @@ fn journey(share: &str) -> io::Result<()> {
             ],
         ),
         false,
-    )?;
+    );
+    // The first failing step is the useful one, even if it left no bundle.
     result?;
+    export?;
     if hosted_requested(&fs::read(format!("{share}/job/Journey.swift"))?) {
         app_tests(id)?;
     }
@@ -477,8 +541,15 @@ fn run(share: &str, work: &str, writer: impl Write) -> io::Result<()> {
         file.take(32768).read_to_end(&mut bytes)?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
+    if let Ok(file) = File::open("offline-pins.log") {
+        log.push_str(&tail(file)?);
+    }
     if let Ok(file) = File::open("qa.log") {
         log.push_str(&tail(file)?);
+    }
+    if let Ok(attachments) = File::open("attachments.log") {
+        log.push_str("\nUI attachments\n");
+        log.push_str(&tail(attachments)?);
     }
     if let Ok(hosted) = File::open("hosted.log") {
         log.push_str("\nBradOSTests hosted suite\n");
@@ -523,6 +594,45 @@ mod tests {
         assert_eq!(read(), r#"{"original":[2,1],"other":[1,1]}"#);
         write!(f, "partial").unwrap();
         assert_eq!(read(), "incomplete");
+    }
+
+    #[test]
+    fn unpinned_historical_project_uses_the_exact_offline_revision_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join(LOCK).parent().unwrap()).unwrap();
+        let project = root.join("ios/BradOS/project.yml");
+        fs::write(&project, "legacy").unwrap();
+        let hash = hex(b"legacy");
+        let read = || swift_pins(root, root, &[&hash]);
+        let raw=br#"{"pins":[{"identity":"other","state":{"revision":"unchanged"}},{"identity":"swiftlintplugins","state":{"revision":"ef7d692fc6706e8f5628e26bcafaefa445c58a97"}}]}"#;
+        fs::write(root.join("Package.resolved"), raw).unwrap();
+        let expected: serde_json::Value = serde_json::from_slice(raw).unwrap();
+        let mut resolved: serde_json::Value = serde_json::from_slice(&read().unwrap()).unwrap();
+        assert_eq!(resolved["pins"][1]["state"]["version"], "0.65.1");
+        resolved["pins"][1]["state"]
+            .as_object_mut()
+            .unwrap()
+            .remove("version");
+        assert_eq!(resolved, expected);
+        assert!(!root.join(LOCK).exists());
+        fs::write(&project, "unrecognized").unwrap();
+        assert!(read().unwrap_err().to_string().contains("Package.resolved"));
+        fs::write(&project, "legacy").unwrap();
+        fs::write(root.join(LOCK), "different").unwrap();
+        assert!(read().is_err());
+        fs::write(root.join(LOCK), raw).unwrap();
+        assert_eq!(read().unwrap(), raw);
+        fs::remove_file(root.join(LOCK)).unwrap();
+        for bad in [
+            "{}",
+            "invalid",
+            r#"{"pins":[]}"#,
+            r#"{"pins":[{"identity":"swiftlintplugins","state":{"revision":"changed"}}]}"#,
+        ] {
+            fs::write(root.join("Package.resolved"), bad).unwrap();
+            assert!(read().is_err());
+        }
     }
 
     // Spawn a separate test process so the simulated guest never changes the
@@ -579,6 +689,27 @@ mod tests {
             fs::remove_file("ios/BradOS/BradOS/GoogleService-Info.plist").unwrap();
             fs::write("../share/kit/package-lock.json", "different").unwrap();
             assert!(prepare(root.join("share").to_str().unwrap()).is_err());
+            assert!(logged(Command::new("absent-guest-utility"), false)
+                .unwrap_err()
+                .to_string()
+                .contains("absent-guest-utility"));
+            let mut test = Command::new("/bin/sh");
+            test.args(["-c", "echo unique-failure; exit 44"]);
+            let err = logged(test, false).unwrap_err().to_string();
+            assert!(
+                err.contains("44") && err.contains("sh") && !err.contains("unique-failure"),
+                "{err}"
+            );
+            let mut exporter = cmd("xcrun", &["xcresulttool", "export", "attachments"]);
+            exporter.args(["Dummy"]);
+            logged(exporter, false).unwrap();
+            assert!(fs::read_to_string("qa.log")
+                .unwrap()
+                .contains("unique-failure"));
+            assert!(!fs::read_to_string("qa.log").unwrap().contains("Dummy"));
+            assert!(fs::read_to_string("attachments.log")
+                .unwrap()
+                .contains("Dummy"));
             return;
         }
         let tmp = tempfile::tempdir().unwrap();
@@ -637,6 +768,7 @@ mod tests {
                     r#"
 case "$1 $2" in
   "simctl create") echo dummy;;
+  "xcresulttool export") echo "$@";;
   "xcresulttool get")
     test "$*" = "xcresulttool get test-results summary --path hosted.xcresult" || exit 1
     if test -e malformed-hosted; then echo invalid
