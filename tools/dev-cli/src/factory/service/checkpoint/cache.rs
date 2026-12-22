@@ -383,16 +383,39 @@ mod tests {
         )
         .unwrap();
         fs::write(job.join("recovery.patch"), "keep").unwrap();
+        let deps = tree.join("target/debug/deps");
         let build = || {
             assert!(std::process::Command::new(env!("CARGO"))
                 .current_dir(&tree)
                 .args(["build", "--offline", "--target-dir", "target"])
                 .status()
                 .unwrap()
-                .success())
+                .success());
+            // Cargo 1.100 always uses per-crate build directories. Recreate
+            // the deployed Mac's older layout with real rustc outputs while
+            // leaving the new layout outside the cleaner's allowlist.
+            if tree.join("target/debug/build/data").is_dir() {
+                fs::create_dir_all(&deps).unwrap();
+                assert!(Process::new("rustc")
+                    .current_dir(&tree)
+                    .args([
+                        "--crate-name",
+                        "data",
+                        "--crate-type",
+                        "lib",
+                        "--emit=dep-info,metadata,link",
+                        "-C",
+                        "extra-filename=-0123456789abcdef",
+                        "--out-dir",
+                    ])
+                    .arg(&deps)
+                    .arg("data/src/lib.rs")
+                    .status()
+                    .unwrap()
+                    .success());
+            }
         };
         build();
-        let deps = tree.join("target/debug/deps");
         let evidence = deps.join("qa.log");
         fs::write(&evidence, "keep").unwrap();
         let check = |s: &Snapshot, dry, busy| clean(&root, &root, s, 2, dry, |_| Ok(busy));
@@ -440,8 +463,14 @@ mod tests {
         fs::rename(saved, &shared).unwrap();
         build();
         let outside = root.join("shared");
+        let unshared = check(&state, true, false).unwrap().before;
+        let allocated = shared.metadata().unwrap().blocks() * 512;
+        assert!(allocated > 0);
         fs::hard_link(&shared, &outside).unwrap();
-        assert!(check(&state, true, false).unwrap().before < 1048576);
+        assert_eq!(
+            check(&state, true, false).unwrap().before,
+            unshared - allocated
+        );
         fs::remove_file(outside).unwrap();
         let link = deps.join("linked");
         symlink(&evidence, &link).unwrap();
