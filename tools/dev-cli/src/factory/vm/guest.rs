@@ -315,33 +315,11 @@ fn journey(share: &str) -> io::Result<()> {
         false,
     )?;
     logged(cmd("xcrun", &["simctl", "bootstatus", id, "-b"]), false)?;
-    logged(
-        cmd(
-            "xcrun",
-            &[
-                "simctl",
-                "install",
-                id,
-                "dd/Build/Products/Debug-iphonesimulator/Brad OS.app",
-            ],
-        ),
-        false,
-    )?;
-    let mut launch = cmd("xcrun", &["simctl", "launch", id, APP]);
-    launch.envs([
-        (
-            "SIMCTL_CHILD_BRAD_OS_API_URL",
-            "http://127.0.0.1:18221/api/dev",
-        ),
-        (
-            "SIMCTL_CHILD_BRAD_OS_OTEL_BASE_URL",
-            "http://127.0.0.1:18224",
-        ),
-        ("SIMCTL_CHILD_BRAD_OS_SKIP_SYSTEM_PROMPTS", "1"),
-    ]);
-    logged(launch, false)?;
     if let Some(pair) = &pair {
-        pair.launch()?;
+        pair.register()?;
+    } else {
+        install_phone(id)?;
+        launch_phone(id)?;
     }
     sleep(Duration::from_secs(8));
     logged(
@@ -369,6 +347,37 @@ fn journey(share: &str) -> io::Result<()> {
     }
     Ok(())
 }
+fn install_phone(id: &str) -> io::Result<()> {
+    logged(
+        cmd(
+            "xcrun",
+            &[
+                "simctl",
+                "install",
+                id,
+                "dd/Build/Products/Debug-iphonesimulator/Brad OS.app",
+            ],
+        ),
+        false,
+    )
+}
+
+fn launch_phone(id: &str) -> io::Result<()> {
+    let mut launch = cmd("xcrun", &["simctl", "launch", id, APP]);
+    launch.envs([
+        (
+            "SIMCTL_CHILD_BRAD_OS_API_URL",
+            "http://127.0.0.1:18221/api/dev",
+        ),
+        (
+            "SIMCTL_CHILD_BRAD_OS_OTEL_BASE_URL",
+            "http://127.0.0.1:18224",
+        ),
+        ("SIMCTL_CHILD_BRAD_OS_SKIP_SYSTEM_PROMPTS", "1"),
+    ]);
+    logged(launch, false)
+}
+
 fn phone_tests(dest: &str) -> io::Result<()> {
     let result = logged(
         cmd(
@@ -624,6 +633,9 @@ fn run(share: &str, work: &str, writer: impl Write) -> io::Result<()> {
         log.push_str(&tail(attachments)?);
     }
     if paired {
+        if let Ok(registration) = File::open("watch-registration.log") {
+            log.push_str(&tail(registration)?);
+        }
         log.push_str(&format!("\nPaired screenshots, after {before} startup image(s), {} iPhone then {} Watch. Both require .keepAlways attachments.\n",counts[0],counts[1]));
         if let Ok(watch) = File::open("watch.log") {
             log.push_str("\nWatch UI tests\n");
@@ -765,6 +777,27 @@ mod tests {
                 assert!(evidence.log.contains(text), "{text}: {}", evidence.log);
             }
             let pair = watch::Pair::create("dummy").unwrap().unwrap();
+            assert!(evidence
+                .log
+                .contains("registered and reachable before UI tests on attempt 1"));
+            fs::write("defer-watch", "").unwrap();
+            pair.register_with_delay(|_| {}).unwrap();
+            assert!(fs::read_to_string("watch-registration.log")
+                .unwrap()
+                .contains("registered and reachable before UI tests on attempt 2"));
+            fs::write("fail-watch", "").unwrap();
+            assert!(pair
+                .register_with_delay(|_| {})
+                .unwrap_err()
+                .to_string()
+                .contains("registration unavailable"));
+            assert_eq!(
+                fs::read_to_string("watch-registration.log")
+                    .unwrap()
+                    .lines()
+                    .count(),
+                2
+            );
             fs::write("wrong-watch-device", "").unwrap();
             assert!(pair.verify().is_err());
             fs::remove_file("wrong-watch-device").unwrap();
@@ -894,6 +927,14 @@ mod tests {
                     r#"
 case "$1 $2" in
   "simctl create") if test "$3" = "Factory Watch"; then echo wrist; else echo dummy; fi;;
+  "simctl launch")
+    echo "$@"
+    if test "$3" = "dummy"; then
+      if test -e fail-watch; then exit 0; fi
+      if test -e defer-watch; then mv defer-watch deferred; exit 0; fi
+      echo '{"body":"  - Watch app installed: true","resource":{"simulator.udid":"dummy"}}' >> otel/logs.jsonl
+      echo '{"body":"  - Reachable: true","resource":{"simulator.udid":"dummy"}}' >> otel/logs.jsonl
+    fi;;
   "simctl pair") test "$3 $4" = "wrist dummy" || exit 1; echo pair;;
   "simctl list") echo '{"pairs":{"pair":{"watch":{"udid":"wrist","state":"Booted"},"phone":{"udid":"dummy","state":"Booted"},"state":"(active, connected)"}}}';;
   "xcresulttool export") echo "$@";;
