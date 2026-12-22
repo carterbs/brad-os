@@ -23,7 +23,7 @@ FACTORY_MCP_BIN="$(pwd)/target/debug/factory-mcp" cargo test --locked -p dev-cli
 
 The [artifact model](../../formal/factory/Artifacts.tla) explores 4,104 distinct states over two runs. The runner checks all 256 visibility combinations against Rust. The stdio test uses a fixture worker, the real SQLite scheduler and a real MCP subprocess. It verifies chunk integrity, continuation and refusal of the superseded run.
 
-TLC 2.19 (5a47802), OpenJDK 21.0.13, breadth-first exploration with one worker, seed 42 and fingerprint polynomial 0 produced the following results. Each positive search exhausted its queue. A changed reachable count requires reviewing the state space and updating the runner.
+TLC 2.19 (5a47802), OpenJDK 21.0.13, breadth-first exploration with one worker per process, seed 42 and fingerprint polynomial 0 produced the following results. The runner uses a dynamic pool of up to four independent checks, including the two differential refinements. Each check has its own working directory and Java temporary directory. It reports TLC results in declaration order after all checks complete; a failed check does not suppress its siblings. With a 1 GiB heap limit per TLC case, the concurrent heap is bounded at 4 GiB. Each positive search exhausted its queue. A changed reachable count requires reviewing the state space and updating the runner.
 
 | Configuration | Generated | Distinct | Depth | Result |
 | --- | ---: | ---: | ---: | --- |
@@ -105,7 +105,7 @@ The verification runner reads TLC exports, calls the production reducer and fail
 - [Delivery mapping and replay](../../formal/factory/delivery-refinement.md) compares both directions across 1,584 stable states and 2,968 observable edges. The provider supplies the authoritative conditional ref and merge guards.
 - [Admission](../../formal/factory/Admission.tla) specifies exact dispatch order for two waiting planners. The older issue has a larger ID. TLC enumerates both priorities, zero through three waiting intervals with strict priority, global and local limits zero through two and a shared-resource conflict flag. Each vector is replayed by holding capacity, agreeing to both issues and restoring capacity in Rust. This narrows the reservation choices permitted by Queue.
 - [RoleDispatch](../../formal/factory/RoleDispatch.tla) explores a task of each of five kinds, with an initial attempt and two retries. Each generation can be reserved, sent or stopped. Duplicate and stale sends and stops cannot change ownership. The [Rust comparison](../../tools/dev-cli/examples/verify_factory/roles.rs) checks the role on each launch, one live claim, retry parent IDs, stale stop handling and exhaustion. Planning maps to Planner, Code and Check to Worker, Review to Inspector and Integration to Integrator. Foreman never receives a task. The comparison covers role selection independently of the service's graph requirements and the provider's actual model availability.
-- [Kani](../../tools/dev-cli/factory-kani.md) checks production admission predicates directly. [Mutation tests](../../tools/dev-cli/factory-mutations.md) inject eleven production defects, including an over-admission that must produce a TLC mismatch. [SQLite checks](../../tools/dev-cli/factory-invariants.md) quarantine unsafe proposals before they become visible. [Two real local jobs](../../tools/dev-cli/factory-smoke.md) exercise restart and artifact handoff.
+- [Kani](../../tools/dev-cli/factory-kani.md) checks production admission predicates directly. [Mutation tests](../../tools/dev-cli/factory-mutations.md) inject fourteen production defects, including an over-admission that must produce a TLC mismatch. [SQLite checks](../../tools/dev-cli/factory-invariants.md) quarantine unsafe proposals before they become visible. [Two real local jobs](../../tools/dev-cli/factory-smoke.md) exercise restart and artifact handoff.
 
 These results are bounded. They do not prove arbitrary Rust executions equivalent to the models, fairness, provider honesty or independence of every hidden field. A new scheduling feature must extend the relevant model, projection, generated inputs and negative controls together. Stuttering is allowed. Deadlock freedom is outside these checks.
 
@@ -311,6 +311,12 @@ worker stopping raises a throughput warning. It never kills a worker.
 ## Worker QA
 
 [WorkerQA](../../formal/factory/WorkerQA.tla) explores two simultaneous leases, testing, integration progression, freeze, evidence and promotion. The positive configuration reaches 111 distinct states from 423 generated states. StaleQA removes the freshness guard and must violate Safety with tip 2 promoted using evidence frozen at 1. The model specifies the promotion obligation. Local verification alone cannot enforce a remote merge. See the [deployment limits](worker-qa.md).
+
+QaRepair models the bounded source, test, regression and evidence inputs used by
+the production repair decision. Its positive configuration reaches 192 distinct
+states. UnsafeQaRepair keeps the negative control that must violate Safe on the
+first observation transition; the Rust comparison checks each positive
+projection against the production reducer.
 
 ## Progress with a slow peer
 
