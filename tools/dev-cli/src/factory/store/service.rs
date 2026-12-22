@@ -6,6 +6,8 @@ use super::*;
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS artifact_stage(run INTEGER PRIMARY KEY, path TEXT NOT NULL, dev INTEGER NOT NULL, inode INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS artifact_records(run INTEGER PRIMARY KEY, record TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS service_reports(
+ run INTEGER PRIMARY KEY, head TEXT NOT NULL, report TEXT NOT NULL, recovered_after INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS service_questions(
     run INTEGER PRIMARY KEY, question TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS service_config(
@@ -32,6 +34,50 @@ fn managed(effect: &Effect) -> bool {
 }
 
 impl Store {
+    pub(in crate::factory) fn save_report(
+        &self,
+        n: u64,
+        head: &str,
+        report: &str,
+        recovered: bool,
+    ) -> Result<(), String> {
+        require(
+            !report.trim().is_empty() && report.len() <= 4096 && self.assigned_head(n)? == head,
+            "invalid report binding",
+        )?;
+        let cutoff = if recovered {
+            self.snapshot()?
+                .runs
+                .keys()
+                .next_back()
+                .copied()
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        self.conn
+            .execute(
+                "INSERT INTO service_reports VALUES(?,?,?,?) ON CONFLICT(run) DO NOTHING",
+                params![n, head, report, cutoff],
+            )
+            .map_err(error)?;
+        let (h, v, _) = self.report_for(n)?.ok_or("missing report")?;
+        require(h == head && v == report, "conflicting report")
+    }
+    pub(in crate::factory) fn report_for(
+        &self,
+        n: u64,
+    ) -> Result<Option<(String, String, u64)>, String> {
+        self.conn
+            .query_row(
+                "SELECT head,report,recovered_after FROM service_reports WHERE run=?",
+                [n],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(error)
+    }
+
     /// Only a bounded worker question belongs here. Keep this text out of
     /// reducer inputs, events, snapshots and transport diagnostics.
     pub fn record_question(&mut self, run: u64, question: &str) -> Result<(), String> {
@@ -51,8 +97,10 @@ impl Store {
         let (tx, state) = guard::before(tx, &self.policy, None).map_err(|_| UNAVAILABLE)?;
         let attempt = state.runs.get(&run).ok_or(UNBOUND)?;
         require(
-            matches!(attempt.phase, RunPhase::Running | RunPhase::Unknown)
-                && attempt.stopped.is_none()
+            matches!(
+                attempt.phase,
+                RunPhase::Running | RunPhase::Unknown | RunPhase::Escalated
+            ) && attempt.stopped.is_none()
                 && attempt.quarantine.is_none(),
             UNBOUND,
         )?;
@@ -231,6 +279,16 @@ impl Store {
         Ok(Some((input, status)))
     }
 
+    pub(in crate::factory) fn ingress_count(&self) -> Result<u64, String> {
+        self.conn
+            .query_row(
+                "SELECT count(*) FROM service_ingress WHERE consumed=0",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(error)
+    }
+
     /// Multiple consumers may observe the same head. None can advance beyond
     /// it until apply has committed. A crash between apply and the acknowledgement
     /// simply replays the stored response. Only one consumer reports progress.
@@ -293,6 +351,25 @@ impl Store {
     /// Distribution has its own executor and credentials.
     pub fn service_claim(&mut self) -> Result<Option<(String, Effect)>, String> {
         self.claim_matching(managed)
+    }
+
+    // Probe before the send linearization point, without holding a transaction
+    // over GitHub I/O. Continue cancellations and observations during an outage.
+    pub(in crate::factory) fn guarded_claim(
+        &mut self,
+        protected: impl FnOnce() -> bool,
+    ) -> Result<Option<(String, Effect)>, String> {
+        let waiting: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM outbox
+             WHERE sent=0 AND retired=0 AND launch IS NOT NULL)",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(error)?;
+        let allow = waiting && protected();
+        self.claim_matching(|e| managed(e) && (allow || !matches!(e, Effect::Launch { .. })))
     }
 
     /// Read the immutable assignment even after the launch has retired.
@@ -653,6 +730,12 @@ mod tests {
         assert!(db.binding(key).unwrap().is_none());
         assert!(db.bind(key, " ").is_err());
         db.bind(key, "thread/turn").unwrap();
+        let head = db.assigned_head(1).unwrap();
+        assert!(db.save_report(1, "wrong", "summary", true).is_err());
+        db.save_report(1, &head, "summary", true).unwrap();
+        db.save_report(1, &head, "summary", false).unwrap();
+        assert!(db.save_report(1, &head, "other", true).is_err());
+        assert_eq!(db.report_for(1).unwrap(), Some((head, "summary".into(), 1)));
         let cancel = Envelope {
             command: Command::Cancel(1),
             expected: Some(1),
@@ -672,5 +755,58 @@ mod tests {
             attempt: 1,
             action: ReleaseAction::MacQa
         })));
+    }
+}
+
+// Project the existing immutable decision journal directly. Reading history
+// must still work if the executor is down or its health file is unavailable.
+impl Store {
+    pub fn failure_page(
+        &self,
+        after: Option<u64>,
+        limit: u32,
+    ) -> Result<serde_json::Value, String> {
+        if !(1..=100).contains(&limit) || after.is_some_and(|n| n > i64::MAX as u64) {
+            return Err("invalid page".into());
+        }
+        let mut stmt=self.conn.prepare(r#"
+        WITH outcomes AS (
+          SELECT seq,json_extract(observed,'$.at') AS at,
+            coalesce(json_extract(observed,'$.command.Observe.run'),
+                     json_extract(observed,'$.command.RecoverTask.run')) AS run,
+            CASE WHEN substr(response,1,6)<>'{"Err"' THEN json_extract(observed,'$.command.Receipt.key') END AS effect,
+            CASE
+              WHEN substr(response,1,6)='{"Err"' THEN 'Rejected'
+              WHEN json_type(observed,'$.command.Observe.report.Blocked') IS NOT NULL THEN 'WorkerBlocked'
+              WHEN json_extract(observed,'$.command.Observe.report') IN ('Transient','Unknown','Escalate','Cancelled')
+                THEN json_extract(observed,'$.command.Observe.report')
+              WHEN json_type(observed,'$.command.Receipt.result.Failed') IS NOT NULL THEN 'ReceiptFailed'
+              WHEN json_extract(observed,'$.command.Receipt.result') IN ('PrClosed','LostRace','BaseChanged','Unknown','Absent')
+                THEN json_extract(observed,'$.command.Receipt.result')
+              WHEN json_extract(observed,'$.command.RecoverTask.action.Guide.rationale') LIKE 'Mac QA fail %' THEN 'QaFailed'
+            END AS kind
+          FROM inbox WHERE seq>?1)
+        SELECT seq,at,run,effect,kind FROM outcomes WHERE kind IS NOT NULL
+        ORDER BY CASE WHEN ?2 THEN -seq ELSE seq END LIMIT ?3"#).map_err(error)?;
+        let mut rows = stmt
+            .query_map(params![after.unwrap_or(0), after.is_none(), limit], |r| {
+                Ok(
+                    serde_json::json!({"sequence":r.get::<_,u64>(0)?,"at":r.get::<_,u64>(1)?,
+                "run":r.get::<_,Option<u64>>(2)?,"effect":r.get::<_,Option<String>>(3)?,
+                "kind":r.get::<_,String>(4)?}),
+                )
+            })
+            .map_err(error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(error)?;
+        if after.is_none() {
+            rows.reverse();
+        }
+        let cursor = rows
+            .last()
+            .and_then(|r| r["sequence"].as_u64())
+            .or(after)
+            .unwrap_or(0);
+        Ok(serde_json::json!({"records":rows,"next_after":cursor}))
     }
 }

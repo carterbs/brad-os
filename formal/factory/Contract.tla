@@ -1,16 +1,16 @@
 --------------------------- MODULE Contract ---------------------------
-Revision == "6a754910aad37d68ad89dd716b7648682a81311cbf2319d7d7122dc625f08448"
-Actor == {"Dot", "Provider", "Worker"}
+Revision == "4f44f0141ee87282e5999ab2f6df9d4eb5a66116c073accd0a6193d30dd96f37"
+Actor == {"Reconciler", "Dot", "Provider", "Worker"}
 Kind == {"Planning", "Code", "Check", "Review", "Integration"}
 Role == {"Foreman", "Planner", "Worker", "Inspector", "Integrator"}
 Model == {"Luna", "Sol", "Astra"}
 Phase == {"Planning", "Active", "Verified", "Candidate", "Merging", "Merged", "Blocked", "Cancelling", "Cancelled"}
 Status == {"Waiting", "Ready", "Assigned", "Checking", "Integrating", "Satisfied", "Backoff", "Blocked"}
-RunPhase == {"Launching", "Running", "Unknown", "Draining", "Stopped"}
-Command == {"Tick", "Recover", "Restart", "Propose", "Agree", "Amend", "Revise", "Hold", "Resolve", "Cancel", "CancelObserved", "Capacity", "Observe", "Attention", "Usage", "Receipt", "WithdrawMerge", "Feedback", "ContinueArtifact", "Release"}
-Report == {"Started", "Unknown", "Submitted", "Transient", "Blocked", "Cancelled", "Plan"}
+RunPhase == {"Launching", "Running", "Unknown", "Escalated", "Draining", "Stopped"}
+Command == {"ReconcileIssueHead", "Tick", "Recover", "Restart", "Propose", "SetTaskModel", "Agree", "Amend", "Revise", "Hold", "RecoverTask", "Resolve", "Cancel", "CancelObserved", "Capacity", "Observe", "Attention", "Usage", "Receipt", "WithdrawMerge", "Feedback", "ContinueArtifact", "Release"}
+Report == {"Started", "Unknown", "Escalate", "Submitted", "Transient", "Blocked", "Cancelled", "Plan"}
 Effect == {"Launch", "Observe", "Cancel", "Check", "Publish", "Pr", "Gate", "Merge", "Release"}
-Receipt == {"PrClosed", "Failed", "Verified", "Published", "LostRace", "PullRequest", "Evidence", "BaseChanged", "Merged", "Unknown", "Absent"}
+Receipt == {"PrClosed", "Failed", "Verified", "Published", "PublishedRepair", "LostRace", "PullRequest", "Evidence", "BaseChanged", "Merged", "Unknown", "Absent"}
 ReleaseInput == {"Baseline", "Commit", "Demand", "Retry", "Supersede", "Receipt"}
 MainChange == {"Issue", "Other", "Revert"}
 ReleaseAction == {"MacQa", "Upload", "Lookup", "PollGroup"}

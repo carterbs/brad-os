@@ -48,10 +48,6 @@ enum ViewModelFactory {
 /// Views use these factory methods so that the type names (from Services/) don't appear in View files.
 @MainActor
 enum ServiceFactory {
-    static func makeTodayCoachClient() -> TodayCoachClient {
-        TodayCoachClient()
-    }
-
     static func makeGuidedMeditationService() -> GuidedMeditationService {
         GuidedMeditationService.shared
     }

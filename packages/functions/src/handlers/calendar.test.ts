@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import '../__tests__/supertest-loopback.setup.js';
+import { describe, it, expect, vi } from 'vitest';
 import request from 'supertest';
 import type { Response } from 'supertest';
 import type { CalendarDataResponse, CalendarDayData, CalendarActivity } from '../shared.js';
@@ -72,9 +73,6 @@ function createTestCalendarResponse(overrides: Partial<CalendarDataResponse> = {
 }
 
 describe('Calendar Handler', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
 
   describe('GET /calendar/:year/:month', () => {
     it('should return calendar data for valid year and month', async () => {

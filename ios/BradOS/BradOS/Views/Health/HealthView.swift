@@ -16,19 +16,7 @@ struct HealthView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: Theme.Spacing.space6) {
-                    VStack(spacing: 0) {
-                        ActivityCard(activityType: .workout) {
-                            appState.isShowingLiftingContext = true
-                        }
-
-                        ActivityCard(activityType: .stretch) {
-                            appState.isShowingStretch = true
-                        }
-
-                        ActivityCard(activityType: .meditation) {
-                            appState.isShowingMeditation = true
-                        }
-                    }
+                    activitySection
 
                     // Recent Activity Section
                     recentActivitySection
@@ -53,6 +41,31 @@ struct HealthView: View {
 
     // MARK: - Recent Activity Section
 
+    private var activitySection: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
+            SectionHeader(title: "Activities")
+
+            VStack(spacing: 0) {
+                ActivityCard(activityType: .workout) {
+                    appState.isShowingLiftingContext = true
+                }
+
+                rowDivider
+
+                ActivityCard(activityType: .stretch) {
+                    appState.isShowingStretch = true
+                }
+
+                rowDivider
+
+                ActivityCard(activityType: .meditation) {
+                    appState.isShowingMeditation = true
+                }
+            }
+            .daymarkListGroup()
+        }
+    }
+
     @ViewBuilder
     private var recentActivitySection: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
@@ -64,21 +77,35 @@ struct HealthView: View {
 
             if viewModel.isLoading {
                 // Show loading placeholders
-                ForEach(0..<3, id: \.self) { _ in
-                    RecentActivityRowPlaceholder()
+                VStack(spacing: 0) {
+                    ForEach(0..<3, id: \.self) { index in
+                        if index > 0 {
+                            rowDivider
+                        }
+                        RecentActivityRowPlaceholder()
+                    }
                 }
+                .daymarkListGroup()
             } else {
                 let activities = viewModel.recentActivities(limit: 3)
                 if activities.isEmpty {
                     Text("No recent activities")
                         .font(.subheadline)
                         .foregroundColor(Theme.textSecondary)
+                        .padding(Theme.Spacing.space4)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .daymarkSection(padding: Theme.Spacing.space4)
+                        .frame(minHeight: Theme.Dimensions.listRowMinHeight)
+                        .daymarkListGroup()
                 } else {
-                    ForEach(activities) { activity in
-                        RecentActivityRow(activity: activity)
+                    VStack(spacing: 0) {
+                        ForEach(activities.indices, id: \.self) { index in
+                            if index > 0 {
+                                rowDivider
+                            }
+                            RecentActivityRow(activity: activities[index])
+                        }
                     }
+                    .daymarkListGroup()
                 }
             }
         }
@@ -93,56 +120,50 @@ struct HealthView: View {
 
             VStack(spacing: 0) {
                 NavigationLink(destination: HealthMetricHistoryView(.hrv)) {
-                    SettingsRow(
+                    HealthMetricHistoryRow(
                         title: "HRV History",
                         subtitle: "Heart rate variability trends",
                         iconName: "waveform.path.ecg",
                         iconColor: Theme.interactivePrimary
-                    ) {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundColor(Theme.textTertiary)
-                    }
+                    )
                 }
                 .contentShape(Rectangle())
                 .buttonStyle(.plain)
 
-                Divider().background(Theme.divider)
+                rowDivider
 
                 NavigationLink(destination: HealthMetricHistoryView(.rhr)) {
-                    SettingsRow(
+                    HealthMetricHistoryRow(
                         title: "RHR History",
                         subtitle: "Resting heart rate trends",
                         iconName: "heart.fill",
                         iconColor: Theme.destructive
-                    ) {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundColor(Theme.textTertiary)
-                    }
+                    )
                 }
                 .contentShape(Rectangle())
                 .buttonStyle(.plain)
 
-                Divider().background(Theme.divider)
+                rowDivider
 
                 NavigationLink(destination: SleepHistoryView()) {
-                    SettingsRow(
+                    HealthMetricHistoryRow(
                         title: "Sleep History",
                         subtitle: "Sleep duration and stage trends",
                         iconName: "bed.double.fill",
                         iconColor: Theme.interactiveSecondary
-                    ) {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundColor(Theme.textTertiary)
-                    }
+                    )
                 }
                 .contentShape(Rectangle())
                 .buttonStyle(.plain)
             }
             .daymarkListGroup()
         }
+    }
+
+    private var rowDivider: some View {
+        Divider()
+            .overlay(Theme.divider)
+            .padding(.leading, Theme.Spacing.space4 + 36 + Theme.Spacing.space3)
     }
 }
 
@@ -153,6 +174,7 @@ struct RecentActivityRowPlaceholder: View {
             RoundedRectangle(cornerRadius: Theme.CornerRadius.sm)
                 .fill(Theme.Background.surface)
                 .frame(width: 36, height: 36)
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 4) {
                 RoundedRectangle(cornerRadius: Theme.CornerRadius.sm)
@@ -169,43 +191,77 @@ struct RecentActivityRowPlaceholder: View {
             RoundedRectangle(cornerRadius: Theme.CornerRadius.sm)
                 .fill(Theme.Background.surface)
                 .frame(width: 50, height: 12)
+                .accessibilityHidden(true)
         }
-        .daymarkSection(padding: Theme.Spacing.space4)
+        .padding(Theme.Spacing.space4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(minHeight: Theme.Dimensions.listRowMinHeight)
+        .accessibilityHidden(true)
     }
 }
 
 /// Row displaying a recent activity
 struct RecentActivityRow: View {
     let activity: CalendarActivity
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        HStack(spacing: Theme.Spacing.space4) {
+        HStack(alignment: .top, spacing: Theme.Spacing.space3) {
             // Activity type icon
             Image(systemName: activity.type.iconName)
-                .font(.system(size: Theme.Typography.iconXS))
+                .font(.system(size: Theme.Typography.iconSM, weight: .medium))
                 .foregroundColor(activity.type.color)
                 .frame(width: 36, height: 36)
-                .background(activity.type.color.opacity(0.2))
+                .background(activity.type.color.opacity(0.12))
                 .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
+                .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(activityTitle)
-                    .font(.subheadline)
-                    .fontWeight(.medium)
-                    .foregroundColor(Theme.textPrimary)
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: Theme.Spacing.space1) {
+                    activityDetails
+                    dateLabel
+                }
+                .layoutPriority(1)
+            } else {
+                activityDetails
+                    .layoutPriority(1)
 
-                Text(activitySubtitle)
-                    .font(.caption)
-                    .foregroundColor(Theme.textSecondary)
+                Spacer(minLength: Theme.Spacing.space2)
+
+                dateLabel
             }
-
-            Spacer()
-
-            Text(formattedDate)
-                .font(.caption)
-                .foregroundColor(Theme.textSecondary)
         }
-        .daymarkSection(padding: Theme.Spacing.space4)
+        .padding(Theme.Spacing.space4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(minHeight: Theme.Dimensions.listRowMinHeight)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+
+    private var activityDetails: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.space1) {
+            Text(activityTitle)
+                .font(.headline)
+                .fontWeight(.medium)
+                .foregroundColor(Theme.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if !activitySubtitle.isEmpty {
+                Text(activitySubtitle)
+                    .font(.subheadline)
+                    .foregroundColor(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var dateLabel: some View {
+        Text(formattedDate)
+            .font(.subheadline)
+            .foregroundColor(Theme.textSecondary)
+            .multilineTextAlignment(dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityLabel("Date: \(formattedDate)")
     }
 
     private var activityTitle: String {
@@ -286,23 +342,65 @@ struct RecentActivityRow: View {
     }
 }
 
+private struct HealthMetricHistoryRow: View {
+    let title: String
+    let subtitle: String
+    let iconName: String
+    let iconColor: Color
+
+    var body: some View {
+        HStack(spacing: Theme.Spacing.space3) {
+            Image(systemName: iconName)
+                .font(.system(size: Theme.Typography.iconSM, weight: .medium))
+                .foregroundColor(iconColor)
+                .frame(width: 36, height: 36)
+                .background(iconColor.opacity(0.12))
+                .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: Theme.Spacing.space1) {
+                Text(title)
+                    .font(.headline)
+                    .foregroundColor(Theme.textPrimary)
+
+                Text(subtitle)
+                    .font(.subheadline)
+                    .foregroundColor(Theme.textSecondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+
+            Spacer(minLength: Theme.Spacing.space2)
+
+            Image(systemName: "chevron.right")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(Theme.textTertiary)
+                .accessibilityHidden(true)
+        }
+        .padding(Theme.Spacing.space4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(minHeight: Theme.Dimensions.listRowMinHeight)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+}
+
 #Preview("Health") {
     HealthView(apiClient: MockAPIClient())
         .environmentObject(AppState())
         .background(AuroraBackground().ignoresSafeArea())
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(.light)
 }
 
 #Preview("Health - Loading") {
     HealthView(apiClient: MockAPIClient.withDelay(10.0))
         .environmentObject(AppState())
         .background(AuroraBackground().ignoresSafeArea())
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(.light)
 }
 
 #Preview("Health - Empty") {
     HealthView(apiClient: MockAPIClient.empty)
         .environmentObject(AppState())
         .background(AuroraBackground().ignoresSafeArea())
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(.light)
 }

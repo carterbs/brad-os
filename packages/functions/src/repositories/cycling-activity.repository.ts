@@ -58,6 +58,7 @@ export class CyclingActivityRepository {
       userId: parsed.data.userId,
       date: parsed.data.date,
       durationMinutes: parsed.data.durationMinutes,
+      distanceMeters: parsed.data.distanceMeters,
       avgPower: parsed.data.avgPower,
       normalizedPower: parsed.data.normalizedPower,
       maxPower: parsed.data.maxPower,
@@ -82,7 +83,10 @@ export class CyclingActivityRepository {
    * @param limit - Optional limit on number of results
    * @returns Array of cycling activities
    */
-  async findAllByUser(userId: string, limit?: number): Promise<CyclingActivity[]> {
+  async findAllByUser(
+    userId: string,
+    limit?: number
+  ): Promise<CyclingActivity[]> {
     const userDoc = this.getUserDoc(userId);
     let query = userDoc.collection('cyclingActivities').orderBy('date', 'desc');
 
@@ -110,9 +114,15 @@ export class CyclingActivityRepository {
    * @param activityId - The activity ID
    * @returns The cycling activity or null if not found
    */
-  async findById(userId: string, activityId: string): Promise<CyclingActivity | null> {
+  async findById(
+    userId: string,
+    activityId: string
+  ): Promise<CyclingActivity | null> {
     const userDoc = this.getUserDoc(userId);
-    const doc = await userDoc.collection('cyclingActivities').doc(activityId).get();
+    const doc = await userDoc
+      .collection('cyclingActivities')
+      .doc(activityId)
+      .get();
 
     if (!doc.exists) {
       return null;
@@ -133,7 +143,10 @@ export class CyclingActivityRepository {
    * @param stravaId - The Strava activity ID
    * @returns The cycling activity or null if not found
    */
-  async findByStravaId(userId: string, stravaId: number): Promise<CyclingActivity | null> {
+  async findByStravaId(
+    userId: string,
+    stravaId: number
+  ): Promise<CyclingActivity | null> {
     const userDoc = this.getUserDoc(userId);
     const snapshot = await userDoc
       .collection('cyclingActivities')
@@ -165,7 +178,10 @@ export class CyclingActivityRepository {
    * @param activity - The activity data (without id)
    * @returns The created activity with ID
    */
-  async create(userId: string, activity: Omit<CyclingActivity, 'id'>): Promise<CyclingActivity> {
+  async create(
+    userId: string,
+    activity: Omit<CyclingActivity, 'id'>
+  ): Promise<CyclingActivity> {
     const userDoc = this.getUserDoc(userId);
     const id = randomUUID();
 
@@ -186,6 +202,9 @@ export class CyclingActivityRepository {
       createdAt: activity.createdAt,
     };
 
+    if (activity.distanceMeters !== undefined) {
+      activityData['distanceMeters'] = activity.distanceMeters;
+    }
     if (activity.ef !== undefined) {
       activityData['ef'] = activity.ef;
     }
@@ -207,6 +226,7 @@ export class CyclingActivityRepository {
       userId: activity.userId,
       date: activity.date,
       durationMinutes: activity.durationMinutes,
+      distanceMeters: activity.distanceMeters,
       avgPower: activity.avgPower,
       normalizedPower: activity.normalizedPower,
       maxPower: activity.maxPower,
@@ -225,6 +245,69 @@ export class CyclingActivityRepository {
   }
 
   /**
+   * Replace a Strava activity and its refreshed streams atomically while
+   * keeping the existing activity document ID and stream document.
+   */
+  async replaceFromStrava(
+    userId: string,
+    activityId: string,
+    activity: Omit<CyclingActivity, 'id'>,
+    streams?: Omit<ActivityStreamData, 'createdAt'>
+  ): Promise<boolean> {
+    const userDoc = this.getUserDoc(userId);
+    const activityRef = userDoc.collection('cyclingActivities').doc(activityId);
+    const streamRef = activityRef.collection('streams').doc('data');
+    const activityData: FirebaseFirestore.DocumentData = {
+      stravaId: activity.stravaId,
+      userId: activity.userId,
+      date: activity.date,
+      durationMinutes: activity.durationMinutes,
+      avgPower: activity.avgPower,
+      normalizedPower: activity.normalizedPower,
+      maxPower: activity.maxPower,
+      avgHeartRate: activity.avgHeartRate,
+      maxHeartRate: activity.maxHeartRate,
+      tss: activity.tss,
+      intensityFactor: activity.intensityFactor,
+      type: activity.type,
+      source: activity.source,
+      createdAt: activity.createdAt,
+    };
+
+    if (activity.distanceMeters !== undefined) {
+      activityData['distanceMeters'] = activity.distanceMeters;
+    }
+    if (activity.ef !== undefined) {
+      activityData['ef'] = activity.ef;
+    }
+    if (activity.peak5MinPower !== undefined) {
+      activityData['peak5MinPower'] = activity.peak5MinPower;
+    }
+    if (activity.peak20MinPower !== undefined) {
+      activityData['peak20MinPower'] = activity.peak20MinPower;
+    }
+    if (activity.hrCompleteness !== undefined) {
+      activityData['hrCompleteness'] = activity.hrCompleteness;
+    }
+
+    return this.db.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(activityRef);
+      if (!snapshot.exists) {
+        return false;
+      }
+
+      transaction.set(activityRef, activityData);
+      if (streams !== undefined && streams.sampleCount > 0) {
+        transaction.set(streamRef, {
+          ...streams,
+          createdAt: new Date().toISOString(),
+        });
+      }
+      return true;
+    });
+  }
+
+  /**
    * Update specific fields on a cycling activity.
    *
    * @param userId - The user ID
@@ -232,7 +315,11 @@ export class CyclingActivityRepository {
    * @param updates - Fields to update
    * @returns True if updated, false if not found
    */
-  async update(userId: string, activityId: string, updates: CyclingActivityUpdate): Promise<boolean> {
+  async update(
+    userId: string,
+    activityId: string,
+    updates: CyclingActivityUpdate
+  ): Promise<boolean> {
     const userDoc = this.getUserDoc(userId);
     const docRef = userDoc.collection('cyclingActivities').doc(activityId);
     const doc = await docRef.get();
@@ -252,7 +339,10 @@ export class CyclingActivityRepository {
    * @param activityId - The activity ID
    * @returns Result containing deleted flag and hadStreams flag
    */
-  async delete(userId: string, activityId: string): Promise<DeleteCyclingActivityResult> {
+  async delete(
+    userId: string,
+    activityId: string
+  ): Promise<DeleteCyclingActivityResult> {
     const userDoc = this.getUserDoc(userId);
     const docRef = userDoc.collection('cyclingActivities').doc(activityId);
     const doc = await docRef.get();
@@ -311,7 +401,10 @@ export class CyclingActivityRepository {
    * @param activityId - The cycling activity document ID
    * @returns The stream data or null if not found
    */
-  async getStreams(userId: string, activityId: string): Promise<ActivityStreamData | null> {
+  async getStreams(
+    userId: string,
+    activityId: string
+  ): Promise<ActivityStreamData | null> {
     const userDoc = this.getUserDoc(userId);
     const doc = await userDoc
       .collection('cyclingActivities')
@@ -337,12 +430,22 @@ export class CyclingActivityRepository {
     const timeRaw = data['time'];
     const cadenceRaw = data['cadence'];
 
-    const rawWatts = wattsRaw === undefined || wattsRaw === null ? undefined : readNumberArray(data, 'watts');
+    const rawWatts =
+      wattsRaw === undefined || wattsRaw === null
+        ? undefined
+        : readNumberArray(data, 'watts');
     const rawHeartrate =
-      heartrateRaw === undefined || heartrateRaw === null ? undefined : readNumberArray(data, 'heartrate');
-    const rawTime = timeRaw === undefined || timeRaw === null ? undefined : readNumberArray(data, 'time');
+      heartrateRaw === undefined || heartrateRaw === null
+        ? undefined
+        : readNumberArray(data, 'heartrate');
+    const rawTime =
+      timeRaw === undefined || timeRaw === null
+        ? undefined
+        : readNumberArray(data, 'time');
     const rawCadence =
-      cadenceRaw === undefined || cadenceRaw === null ? undefined : readNumberArray(data, 'cadence');
+      cadenceRaw === undefined || cadenceRaw === null
+        ? undefined
+        : readNumberArray(data, 'cadence');
 
     const watts = rawWatts === null ? null : rawWatts;
     const heartrate = rawHeartrate === null ? null : rawHeartrate;
@@ -355,7 +458,9 @@ export class CyclingActivityRepository {
       stravaActivityId === null ||
       sampleCount === null ||
       (wattsRaw !== undefined && wattsRaw !== null && watts === null) ||
-      (heartrateRaw !== undefined && heartrateRaw !== null && heartrate === null) ||
+      (heartrateRaw !== undefined &&
+        heartrateRaw !== null &&
+        heartrate === null) ||
       (timeRaw !== undefined && timeRaw !== null && time === null) ||
       (cadenceRaw !== undefined && cadenceRaw !== null && cadence === null) ||
       createdAt === null

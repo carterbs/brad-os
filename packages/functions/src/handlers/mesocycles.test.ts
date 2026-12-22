@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import '../__tests__/supertest-loopback.setup.js';
+import { describe, it, expect, vi } from 'vitest';
 import request from 'supertest';
 import type { Response } from 'supertest';
 import type { MesocycleWithDetails } from '../shared.js';
@@ -46,9 +47,6 @@ function createTestMesocycleWithDetails(overrides: Partial<MesocycleWithDetails>
 }
 
 describe('Mesocycles Handler', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
 
   describe('GET /mesocycles', () => {
     it('should return all mesocycles', async () => {

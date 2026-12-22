@@ -8,24 +8,22 @@ import {
   setupFirebaseMock,
 } from '../test-utils/index.js';
 
+const firebaseTestDoubles = createFirestoreMocks();
+setupFirebaseMock(firebaseTestDoubles);
+const { PlanDayExerciseRepository } = await import('./plan-day-exercise.repository.js');
+
 describe('PlanDayExerciseRepository', () => {
   let mockDb: Partial<Firestore>;
   let mockCollection: Partial<CollectionReference>;
   let mockDocRef: Partial<DocumentReference>;
-  let PlanDayExerciseRepository: typeof import('./plan-day-exercise.repository.js').PlanDayExerciseRepository;
 
-  beforeEach(async () => {
-    vi.resetModules();
-
+  beforeEach(() => {
     const mocks = createFirestoreMocks();
     mockDb = mocks.mockDb;
     mockCollection = mocks.mockCollection;
+
     mockDocRef = mocks.mockDocRef;
 
-    setupFirebaseMock(mocks);
-
-    const module = await import('./plan-day-exercise.repository.js');
-    PlanDayExerciseRepository = module.PlanDayExerciseRepository;
   });
 
   describe('create', () => {

@@ -63,15 +63,18 @@ impl Snapshot {
                 i.previous_decisions
                     .insert(std::mem::replace(&mut i.decision, decision));
                 i.intent = intent;
+                i.routing = Routing::default();
                 i.digest = digest;
                 i.graph = None;
                 i.revision = i.revision.checked_add(1).ok_or("revision overflow")?;
                 i.phase = Phase::Planning;
-                i.tasks = BTreeMap::from([(p.planner.key.clone(), Task::new(p.planner.clone()))]);
+                i.tasks =
+                    BTreeMap::from([(p.planner.key.clone(), Task::new(i.routing.planner(p)))]);
                 self.paused.remove(&id);
                 self.events.push(format!("issue {id} intent amended"));
             }
-            Revise { plan, .. } => {
+            Revise { mut plan, .. } => {
+                i.routing.route_plan(&mut plan)?;
                 require(i.phase != Phase::Planning, "await planner")?;
                 let digest = plan.validate(p, &i.intent)?;
                 if i.graph.as_ref() == Some(&digest) {
@@ -122,7 +125,7 @@ impl Snapshot {
                             i.phase = Phase::Planning;
                             i.tasks = BTreeMap::from([(
                                 p.planner.key.clone(),
-                                Task::new(p.planner.clone()),
+                                Task::new(i.routing.planner(p)),
                             )]);
                         }
                     }
@@ -278,6 +281,22 @@ impl Snapshot {
             return Ok(());
         }
         self.pending.remove(&key);
+        let result =
+            if let (Effect::Publish { run, .. }, PublishedRepair(sha, repair)) = (&e, &result) {
+                let r = &self.runs[run];
+                let i = &self.issues[&r.issue];
+                require(
+                    r.revision == i.revision
+                        && i.tasks[&r.key].status == Status::Integrating(*run)
+                        && self.allows_repair(p, *run, repair)
+                        && !self.qa_repairs.contains_key(run),
+                    "invalid QA repair",
+                )?;
+                self.qa_repairs.insert(*run, repair.clone());
+                Published(sha.clone())
+            } else {
+                result
+            };
         match (e, result) {
             (Check { run, parent }, Verified { candidate }) => {
                 let r = &self.runs[&run];

@@ -32,6 +32,10 @@ name = "brad-qa-stop"
 path = "src/bin/qa-stop.rs"
 
 [[bin]]
+name = "factory-promotion"
+path = "src/bin/factory-promotion.rs"
+
+[[bin]]
 name = "brad-deploy-cloud-run"
 path = "src/bin/deploy-cloud-run.rs"
 
@@ -56,3 +60,7 @@ sha2 = "0.10"
 
 [dev-dependencies]
 proptest = "1"
+
+[[bin]]
+name = "brad-cloud-preflight"
+path = "src/bin/cloud-preflight.rs"

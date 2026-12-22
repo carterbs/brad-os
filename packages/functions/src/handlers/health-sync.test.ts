@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import '../__tests__/supertest-loopback.setup.js';
+import { describe, it, expect, vi } from 'vitest';
 import request from 'supertest';
 import { type ApiResponse } from '../__tests__/utils/index.js';
 
@@ -37,9 +38,6 @@ vi.mock('../services/firestore-recovery.service.js', () => mockRecoveryService);
 import { healthSyncApp } from './health-sync.js';
 
 describe('Health Sync Handler', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
 
   // ============ POST /weight/bulk ============
 

@@ -1,7 +1,7 @@
 import Foundation
 import BradOSCore
 
-// MARK: - Strava, Today Coach, Weight & Health Sync, Calendar
+// MARK: - Strava, Weight & Health Sync, Calendar
 
 extension APIClient {
 
@@ -25,23 +25,16 @@ extension APIClient {
         ))
     }
 
-    // MARK: - Today Coach
-
-    func getTodayCoachRecommendation(_ body: TodayCoachRequestBody) async throws -> TodayCoachRecommendation {
-        // Backend expects JS-style offset: minutes *behind* UTC (positive = west of UTC)
-        // iOS secondsFromGMT is seconds *ahead* of UTC (negative = west of UTC), so negate
-        let timezoneOffset = -(TimeZone.current.secondsFromGMT() / 60)
-        let result: TodayCoachRecommendation = try await post("/today-coach/recommend", body: body, headers: [
-            "x-timezone-offset": String(timezoneOffset)
-        ])
-        return result
-    }
-
     func syncCyclingActivities() async throws -> CyclingSyncResponse {
         let result: CyclingSyncResponse = try await post("/cycling/sync", body: EmptyBody())
         invalidateCache(matching: "/cycling/activities")
         invalidateCache(matching: "/cycling/training-load")
+        invalidateCache(matching: "/cycling/sync")
         return result
+    }
+
+    func getCyclingSyncStatus() async throws -> CyclingSyncStatus {
+        try await get("/cycling/sync")
     }
 
     // MARK: - Weight & Health Sync

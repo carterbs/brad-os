@@ -5,6 +5,8 @@ import type {
   UpdateBarcodeDTO,
   BarcodeType,
 } from '../shared.js';
+import { updateBarcodeSchema } from '../schemas/barcode.schema.js';
+import { ValidationError } from '../types/errors.js';
 import { BaseRepository } from './base.repository.js';
 import {
   isRecord,
@@ -42,6 +44,28 @@ export class BarcodeRepository extends BaseRepository<
     };
 
     return barcode;
+  }
+
+  async update(id: string, data: UpdateBarcodeDTO & Record<string, unknown>): Promise<Barcode | null> {
+    if (data.value === undefined && data.barcode_type === undefined) {
+      return super.update(id, data);
+    }
+    const ref = this.collection.doc(id);
+    return this.db.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(ref);
+      const existing = this.docToEntity(snapshot);
+      if (!snapshot.exists || !existing) return null;
+      const payload = {
+        value: data.value ?? existing.value,
+        barcode_type: data.barcode_type ?? existing.barcode_type,
+      };
+      if (!updateBarcodeSchema.safeParse(payload).success) {
+        throw new ValidationError('Unsupported characters for barcode type');
+      }
+      const updates = { ...this.buildUpdatePayload(data), updated_at: this.updateTimestamp() };
+      transaction.update(ref, updates);
+      return { ...existing, ...updates };
+    });
   }
 
   protected parseEntity(id: string, data: Record<string, unknown>): Barcode | null {

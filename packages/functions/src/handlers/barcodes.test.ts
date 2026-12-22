@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import '../__tests__/supertest-loopback.setup.js';
+import { describe, it, expect, vi } from 'vitest';
 import request from 'supertest';
 import type { Response } from 'supertest';
 import {
@@ -28,9 +29,6 @@ vi.mock('../repositories/barcode.repository.js', () => ({
 import { barcodesApp } from './barcodes.js';
 
 describe('Barcodes Handler', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
 
   describe('GET /barcodes', () => {
     it('should return all barcodes', async () => {

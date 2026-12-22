@@ -150,3 +150,24 @@ After implementation, exercise what you built — don't just run tests and decla
   - `scripts/setup-ios-testing.sh` (temporary exception)
 - Shim-only delegation scripts are expected to stay thin delegating wrappers.
 - `CC_estimate` is a lightweight lexical cyclomatic estimator using `if`/`elif`/`case`, loop constructs, and `&&`/`||`.
+
+## Factory worker test runtime guard
+
+Factory workers should start their isolated shell with `exec_command` using
+`login: false`, then launch validation, test-bearing commands and commits through
+`scripts/factory-worker-test` from the worktree root. The wrapper checks the
+resolved Node executable against `.nvmrc` before starting its child and passes
+through the child's arguments and exit status. A missing or mismatched runtime
+stops before the child starts and prints the commands for selecting the pinned
+Node major.
+
+```bash
+scripts/factory-worker-test npm run validate
+scripts/factory-worker-test npm test
+BRAD_FACTORY_BRANCH=factory/task-{issue}-{run} \
+  scripts/factory-worker-test git commit -m "Describe the change"
+```
+
+Wrapping `git commit` keeps the same guarded PATH for any test-bearing
+pre-commit hook. Do not invoke the validation command directly or bypass the
+hook with `--no-verify`.

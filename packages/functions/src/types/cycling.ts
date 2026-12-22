@@ -27,6 +27,7 @@ export interface CyclingActivity {
   userId: string;
   date: string; // ISO 8601 date
   durationMinutes: number;
+  distanceMeters?: number;
   avgPower: number;
   normalizedPower: number;
   maxPower: number;
@@ -47,8 +48,38 @@ export interface CyclingActivity {
  * Partial update for cycling activity optional fields.
  */
 export type CyclingActivityUpdate = Partial<
-  Pick<CyclingActivity, 'ef' | 'peak5MinPower' | 'peak20MinPower' | 'hrCompleteness'>
+  Pick<
+    CyclingActivity,
+    'ef' | 'peak5MinPower' | 'peak20MinPower' | 'hrCompleteness'
+  >
 >;
+
+export type StravaSyncOutcome = 'success' | 'failure';
+export type StravaSyncHistoryState = 'unknown' | 'empty' | 'available';
+export type StravaSyncErrorCode =
+  | 'not_connected'
+  | 'credentials_missing'
+  | 'authorization_failed'
+  | 'rate_limited'
+  | 'unavailable'
+  | 'failed';
+
+/** Safe, per-user summary of completed manual and webhook sync attempts. */
+export interface StravaSyncStatus {
+  lastAttemptAt: string | null;
+  lastOutcome: StravaSyncOutcome | null;
+  lastError: string | null;
+  lastSuccessfulImportAt: string | null;
+  historyState: StravaSyncHistoryState;
+}
+
+export interface StravaSyncCompletion {
+  completedAt?: string;
+  outcome: StravaSyncOutcome;
+  errorCode?: StravaSyncErrorCode;
+  imported?: boolean;
+  historyState?: Exclude<StravaSyncHistoryState, 'unknown'>;
+}
 
 /**
  * Result of deleting a cycling activity.
@@ -160,7 +191,7 @@ export interface WeightGoal {
 // --- Lifting Workout Summary ---
 
 /**
- * Summary of a lifting workout for the cycling coach context.
+ * Summary of a lifting workout for Today Coach context.
  */
 export interface LiftingWorkoutSummary {
   date: string; // ISO 8601 date
@@ -252,13 +283,17 @@ export interface WeightMetrics {
 export interface LiftingScheduleContext {
   today: { planned: boolean; workoutName?: string; isLowerBody?: boolean };
   tomorrow: { planned: boolean; workoutName?: string; isLowerBody?: boolean };
-  yesterday: { completed: boolean; workoutName?: string; isLowerBody?: boolean };
+  yesterday: {
+    completed: boolean;
+    workoutName?: string;
+    isLowerBody?: boolean;
+  };
 }
 
 // --- VO2 Max Context ---
 
 /**
- * VO2 max context with current value and trend history for the cycling coach.
+ * VO2 max context with current value and trend history for Today Coach.
  */
 export interface VO2MaxContext {
   current: number; // mL/kg/min
@@ -297,7 +332,7 @@ export interface EFTrendSummary {
 // --- Mesocycle Context ---
 
 /**
- * Context about the current lifting mesocycle for the cycling coach.
+ * Context about the current lifting mesocycle for Today Coach.
  */
 export interface MesocycleContext {
   currentWeek: number; // 1-7

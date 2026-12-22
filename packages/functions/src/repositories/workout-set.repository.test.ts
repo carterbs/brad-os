@@ -8,16 +8,17 @@ import {
   setupFirebaseMock,
 } from '../test-utils/index.js';
 
+const firebaseTestDoubles = createFirestoreMocks();
+setupFirebaseMock(firebaseTestDoubles);
+const { WorkoutSetRepository } = await import('./workout-set.repository.js');
+
 describe('WorkoutSetRepository', () => {
   let mockDb: Partial<Firestore>;
   let mockCollection: Partial<CollectionReference>;
   let mockDocRef: Partial<DocumentReference>;
   let mockWorkoutsCollection: Partial<CollectionReference>;
-  let WorkoutSetRepository: typeof import('./workout-set.repository.js').WorkoutSetRepository;
 
-  beforeEach(async () => {
-    vi.resetModules();
-
+  beforeEach(() => {
     const mocks = createFirestoreMocks();
     mockDocRef = mocks.mockDocRef;
     mockCollection = mocks.mockCollection;
@@ -38,10 +39,6 @@ describe('WorkoutSetRepository', () => {
     };
     mocks.mockDb = mockDb;
 
-    setupFirebaseMock(mocks);
-
-    const module = await import('./workout-set.repository.js');
-    WorkoutSetRepository = module.WorkoutSetRepository;
   });
 
   describe('create', () => {

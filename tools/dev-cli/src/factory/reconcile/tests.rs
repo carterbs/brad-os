@@ -1,0 +1,1273 @@
+use super::*;
+use crate::factory::fixtures::*;
+
+fn manifest_path() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../factory/agents.toml")
+}
+fn deployment(a: &agents::Agents) -> store::cutover::Cutover<'_> {
+    store::cutover::Cutover {
+        workspace: std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+        agents: a,
+        rates: None,
+        merge: false,
+    }
+}
+fn seed(db: &mut Store) -> Request {
+    seed_head(db, &"a".repeat(40))
+}
+fn seed_head(db: &mut Store, parent: &str) -> Request {
+    let a = agents::Agents::load(&manifest_path()).unwrap();
+    let (_, pin) = deployment(&a).pins().unwrap();
+    db.service_init(&pin).unwrap();
+    let mut a = agree(1);
+    if let Command::Agree { head, .. } = &mut a.command {
+        *head = parent.into()
+    }
+    db.apply(&a).unwrap();
+    db.service_claim().unwrap().unwrap();
+    let mut graph = plan();
+    graph.tasks.push(Spec {
+        key: "review".into(),
+        kind: Kind::Review,
+        review: Some("a".into()),
+        deps: BTreeSet::from(["a".into()]),
+        ..spec()
+    });
+    let mut send = |command, actor| {
+        let s = db.snapshot().unwrap();
+        if matches!(command, Command::Observe { run: 2, .. }) {
+            let (key, _) = db.service_claim().unwrap().unwrap();
+            let binding = codex::Binding::new(2, "thread".into(), "turn".into()).unwrap();
+            db.bind(&key, &serde_json::json!(binding).to_string())
+                .unwrap();
+            db.apply(&Envelope {
+                actor: Actor::Provider,
+                command: Command::Observe {
+                    run: 2,
+                    report: binding.started(Model::Luna),
+                },
+                id: "start".into(),
+                expected: Some(s.version),
+                ..agree(1)
+            })
+            .unwrap();
+        }
+        let s = db.snapshot().unwrap();
+        db.apply(&Envelope {
+            command,
+            actor,
+            expected: Some(s.version),
+            id: s.version.to_string(),
+            source: "fixture".into(),
+            schema: 1,
+            at: 0,
+        })
+        .unwrap();
+    };
+    send(
+        Command::Observe {
+            run: 1,
+            report: Report::Plan(graph),
+        },
+        Actor::Provider,
+    );
+    send(
+        Command::Observe {
+            run: 2,
+            report: Report::Blocked("conflict".into()),
+        },
+        Actor::Provider,
+    );
+    send(
+        Command::Hold {
+            issue: 1,
+            reason: "conflict".into(),
+        },
+        Actor::Dot,
+    );
+    let s = db.snapshot().unwrap();
+    Request {
+        resolution: None,
+        recheck: None,
+        adoption: None,
+        delivery_ref: DELIVERY_REF.into(),
+        service_pin: pin,
+        id: "r".into(),
+        issue: 1,
+        version: s.version,
+        project: s.project,
+        intent: s.issues[&1].digest.clone(),
+        pr: None,
+        head: parent.into(),
+        base: "b".repeat(40),
+        candidate: "c".repeat(40),
+        tree: "d".repeat(40),
+        evidence: "e".repeat(64),
+    }
+}
+#[test]
+fn durable() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db");
+    let mut db = Store::open(&path, policy()).unwrap();
+    let mut r = seed(&mut db);
+    let agents = agents::Agents::load(&manifest_path()).unwrap();
+    let deployment = deployment(&agents);
+    let evidence = dir.path().join("evidence");
+    let bytes=serde_json::to_vec(&serde_json::json!({"delivery_ref":r.delivery_ref,"service_pin":r.service_pin,"issue":1,"intent":r.intent,"head":r.head,"base":r.base,"candidate":r.candidate,"tree":r.tree,"passed":["npm run validate"],"log_digest":"e".repeat(64)})).unwrap();
+    use sha2::{Digest, Sha256};
+    std::fs::write(&evidence, &bytes).unwrap();
+    r.evidence = format!("{:x}", Sha256::digest(&bytes));
+    assert!(host(
+        &deployment,
+        &mut db,
+        &policy(),
+        &Request {
+            version: 0,
+            ..r.clone()
+        },
+        &path,
+        &evidence
+    )
+    .is_err());
+    assert!(host(
+        &deployment,
+        &mut db,
+        &policy(),
+        &Request {
+            tree: r.base.clone(),
+            ..r.clone()
+        },
+        &path,
+        &evidence
+    )
+    .is_err());
+    let initial = db.snapshot().unwrap();
+    let mut input = r.envelope(None, &initial);
+    assert!(db.apply(&input).is_err());
+    for actor in [Actor::Provider, Actor::Worker, Actor::Dot] {
+        input.actor = actor;
+        assert!(decide(&initial, &input, &policy()).is_err());
+    }
+    let mut remote = Fake {
+        tip: r.head.clone(),
+        integration: r.base.clone(),
+        pushes: 0,
+        lose: true,
+    };
+    assert!(execute(&mut db, &r, &mut remote).is_err());
+    drop(db);
+    let mut db = Store::open_existing(&path, policy()).unwrap();
+    let s = db.snapshot().unwrap();
+    assert_eq!(s.issues[&1].head, r.head);
+    assert!(decide(
+        &s,
+        &Envelope {
+            command: Command::Resolve {
+                issue: 1,
+                key: None,
+                reason: "premature".into()
+            },
+            actor: Actor::Dot,
+            expected: Some(s.version),
+            ..input
+        },
+        &policy()
+    )
+    .is_err());
+    remote.lose = false;
+    remote.integration = "f".repeat(40);
+    execute(&mut db, &r, &mut remote).unwrap();
+    execute(&mut db, &r, &mut remote).unwrap();
+    assert_eq!(remote.pushes, 1);
+    assert_eq!(
+        db.snapshot().unwrap().reconciliations["r"]
+            .observed_base
+            .as_ref(),
+        Some(&remote.integration)
+    );
+    let now = db.snapshot().unwrap();
+    assert_eq!(now.issues[&1].head, r.candidate);
+    assert_eq!(now.runs, initial.runs);
+    assert!(now.paused.contains(&1));
+    host(&deployment, &mut db, &policy(), &r, &path, &path).unwrap();
+    db.verify_replay().unwrap();
+
+    // Synthetic-only pin transition. This tests replay and authorization in
+    // isolation, without implementing or approving a deployment migration.
+    let mut revised = agents.clone();
+    revised
+        .roles
+        .get_mut(&agents::Role::Integrator)
+        .unwrap()
+        .prompt = "Use the approved configured base.".into();
+    revised.digest = hash(&(
+        &revised.repo,
+        &revised.base,
+        &revised.endpoint,
+        &revised.roles,
+    ));
+    let rotated = store::cutover::Cutover {
+        agents: &revised,
+        ..deployment
+    };
+    let next = rotated.pins().unwrap().1;
+    let mut fixture = rusqlite::Connection::open(&path).unwrap();
+    let tx = fixture.transaction().unwrap();
+    assert_eq!(
+        tx.execute(
+            "UPDATE service_config SET digest=? WHERE singleton=1 AND digest=?",
+            rusqlite::params![next, r.service_pin],
+        )
+        .unwrap(),
+        1
+    );
+    tx.commit().unwrap();
+
+    assert_eq!(db.snapshot().unwrap(), now);
+    db.verify_replay().unwrap();
+    db.require_pin(&next).unwrap();
+    assert_eq!(
+        host(&rotated, &mut db, &policy(), &r, &path, &path).unwrap_err(),
+        "wrong integration service pin or ref"
+    );
+    let current = Request {
+        service_pin: next,
+        ..r.clone()
+    };
+    assert_eq!(
+        transport::verify_evidence(&bytes, &current).unwrap_err(),
+        "wrong test subject"
+    );
+    assert_eq!(
+        host(&rotated, &mut db, &policy(), &current, &path, &path).unwrap_err(),
+        "conflicting request"
+    );
+    assert_eq!(
+        db.ingest(&r.envelope(Some(r.base.clone()), &now))
+            .unwrap_err(),
+        "service pin mismatch"
+    );
+    assert_eq!(db.snapshot().unwrap(), now);
+
+    let tx = fixture.transaction().unwrap();
+    tx.execute("UPDATE inbox SET response='{}' WHERE seq=1", [])
+        .unwrap();
+    tx.commit().unwrap();
+    assert_eq!(
+        db.verify_replay().unwrap_err(),
+        "replay mismatch at input 1"
+    );
+    eprintln!("historical reconciliation replay passed after synthetic rotation; stale authorization and damaged replay rejected");
+}
+struct Fake {
+    tip: String,
+    integration: String,
+    pushes: usize,
+    lose: bool,
+}
+impl Remote for Fake {
+    fn observe(&self, _: &Request) -> Result<(String, String), String> {
+        Ok((self.tip.clone(), self.integration.clone()))
+    }
+    fn publish(&mut self, r: &Request) -> Result<(), String> {
+        self.pushes += 1;
+        self.tip = r.candidate.clone();
+        if self.lose {
+            return Err("connection lost".into());
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn reject_stale_inputs_and_preserve_review_boundary() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Store::open(&dir.path().join("db"), policy()).unwrap();
+    let r = seed(&mut db);
+    let mut remote = Fake {
+        tip: r.head.clone(),
+        integration: r.base.clone(),
+        pushes: 0,
+        lose: false,
+    };
+    for bad in [
+        Request {
+            version: 0,
+            ..r.clone()
+        },
+        Request {
+            pr: Some("7".into()),
+            ..r.clone()
+        },
+        Request {
+            intent: "wrong".into(),
+            ..r.clone()
+        },
+        Request {
+            head: r.tree.clone(),
+            ..r.clone()
+        },
+        Request {
+            base: r.tree.clone(),
+            ..r.clone()
+        },
+        Request {
+            candidate: "bad".into(),
+            ..r.clone()
+        },
+    ] {
+        assert!(execute(&mut db, &bad, &mut remote).is_err());
+    }
+    remote.tip = r.tree.clone();
+    assert!(execute(&mut db, &r, &mut remote).is_err());
+    assert_eq!(remote.pushes, 0);
+    let mut s = db.snapshot().unwrap();
+    s.runs.get_mut(&2).unwrap().stopped = None;
+    assert!(r.validate(&s).is_err());
+    s = db.snapshot().unwrap();
+    s.issues
+        .get_mut(&1)
+        .unwrap()
+        .tasks
+        .get_mut("review")
+        .unwrap()
+        .status = Status::Satisfied(3);
+    let s = decide(&s, &r.envelope(None, &s), &policy()).unwrap().state;
+    let s = decide(&s, &r.envelope(Some(r.base.clone()), &s), &policy())
+        .unwrap()
+        .state;
+    assert_eq!(s.issues[&1].tasks["review"].status, Status::Waiting);
+    remote.tip = r.head.clone();
+    execute(&mut db, &r, &mut remote).unwrap();
+    assert!(execute(
+        &mut db,
+        &Request {
+            evidence: "f".repeat(64),
+            ..r
+        },
+        &mut remote
+    )
+    .is_err());
+}
+
+#[test]
+fn protected_observation() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Store::open(&dir.path().join("db"), policy()).unwrap();
+    let mut r = seed(&mut db);
+    r.pr = Some("7".into());
+    let verify = |strict: bool,
+                  dup: bool,
+                  wrong: bool,
+                  base_name: &str,
+                  prior: &str,
+                  relation: &str| {
+        github::reconciliation_refs(
+            &r,
+            &github::CHECKS.map(str::to_string).into_iter().collect(),
+            |path| {
+                if let Some(mut response) = github::fixture_protection(path) {
+                    if let Some(checks) = response.get_mut("required_status_checks") {
+                        checks["strict"] = json!(strict);
+                    }
+                    return Some(response);
+                }
+                let path = path.strip_prefix("repos/carterbs/brad-os/")?;
+                let repo = "carterbs/brad-os";
+                Some(match path {
+                    "git/ref/heads/main" => panic!("queried main"),
+                    "git/ref/heads/integration" => {
+                        json!({"ref":"refs/heads/integration","object":{"type":"commit","sha":r.base}})
+                    }
+                    "git/ref/heads/factory/issue-1" => {
+                        json!({"ref":"refs/heads/factory/issue-1","object":{"type":"commit","sha":r.candidate}})
+                    }
+                    "pulls/7" => {
+                        json!({"number":7,"state":"open","merged":false,"head":{"sha":r.candidate,"ref":"factory/issue-1","repo":{"full_name":repo}},"base":{"sha":prior,"ref":base_name,"repo":{"full_name":repo}}})
+                    }
+                    p if p == format!("compare/{prior}...{}", r.base) && relation != "missing" => {
+                        json!({"status":relation,"merge_base_commit":{"sha":prior}})
+                    }
+                    p if p.starts_with("pulls?") => {
+                        if dup {
+                            json!([{"number":7},{"number":8}])
+                        } else {
+                            json!([{"number":7}])
+                        }
+                    }
+                    p if p.starts_with("git/commits/") => {
+                        json!({"sha":r.candidate,"tree":{"sha":r.tree},"parents":[{"sha":r.head},{"sha":if wrong{&r.head}else{&r.base}}]})
+                    }
+                    _ => return None,
+                })
+            },
+        )
+    };
+    let prior = "f".repeat(40);
+    assert!(verify(true, false, false, "integration", &prior, "ahead").is_some());
+    for result in ["missing", "diverged", "behind"] {
+        assert!(verify(true, false, false, "integration", &prior, result).is_none());
+    }
+    assert!(verify(true, false, false, "main", &prior, "ahead").is_none());
+    let check =
+        |strict, dup, wrong, name: &str| verify(strict, dup, wrong, name, &r.base, "missing");
+    assert!(check(true, false, false, "main").is_none());
+    assert!(check(true, false, false, "integration").is_some());
+    assert!(check(false, false, false, "integration").is_none());
+    assert!(check(true, true, false, "integration").is_none());
+    assert!(check(true, false, true, "integration").is_none());
+}
+
+#[test]
+fn exclusive_claim_survives_crash_before_send() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db");
+    let mut db = Store::open(&path, policy()).unwrap();
+    let r = seed(&mut db);
+    let initial = db.snapshot().unwrap();
+    for effect in [
+        Effect::Check {
+            run: 2,
+            parent: r.head.clone(),
+        },
+        Effect::Publish {
+            run: 2,
+            parent: r.head.clone(),
+            candidate: r.tree.clone(),
+        },
+        Effect::Observe { run: 2 },
+        Effect::Cancel { run: 2 },
+        Effect::Merge {
+            issue: 1,
+            head: r.head.clone(),
+            base: r.base.clone(),
+            pr: "7".into(),
+        },
+        Effect::Gate {
+            issue: 1,
+            head: r.head.clone(),
+        },
+        Effect::Pr {
+            issue: 1,
+            head: r.head.clone(),
+        },
+    ] {
+        let mut busy = initial.clone();
+        busy.pending.insert("busy".into(), effect);
+        assert!(r.validate(&busy).is_err());
+    }
+    db.ingest(&r.envelope(None, &initial)).unwrap();
+    drop(db);
+    let mut db = Store::open_existing(&path, policy()).unwrap();
+    let s = db.snapshot().unwrap();
+    let other = Request {
+        id: "other".into(),
+        version: s.version,
+        ..r.clone()
+    };
+    assert!(db.ingest(&other.envelope(None, &s)).is_err());
+    let mut remote = Fake {
+        tip: r.tree.clone(),
+        integration: r.base.clone(),
+        pushes: 0,
+        lose: false,
+    };
+    assert!(execute(&mut db, &r, &mut remote).is_err());
+    remote.tip = r.head.clone();
+    remote.integration = r.tree.clone();
+    assert!(execute(&mut db, &r, &mut remote).is_err());
+    assert_eq!(remote.pushes, 0);
+    remote.integration = r.base.clone();
+    execute(&mut db, &r, &mut remote).unwrap();
+    assert_eq!(remote.pushes, 1);
+    db.verify_replay().unwrap();
+    drop(db);
+    if let Some(exe) = std::env::var_os("BRAD_TEST_RECONCILER") {
+        let p = dir.path().join("policy");
+        let request = dir.path().join("request");
+        std::fs::write(&p, serde_json::to_vec(&policy()).unwrap()).unwrap();
+        std::fs::write(&request, serde_json::to_vec(&r).unwrap()).unwrap();
+        let receipt = std::process::Command::new(exe)
+            .arg(&path)
+            .arg(p)
+            .arg(manifest_path())
+            .arg(env!("CARGO_MANIFEST_DIR"))
+            .args(["manual", "-"])
+            .arg(request)
+            .args(["missing-bundle", "missing-evidence"])
+            .env("PATH", "")
+            .output()
+            .unwrap();
+        assert!(receipt.status.success(), "{:?}", receipt.stderr);
+        assert_eq!(
+            serde_json::from_slice::<Claim>(&receipt.stdout)
+                .unwrap()
+                .request,
+            r
+        );
+    }
+}
+
+#[test]
+fn old_pin_or_main_ref_rejected_even_at_identical_sha() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Store::open(&dir.path().join("db"), policy()).unwrap();
+    let r = seed(&mut db);
+    let a = agents::Agents::load(&manifest_path()).unwrap();
+    let deployment = deployment(&a);
+    let old = deployment.pins().unwrap().0;
+    let path = dir.path().join("missing");
+    let mut legacy = serde_json::to_value(&r).unwrap();
+    legacy.as_object_mut().unwrap().remove("delivery_ref");
+    assert!(serde_json::from_value::<Request>(legacy).is_err());
+    let main = Request {
+        delivery_ref: "refs/heads/main".into(),
+        ..r.clone()
+    };
+    let state = db.snapshot().unwrap();
+    assert!(main.validate(&state).is_err());
+    let mut old_db = Store::open(&dir.path().join("old"), policy()).unwrap();
+    old_db.service_init(&old).unwrap();
+    assert!(host(&deployment, &mut old_db, &policy(), &r, &path, &path)
+        .unwrap_err()
+        .contains("service pin"));
+    let stale = Request {
+        service_pin: old,
+        ..r.clone()
+    };
+    assert!(host(&deployment, &mut db, &policy(), &stale, &path, &path)
+        .unwrap_err()
+        .contains("service pin"));
+    assert_eq!(state, db.snapshot().unwrap());
+}
+
+#[test]
+fn adopt_only_the_confirmed_blocked_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Store::open(&dir.path().join("db"), policy()).unwrap();
+    let mut r = seed(&mut db);
+    r.adoption = Some(Adoption {
+        task: "a".into(),
+        run: 2,
+        tested_tree: "f".repeat(40),
+    });
+    let before = db.snapshot().unwrap();
+    let mut remote = Fake {
+        tip: r.head.clone(),
+        integration: r.base.clone(),
+        pushes: 0,
+        lose: false,
+    };
+    assert!(execute(&mut db, &r, &mut remote).is_err());
+    remote.tip = r.candidate.clone();
+    remote.integration = r.tree.clone();
+    assert!(execute(&mut db, &r, &mut remote).is_err());
+    remote.integration = r.base.clone();
+    for bad in [
+        Request {
+            version: 0,
+            ..r.clone()
+        },
+        Request {
+            intent: "other".into(),
+            ..r.clone()
+        },
+        Request {
+            delivery_ref: "refs/heads/main".into(),
+            ..r.clone()
+        },
+        Request {
+            adoption: Some(Adoption {
+                run: 1,
+                ..r.adoption.clone().unwrap()
+            }),
+            ..r.clone()
+        },
+    ] {
+        assert!(execute(&mut db, &bad, &mut remote).is_err());
+    }
+    let mut competing = before.clone();
+    competing.runs.insert(3, before.runs[&2].clone());
+    assert!(r.validate(&competing).is_err());
+    assert_eq!(before, db.snapshot().unwrap());
+    struct Moved(std::cell::Cell<bool>);
+    impl Remote for Moved {
+        fn observe(&self, r: &Request) -> Result<(String, String), String> {
+            let tip = if self.0.replace(true) {
+                &r.head
+            } else {
+                &r.candidate
+            };
+            Ok((tip.clone(), r.base.clone()))
+        }
+        fn publish(&mut self, _: &Request) -> Result<(), String> {
+            panic!("adoption cannot push")
+        }
+    }
+    let mut moved = Moved(false.into());
+    assert!(execute(&mut db, &r, &mut moved).is_err());
+    let receipt = execute(&mut db, &r, &mut remote).unwrap();
+    let after = db.snapshot().unwrap();
+    assert_eq!(after.runs, before.runs);
+    assert_eq!(after.paused, before.paused);
+    assert_eq!(after.issues[&1].head, r.candidate);
+    assert_eq!(after.issues[&1].tasks["a"].status, Status::Satisfied(2));
+    assert_eq!(after.issues[&1].tasks["review"].status, Status::Waiting);
+    assert_eq!(execute(&mut db, &r, &mut remote).unwrap(), receipt);
+    r.tree = r.head.clone();
+    assert!(execute(&mut db, &r, &mut remote).is_err());
+    assert_eq!(after, db.snapshot().unwrap());
+    assert_eq!(remote.pushes, 0);
+    // A later integration reconciliation is a separate two-parent publication.
+    let merge = Request {
+        adoption: None,
+        version: after.version,
+        id: "merge".into(),
+        head: r.candidate.clone(),
+        candidate: "9".repeat(40),
+        tree: "8".repeat(40),
+        ..r
+    };
+    execute(&mut db, &merge, &mut remote).unwrap();
+    assert_eq!(remote.pushes, 1);
+    let merged = db.snapshot().unwrap();
+    assert_eq!(merged.issues[&1].head, merge.candidate);
+    assert_eq!(merged.issues[&1].tasks["review"].status, Status::Waiting);
+    assert_eq!(merged.reconciliations.len(), 2);
+    db.verify_replay().unwrap();
+}
+
+#[test]
+fn checked_adoption_cli() {
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+    let exe = std::env::var_os("BRAD_TEST_RECONCILER");
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let g = |args: &[&str]| {
+        let result = Command::new("git")
+            .current_dir(root)
+            .args([
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{:?}", result.stderr);
+        String::from_utf8(result.stdout).unwrap().trim().to_string()
+    };
+    g(&["init", "--template=", "-b", "integration"]);
+    g(&["commit", "--allow-empty", "-m", "parent"]);
+    let parent = g(&["rev-parse", "HEAD"]);
+    g(&["switch", "-c", "child"]);
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("src/test"), "fixture").unwrap();
+    g(&["add", "src"]);
+    g(&["commit", "-m", "child"]);
+    let child = g(&["rev-parse", "HEAD"]);
+    let tree = g(&["rev-parse", "HEAD^{tree}"]);
+    g(&["switch", "integration"]);
+    fs::write(root.join("other"), "integration").unwrap();
+    g(&["add", "other"]);
+    g(&["commit", "-m", "advance"]);
+    g(&["bundle", "create", "bundle", "integration", "child"]);
+    let mut p = policy();
+    p.checks = github::CHECKS.map(str::to_string).into_iter().collect();
+    let mut db = Store::open(&root.join("db"), p.clone()).unwrap();
+    let mut r = seed_head(&mut db, &parent);
+    let initial = db.snapshot().unwrap();
+    drop(db);
+    r.base = g(&["rev-parse", "integration"]);
+    r.tree = tree;
+    r.candidate = child;
+    r.adoption = Some(Adoption {
+        task: "a".into(),
+        run: 2,
+        tested_tree: g(&["merge-tree", "--write-tree", "integration", "child"]),
+    });
+    let evidence = serde_json::to_vec(&json!({
+        "delivery_ref":r.delivery_ref, "service_pin":r.service_pin,
+        "issue":1, "intent":r.intent, "head":parent, "base":r.base,
+        "candidate":r.candidate, "tree":r.tree, "passed":["npm run validate"],
+        "log_digest":format!("{:x}",Sha256::digest(b"fixture passed")),
+        "review":{"adoption":r.adoption,"version":r.version,"reviewer":"fixture",
+                  "approved":true,"test_log":"fixture passed"}
+    }))
+    .unwrap();
+    r.evidence = format!("{:x}", Sha256::digest(&evidence));
+    fs::write(root.join("request"), serde_json::to_vec(&r).unwrap()).unwrap();
+    fs::write(root.join("policy"), serde_json::to_vec(&p).unwrap()).unwrap();
+    // Only serve fixture files to authenticated-GET-shaped reads. No network fallback.
+    let gh = root.join("gh");
+    fs::write(
+        &gh,
+        "#!/bin/sh\ntest \"$5\" = GET && /bin/cat \"$6.json\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o700)).unwrap();
+    let serve = |path: &str, value: serde_json::Value| {
+        let file = root.join("repos/carterbs/brad-os").join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, value.to_string()).unwrap();
+    };
+    for name in ["main", "integration"] {
+        for suffix in ["", "/required_pull_request_reviews"] {
+            let path = format!("branches/{name}/protection{suffix}");
+            let value =
+                github::fixture_protection(&format!("repos/carterbs/brad-os/{path}")).unwrap();
+            serve(&format!("{path}.json"), value);
+        }
+    }
+    let tip = |name: &str, sha: &str| {
+        serve(
+            &format!("git/ref/heads/{name}.json"),
+            json!({"ref":format!("refs/heads/{name}"),"object":{"type":"commit","sha":sha}}),
+        )
+    };
+    tip("integration", &r.base);
+    tip("factory/issue-1", &r.candidate);
+    tip("factory/task-1-2", &parent);
+    serve(
+        "pulls?state=all&head=carterbs%3Afactory%2Fissue-1&per_page=2.json",
+        json!([]),
+    );
+    let commit = |parents: serde_json::Value| {
+        serve(
+            &format!("git/commits/{}.json", r.candidate),
+            json!({"sha":r.candidate,"tree":{"sha":r.tree},"parents":parents}),
+        )
+    };
+    commit(json!([{"sha":parent},{"sha":r.base}]));
+    let paths = BTreeSet::from(["src".into()]);
+    let work = tempfile::tempdir().unwrap();
+    transport::prepare(work.path(), &r, &root.join("bundle"), &paths).unwrap();
+    let mut wrong = r.clone();
+    wrong.adoption.as_mut().unwrap().tested_tree = r.tree.clone();
+    assert!(transport::prepare(work.path(), &wrong, &root.join("bundle"), &paths).is_err());
+    transport::verify_evidence(&evidence, &r).unwrap();
+    assert!(transport::verify_evidence(&evidence, &wrong).is_err());
+    assert!(transport::verify_evidence(b"changed", &r).is_err());
+    let observe = || {
+        github::reconciliation_refs(&r, &p.checks, |path| {
+            serde_json::from_slice(&fs::read(root.join(format!("{path}.json"))).ok()?).ok()
+        })
+    };
+    assert!(observe().is_none());
+    tip("factory/task-1-2", &r.candidate);
+    assert!(observe().is_none());
+    commit(json!([{"sha":parent}]));
+    assert_eq!(observe(), Some((r.candidate.clone(), r.base.clone())));
+
+    // A later private candidate must reproduce the earlier publication on
+    // integration exactly. A conflicting or missing remote read is not absence.
+    let merged = &r.adoption.as_ref().unwrap().tested_tree;
+    let retained = g(&["commit-tree", merged, "-p", &r.base, "-m", "retained"]);
+    let resolution = g(&[
+        "commit-tree",
+        merged,
+        "-p",
+        &r.candidate,
+        "-p",
+        &r.base,
+        "-m",
+        "resolution",
+    ]);
+    g(&["branch", "retained", &retained]);
+    g(&["branch", "resolution", &resolution]);
+    g(&[
+        "bundle",
+        "create",
+        "recheck.bundle",
+        "retained",
+        "resolution",
+    ]);
+    let mut retry = Request {
+        adoption: None,
+        resolution: None,
+        recheck: Some(Recheck {
+            task: "a".into(),
+            run: 3,
+            published_run: 2,
+            published: r.candidate.clone(),
+            retained,
+            retained_tree: merged.clone(),
+        }),
+        candidate: resolution,
+        tree: merged.clone(),
+        ..r.clone()
+    };
+    let verify = |req: &Request, allowed: &BTreeSet<String>| {
+        transport::prepare(work.path(), req, &root.join("recheck.bundle"), allowed)
+    };
+    verify(&retry, &paths).unwrap();
+    assert!(verify(&retry, &BTreeSet::new()).is_err());
+    let mut changed = retry.clone();
+    changed.recheck.as_mut().unwrap().retained_tree = r.tree.clone();
+    assert!(verify(&changed, &paths).is_err());
+    changed = retry.clone();
+    changed.head = r.base.clone();
+    assert!(verify(&changed, &paths).is_err());
+    let review=serde_json::to_vec(&json!({
+        "delivery_ref":retry.delivery_ref,"service_pin":retry.service_pin,
+        "issue":1,"intent":retry.intent,"head":parent,"base":retry.base,
+        "candidate":retry.candidate,"tree":retry.tree,"passed":["npm run validate"],
+        "log_digest":format!("{:x}",Sha256::digest(b"fixture passed")),
+        "review":{"recheck":retry.recheck,"version":retry.version,"reviewer":"fixture","approved":true,"test_log":"fixture passed"}
+    })).unwrap();
+    retry.evidence = format!("{:x}", Sha256::digest(&review));
+    transport::verify_evidence(&review, &retry).unwrap();
+    let mut altered = retry.clone();
+    altered.recheck.as_mut().unwrap().run = 4;
+    assert!(transport::verify_evidence(&review, &altered).is_err());
+    let observe_retry = || {
+        github::reconciliation_refs(&retry, &p.checks, |path| {
+            serde_json::from_slice(&fs::read(root.join(format!("{path}.json"))).ok()?).ok()
+        })
+    };
+    let missing = "git/matching-refs/heads/factory/task-1-3.json";
+    assert!(observe_retry().is_none());
+    serve(missing, json!([{"ref":"refs/heads/factory/task-1-3"}]));
+    assert!(observe_retry().is_none());
+    serve(missing, json!([]));
+    assert_eq!(observe_retry(), Some((r.candidate.clone(), r.base.clone())));
+    tip("factory/issue-1", &retry.candidate);
+    serve(
+        &format!("git/commits/{}.json", retry.candidate),
+        json!({"sha":retry.candidate,"tree":{"sha":retry.tree},"parents":[{"sha":r.candidate},{"sha":r.base}]}),
+    );
+    assert_eq!(
+        observe_retry(),
+        Some((retry.candidate.clone(), r.base.clone()))
+    );
+    tip("factory/issue-1", &r.candidate);
+    let Some(exe) = exe else { return };
+    tip("factory/task-1-2", &parent);
+    commit(json!([{"sha":parent},{"sha":r.base}]));
+    let invoke = || {
+        Command::new(&exe)
+            .current_dir(root)
+            .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
+            .args(["db", "policy"])
+            .arg(manifest_path())
+            .arg(env!("CARGO_MANIFEST_DIR"))
+            .args(["manual", "-", "request", "bundle", "evidence"])
+            .output()
+            .unwrap()
+    };
+    assert!(!invoke().status.success());
+    fs::write(root.join("evidence"), &evidence).unwrap();
+    assert!(!invoke().status.success());
+    tip("factory/task-1-2", &r.candidate);
+    assert!(!invoke().status.success());
+    commit(json!([{"sha":parent}]));
+    assert_eq!(
+        Store::open_existing(&root.join("db"), p.clone())
+            .unwrap()
+            .snapshot()
+            .unwrap(),
+        initial
+    );
+    let result = invoke();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Claim>(&result.stdout)
+            .unwrap()
+            .request,
+        r
+    );
+    fs::write(gh, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::remove_file(root.join("evidence")).unwrap();
+    assert_eq!(invoke().stdout, result.stdout);
+    let db = Store::open_existing(&root.join("db"), p).unwrap();
+    assert_eq!(db.snapshot().unwrap().issues[&1].head, r.candidate);
+    db.verify_replay().unwrap();
+}
+
+// The previous worker published both refs, then a retry stopped on a private
+// integration-based candidate. Neither run has been accepted.
+#[test]
+fn retained_recheck_requires_proof_and_a_fresh_code_assignment() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Store::open(&dir.path().join("factory.db"), policy()).unwrap();
+    let mut r = seed(&mut db);
+    db.apply(&Envelope {
+        at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+        id: "recover-clock".into(),
+        actor: Actor::Provider,
+        command: Command::Recover,
+        ..agree(1)
+    })
+    .unwrap();
+    let control = |db: &mut Store, key: Option<&str>| {
+        let s = db.snapshot().unwrap();
+        db.apply(&Envelope {
+            id: format!("resolve-{}", s.version),
+            expected: Some(s.version),
+            command: Command::Resolve {
+                issue: 1,
+                key: key.map(str::to_owned),
+                reason: "fixture".into(),
+            },
+            ..agree(1)
+        })
+        .unwrap();
+    };
+    control(&mut db, None);
+    control(&mut db, Some("a"));
+    let (key, _) = db.service_claim().unwrap().unwrap();
+    let binding = codex::Binding::new(3, "prior".into(), "turn3".into()).unwrap();
+    db.bind(&key, &serde_json::json!(binding).to_string())
+        .unwrap();
+    for report in [
+        binding.started(Model::Luna),
+        Report::Blocked("retained".into()),
+    ] {
+        let version = db.snapshot().unwrap().version;
+        db.apply(&Envelope {
+            actor: Actor::Provider,
+            id: format!("report-{version}"),
+            command: Command::Observe { run: 3, report },
+            ..agree(1)
+        })
+        .unwrap();
+    }
+    let mut remote = Fake {
+        tip: "f".repeat(40),
+        integration: r.base.clone(),
+        pushes: 0,
+        lose: true,
+    };
+    let mut value = serde_json::to_value(&r).unwrap();
+    value["recheck"] = serde_json::json!({"task":"a","run":3,"published_run":2,"published":remote.tip,
+        "retained":"1".repeat(40),"retained_tree":"2".repeat(40)});
+    r = serde_json::from_value(value).expect("retained Code recovery");
+    r.version = db.snapshot().unwrap().version;
+    assert!(execute(&mut db, &r, &mut remote).is_err());
+    db.apply(&Envelope {
+        id: "hold".into(),
+        expected: Some(r.version),
+        command: Command::Hold {
+            issue: 1,
+            reason: "fixture".into(),
+        },
+        ..agree(1)
+    })
+    .unwrap();
+    let before = db.snapshot().unwrap();
+    r.version = before.version;
+    for (field, bad) in [
+        ("published_run", serde_json::json!(1)),
+        ("run", serde_json::json!(2)),
+        ("retained", serde_json::json!("bad")),
+    ] {
+        let mut value = serde_json::to_value(&r).unwrap();
+        value["recheck"][field] = bad;
+        let wrong = serde_json::from_value(value).unwrap();
+        assert!(execute(&mut db, &wrong, &mut remote).is_err());
+    }
+    assert_eq!(remote.pushes, 0);
+    assert!(execute(&mut db, &r, &mut remote).is_err());
+    assert_eq!(remote.pushes, 1);
+    let sent = remote.tip.clone();
+    remote.tip = "f".repeat(40);
+    assert!(execute(&mut db, &r, &mut remote).is_err());
+    remote.tip = sent;
+    execute(&mut db, &r, &mut remote).unwrap();
+    assert_eq!(remote.pushes, 1);
+    let held = db.snapshot().unwrap();
+    assert_eq!(held.runs, before.runs);
+    assert_eq!(held.paused, before.paused);
+    assert_eq!(held.issues[&1].tasks, before.issues[&1].tasks);
+    assert_eq!(held.issues[&1].head, r.candidate);
+    control(&mut db, None);
+    let version = db.snapshot().unwrap().version;
+    if std::env::var_os("FACTORY_MCP_BIN").is_some() {
+        use crate::factory::service::tests::resolve_over_mcp;
+        resolve_over_mcp(dir.path(), version, 3, false);
+        assert!(db.consume().unwrap());
+        resolve_over_mcp(dir.path(), version, 3, true);
+    } else {
+        db.apply(&Envelope {
+            id: "guide".into(),
+            expected: Some(version),
+            command: Command::RecoverTask {
+                issue: 1,
+                key: "a".into(),
+                run: 3,
+                action: Recovery::Guide {
+                    rationale: "test the merged tree".into(),
+                    options: None,
+                },
+            },
+            ..agree(1)
+        })
+        .unwrap();
+    }
+    let s = db.snapshot().unwrap();
+    assert_eq!(s.runs[&4].parent, Some(3));
+    let [Effect::Launch {
+        run: 4,
+        issue: 1,
+        spec,
+        head,
+        resume: None,
+        ..
+    }] = s.pending.values().collect::<Vec<_>>()[..]
+    else {
+        panic!("expected one fresh assignment")
+    };
+    assert_eq!(spec.kind, Kind::Code);
+    assert_eq!(head, &r.candidate);
+    let (launch, _) = db.service_claim().unwrap().unwrap();
+    let active = codex::Binding::new(4, "fresh".into(), "turn4".into()).unwrap();
+    db.bind(&launch, &serde_json::json!(active).to_string())
+        .unwrap();
+    for report in [
+        active.started(spec.model),
+        Report::Blocked("broker unavailable".into()),
+    ] {
+        db.apply(&Envelope {
+            actor: Actor::Provider,
+            id: format!("blocked-{}", db.snapshot().unwrap().version),
+            command: Command::Observe { run: 4, report },
+            ..agree(1)
+        })
+        .unwrap();
+    }
+    let blocked = db.snapshot().unwrap();
+    assert!(blocked.recheck_parent(Some(4)));
+    let mut changed = blocked.clone();
+    changed.issues.get_mut(&1).unwrap().head = "e".repeat(40);
+    assert!(!changed.recheck_parent(Some(4)));
+    let mut changed = blocked.clone();
+    changed.runs.get_mut(&4).unwrap().revision += 1;
+    assert!(!changed.recheck_parent(Some(4)));
+    let version = blocked.version;
+    if std::env::var_os("FACTORY_MCP_BIN").is_some() {
+        use crate::factory::service::tests::resolve_over_mcp;
+        resolve_over_mcp(dir.path(), version, 4, false);
+        assert!(db.consume().unwrap());
+        resolve_over_mcp(dir.path(), version, 4, true);
+    } else {
+        control(&mut db, Some("a"));
+    }
+    let retried = db.snapshot().unwrap();
+    assert_eq!(retried.runs[&5].parent, Some(4));
+    assert!(matches!(
+        retried.pending.values().collect::<Vec<_>>()[..],
+        [Effect::Launch {
+            run: 5,
+            issue: 1,
+            resume: None,
+            ..
+        }]
+    ));
+    assert!(retried.recheck_parent(retried.runs[&5].parent));
+    db.verify_replay().unwrap();
+}
+
+#[test]
+fn conflict_proposal_replays_lost_host_response_and_keeps_review_required() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db");
+    let mut db = Store::open(&path, policy()).unwrap();
+    let mut r = seed(&mut db);
+    runtime::recover(&mut db, 1).unwrap();
+    let apply = |db: &mut Store, actor, command| {
+        let version = db.snapshot().unwrap().version;
+        db.apply(&Envelope {
+            actor,
+            command,
+            expected: Some(version),
+            id: format!("proposal{version}"),
+            at: 1,
+            ..agree(1)
+        })
+        .unwrap();
+    };
+    let resolve = |key| Command::Resolve {
+        issue: 1,
+        key,
+        reason: "Read-only recovery assessment v1".into(),
+    };
+    apply(&mut db, Actor::Dot, resolve(Some("a".into())));
+    apply(&mut db, Actor::Dot, resolve(None));
+    let stop = |db: &mut Store, n, reason: &str| {
+        let (key, _) = db.service_claim().unwrap().unwrap();
+        let b = codex::Binding::new(n, format!("thread{n}"), "turn".into()).unwrap();
+        db.bind(&key, &serde_json::json!(b).to_string()).unwrap();
+        apply(
+            db,
+            Actor::Provider,
+            Command::Observe {
+                run: n,
+                report: b.started(Model::Luna),
+            },
+        );
+        apply(
+            db,
+            Actor::Provider,
+            Command::Observe {
+                run: n,
+                report: Report::Blocked(reason.into()),
+            },
+        );
+    };
+    stop(&mut db, 3, "Recovery assessment needs attention");
+    let s = db.snapshot().unwrap();
+    let x = Resolution {
+        tip: r.head.clone(),
+        base: r.base.clone(),
+        prior: None,
+    };
+    let pick =
+        |s: &Snapshot| service::conflict::choose(&policy(), s, 1, true, |_, _, _| Some(x.clone()));
+    let mut held = s.clone();
+    held.paused.insert(1);
+    assert!(pick(&held).is_none());
+    assert!(service::conflict::choose(&policy(), &s, 1, false, |_, _, _| panic!()).is_none());
+    assert!(service::conflict::ancestor(&s, &s.runs[&3], 2));
+    assert!(!service::conflict::ancestor(&s, &s.runs[&3], 1));
+    let mut downstream = s.clone();
+    let i = downstream.issues.get_mut(&1).unwrap();
+    let mut task = i.tasks.remove("review").unwrap();
+    task.spec.kind = Kind::Integration;
+    task.last = Some(3);
+    task.status = i.tasks["a"].status.clone();
+    i.tasks.insert("review".into(), task);
+    let code = i.tasks.get_mut("a").unwrap();
+    code.last = Some(2);
+    code.status = Status::Satisfied(2);
+    downstream.runs.get_mut(&3).unwrap().key = "review".into();
+    assert!(matches!(
+        pick(&downstream).unwrap().command,
+        Command::Feedback { .. }
+    ));
+    db.apply(&pick(&s).unwrap()).unwrap();
+    let assigned = db.snapshot().unwrap();
+    let mut prompt = serde_json::json!({"scope":"old","repair":"old"});
+    service::conflict::configure(&assigned, &assigned.runs[&4], &mut prompt, &x);
+    assert!(prompt["feedback"]
+        .as_str()
+        .unwrap()
+        .contains("Never push the issue branch"));
+    assert!(prompt["scope"].is_null() && prompt["repair"].is_null());
+    assert_eq!(prompt["allowed_paths"], serde_json::json!(["src"]));
+    stop(&mut db, 4, "proposed");
+    let stopped = db.snapshot().unwrap();
+    assert!(pick(&stopped).is_none());
+    let allowed = |n, q: &str| service::conflict::eligible_report(&stopped, &stopped.runs[&n], q);
+    assert!(allowed(3, "Assessment requires review: conflict"));
+    assert!(allowed(4, &format!("INTEGRATION_MOVED {}", x.base)));
+    assert!(!allowed(4, &format!("INTEGRATION_MOVED {}", x.tip)));
+    assert!(!allowed(4, "unclear intent"));
+    assert!(!allowed(4, "Provider safety flag"));
+    assert!(allowed(
+        4,
+        &format!(
+            "RESOLUTION {} {} {} {}",
+            x.base,
+            r.tree,
+            "a".repeat(64),
+            r.candidate
+        )
+    ));
+    assert!(!allowed(
+        4,
+        &format!(
+            "RESOLUTION {} {} {} {}",
+            x.base,
+            r.tree,
+            "z".repeat(64),
+            r.candidate
+        )
+    ));
+    let again = |s: &Snapshot, next: Resolution| {
+        service::conflict::choose(&policy(), s, 1, true, |_, _, _| Some(next.clone()))
+    };
+    let moved = Resolution {
+        base: "f".repeat(40),
+        ..x.clone()
+    };
+    assert_ne!(moved.base, x.base);
+    let retry = again(&stopped, moved.clone()).expect("changed integration must reopen QA");
+    let fresh = decide(&stopped, &retry, &policy()).unwrap().state;
+    assert_eq!(
+        service::conflict::target(&fresh, &fresh.runs[&5]),
+        Some(moved.clone())
+    );
+    assert_eq!(fresh.runs[&5].parent, Some(4));
+    assert!(again(
+        &stopped,
+        Resolution {
+            tip: "e".repeat(40),
+            ..moved.clone()
+        }
+    )
+    .is_none());
+    let mut exhausted = stopped.clone();
+    for n in [5, 6] {
+        exhausted.runs.insert(n, stopped.runs[&4].clone());
+    }
+    assert!(again(&exhausted, moved).is_none());
+    apply(
+        &mut db,
+        Actor::Dot,
+        Command::Hold {
+            issue: 1,
+            reason: "conflict".into(),
+        },
+    );
+    r.resolution = Some(Proposal {
+        run: 4,
+        target: x,
+        log: "f".repeat(64),
+    });
+    r.version = db.snapshot().unwrap().version;
+    let mut remote = Fake {
+        tip: r.head.clone(),
+        integration: r.base.clone(),
+        pushes: 0,
+        lose: true,
+    };
+    let mut forged = r.clone();
+    forged.resolution.as_mut().unwrap().target.tip = "f".repeat(40);
+    assert!(execute(&mut db, &forged, &mut remote).is_err());
+    assert_eq!(remote.pushes, 0);
+    assert_eq!(
+        execute(&mut db, &r, &mut remote).unwrap_err(),
+        "connection lost"
+    );
+    assert_eq!(
+        execute(&mut db, &r, &mut remote).unwrap().observed_base,
+        Some(r.base)
+    );
+    assert_eq!(remote.pushes, 1);
+    let after = db.snapshot().unwrap();
+    assert_eq!(after.issues[&1].head, r.candidate);
+    assert_eq!(after.issues[&1].tasks["a"].status, Status::Satisfied(4));
+    assert_eq!(after.issues[&1].tasks["review"].status, Status::Waiting);
+    assert!(after.paused.contains(&1));
+    apply(&mut db, Actor::Dot, resolve(None));
+    let after = db.snapshot().unwrap();
+    assert!(matches!(
+        after.issues[&1].tasks["review"].status,
+        Status::Assigned(_)
+    ));
+    db.verify_replay().unwrap();
+}

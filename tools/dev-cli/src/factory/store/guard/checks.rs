@@ -33,6 +33,12 @@ fn tasks(s: &Snapshot, p: &Policy) -> Result<(), String> {
                 && i.previous_decisions.iter().all(|d| decisions.insert(d)),
             "invalid agreement binding",
         )?;
+        i.routing.validate(p)?;
+        for t in i.tasks.values() {
+            let mut expected = t.spec.clone();
+            i.routing.apply(&mut expected);
+            require(expected == t.spec, "inconsistent task routing")?;
+        }
         if let Some(pr) = &i.pr {
             require(prs.insert(pr) && nonempty(pr), "duplicate PR")?;
         }
@@ -51,7 +57,7 @@ fn tasks(s: &Snapshot, p: &Policy) -> Result<(), String> {
                 i.tasks.len() == 1
                     && i.tasks
                         .get(&p.planner.key)
-                        .is_some_and(|t| t.spec == p.planner),
+                        .is_some_and(|t| t.spec == i.routing.planner(p)),
                 "invalid planning task",
             )?;
         }
@@ -286,7 +292,7 @@ fn admissions(old: &Snapshot, new: &Snapshot, p: &Policy, input: &Envelope) -> R
             require(next == r, "altered terminal run")?;
         } else if next.stopped.is_some() {
             require(
-                matches!(&input.command,Command::Observe{run,report} if run==id&&!matches!(report,Report::Unknown|Report::Started{..})),
+                matches!(&input.command,Command::Observe{run,report} if run==id&&!matches!(report,Report::Unknown|Report::Escalate|Report::Started{..})),
                 "unconfirmed stop",
             )?;
         }
@@ -367,25 +373,113 @@ fn delivery(old: &Snapshot, new: &Snapshot, p: &Policy, input: &Envelope) -> Res
             None => require(
                 input.actor == Actor::Dot
                     && matches!(&input.command,
-                Command::Agree{issue,decision,digest,..} if issue==id && decision==&i.decision && digest==&i.digest),
+                Command::Agree{issue,decision,digest,routing,..} if routing==&i.routing && issue==id && decision==&i.decision && digest==&i.digest),
                 "issue without agreement",
             )?,
             Some(previous) => {
-                if previous.digest != i.digest || previous.decision != i.decision {
+                if previous.routing != i.routing && previous.digest == i.digest {
                     require(
                         input.actor == Actor::Dot
-                            && matches!(&input.command,
-                        Command::Amend{issue,decision,digest,..} if issue==id && decision==&i.decision && digest==&i.digest),
+                            && input.expected == Some(old.version)
+                            && matches!(&input.command, Command::SetTaskModel{issue,..} if issue == id),
+                        "unauthorized routing change",
+                    )?;
+                }
+                if previous.digest != i.digest || previous.decision != i.decision {
+                    let authorized = match &input.command {
+                        Command::Amend {
+                            issue,
+                            decision,
+                            digest,
+                            ..
+                        } => issue == id && decision == &i.decision && digest == &i.digest,
+                        Command::RecoverTask {
+                            issue,
+                            key,
+                            run,
+                            action:
+                                Recovery::Revise {
+                                    proposal,
+                                    current_digest,
+                                    digest,
+                                    owner_decision,
+                                },
+                        } => issue == id
+                            && input.expected == Some(old.version)
+                            && current_digest == &previous.digest
+                            && digest == &i.digest
+                            && owner_decision == &i.decision
+                            && !old.consumed(owner_decision)
+                            && !old.links.contains_key(proposal)
+                            && new.links.get(proposal) == Some(id)
+                            && old
+                                .proposals
+                                .get(proposal)
+                                .and_then(|t| serde_json::from_str::<Intent>(t).ok())
+                                .as_ref()
+                                == Some(&i.intent)
+                            && previous.tasks.get(key).is_some_and(|t| {
+                                t.last == Some(*run) && matches!(t.status, Status::Blocked(_))
+                            }) && old.runs.get(run).is_some_and(|r| {
+                            r.issue == *id
+                                && &r.key == key
+                                && r.revision == previous.revision
+                                && r.stopped.is_some()
+                                && matches!(&r.phase,RunPhase::Stopped(reason) if reason=="blocked")
+                        })
+                            && previous.revision.checked_add(1) == Some(i.revision)
+                            && i.previous_decisions.contains(&previous.decision)
+                            && i.graph.is_none()
+                            && i.phase == Phase::Planning,
+                        _ => false,
+                    };
+                    require(
+                        input.actor == Actor::Dot && authorized,
                         "intent without agreement",
                     )?;
                 }
                 if matches!(previous.phase, Phase::Merged(_)) {
                     require(previous == i, "altered merged issue")?;
                 }
-                if previous.head != i.head {
+                if previous.head != i.head
+                    && matches!(input.command, Command::ReconcileIssueHead { .. })
+                {
+                    let Command::ReconcileIssueHead {
+                        request: r,
+                        observed_base: Some(base),
+                    } = &input.command
+                    else {
+                        return Err("missing reconciliation confirmation".into());
+                    };
+                    require(
+                        input.actor == Actor::Reconciler
+                            && r.delivery_ref == reconcile::DELIVERY_REF
+                            && !r.service_pin.is_empty()
+                            && r.issue == *id
+                            && previous.head == r.head
+                            && i.head == r.candidate
+                            && previous.pr == i.pr
+                            && previous.digest == i.digest
+                            && (r.adoption.is_some()
+                                || old
+                                    .reconciliations
+                                    .get(&r.id)
+                                    .is_some_and(|c| c.observed_base.is_none() && c.request == *r))
+                            && new.reconciliations.get(&r.id).is_some_and(|c| {
+                                c.observed_base.as_ref() == Some(base) && c.request == *r
+                            })
+                            && new.paused.contains(id)
+                            && i.phase == Phase::Active
+                            && i.tasks.values().all(|t| {
+                                t.spec.kind == Kind::Code
+                                    || !matches!(t.status, Status::Satisfied(_))
+                            }),
+                        "unverified reconciliation",
+                    )?;
+                } else if previous.head != i.head {
                     let Command::Receipt {
                         key,
-                        result: Receipt::Published(sha),
+                        result: Receipt::Published(sha) | Receipt::PublishedRepair(sha, _),
                     } = &input.command
                     else {
                         return Err("unverified issue head".into());
@@ -456,6 +550,84 @@ pub(super) fn transition(
         old.issues.keys().all(|id| new.issues.contains_key(id)),
         "deleted issue",
     )?;
+    // A claim cannot be installed, released or rewritten by another command.
+    if let Command::ReconcileIssueHead {
+        request: r,
+        observed_base,
+    } = &input.command
+    {
+        let before = old.issues.get(&r.issue).ok_or("missing held issue")?;
+        let after = &new.issues[&r.issue];
+        let mut expected = old.reconciliations.clone();
+        let prior = expected.insert(
+            r.id.clone(),
+            reconcile::Claim {
+                request: r.clone(),
+                observed_base: observed_base.clone(),
+            },
+        );
+        require(
+            input.actor == Actor::Reconciler
+                && r.delivery_ref == reconcile::DELIVERY_REF
+                && !r.service_pin.is_empty()
+                && input.expected == Some(old.version)
+                && old.paused.contains(&r.issue)
+                && old.paused == new.paused
+                && old.runs == new.runs
+                && old.pending == new.pending
+                && old.ledger == new.ledger
+                && before.digest == r.intent
+                && before.head == r.head
+                && before.pr == r.pr
+                && old.project == r.project
+                && new.reconciliations == expected
+                && match (&r.adoption, observed_base) {
+                    (Some(a), Some(base)) => {
+                        let mut expected_issue = before.clone();
+                        expected_issue.head = r.candidate.clone();
+                        let t = expected_issue
+                            .tasks
+                            .get_mut(&a.task)
+                            .ok_or("missing task")?;
+                        let blocked = matches!(t.status, Status::Blocked(_))
+                            && t.last == Some(a.run)
+                            && t.spec.kind == Kind::Code;
+                        t.status = Status::Satisfied(a.run);
+                        blocked
+                            && before.pr.is_none()
+                            && prior.is_none()
+                            && old.version == r.version
+                            && base == &r.base
+                            && after == &expected_issue
+                            && old.confirm_blocked(r.issue, &a.task, a.run).is_ok()
+                    }
+                    (Some(_), None) => false,
+                    (None, None) => prior.is_none() && old.version == r.version && before == after,
+                    (None, Some(_)) => {
+                        prior.is_some_and(|c| c.observed_base.is_none() && c.request == *r)
+                            && after.head == r.candidate
+                            && after.head != before.head
+                    }
+                },
+            "invalid reconciliation claim or receipt",
+        )?;
+    } else {
+        require(
+            old.reconciliations == new.reconciliations,
+            "changed reconciliation ledger",
+        )?;
+        for c in old
+            .reconciliations
+            .values()
+            .filter(|c| c.observed_base.is_none())
+        {
+            let id = c.request.issue;
+            require(
+                new.paused.contains(&id) && old.issues.get(&id) == new.issues.get(&id),
+                "lost reconciliation fence",
+            )?;
+        }
+    }
     snapshot(new, p)?;
     admissions(old, new, p, input)?;
     delivery(old, new, p, input)

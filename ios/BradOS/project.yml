@@ -15,7 +15,7 @@ packages:
     version: 11.0.0
   SwiftLintPlugins:
     url: https://github.com/SimplyDanny/SwiftLintPlugins
-    from: 0.63.2
+    revision: ef7d692fc6706e8f5628e26bcafaefa445c58a97 # 0.65.1
   OpenTelemetry:
     url: https://github.com/open-telemetry/opentelemetry-swift-core
     from: 2.3.0
@@ -88,7 +88,7 @@ targets:
         NSHealthShareUsageDescription: We use your HRV, sleep, and weight data to track recovery and provide personalized cycling training recommendations.
         NSRemindersFullAccessUsageDescription: BradOS uses Reminders to export your weekly grocery shopping list.
         NSUserNotificationsUsageDescription: BradOS uses notifications to alert you when rest timers complete during workouts.
-        NSCameraUsageDescription: BradOS uses the camera to scan and identify food items for calorie tracking.
+        NSCameraUsageDescription: BradOS uses the camera to scan barcode values into the wallet form.
         CFBundleURLTypes:
           - CFBundleURLName: com.bradcarter.brad-os
             CFBundleURLSchemes:

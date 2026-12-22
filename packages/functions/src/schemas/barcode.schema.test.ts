@@ -180,3 +180,24 @@ describe('updateBarcodeSchema', () => {
     expect(fractional.success).toBe(false);
   });
 });
+
+describe('exact barcode payloads', () => {
+  const base = { label: 'Test', color: '#123456' };
+
+  it('preserves leading zeros and spaces and rejects unsupported characters', () => {
+    for (const [barcode_type, value] of [
+      ['code39', '000ABC -.$/+%'],
+      ['code128', ' 000abc '],
+      ['qr', '000abc'],
+      ['qr', 'A\nB'],
+      ['code128', 'A\0B'],
+    ] as const) {
+      expect(createBarcodeSchema.parse({ ...base, barcode_type, value }).value).toBe(value);
+    }
+    for (const value of ['abc', 'A*', 'A_', 'A\n', 'é']) {
+      expect(createBarcodeSchema.safeParse({ ...base, barcode_type: 'code39', value }).success).toBe(false);
+    }
+    expect(updateBarcodeSchema.safeParse({ barcode_type: 'code39', value: 'A*' }).success).toBe(false);
+    expect(createBarcodeSchema.safeParse({ ...base, barcode_type: 'qr', value: 'A\0B' }).success).toBe(false);
+  });
+});

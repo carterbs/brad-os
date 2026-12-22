@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 
 // Mock OpenAI before importing the service - expose mockCreate for test control
 const mockCreate = vi.fn();
@@ -87,9 +87,6 @@ function createMinimalCoachRequest(
 }
 
 describe('Today Coach Service', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
   afterEach(() => {
     vi.useRealTimers();
   });

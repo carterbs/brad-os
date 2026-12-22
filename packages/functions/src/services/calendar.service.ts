@@ -179,8 +179,13 @@ export class CalendarService {
 
       const summary: CyclingActivitySummary = {
         durationMinutes: activity.durationMinutes,
-        tss: activity.tss,
         cyclingType: activity.type,
+        ...(activity.distanceMeters !== undefined && activity.distanceMeters > 0
+          ? { distanceMeters: activity.distanceMeters }
+          : {}),
+        ...(activity.avgPower > 0 ? { avgPower: activity.avgPower } : {}),
+        ...(activity.avgHeartRate > 0 ? { avgHeartRate: activity.avgHeartRate } : {}),
+        ...(activity.normalizedPower > 0 ? { tss: activity.tss } : {}),
       };
 
       activities.push({

@@ -1,4 +1,5 @@
 import Foundation
+import XCTest
 import Testing
 @testable import Brad_OS
 import BradOSCore
@@ -203,5 +204,24 @@ struct RestTimerManagerTests {
         #expect(stateManager.getTimerState() == nil)
         #expect(manager.latestSnapshot.timer == nil)
         #expect(scheduler.pendingDeadline == nil)
+    }
+}
+
+final class RestTimerSnapshotHostedRegressionTests: XCTestCase {
+    func testDelayedActiveSnapshotCannotOverrideClearTombstone() {
+        let start = Date(timeIntervalSince1970: 60_000)
+        let active = RestTimerSnapshot(
+            revision: 1,
+            timer: RestTimerState(
+                workoutId: "workout-1",
+                startedAt: start,
+                targetSeconds: 60,
+                exerciseId: "exercise-1",
+                setNumber: 1
+            )
+        )
+        let cleared = RestTimerSnapshot(revision: 2, timer: nil)
+
+        XCTAssertEqual(RestTimerSnapshotReducer.apply(active, to: cleared), cleared)
     }
 }

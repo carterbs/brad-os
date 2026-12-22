@@ -12,20 +12,32 @@ Every worker follows the [repository workflow](../conventions/workflow.md) and [
 
 The [role prompts](../../factory/prompts) instruct each agent to create its own dedicated Git worktree. The host must enforce isolation. For code commits, set `BRAD_FACTORY_BRANCH=factory/task-{issue}-{run}` from the assigned IDs. The pre-commit hook then checks the registered linked worktree and exact branch before normal validation. This guard is opt-in.
 
-The Worker publishes a single-parent task commit on that branch and fast-forwards `factory/issue-{issue}` from the expected tip. Keep task branches for ancestry checks. The Integrator verifies the combined head and opens or reuses the PR. Check and Review submissions must carry evidence for the assigned head. They remain worker reports. A [private artifact](artifacts.md) is delivered to the foreman by verified run and digest. Evidence-only issues can reach `Verified` without a PR or release membership.
+The Worker publishes a single-parent task commit on that branch and fast-forwards `factory/issue-{issue}` from the expected tip. Keep task branches for ancestry checks. The trusted BradOS executor verifies the combined head and opens or reuses the PR. Check and Review submissions must carry evidence for the assigned head. They remain worker reports. A [private artifact](artifacts.md) is delivered to the foreman by verified run and digest. Evidence-only issues can reach `Verified` without a PR or release membership.
 
-1. Branch the issue from a verified main revision. Each coding task gets its own branch based on a recorded issue head. Each run uses an isolated checkout. A resumed task keeps track of its prior commits. Tests, research and review may return evidence only.
+1. Branch the issue from a verified integration revision. Each coding task gets its own branch based on a recorded issue head. Each run uses an isolated checkout. A resumed task keeps track of its prior commits. Tests, research and review may return evidence only.
 2. Workers test, self-review and repair within scope. Sol may schedule independent review per task, a cross-task review, a whole-issue review or none. Represent reviews as tasks with an exact subject and acceptance criteria. Never require unrelated workers to finish a wave.
 3. Prepare an integration candidate against the observed issue tip outside any critical section. Run relevant checks on that candidate. Update the issue ref only if its current SHA equals the expected parent. Enforce this atomically at the authoritative ref. Record the verified new tip.
 4. If two candidates share a parent, one wins. Rebuild the other against the winner. Send actual conflicts to the responsible worker. Refresh affected tests and reviews. Never force unrelated work out of the branch. After an uncertain push inspect ancestry before retrying.
 5. Reconcile by issue identity and head branch before creating a PR. Reuse the same PR through repairs. Collect issue-level evidence against the integrated candidate, including the planned reviews. Bind checks to current head, base or tested merge tree, intent, policy and check identity. New commits invalidate stale evidence.
-6. Require current acceptance evidence, required CI, satisfied reviews and no unresolved blocks. Update against a changed main base and retest. Use repository protections or a merge queue that enforces current-base checks, plus an expected-head guard. If the provider cannot enforce the required conditions, hold for reconciliation. Record the actual merge SHA exactly once.
+6. Require current acceptance evidence, required CI, satisfied reviews and no unresolved blocks. Update against a changed integration base and retest. Use repository protections or a merge queue that enforces current-base checks, plus an expected-head guard. If the provider cannot enforce the required conditions, hold for reconciliation. Record the actual merge SHA exactly once.
+
+For a held issue with an owner-approved conflict resolution, use [held issue reconciliation](../../tools/dev-cli/factory-cli.md#held-issue-reconciliation). Only the dedicated host may claim this operation against the pinned protected integration branch. It verifies an ordered two-parent candidate and test evidence, conditionally advances only the existing issue ref and confirms the result independently. Preserve the same intent and PR. Keep uncertain publications fenced and rerun invalidated review and checks before delivery. Ordinary worker publication still requires one parent. This operation cannot promote integration to main or initiate a release.
 
 The service polls outstanding GitHub observations every 30 seconds and merge observations every 60 seconds. By default it only reads GitHub. With `--protected-merge`, it revalidates a freshly claimed merge against the recorded PR, head, base, required checks and branch protection before requesting `gh pr merge --merge --match-head-commit`. GitHub must enforce current-base checks. A command exit cannot establish success. Reconcile the merge commit, parents and base inclusion by polling without blindly resending.
 
 Dot may resolve an exception, return work for repair or replan within scope. Record her rationale against the candidate. A policy exception cannot bypass repository protection, authorize new intent or turn failed mandatory checks into passes. Never route routine engineering questions to the owner. Track unrelated discoveries as proposals.
 
+## Repairs discovered during iOS QA
+
+Workers may fix a reproducible defect that prevents the assigned journey from meeting its acceptance criteria. Examples include an overflowing quantity, unreadable contrast or a broken retry. Keep the agreed outcome and reproduce the defect before editing. Report unrelated discoveries separately. Escalate changes involving credentials, permissions, privacy, data access, release controls or another task's files.
+
+For each Code task in a plan revision, the worker may modify up to two extra existing Swift views, components, models, view models or extensions and add or modify up to two Swift test files. The cumulative allowance is 200 changed lines across those extra files. Include a planned edit and at least one additional regression test file. Run full validation and repeat the guest journey on the staged tree. Include the four Worker QA trailers and one additional line such as `QA-Repair: quantity 1e19 traps | preview cannot open | large and small amounts render in the regression test`.
+
+The host checks the published diff, file types, path ownership, limits and evidence before accepting the issue head. A worker can push a branch before this check. Preserve rejected refs for reconciliation. The worker remains responsible for the accuracy and relevance of the reproduction and observed result. Reconciliation carries forward accepted paths within the same revision. Changing the plan expires the allowance. Upgrade all journal readers before the executor can emit `PublishedRepair`.
+
 ## Release state machine
+
+BradOS ordinary issue PRs target `integration`. Only a separately authorized release can promote protected `integration` to protected `main`. An issue merge records its integration SHA. It cannot attest main inclusion or start distribution on its own. The batch controller binds the ordered integration receipts to the protected main merge and starts a separate delivery ledger with those issue IDs. Never relabel an integration receipt as a main commit. See the [cutover procedure](../../tools/dev-cli/factory-service.md#brados-integration-cutover).
 
 The reducer tracks release state after merge. Separate executors must supply verified history, run QA and perform distribution. Each project has its own release ledger. The initial target is a tested build available to the intended TestFlight tester. Actual device installation is a separate observation. A future policy adds automated smoke tests after distribution. Backend deployment requires its own policy.
 
@@ -37,6 +49,45 @@ The reducer tracks release state after merge. Separate executors must supply ver
 - **Recover.** On QA failure or rejection stop distribution and send Dot the evidence. Keep the frozen record and cursor. Retry an unchanged transient failure using the same release identity. A code change needs a new candidate and fresh QA, explicitly superseding the old candidate. Preserve outstanding membership without double counting. New product scope still needs agreement.
 
 Example with N = 10. Issues 1–10 freeze at main commit M10. While QA runs, 11–13 merge. A duplicate callback for issue 10 changes nothing. Availability of M10 advances the cursor only through M10. If the queue then drains, idle can trigger a three-issue release. Never move the tested boundary to M13 because it is now the latest commit.
+
+## On-demand integration promotion
+
+BradOS issue PRs target integration. The trusted Mac runs a separate release controller with a private checkout and state directory (mode 0700). It reads a single verified scheduler snapshot, counts distinct issue receipts on the integration first-parent history outside main, and freezes the policy threshold. An eleventh issue cannot change the tenth candidate. A revert or duplicate receipt stops the batch for reconciliation. When necessary a two-parent commit brings protected main into the frozen candidate. A one-time resolved_head must have those exact parents, take the product from the frozen commit and keep main’s tooling.
+
+Build factory-promotion and factory-batch-test side by side. The queue command fetches Git references without publishing. Schedule the cycle command on the trusted Mac. Each invocation locks active.json and resumes the recorded operation.
+
+```sh
+factory-promotion simulate
+factory-promotion queue --config /private/path/batch.json
+factory-promotion cycle --config /private/path/batch.json --execute-protected-merge --execute-internal-testflight
+```
+
+Keep the configuration outside the checkout. Omit build while provisioning the signing account. Delivery waits for it.
+
+```json
+{
+  "root": "/Users/operator/workspaces/brad-os",
+  "directory": "/Users/operator/.local/share/brad-factory/batches",
+  "database": "/Users/operator/.local/share/brad-factory/project.db",
+  "policy": "/Users/operator/.local/share/brad-factory/policy.json",
+  "build": {
+    "export_options": "/Users/operator/.local/share/brad-factory/ExportOptions.plist",
+    "testflight": {
+      "bundle_id": "com.bradcarter.brad-os",
+      "version": "1.0.0",
+      "initial_build_number": 1,
+      "internal_group": "BradOS Internal",
+      "key_id": "LOCAL_KEY_ID",
+      "issuer_id": "LOCAL_ISSUER_ID",
+      "private_key_path": "/Users/operator/.appstoreconnect/private_keys/AuthKey_LOCAL_KEY_ID.p8"
+    }
+  }
+}
+```
+
+A create-only branch named factory/release-<integration SHA> feeds a protected main PR. Check the active batch’s candidate.json. Required CI and current review precede Mac QA. Before merge and again before signing, the controller builds and launches the app, runs BradOSTests on the leased simulator, checks for a nonempty passing result and verifies XcodeGen reproduced the project file. The operator verifies the integration receipt and log, and requires evidence.json following [worker QA](worker-qa.md) for that exact manifest, including exploratory UI and all approved criteria. Failed evidence must be investigated. Recheck the tree, PR, protection and review before requesting the merge. Only an observed main merge with both expected parents may enter signing. Place the production GoogleService-Info.plist beside the private export options. Signing uses a separate checkout and verifies the archived Firebase configuration before export. Use an internal-testing-only export plist, an existing internal group with no public link and a local App Store Connect key. Confirm the exact processed build and group before archiving the batch. There is no App Store submission or backend deployment.
+
+State records a pending operation before each provider write and uses a local exclusive lock. If a PR, merge, upload or group-assignment response is uncertain, rerun the same command to reconcile provider state; it will not issue a second write while the first remains unresolved. Keep the state, Xcode export settings, QA artifacts and signing key outside the checkout with local-only permissions. Do not edit or delete a pending state record to retry a write. The required branch protection, GitHub write access, Mac simulator tools, signing key, app and existing internal group must already be available. The command stops when any evidence or permission is missing.
 
 ## Dot and the local service
 

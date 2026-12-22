@@ -6,20 +6,36 @@ import BradOSCore
 enum BarcodeRenderer {
 
     /// Generate a barcode UIImage for the given value and type
-    static func generate(value: String, type: BarcodeType, size: CGSize) -> UIImage? {
+    static func generate(
+        value: String, type: BarcodeType, size: CGSize, displayScale: CGFloat = 1
+    ) -> UIImage? {
+        guard displayScale > 0 else { return nil }
+        let pixelSize = CGSize(
+            width: floor(size.width * displayScale),
+            height: floor(size.height * displayScale)
+        )
+        guard pixelSize.width >= 1, pixelSize.height >= 1 else { return nil }
         switch type {
         case .code128:
-            return generateCIBarcode(value: value, filterName: "CICode128BarcodeGenerator", size: size)
+            return generateCIBarcode(
+                value: value, filterName: "CICode128BarcodeGenerator", size: pixelSize,
+                displayScale: displayScale
+            )
         case .qr:
-            return generateCIBarcode(value: value, filterName: "CIQRCodeGenerator", size: size)
+            return generateCIBarcode(
+                value: value, filterName: "CIQRCodeGenerator", size: pixelSize,
+                displayScale: displayScale
+            )
         case .code39:
-            return generateCode39(value: value, size: size)
+            return generateCode39(value: value, size: pixelSize, displayScale: displayScale)
         }
     }
 
     // MARK: - CIFilter-based (Code 128, QR)
 
-    private static func generateCIBarcode(value: String, filterName: String, size: CGSize) -> UIImage? {
+    private static func generateCIBarcode(
+        value: String, filterName: String, size: CGSize, displayScale: CGFloat
+    ) -> UIImage? {
         let context = CIContext()
         guard let filter = CIFilter(name: filterName) else { return nil }
         guard let data = value.data(using: .ascii) else { return nil }
@@ -27,13 +43,34 @@ enum BarcodeRenderer {
 
         guard let outputImage = filter.outputImage else { return nil }
 
-        // Scale to requested size (nearest-neighbor for crisp bars)
-        let scaleX = size.width / outputImage.extent.width
-        let scaleY = size.height / outputImage.extent.height
-        let scaledImage = outputImage.transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
+        let quietZoneModules: CGFloat = filterName == "CIQRCodeGenerator" ? 4 : 10
+        let sourceExtent = outputImage.extent.integral
+        let paddedExtent = sourceExtent.insetBy(dx: -quietZoneModules, dy: -quietZoneModules)
+        let whiteBackground = CIImage(color: CIColor.white).cropped(to: paddedExtent)
+        let paddedImage = outputImage.composited(over: whiteBackground)
 
-        guard let cgImage = context.createCGImage(scaledImage, from: scaledImage.extent) else { return nil }
-        return UIImage(cgImage: cgImage)
+        // Use integer physical pixels per source module, then compose into a full-size canvas.
+        let scale = floor(min(size.width / paddedExtent.width, size.height / paddedExtent.height))
+        guard scale >= 1 else { return nil }
+        let originAdjusted = paddedImage.transformed(
+            by: CGAffineTransform(translationX: -paddedExtent.minX, y: -paddedExtent.minY)
+        )
+        let yScale = filterName == "CICode128BarcodeGenerator"
+            ? size.height / paddedExtent.height
+            : scale
+        let scaledImage = originAdjusted.transformed(
+            by: CGAffineTransform(scaleX: scale, y: yScale)
+        )
+        let xOffset = floor((size.width - paddedExtent.width * scale) / 2)
+        let centeredImage = scaledImage.transformed(
+            by: CGAffineTransform(translationX: xOffset, y: 0)
+        )
+        let canvasExtent = CGRect(origin: .zero, size: size)
+        let canvas = CIImage(color: .white).cropped(to: canvasExtent)
+        let composedImage = centeredImage.composited(over: canvas)
+
+        guard let cgImage = context.createCGImage(composedImage, from: canvasExtent) else { return nil }
+        return UIImage(cgImage: cgImage, scale: displayScale, orientation: .up)
     }
 
     // MARK: - Custom Code 39 Renderer
@@ -70,7 +107,7 @@ enum BarcodeRenderer {
         return result
     }()
 
-    private static func generateCode39(value: String, size: CGSize) -> UIImage? {
+    private static func generateCode39(value: String, size: CGSize, displayScale: CGFloat) -> UIImage? {
         // Code 39 wraps value in start/stop character (*)
         let encoded = "*\(value.uppercased())*"
 
@@ -79,15 +116,27 @@ enum BarcodeRenderer {
             return nil
         }
 
-        let scale = size.width / calculateCode39Width(encoded)
+        // Code 39 requires a quiet zone of at least 10 narrow elements on each side.
+        let quietZoneUnits: CGFloat = 10
+        let totalWidth = calculateCode39Width(encoded) + quietZoneUnits * 2
+        let scale = floor(size.width / totalWidth)
+        guard scale >= 1 else { return nil }
 
         // Render
-        let renderer = UIGraphicsImageRenderer(size: size)
-        return renderer.image { ctx in
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
+        let rendered = renderer.image { ctx in
             ctx.cgContext.setFillColor(UIColor.white.cgColor)
             ctx.cgContext.fill(CGRect(origin: .zero, size: size))
+            ctx.cgContext.saveGState()
+            ctx.cgContext.translateBy(x: quietZoneUnits * scale, y: 0)
             drawCode39Bars(encoded, scale: scale, size: size, context: ctx.cgContext)
+            ctx.cgContext.restoreGState()
         }
+        guard let cgImage = rendered.cgImage else { return nil }
+        return UIImage(cgImage: cgImage, scale: displayScale, orientation: .up)
     }
 
     private static func calculateCode39Width(_ encoded: String) -> CGFloat {
