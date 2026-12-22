@@ -24,6 +24,30 @@ fn capture(args: &[&str], failure: &'static str) -> io::Result<String> {
     Ok(value.trim().into())
 }
 
+// A connected CoreSimulator pair and an installed container do not mean
+// WatchConnectivity has registered the companion. Look only at the Debug
+// app's activation messages from this launch on this exact phone.
+fn ready(log: &str, offset: usize, phone: &str) -> bool {
+    let mut installed = false;
+    let mut reachable = false;
+    for line in log.get(offset..).unwrap_or("").lines() {
+        let Ok(event) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if event["resource"]["simulator.udid"] != phone {
+            continue;
+        }
+        match event["body"].as_str().map(str::trim) {
+            Some("- Watch app installed: true") => installed = true,
+            Some("- Watch app installed: false") => installed = false,
+            Some("- Reachable: true" | "Watch reachability changed: true") => reachable = true,
+            Some("- Reachable: false" | "Watch reachability changed: false") => reachable = false,
+            _ => {}
+        }
+    }
+    installed && reachable
+}
+
 pub(super) struct Pair {
     id: String,
     phone: String,
@@ -97,12 +121,55 @@ impl Pair {
         .map_err(|e| Error::other(format!("Watch simulator boot: {e}")))
     }
 
-    pub(super) fn launch(&self) -> io::Result<()> {
-        self.check()?;
+    pub(super) fn register(&self) -> io::Result<()> {
+        self.register_with_delay(|seconds| sleep(Duration::from_secs(seconds)))
+    }
+
+    pub(super) fn register_with_delay(&self, delay: impl Fn(u64)) -> io::Result<()> {
+        let path = "otel/logs.jsonl";
+        let mut registration = File::create("watch-registration.log")?;
+        for attempt in 1..=2 {
+            self.check()?;
+            let offset = fs::metadata(path).map_or(0, |m| m.len() as usize);
+            install_phone(&self.phone)?;
+            self.install()?;
+            // Let the two independent install notifications propagate first.
+            delay(6);
+            self.activate()?;
+            launch_phone(&self.phone)?;
+            for tick in 0..20 {
+                // A first-run Health Access sheet can obscure the Watch app
+                // after launch. Bring the app forward without granting access.
+                if tick == 6 {
+                    self.activate()?;
+                }
+                if ready(
+                    &fs::read_to_string(path).unwrap_or_default(),
+                    offset,
+                    &self.phone,
+                ) {
+                    writeln!(registration,"WatchConnectivity registered and reachable before UI tests on attempt {attempt}")?;
+                    return Ok(());
+                }
+                delay(1);
+            }
+            writeln!(registration,"Attempt {attempt}: simulator pair connected, no matching installed and reachable WatchConnectivity session")?;
+        }
+        Err(Error::other("WatchConnectivity registration unavailable after reinstalling both apps. Check the companion bundle and session activation before retrying."))
+    }
+
+    fn activate(&self) -> io::Result<()> {
+        logged(
+            cmd("xcrun", &["simctl", "launch", &self.watch, BUNDLE]),
+            false,
+        )
+        .map_err(|e| Error::other(format!("Watch launch {BUNDLE}: {e}")))
+    }
+
+    fn install(&self) -> io::Result<()> {
         for args in [
             &["simctl", "install", &self.watch, APP_PATH][..],
             &["simctl", "get_app_container", &self.watch, BUNDLE, "app"][..],
-            &["simctl", "launch", &self.watch, BUNDLE][..],
         ] {
             logged(cmd("xcrun", args), false)
                 .map_err(|e| Error::other(format!("Watch {} {BUNDLE}: {e}", args[1])))?;
@@ -222,4 +289,43 @@ mod tests {
             assert!(!requested(ordinary));
         }
     }
+}
+
+#[test]
+fn require_the_new_launch_and_correct_simulator_for_registration() {
+    let log = |body: &str, device: &str| {
+        format!(
+            "{}\n",
+            serde_json::json!({"resource":{"simulator.udid":device},"body":body})
+        )
+    };
+    let installed = log("  - Watch app installed: true", "phone");
+    let awake = log("  - Reachable: true", "phone");
+    let stale = installed.clone() + &awake;
+    assert!(!ready(&stale, stale.len(), "phone"));
+    assert!(!ready(&stale, stale.len() + 1, "phone"));
+    assert!(!ready(&stale, 0, "another"));
+    assert!(!ready(&installed, 0, "phone"));
+    assert!(!ready(&awake, 0, "phone"));
+    assert!(!ready(
+        &(installed.clone() + &log("  - Reachable: false", "phone")),
+        0,
+        "phone"
+    ));
+    assert!(!ready(
+        &(awake + &log("  - Watch app installed: false", "phone")),
+        0,
+        "phone"
+    ));
+    assert!(ready(&stale, 0, "phone"));
+    assert!(ready(
+        &("partial\n".to_owned() + &installed + &log("Watch reachability changed: true", "phone")),
+        0,
+        "phone"
+    ));
+    assert!(!ready(
+        &(stale.clone() + &log("Watch reachability changed: false", "phone")),
+        0,
+        "phone"
+    ));
 }
