@@ -54,16 +54,69 @@ public struct PendingEdit: Codable, Sendable {
 
 /// Persisted rest timer state for recovery
 public struct StoredTimerState: Codable, Sendable {
+    public let id: UUID
     public let startedAt: Date
+    public let deadline: Date
     public let targetSeconds: Int
     public let exerciseId: String
+    public let exerciseName: String?
     public let setNumber: Int
 
-    public init(startedAt: Date, targetSeconds: Int, exerciseId: String, setNumber: Int) {
+    public init(
+        id: UUID = UUID(),
+        startedAt: Date,
+        deadline: Date? = nil,
+        targetSeconds: Int,
+        exerciseId: String,
+        exerciseName: String? = nil,
+        setNumber: Int
+    ) {
+        let safeTarget = max(0, targetSeconds)
+        self.id = id
         self.startedAt = startedAt
-        self.targetSeconds = targetSeconds
+        self.deadline = deadline ?? startedAt.addingTimeInterval(TimeInterval(safeTarget))
+        self.targetSeconds = safeTarget
         self.exerciseId = exerciseId
+        self.exerciseName = exerciseName
         self.setNumber = setNumber
+    }
+
+    public func restTimerState(workoutId: String) -> RestTimerState {
+        RestTimerState(
+            id: id,
+            workoutId: workoutId,
+            startedAt: startedAt,
+            deadline: deadline,
+            targetSeconds: targetSeconds,
+            exerciseId: exerciseId,
+            exerciseName: exerciseName,
+            setNumber: setNumber
+        )
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case startedAt
+        case deadline
+        case targetSeconds
+        case exerciseId
+        case exerciseName
+        case setNumber
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let startedAt = try values.decode(Date.self, forKey: .startedAt)
+        let targetSeconds = try values.decode(Int.self, forKey: .targetSeconds)
+        self.init(
+            id: try values.decodeIfPresent(UUID.self, forKey: .id) ?? UUID(),
+            startedAt: startedAt,
+            deadline: try values.decodeIfPresent(Date.self, forKey: .deadline),
+            targetSeconds: targetSeconds,
+            exerciseId: try values.decode(String.self, forKey: .exerciseId),
+            exerciseName: try values.decodeIfPresent(String.self, forKey: .exerciseName),
+            setNumber: try values.decode(Int.self, forKey: .setNumber)
+        )
     }
 }
 
@@ -208,8 +261,9 @@ public final class WorkoutStateManager: ObservableObject {
     }
 
     /// Clear the active timer state
-    public func clearTimerState() {
+    public func clearTimerState(forWorkoutId workoutId: String? = nil) {
         guard var state = currentState else { return }
+        if let workoutId, state.workoutId != workoutId { return }
         state.activeTimer = nil
         state.lastUpdated = Date()
         saveState(state)
@@ -218,6 +272,20 @@ public final class WorkoutStateManager: ObservableObject {
     /// Get the active timer state if any
     public func getTimerState() -> StoredTimerState? {
         currentState?.activeTimer
+    }
+
+    /// Return a timer only when it belongs to the requested workout.
+    public func getTimerState(forWorkoutId workoutId: String) -> StoredTimerState? {
+        guard currentState?.workoutId == workoutId else { return nil }
+        return currentState?.activeTimer
+    }
+
+    /// Persist a timer only when the current workout still matches its owner.
+    @discardableResult
+    public func saveTimerState(_ timer: StoredTimerState, forWorkoutId workoutId: String) -> Bool {
+        guard currentState?.workoutId == workoutId else { return false }
+        saveTimerState(timer)
+        return true
     }
 
     /// Remember which exercise the lifter was using most recently.

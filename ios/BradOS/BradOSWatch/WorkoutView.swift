@@ -3,13 +3,27 @@ import SwiftUI
 /// Main view for the Watch app showing workout status
 struct WorkoutView: View {
     @EnvironmentObject var workoutManager: WorkoutManager
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        if workoutManager.isWorkoutActive {
-            ActiveWorkoutView()
-                .environmentObject(workoutManager)
-        } else {
-            WaitingView()
+        ZStack {
+            if workoutManager.isWorkoutActive {
+                ActiveWorkoutView()
+                    .environmentObject(workoutManager)
+            } else {
+                WaitingView()
+            }
+
+            if workoutManager.restTimerActive {
+                RestTimerOverlayWatch()
+                    .environmentObject(workoutManager)
+            }
+        }
+        .onAppear { workoutManager.reconcileRestTimer() }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            workoutManager.reconcileRestTimer()
+            workoutManager.requestRestTimerSnapshot()
         }
     }
 }
@@ -155,13 +169,6 @@ struct ExerciseTab: View {
             }
             .padding(.horizontal)
         }
-        .overlay {
-            // Rest timer overlay
-            if workoutManager.restTimerActive {
-                RestTimerOverlayWatch()
-                    .environmentObject(workoutManager)
-            }
-        }
     }
 
     private func formatWeight(_ weight: Double) -> String {
@@ -178,11 +185,11 @@ struct RestTimerOverlayWatch: View {
     @EnvironmentObject var workoutManager: WorkoutManager
 
     private var remainingSeconds: Int {
-        max(0, workoutManager.restTimerTarget - workoutManager.restTimerElapsed)
+        workoutManager.restTimerRemaining
     }
 
     private var isComplete: Bool {
-        workoutManager.restTimerElapsed >= workoutManager.restTimerTarget
+        workoutManager.restTimerComplete
     }
 
     private var progress: Double {

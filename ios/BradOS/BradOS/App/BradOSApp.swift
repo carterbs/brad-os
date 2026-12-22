@@ -12,10 +12,18 @@ struct BradOSApp: App {
     @StateObject private var healthKitManager = HealthKitManager()
     @StateObject private var healthKitSyncService: HealthKitSyncService
     @StateObject private var watchWorkoutController = WatchWorkoutController()
+    @StateObject private var workoutStateManager: WorkoutStateManager
+    @StateObject private var restTimerManager: RestTimerManager
 
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        let workoutState = WorkoutStateManager()
+        _workoutStateManager = StateObject(wrappedValue: workoutState)
+        _restTimerManager = StateObject(
+            wrappedValue: ServiceFactory.makeRestTimerManager(stateManager: workoutState)
+        )
+
         let isTestHost = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
         if !isTestHost {
             // Configure App Check BEFORE FirebaseApp.configure()
@@ -57,9 +65,21 @@ struct BradOSApp: App {
                 .environmentObject(healthKitManager)
                 .environmentObject(healthKitSyncService)
                 .environmentObject(watchWorkoutController)
+                .environmentObject(workoutStateManager)
+                .environmentObject(restTimerManager)
                 .environment(\.apiClient, APIClient.shared)
                 .preferredColorScheme(.light)
                 .onAppear {
+                    RestTimerManager.configureNotificationHandling()
+                    let watchController = watchWorkoutController
+                    restTimerManager.onSnapshotChange = { [weak watchController] snapshot in
+                        watchController?.sendRestTimerSnapshot(snapshot)
+                    }
+                    watchWorkoutController.setRestTimerSnapshotProvider {
+                        restTimerManager.latestSnapshot
+                    }
+                    watchWorkoutController.sendRestTimerSnapshot(restTimerManager.latestSnapshot)
+                    restTimerManager.handleForeground()
                     if !isSkippingSystemPrompts {
                         RestTimerManager.requestNotificationPermission()
                     }
@@ -114,6 +134,8 @@ struct BradOSApp: App {
     private func handleScenePhaseChange(from newPhase: ScenePhase) {
         switch newPhase {
         case .active:
+            restTimerManager.handleForeground()
+            watchWorkoutController.sendRestTimerSnapshot(restTimerManager.latestSnapshot)
             // App came to foreground - sync if needed
             Task {
                 await ServiceFactory.meditationAPIService.uploadPendingSessions()

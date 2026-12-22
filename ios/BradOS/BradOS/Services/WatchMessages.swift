@@ -14,11 +14,18 @@ enum WCMessageKey {
 
 /// Complete workout snapshot sent when a workout starts on iPhone
 struct WatchWorkoutContext: Codable {
+    let workoutId: String
+    let dayName: String
+    var exercises: [WatchExerciseInfo]
 }
 
 /// Exercise info for Watch display
 struct WatchExerciseInfo: Codable, Identifiable {
     let exerciseId: String
+    let name: String
+    let totalSets: Int
+    var completedSets: Int
+    var sets: [WatchSetInfo]
 
     var id: String { exerciseId }
 }
@@ -26,6 +33,9 @@ struct WatchExerciseInfo: Codable, Identifiable {
 /// Individual set info for Watch display
 struct WatchSetInfo: Codable, Identifiable {
     let setId: String
+    let targetReps: Int
+    let targetWeight: Double
+    var status: String
 
     var id: String { setId }
 }
@@ -34,12 +44,10 @@ struct WatchSetInfo: Codable, Identifiable {
 
 /// Sent when a set is logged/skipped on iPhone
 struct WatchExerciseUpdate: Codable {
-}
-
-// MARK: - iPhone → Watch: Rest Timer Event
-
-/// Sent when rest timer starts or is dismissed on iPhone
-struct WatchRestTimerEvent: Codable {
+    let exerciseId: String
+    let setId: String
+    let newStatus: String
+    let completedSets: Int
 }
 
 // MARK: - Watch → iPhone: Set Log Request
