@@ -116,7 +116,7 @@ struct BradOSApp: App {
         case "mealplan":
             appState.openMealPlan(from: url)
         case "stretch":
-            appState.isShowingStretch = true
+            appState.openStretch()
         default:
             break
         }
@@ -197,6 +197,7 @@ class AppState: ObservableObject {
     /// Meals tab. Undated or invalid links intentionally carry a nil route so
     /// the meal view falls back to its normal current-day selection.
     func openMealPlan(from url: URL) {
+        clearContextNavigation()
         selectedTab = .meals
         let now = Date()
         let todayDayIndex = MealPlanDateContext(
@@ -210,10 +211,38 @@ class AppState: ObservableObject {
         )
     }
 
+    func openStretch() {
+        clearContextNavigation()
+        isShowingStretch = true
+    }
+
+    var rootDestination: AppRootDestination {
+        if isShowingStretch { return .stretch }
+        if isShowingMeditation { return .meditation }
+        if isShowingMealPlan { return .mealPlan }
+        if isShowingLiftingContext { return .lifting }
+        return .mainTabs
+    }
+
+    private func clearContextNavigation() {
+        isShowingLiftingContext = false
+        isShowingStretch = false
+        isShowingMeditation = false
+        isShowingMealPlan = false
+    }
+
     func consumeMealPlanWidgetRouteDelivery(id: UUID) {
         guard mealPlanWidgetRouteDelivery?.id == id else { return }
         mealPlanWidgetRouteDelivery = nil
     }
+}
+
+enum AppRootDestination: Equatable {
+    case stretch
+    case meditation
+    case mealPlan
+    case lifting
+    case mainTabs
 }
 
 enum MainTab: Hashable {
