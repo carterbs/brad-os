@@ -45,9 +45,40 @@ pub struct Proposal {
     pub target: Resolution,
 }
 
+/// Host-only exact mechanical recovery of an earlier approved revision.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VerifiedRevisionProof {
+    pub run: u64,
+    pub head: String,
+    /// Each subsequent journal-confirmed publication or reconciliation:
+    /// exact first parent is the preceding head; optional second is integration.
+    pub lineage: Vec<(String, Option<String>)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RevisionCarry {
+    pub task: String,
+    pub run: u64,
+    pub published_run: u64,
+    pub published: String,
+    pub previous_graph: String,
+    pub verified: BTreeMap<String, VerifiedRevisionProof>,
+    pub project_blob: String,
+    pub previous_revision: u64,
+    pub owner_decision: String,
+    pub conflicts: BTreeSet<String>,
+}
+
+pub(super) const CARRY_CONTRACT: &str = "formal/factory/Contract.tla";
+pub(super) const CARRY_PROJECT: &str = "ios/BradOS/BradOS.xcodeproj/project.pbxproj";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision_carry: Option<RevisionCarry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution: Option<Proposal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -104,6 +135,13 @@ impl Snapshot {
                         .recheck
                         .as_ref()
                         .is_some_and(|a| a.run == id && a.task == run.key)
+                    || c.observed_base.is_some()
+                        && c.request.issue == run.issue
+                        && c.request.candidate == issue.head
+                        && c.request
+                            .revision_carry
+                            .as_ref()
+                            .is_some_and(|a| a.run == id && a.task == run.key)
             }) {
                 return true;
             }
@@ -126,6 +164,9 @@ impl Request {
         if let Some(a) = &self.resolution {
             return &a.target.tip;
         }
+        if let Some(a) = &self.revision_carry {
+            return &a.published;
+        }
         self.recheck.as_ref().map_or(&self.head, |a| &a.published)
     }
 
@@ -134,6 +175,44 @@ impl Request {
             .as_ref()
             .map(|a| a.run)
             .or_else(|| self.adoption.as_ref().map(|a| a.run))
+            .or_else(|| self.revision_carry.as_ref().map(|a| a.run))
+    }
+
+    fn validate_revision_carry(&self, s: &Snapshot, a: &RevisionCarry) -> Result<(), String> {
+        s.confirm_blocked(self.issue, &a.task, a.run)?;
+        let issue = &s.issues[&self.issue];
+        require(
+            self.adoption.is_none()
+                && self.resolution.is_none()
+                && self.recheck.is_none()
+                && s.strict_priority
+                && issue.phase == Phase::Active
+                && issue.pr.is_some()
+                && issue.revision.checked_sub(1) == Some(a.previous_revision)
+                && issue.tasks[&a.task].spec.kind == Kind::Code
+                && issue.tasks[&a.task].spec.paths == BTreeSet::from([CARRY_CONTRACT.into()])
+                && issue
+                    .tasks
+                    .iter()
+                    .all(|(k, t)| k == &a.task || matches!(t.status, Status::Waiting))
+                && a.task == "contract-revision"
+                && a.run > a.published_run
+                && service::conflict::ancestor(s, &s.runs[&a.run], a.published_run)
+                && a.published != self.head
+                && a.published != self.base
+                && a.published != self.candidate
+                && valid_hex(&a.published, 40)
+                && valid_hex(&a.previous_graph, 64) && valid_hex(&a.project_blob,40)
+                && nonempty(&a.owner_decision)
+                && !s.issues.values().any(|i| i.decision==a.owner_decision || i.previous_decisions.contains(&a.owner_decision))
+                && !a.verified.is_empty() && a.verified.values().all(|v| valid_hex(&v.head,40)
+                    && v.lineage.iter().all(|(head,base)| valid_hex(head,40) && base.as_ref().is_none_or(|v|valid_hex(v,40))))
+                && !s.reconciliations.values().any(|claim| claim.request.id != self.id
+                    && claim.request.revision_carry.as_ref().is_some_and(|c| c.owner_decision == a.owner_decision))
+                && a.conflicts == BTreeSet::from([CARRY_CONTRACT.into(), CARRY_PROJECT.into()])
+                && !s.recheck_parent(Some(a.run)),
+            "invalid retained revision carry",
+        )
     }
 
     fn validate_recheck(&self, s: &Snapshot, a: &Recheck) -> Result<(), String> {
@@ -218,6 +297,9 @@ impl Request {
                 && valid_hex(&self.evidence, 64),
             "incorrect reconciliation binding",
         )?;
+        if let Some(a) = &self.revision_carry {
+            self.validate_revision_carry(s, a)?;
+        }
         if let Some(a) = &self.resolution {
             let run = s.runs.get(&a.run).ok_or("unknown proposal")?;
             s.confirm_blocked(self.issue, &run.key, a.run)?;
@@ -469,6 +551,16 @@ fn execute(db: &mut Store, r: &Request, remote: &mut impl Remote) -> Result<Clai
         require(remote.observe(r)? == (tip, base), "publication moved")?;
         let result = db.ingest(&r.envelope(Some(r.base.clone()), &s))?;
         return Ok(result.state.reconciliations[&r.id].clone());
+    }
+    if let Some(a) = &r.revision_carry {
+        require(
+            db.assigned_head(a.run)? == r.head && db.assigned_head(a.published_run)? == r.head,
+            "revision carry assignment changed",
+        )?;
+        require(
+            !claimed || tip == r.candidate,
+            "unconfirmed revision carry publication; do not resend",
+        )?;
     }
     if let Some(a) = &r.recheck {
         require(

@@ -22,6 +22,9 @@ fn current(s: &Snapshot, id: u64) -> Result<(&Run, &Task), String> {
 
 fn tasks(s: &Snapshot, p: &Policy) -> Result<(), String> {
     let mut decisions = BTreeSet::new();
+    for carry in s.reconciliations.values().filter_map(|c|c.request.revision_carry.as_ref()) {
+        require(nonempty(&carry.owner_decision) && decisions.insert(&carry.owner_decision),"duplicate revision carry owner decision")?;
+    }
     let mut prs = BTreeSet::new();
     let digest = hash(p);
     for (&issue, i) in &s.issues {
@@ -558,6 +561,18 @@ pub(super) fn transition(
     {
         let before = old.issues.get(&r.issue).ok_or("missing held issue")?;
         let after = &new.issues[&r.issue];
+        if let Some(carry) = &r.revision_carry {
+            let task = before.tasks.get(&carry.task).ok_or("missing revision carry task")?;
+            require(r.adoption.is_none() && r.recheck.is_none() && r.resolution.is_none()
+                && before.pr.is_some() && before.revision.checked_sub(1) == Some(carry.previous_revision)
+                && old.confirm_blocked(r.issue, &carry.task, carry.run).is_ok()
+                && task.spec.kind == Kind::Code
+                && task.spec.paths == BTreeSet::from([reconcile::CARRY_CONTRACT.into()])
+                && carry.conflicts == BTreeSet::from([reconcile::CARRY_CONTRACT.into(), reconcile::CARRY_PROJECT.into()])
+                && after.tasks.get(&carry.task) == Some(task)
+                && after.graph == before.graph && after.revision == before.revision,
+                "invalid revision carry guard")?;
+        }
         let mut expected = old.reconciliations.clone();
         let prior = expected.insert(
             r.id.clone(),
