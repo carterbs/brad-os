@@ -16,6 +16,9 @@ extension WorkoutView {
 
     func updateLocalEdit(setId: String, weight: Double, reps: Int) {
         localSetEdits[setId] = SetEditState(weight: weight, reps: Double(reps))
+        if let exercise = workout?.exercises?.first(where: { $0.sets.contains(where: { $0.id == setId }) }) {
+            stateManager.updateCurrentExercise(exerciseId: exercise.exerciseId)
+        }
         stateManager.updatePendingEdit(setId: setId, weight: weight, reps: reps)
     }
 

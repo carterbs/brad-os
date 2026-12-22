@@ -121,7 +121,7 @@ The subprocess tests exercise real stdio, SQLite, idempotent intake, live notifi
 
 ### Foreman recovery and simulator QA
 
-The recovery-enabled Dot port exposes three additional tools. See the [foreman instructions](../prompts/foreman-recovery.md) for the Mac QA handoff.
+The recovery-enabled Dot port exposes three additional tools. See the [foreman instructions](../prompts/foreman-recovery.md) for recovery of retained work. Routine simulator QA belongs to the worker.
 
 - `live_list_qa_requests` reads stopped simulator requests with their evidence requirements. A listing does not launch a QA agent.
 - `live_report_qa` returns a pass or failure with the tested commit or tree to the same stopped assignment. The foreman checks that the reported evidence covers the candidate. The worker verifies applicable evidence before submission.

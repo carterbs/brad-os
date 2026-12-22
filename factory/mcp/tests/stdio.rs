@@ -760,6 +760,9 @@ fn recovery_is_explicit_scoped_and_replay_safe() {
             "live_list_failures",
             json!({"after":0,"scheduler_after":0}),
         );
+        let blockers = client.call(501, "live_get_blockers", json!({}));
+        assert_eq!(blockers["executor"], faults["executor"]);
+        assert_eq!(blockers["scheduler"], faults["scheduler"]);
         assert_eq!(faults["executor"]["kind"], "HealthJournalUnavailable");
         assert!(faults["scheduler"]["records"].is_array());
         let send = |db: &mut Store, actor, command| {

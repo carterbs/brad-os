@@ -8,12 +8,20 @@ final class MealPlanWidgetRouteTests: XCTestCase {
         let tokyo = try calendar(timeZone: "Asia/Tokyo")
         let displayedAt = try date(2026, 7, 6, 23, 59, calendar: losAngeles)
         let session = finalizedSession()
-        let route = try XCTUnwrap(
-            MealPlanWidgetRoute(sessionId: session.id, displayedAt: displayedAt, calendar: losAngeles)
+        let snapshot = MealPlanWidgetSnapshot(
+            session: session,
+            at: displayedAt,
+            calendar: losAngeles,
+            locale: Locale(identifier: "en_US_POSIX")
         )
+        let route = try XCTUnwrap(snapshot.route)
         let destination = try XCTUnwrap(route.url)
         let parsedRoute = try XCTUnwrap(MealPlanWidgetRoute(url: destination))
 
+        XCTAssertEqual(snapshot.date, displayedAt)
+        XCTAssertEqual(snapshot.dayName, "Monday")
+        XCTAssertFalse(snapshot.isEmpty)
+        XCTAssertEqual(snapshot.meals.compactMap(\.mealName), ["Monday oats"])
         XCTAssertEqual(route.localDate, "2026-07-06")
         XCTAssertEqual(route.dayIndex, 0)
         XCTAssertEqual(MealPlanWidgetRoute.weekdayName(for: displayedAt, calendar: losAngeles), "Monday")
@@ -28,11 +36,45 @@ final class MealPlanWidgetRouteTests: XCTestCase {
         XCTAssertEqual(tokyoComponents.year, 2026)
         XCTAssertEqual(tokyoComponents.month, 7)
         XCTAssertEqual(tokyoComponents.day, 7)
+        let losAngelesTapContext = MealPlanDateContext(
+            instant: justAfterMidnight,
+            calendar: losAngeles,
+            locale: Locale(identifier: "en_US_POSIX")
+        )
+        let tokyoTapContext = MealPlanDateContext(
+            instant: justAfterMidnight,
+            calendar: tokyo,
+            locale: Locale(identifier: "en_US_POSIX")
+        )
+        XCTAssertEqual(losAngelesTapContext.dayIndex, 1)
+        XCTAssertEqual(tokyoTapContext.dayIndex, 1)
 
         let losAngelesDay = try XCTUnwrap(parsedRoute.resolvedDayIndex(in: session))
         let tokyoDay = try XCTUnwrap(parsedRoute.resolvedDayIndex(in: session))
+        XCTAssertNotEqual(tokyoDay, tokyoTapContext.dayIndex)
+        let losAngelesDelivery = MealPlanWidgetRouteDelivery(
+            route: parsedRoute,
+            todayDayIndex: losAngelesTapContext.dayIndex
+        )
+        let tokyoDelivery = MealPlanWidgetRouteDelivery(route: parsedRoute, todayDayIndex: tokyoTapContext.dayIndex)
+        let losAngelesSelection = losAngelesDelivery.selectedDayIndex(in: session)
+        let tokyoSelection = tokyoDelivery.selectedDayIndex(in: session)
+        XCTAssertEqual(losAngelesDelivery.todayDayIndex, 1)
+        XCTAssertEqual(tokyoDelivery.todayDayIndex, 1)
+        XCTAssertEqual(losAngelesSelection, 0)
+        XCTAssertEqual(tokyoSelection, 0)
         XCTAssertEqual(mealNames(in: session, dayIndex: losAngelesDay), ["Monday oats"])
         XCTAssertEqual(mealNames(in: session, dayIndex: tokyoDay), ["Monday oats"])
+        XCTAssertEqual(mealNames(in: session, dayIndex: losAngelesSelection), ["Monday oats"])
+        XCTAssertEqual(mealNames(in: session, dayIndex: tokyoSelection), ["Monday oats"])
+        print(
+            "FIXED_WIDGET capture=\(localTimestamp(for: displayedAt, calendar: losAngeles)) "
+                + "entryDay=Monday routeDate=\(route.localDate) entryMeal=Monday oats "
+                + "LA_tap=\(localTimestamp(for: justAfterMidnight, calendar: losAngeles)) "
+                + "LA_selected=Monday meal=Monday oats "
+                + "Tokyo_tap=\(localTimestamp(for: justAfterMidnight, calendar: tokyo)) "
+                + "Tokyo_selected=Monday meal=Monday oats"
+        )
     }
 
     func testSundayRouteRemainsSundayAcrossSundayToMondayBoundary() throws {
@@ -40,10 +82,16 @@ final class MealPlanWidgetRouteTests: XCTestCase {
         let sundayAt = try date(2026, 7, 12, 23, 59, calendar: calendar)
         let mondayAfterMidnight = try XCTUnwrap(calendar.date(byAdding: .minute, value: 2, to: sundayAt))
         let session = finalizedSession(planDays: [0, 6])
-        let route = try XCTUnwrap(
-            MealPlanWidgetRoute(sessionId: session.id, displayedAt: sundayAt, calendar: calendar)
+        let snapshot = MealPlanWidgetSnapshot(
+            session: session,
+            at: sundayAt,
+            calendar: calendar,
+            locale: Locale(identifier: "en_US_POSIX")
         )
+        let route = try XCTUnwrap(snapshot.route)
 
+        XCTAssertEqual(snapshot.dayName, "Sunday")
+        XCTAssertEqual(snapshot.meals.compactMap(\.mealName), ["Sunday oats"])
         XCTAssertEqual(calendar.component(.weekday, from: mondayAfterMidnight), 2)
         XCTAssertEqual(route.localDate, "2026-07-12")
         XCTAssertEqual(route.resolvedDayIndex(in: session), 6)
@@ -70,8 +118,8 @@ final class MealPlanWidgetRouteTests: XCTestCase {
     func testRepeatedDeliveryGetsANewIdentityForAnOpenMealsView() throws {
         let session = finalizedSession()
         let route = try XCTUnwrap(MealPlanWidgetRoute(localDate: "2026-07-06", sessionId: session.id))
-        let firstDelivery = MealPlanWidgetRouteDelivery(route: route)
-        let repeatedDelivery = MealPlanWidgetRouteDelivery(route: route)
+        let firstDelivery = MealPlanWidgetRouteDelivery(route: route, todayDayIndex: 1)
+        let repeatedDelivery = MealPlanWidgetRouteDelivery(route: route, todayDayIndex: 1)
 
         XCTAssertEqual(firstDelivery.route, repeatedDelivery.route)
         XCTAssertNotEqual(firstDelivery.id, repeatedDelivery.id)
@@ -83,7 +131,9 @@ final class MealPlanWidgetRouteTests: XCTestCase {
         let legacyURL = try XCTUnwrap(URL(string: "brados://mealplan"))
 
         XCTAssertNil(MealPlanWidgetRoute(url: legacyURL))
-        XCTAssertNil(MealPlanWidgetRouteDelivery(route: MealPlanWidgetRoute(url: legacyURL)).route)
+        let delivery = MealPlanWidgetRouteDelivery(route: MealPlanWidgetRoute(url: legacyURL), todayDayIndex: 5)
+        XCTAssertNil(delivery.route)
+        XCTAssertEqual(delivery.selectedDayIndex(in: nil), 5)
     }
 
     func testInvalidDateFallsBackToCurrentDay() throws {
@@ -91,6 +141,8 @@ final class MealPlanWidgetRouteTests: XCTestCase {
 
         XCTAssertNil(MealPlanWidgetRoute(localDate: "2026-02-30", sessionId: "plan-1"))
         XCTAssertNil(MealPlanWidgetRoute(url: invalidDateURL))
+        let delivery = MealPlanWidgetRouteDelivery(route: MealPlanWidgetRoute(url: invalidDateURL), todayDayIndex: 4)
+        XCTAssertEqual(delivery.selectedDayIndex(in: nil), 4)
     }
 
     func testMissingDayFallsBackToCurrentDay() throws {
@@ -103,8 +155,10 @@ final class MealPlanWidgetRouteTests: XCTestCase {
     func testReplacedSessionFallsBackToCurrentDay() throws {
         let route = try XCTUnwrap(MealPlanWidgetRoute(localDate: "2026-07-06", sessionId: "replaced-session"))
         let loadedSession = finalizedSession(id: "current-session")
+        let delivery = MealPlanWidgetRouteDelivery(route: route, todayDayIndex: 3)
 
         XCTAssertNil(route.resolvedDayIndex(in: loadedSession))
+        XCTAssertEqual(delivery.selectedDayIndex(in: loadedSession), 3)
     }
 
     func testDraftSessionFallsBackToCurrentDay() throws {
@@ -112,6 +166,39 @@ final class MealPlanWidgetRouteTests: XCTestCase {
         let route = try XCTUnwrap(MealPlanWidgetRoute(localDate: "2026-07-06", sessionId: session.id))
 
         XCTAssertNil(route.resolvedDayIndex(in: session))
+    }
+
+    func testWidgetSnapshotFallsBackForMissingAndDraftSessions() throws {
+        let calendar = try calendar(timeZone: "America/Los_Angeles")
+        let displayedAt = try date(2026, 7, 7, 8, 0, calendar: calendar)
+        let missingDay = MealPlanWidgetSnapshot(
+            session: finalizedSession(planDays: [0]),
+            at: displayedAt,
+            calendar: calendar,
+            locale: Locale(identifier: "en_US_POSIX")
+        )
+        let draft = MealPlanWidgetSnapshot(
+            session: finalizedSession(isFinalized: false),
+            at: displayedAt,
+            calendar: calendar,
+            locale: Locale(identifier: "en_US_POSIX")
+        )
+        let noSession = MealPlanWidgetSnapshot(
+            session: nil,
+            at: displayedAt,
+            calendar: calendar,
+            locale: Locale(identifier: "en_US_POSIX")
+        )
+
+        XCTAssertEqual(missingDay.route?.dayIndex, 1)
+        XCTAssertNil(missingDay.route?.resolvedDayIndex(in: finalizedSession(planDays: [0])))
+        let delivery = MealPlanWidgetRouteDelivery(route: missingDay.route, todayDayIndex: 1)
+        XCTAssertEqual(delivery.selectedDayIndex(in: finalizedSession(planDays: [0])), 1)
+        XCTAssertTrue(missingDay.meals.isEmpty)
+        XCTAssertNil(draft.route)
+        XCTAssertTrue(draft.isEmpty)
+        XCTAssertNil(noSession.route)
+        XCTAssertTrue(noSession.isEmpty)
     }
 
     private func finalizedSession(
@@ -169,5 +256,14 @@ final class MealPlanWidgetRouteTests: XCTestCase {
         components.hour = hour
         components.minute = minute
         return try XCTUnwrap(calendar.date(from: components))
+    }
+
+    private func localTimestamp(for date: Date, calendar: Calendar) -> String {
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.timeZone = calendar.timeZone
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter.string(from: date)
     }
 }

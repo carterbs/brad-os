@@ -63,6 +63,9 @@ struct BradOSApp: App {
                     if !isSkippingSystemPrompts {
                         RestTimerManager.requestNotificationPermission()
                     }
+                    Task {
+                        await ServiceFactory.meditationAPIService.uploadPendingSessions()
+                    }
                 }
                 .onOpenURL { url in
                     handleDeepLink(url)
@@ -113,6 +116,9 @@ struct BradOSApp: App {
         case .active:
             // App came to foreground - sync if needed
             Task {
+                await ServiceFactory.meditationAPIService.uploadPendingSessions()
+            }
+            Task {
                 await healthKitSyncService.syncIfNeeded()
             }
         case .background:
@@ -139,6 +145,10 @@ class AppState: ObservableObject {
     @Published var selectedWorkoutId: String?
 
     init() {
+        let savedWorkoutId = WorkoutStateManager().loadState()?.workoutId
+        selectedWorkoutId = savedWorkoutId
+        isShowingLiftingContext = savedWorkoutId != nil
+
         #if DEBUG
         switch ProcessInfo.processInfo.environment["BRAD_OS_INITIAL_TAB"] {
         case "health":
@@ -166,7 +176,16 @@ class AppState: ObservableObject {
     /// the meal view falls back to its normal current-day selection.
     func openMealPlan(from url: URL) {
         selectedTab = .meals
-        mealPlanWidgetRouteDelivery = MealPlanWidgetRouteDelivery(route: MealPlanWidgetRoute(url: url))
+        let now = Date()
+        let todayDayIndex = MealPlanDateContext(
+            instant: now,
+            calendar: .current,
+            locale: .current
+        ).dayIndex
+        mealPlanWidgetRouteDelivery = MealPlanWidgetRouteDelivery(
+            route: MealPlanWidgetRoute(url: url),
+            todayDayIndex: todayDayIndex
+        )
     }
 
     func consumeMealPlanWidgetRouteDelivery(id: UUID) {

@@ -106,7 +106,23 @@ impl Service {
             let Some(client) = self.socket.as_mut() else {
                 break;
             };
-            let read = client.read(binding.thread()).and_then(|t| {
+            // A just-launched turn can predate its readable transcript. Retry
+            // only this correlated read, on the same socket and binding, before
+            // declaring ownership unknown (which irreversibly revokes the VM).
+            let mut read = client.read(binding.thread());
+            if matches!(&read, Err(e) if e == codex::socket::RPC_REJECTED)
+                && attempt
+                    .started
+                    .is_some_and(|at| now().is_ok_and(|t| t.saturating_sub(at) < 5))
+                && self
+                    .vm_leases
+                    .get(&run)
+                    .is_some_and(|lease| lease.current(attempt))
+            {
+                std::thread::sleep(Duration::from_millis(750));
+                read = client.read(binding.thread());
+            }
+            let read = read.and_then(|t| {
                 if failed_review(&t, &binding) {
                     client.read(binding.thread()).map(|after| {
                         let failed = failed_review(&after, &binding);
@@ -209,7 +225,27 @@ impl Service {
                 Ok(text) if !draining && confirmed => {
                     let issue = &state.issues[&attempt.issue];
                     let kind = issue.tasks[&attempt.key].spec.kind;
-                    let outcome = if kind == Kind::Planning {
+                    let review =
+                        state.project == "brados-live" && continuation::reviewing(&state, attempt);
+                    let refresh = !review
+                        && state.project == "brados-live"
+                        && (kind == Kind::Integration
+                            || (kind == Kind::Code && refill::refresh(&state, attempt.parent)));
+                    let proof = refresh.then(|| handoff::parse(text)).flatten();
+                    let outcome = if proof.is_some() {
+                        Report::Blocked("Validated refresh awaiting host reconciliation".into())
+                    } else if refresh && foreman_question(text).is_some() {
+                        Report::Blocked("Refresh requires reconciliation".into())
+                    } else if review {
+                        let deadline = Instant::now() + Duration::from_secs(20);
+                        continuation::finish(&mut self.db, run, text, kind, || {
+                            continuation::original(&state, attempt).is_some_and(|n| {
+                                github::recovery_refs(attempt.issue, issue, n, true, |path| {
+                                    github::get(path, deadline)
+                                })
+                            })
+                        })?
+                    } else if kind == Kind::Planning {
                         planner::resolve(text, &self.agents, issue, &self.policy)
                     } else if matches!(kind, Kind::Check | Kind::Review) {
                         let assigned = self.db.assigned_head(run)?;
@@ -218,6 +254,13 @@ impl Service {
                         } else {
                             planner::evidence(text, &assigned).report(Ownership::Stopped)
                         };
+                        if result == Report::Submitted
+                            && assigned == issue.head
+                            && issue.intent.artifact.is_none()
+                            && state.project == "brados-live"
+                        {
+                            reports::capture(&self.db, run, text, &assigned)?;
+                        }
                         if result == Report::Submitted && assigned != issue.head {
                             Report::Transient
                         } else {
@@ -226,8 +269,16 @@ impl Service {
                     } else {
                         codex::snapshot::answer(text).report(Ownership::Stopped)
                     };
-                    if matches!(outcome, Report::Blocked(_)) {
-                        if let Some(question) = foreman_question(text) {
+                    let outcome = if continuation::reviewing(&state, attempt)
+                        || conflict::target(&state, attempt).is_none()
+                        || matches!(outcome, Report::Blocked(_))
+                    {
+                        outcome
+                    } else {
+                        Report::Blocked("Conflict proposals require host verification".into())
+                    };
+                    if !review && matches!(outcome, Report::Blocked(_)) {
+                        if let Some(question) = proof.or_else(|| foreman_question(text)) {
                             // Usage ingestion may have drained a concurrent hold.
                             // A superseded turn no longer owns a foreman question.
                             if let Err(e) = self.db.record_question(run, &question) {
@@ -313,6 +364,21 @@ fn quiet(turn: &Value) -> bool {
     turn.get("itemsView").is_none_or(|v| v == "full")
         && turn["items"].as_array().is_some_and(|items| {
             items.iter().all(|i| match i["type"].as_str() {
+                // Sleep is a display item in the pinned protocol. Some
+                // servers enrich it with millisecond timestamps. Reject a
+                // partial interval or active status, even on an idle turn.
+                Some("sleep") => {
+                    i["durationMs"].as_u64().is_some()
+                        && i["id"].as_str().is_some_and(|s| !s.trim().is_empty())
+                        && i.get("status").is_none()
+                        && match (i.get("startedAtMs"), i.get("completedAtMs")) {
+                            (None, None) => true,
+                            (Some(start), Some(end)) => {
+                                matches!((start.as_u64(),end.as_u64()),(Some(a),Some(b)) if a<=b)
+                            }
+                            _ => false,
+                        }
+                }
                 Some(
                     "userMessage" | "agentMessage" | "reasoning" | "plan" | "contextCompaction"
                     | "webSearch" | "imageView",
@@ -367,7 +433,7 @@ fn failed_read_only_requires_full_bound_terminal_failure() {
         assert!(!failed_review(&copy, &b));
     }
 }
-fn stopped(snapshot: &Value, binding: &Binding) -> bool {
+pub(super) fn stopped(snapshot: &Value, binding: &Binding) -> bool {
     let Some((turn, prior)) = snapshot["turns"]
         .as_array()
         .and_then(|turns| turns.split_last())
@@ -543,6 +609,113 @@ mod tests {
         };
         host.db.apply(&input).unwrap();
         host
+    }
+
+    #[test]
+    fn timer_does_not_hide_unsettled_work() {
+        let timer = json!({"type":"sleep","durationMs":10,"id":"timer"});
+        assert!(quiet(&json!({"items":[timer]})));
+        for fields in [
+            json!({"id":""}),
+            json!({"durationMs":-1}),
+            json!({"startedAtMs":1}),
+            json!({"completedAtMs":1}),
+            json!({"startedAtMs":2,"completedAtMs":1}),
+            json!({"startedAtMs":1,"completedAtMs":null}),
+            json!({"status":"inProgress"}),
+        ] {
+            let mut broken = timer.clone();
+            broken
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            assert!(!quiet(&json!({"items":[broken]})));
+        }
+        for neighbor in [
+            "collabAgentToolCall",
+            "subAgentActivity",
+            "futureTool",
+            "commandExecution",
+        ] {
+            assert!(!quiet(
+                &json!({"items":[timer,{"type":neighbor,"status":"inProgress"}]})
+            ));
+        }
+    }
+    #[test]
+    fn completed_timer_releases_escalated_writer_only_after_two_quiet_reads() {
+        for busy in [false, true] {
+            let dir = tempdir().unwrap();
+            let mut service = host(dir.path());
+            let (key, _) = service.db.service_claim().unwrap().unwrap();
+            let p = Binding::new(1, "planner".into(), "plan".into()).unwrap();
+            service.db.bind(&key, &json!(p).to_string()).unwrap();
+            service.report(1, p.started(Model::Sol)).unwrap();
+            service
+                .report(1, Report::Plan(crate::factory::fixtures::plan()))
+                .unwrap();
+            let (key, _) = service.db.service_claim().unwrap().unwrap();
+            let b = binding(2);
+            service.db.bind(&key, &json!(b).to_string()).unwrap();
+            for report in [b.started(Model::Luna), Report::Unknown, Report::Escalate] {
+                service.report(2, report).unwrap();
+            }
+            let before = service.db.snapshot().unwrap();
+            assert_eq!(before.runs[&2].phase, RunPhase::Escalated);
+            let first = json!({"id":"thread","status":{"type":"notLoaded"},"turns":[{"id":"turn","status":"completed","itemsView":"full","completedAt":40,"error":null,"items":[
+                {"type":"sleep","id":"timer","durationMs":30000,"startedAtMs":1000,"completedAtMs":31000},
+                {"type":"commandExecution","status":"completed"},
+                {"type":"agentMessage","phase":"final_answer","text":r#"{"outcome":"blocked","reason":"DOT: Published but checks are pending"}"#}
+            ]}]});
+            let mut second = first.clone();
+            if busy {
+                second["turns"][0]["items"][1]["status"] = json!("inProgress");
+            }
+            let (socket, server) = codex::socket::tests::terminal_reads(vec![first, second]);
+            service.socket = Some(socket);
+            service.observe().unwrap();
+            let after = service.db.snapshot().unwrap();
+            assert_eq!(after.runs[&2].stopped.is_some(), !busy);
+            assert_eq!(after.claims().len(), usize::from(busy));
+            assert_eq!(service.db.question(2).unwrap().is_some(), !busy);
+            assert_eq!(after.runs.len(), 2);
+            service.db.verify_replay().unwrap();
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn early_rejection_retries_only_the_read_before_revoking_a_new_vm_channel() {
+        for recover in [true, false] {
+            let dir = tempdir().unwrap();
+            let mut service = host(dir.path());
+            let (key, _) = service.db.service_claim().unwrap().unwrap();
+            let b = Binding::new(1, "new".into(), "turn1".into()).unwrap();
+            let session = json!(b).to_string();
+            service.db.bind(&key, &session).unwrap();
+            service
+                .report(1, b.started(service.db.snapshot().unwrap().runs[&1].model))
+                .unwrap();
+            let (mut lease, listener) = vm::Lease::reserve().unwrap();
+            lease.bind(listener, session, dir.path().to_owned());
+            service.vm_leases.insert(1, lease);
+            let (socket, server) = codex::socket::tests::early_read(recover);
+            service.socket = Some(socket);
+            service.observe().unwrap();
+            let state = service.db.snapshot().unwrap();
+            assert_eq!(state.claims().len(), 1);
+            let run = &state.runs[&1];
+            assert_eq!(
+                run.phase,
+                if recover {
+                    RunPhase::Running
+                } else {
+                    RunPhase::Unknown
+                }
+            );
+            assert_eq!(service.vm_leases[&1].current(run), recover);
+            server.join().unwrap();
+        }
     }
 
     #[test]

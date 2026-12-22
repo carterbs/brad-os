@@ -117,6 +117,12 @@ struct Status {
     heartbeat: u64,
     last_completion: Option<u64>,
     busy_since: Option<u64>,
+    #[serde(default)]
+    waiting_since: BTreeMap<u64, u64>,
+    #[serde(default)]
+    confirmed: usize,
+    #[serde(default)]
+    delivery_since: Option<u64>,
     cursor: Option<u64>,
     issues: BTreeMap<String, Incident>,
 }
@@ -215,6 +221,58 @@ impl Monitor {
         }
         Ok(())
     }
+    // Unlike a run stop, only a confirmed merge advances delivery.
+    fn delivery(&mut self, s: &Snapshot, at: u64) -> Result<(), String> {
+        let mut confirmed = 0;
+        let mut active = BTreeSet::new();
+        for (&id, i) in &s.issues {
+            if matches!(i.phase, Phase::Merged(_)) {
+                confirmed += 1;
+            } else if !s.paused.contains(&id)
+                && matches!(
+                    i.phase,
+                    Phase::Active | Phase::Verified | Phase::Candidate | Phase::Merging
+                )
+            {
+                active.insert(id);
+                self.state.waiting_since.entry(id).or_insert(at);
+            }
+        }
+        self.state.waiting_since.retain(|id, _| active.contains(id));
+        if active.is_empty() || confirmed > self.state.confirmed {
+            self.state.delivery_since = None;
+        }
+        self.state.confirmed = confirmed;
+        let mut warnings = BTreeSet::new();
+        if !active.is_empty()
+            && at.saturating_sub(*self.state.delivery_since.get_or_insert(at)) >= NO_COMPLETION
+        {
+            warnings.insert("delivery".to_string());
+        }
+        for (id, since) in &self.state.waiting_since {
+            if at.saturating_sub(*since) >= NO_COMPLETION {
+                warnings.insert(format!("delivery/{id}"));
+            }
+        }
+        for key in self
+            .state
+            .issues
+            .keys()
+            .filter(|k| k.as_str() == "delivery" || k.starts_with("delivery/"))
+            .cloned()
+            .collect::<Vec<_>>()
+        {
+            if !warnings.contains(&key) {
+                self.clear(&key, at)?;
+            }
+        }
+        for key in warnings {
+            if !self.state.issues.contains_key(&key) {
+                self.fail(&key, Fault::NoCompletion, at)?;
+            }
+        }
+        Ok(())
+    }
     pub(super) fn beat(&mut self, s: &Snapshot, at: u64) -> Result<(), String> {
         let last = self.state.heartbeat;
         if last != 0 && at >= last && at - last < HEARTBEAT {
@@ -225,6 +283,14 @@ impl Monitor {
         } else {
             self.clear("executor", at)?;
         }
+        if backlog::starved(s) {
+            if !self.state.issues.contains_key("backlog") {
+                self.fail("backlog", Fault::NoCompletion, at)?;
+            }
+        } else {
+            self.clear("backlog", at)?;
+        }
+        self.delivery(s, at)?;
         let completed = s.runs.values().filter_map(|r| r.stopped).max();
         let busy = s.runs.values().any(|r| r.stopped.is_none())
             || !s.pending.is_empty()
@@ -299,6 +365,33 @@ mod tests {
             "Recovered"
         );
         assert_eq!(inspect(&path, Some(3), 10).unwrap()["records"], json!([]));
+    }
+    #[test]
+    fn busy_peers_and_stopped_runs_cannot_erase_delivery_age() {
+        use crate::factory::fixtures::*;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("project.db");
+        let mut m = Monitor::open(&path).unwrap();
+        let mut s = decide(&Snapshot::default(), &agree(1), &policy())
+            .unwrap()
+            .state;
+        s.issues.get_mut(&1).unwrap().phase = Phase::Active;
+        s.issues.insert(2, s.issues[&1].clone());
+        m.beat(&s, 10).unwrap();
+        drop(m);
+        let mut m = Monitor::open(&path).unwrap();
+        s.runs.get_mut(&1).unwrap().stopped = Some(1809);
+        m.beat(&s, 1810).unwrap();
+        assert!(m.state.issues.contains_key("delivery"));
+        s.issues.get_mut(&2).unwrap().phase = Phase::Merged("sha".into());
+        m.beat(&s, 1820).unwrap();
+        assert!(!m.state.issues.contains_key("delivery"));
+        assert!(m.state.issues.contains_key("delivery/1"));
+        assert!(!m.state.issues.contains_key("delivery/2"));
+        s.paused.insert(1);
+        m.beat(&s, 1830).unwrap();
+        assert!(m.state.delivery_since.is_none());
+        assert!(!m.state.issues.contains_key("delivery/1"));
     }
     #[test]
     fn watchdog_distinguishes_a_hung_pass_from_shutdown() {
@@ -425,6 +518,6 @@ pub fn inspect(path: &Path, after: Option<u64>, limit: u32) -> Result<Value, Str
     let stale = current < s.heartbeat || current - s.heartbeat >= STALE;
     Ok(
         json!({"heartbeat":s.heartbeat,"stale":stale,"attention":stale||!s.issues.is_empty(),
-        "active":s.issues,"records":rows,"next_after":cursor}),
+        "active":s.issues,"unmerged_since":s.waiting_since,"delivery_since":s.delivery_since,"confirmed_merges":s.confirmed,"records":rows,"next_after":cursor}),
     )
 }

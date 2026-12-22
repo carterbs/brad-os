@@ -193,7 +193,8 @@ struct MealPlanView: View {
                     plan: viewModel.visiblePlan,
                     changedSlots: viewModel.changedSlots,
                     prepAheadMealIds: viewModel.prepAheadMealIds,
-                    widgetSelection: widgetDaySelection
+                    widgetSelection: widgetDaySelection,
+                    recipeCache: viewModel.recipeCache
                 )
 
                 SaveToGroceryListButton(viewModel: viewModel)
@@ -258,7 +259,8 @@ struct MealPlanView: View {
     private func applyMealPlanWidgetRoute(_ delivery: MealPlanWidgetRouteDelivery) {
         widgetDaySelection = MealPlanDaySelection(
             deliveryId: delivery.id,
-            dayIndex: delivery.route?.resolvedDayIndex(in: viewModel.session)
+            dayIndex: delivery.selectedDayIndex(in: viewModel.session),
+            todayDayIndex: delivery.todayDayIndex
         )
         appState.consumeMealPlanWidgetRouteDelivery(id: delivery.id)
     }

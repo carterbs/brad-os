@@ -76,6 +76,7 @@ extension APIClient {
     func createMeditationSession(_ session: MeditationSession) async throws -> MeditationSession {
         // Use a custom body struct to match server expectations (camelCase)
         struct CreateMeditationSessionBody: Encodable {
+            let requestId: String?
             let completedAt: String
             let sessionType: String
             let plannedDurationSeconds: Int
@@ -87,6 +88,7 @@ extension APIClient {
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
 
         let body = CreateMeditationSessionBody(
+            requestId: UUID(uuidString: session.id) == nil ? nil : session.id,
             completedAt: formatter.string(from: session.completedAt),
             sessionType: session.sessionType,
             plannedDurationSeconds: session.plannedDurationSeconds,

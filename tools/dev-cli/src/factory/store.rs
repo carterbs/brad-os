@@ -209,6 +209,24 @@ impl Store {
         Ok(Self { conn, policy })
     }
 
+    /// Read one committed view without migrating the worker database or claiming work.
+    pub fn release_snapshot(path: &Path, policy: &Policy) -> Result<Snapshot, String> {
+        policy.validate()?;
+        let mut db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(error)?;
+        db.busy_timeout(Duration::from_secs(5)).map_err(error)?;
+        let tx = db.transaction().map_err(error)?;
+        let pinned: String = tx
+            .query_row("SELECT policy FROM project WHERE singleton=1", [], |r| {
+                r.get(0)
+            })
+            .map_err(error)?;
+        if pinned != serde_json::to_string(policy).map_err(error)? || guard::quarantined(&tx)? {
+            return Err("incompatible or quarantined factory".into());
+        }
+        verified(&tx)
+    }
+
     pub fn snapshot(&self) -> Result<Snapshot, String> {
         read(&self.conn)
     }
@@ -292,16 +310,16 @@ impl Store {
         let mut retired = None;
         if let Command::ReconcileIssueHead { request, .. } = &input.command {
             check_pin(&tx, &request.service_pin)?;
-            if let Some(a) = &request.adoption {
+            if let Some(run) = request.blocked_run() {
                 let saved: String = tx.query_row(
                     "SELECT b.session FROM service_bindings b JOIN outbox o ON b.operation=o.key
                      WHERE o.sent=1 AND o.retired=1 AND o.launch=?
                      AND NOT EXISTS(SELECT 1 FROM service_ingress WHERE consumed=0)",
-                    [a.run.to_string()], |r|r.get(0)
+                    [run.to_string()], |r|r.get(0)
                 ).map_err(|_|"missing retired binding or pending mailbox")?;
                 let binding = codex::Binding::restore(&saved)?;
-                require(binding.run() == a.run, "wrong retired launch")?;
-                retired = Some((a.run, binding));
+                require(binding.run() == run, "wrong retired launch")?;
+                retired = Some((run, binding));
             }
         }
         let body = serde_json::to_string(input).map_err(error)?;

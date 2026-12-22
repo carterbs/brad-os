@@ -2,26 +2,39 @@
 //! Only trusted adapters may construct provider observations and Dot commands.
 //! All deadlines are seconds on the recorded logical clock.
 pub mod agents;
+pub mod backlog_report;
 pub mod codex;
 pub mod github;
 pub mod meter;
+pub mod promotion;
 pub mod runtime;
 pub mod service;
 pub mod wake;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+mod qa_repair;
+pub use qa_repair::{repair_budget, QaRepair};
 mod routing;
 pub use routing::*;
 mod plan;
 pub use plan::*;
 mod delivery;
 mod queue;
+pub mod release_qa;
 pub use delivery::*;
 #[cfg(test)]
 mod fixtures;
+#[cfg(test)]
+mod simulation;
 pub mod store;
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
+    /// Persist the scheduler semantics at a journaled restart boundary.
+    /// Historical events must replay using the old aging rule.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strict_priority: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub qa_repairs: BTreeMap<u64, QaRepair>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub reconciliations: BTreeMap<String, reconcile::Claim>,
     pub capacity: Option<(u32, BTreeMap<String, u32>)>,
@@ -312,6 +325,7 @@ pub enum Receipt {
         candidate: Option<String>,
     },
     Published(String),
+    PublishedRepair(String, QaRepair),
     LostRace,
     PullRequest(String),
     Evidence {
@@ -486,6 +500,12 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
     }
     let mut s = state.clone();
     s.project = p.project.clone();
+    if matches!(input.command, Restart { .. } | Recover)
+        && input.source == "runtime"
+        && input.id.starts_with("priority-recover/")
+    {
+        s.strict_priority = true;
+    }
     s.version = s.version.checked_add(1).ok_or("version overflow")?;
     s.ordinal = 0;
     s.now = s.now.max(input.at);
@@ -707,3 +727,4 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
 
 #[cfg(test)]
 mod control_tests;
+pub mod vm;

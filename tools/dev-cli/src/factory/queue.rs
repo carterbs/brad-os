@@ -89,6 +89,15 @@ impl Snapshot {
         Ok(live)
     }
 
+    // Use the ordinary slot, runner, model and resource checks before
+    // reopening a stopped task. The reducer repeats admission on commit.
+    pub(super) fn fits_recovery(&self, policy: &Policy, id: u64, spec: &Spec) -> bool {
+        let (Ok(p), Ok(live)) = (self.effective_policy(policy), self.occupied()) else {
+            return false;
+        };
+        live.fit(id, spec, &p, p.limit).is_ok()
+    }
+
     /// Diagnose a skipped ready task using the same admission checks as refill.
     pub fn wait_reason(&self, p: &Policy, id: u64, key: &str) -> Option<&'static str> {
         let task = self.issues.get(&id)?.tasks.get(key)?;
@@ -144,7 +153,11 @@ impl Snapshot {
                 }
                 if let Status::Ready { since, seq } = task.status {
                     ready.push((
-                        rank(issue.priority, since, self.now, p.aging),
+                        if self.strict_priority {
+                            u64::from(issue.priority)
+                        } else {
+                            rank(issue.priority, since, self.now, p.aging)
+                        },
                         seq,
                         id,
                         key.clone(),
@@ -155,6 +168,7 @@ impl Snapshot {
         }
         ready.sort_unstable();
         for (_, _, id, key, since) in ready {
+            let fresh = self.recheck_parent(self.issues[&id].tasks[&key].last);
             let issue = self.issues.get_mut(&id).ok_or("missing issue")?;
             let task = &issue.tasks[&key];
             let Ok((slot, runner)) = live.fit(id, &task.spec, p, p.limit) else {
@@ -166,7 +180,8 @@ impl Snapshot {
             let resume = parent
                 .and_then(|prior| self.runs.get(&prior))
                 .filter(|r| {
-                    r.runner == runner
+                    !fresh
+                        && r.runner == runner
                         && r.model == spec.model
                         && r.revision == issue.revision
                         && r.quarantine.is_none()
@@ -568,13 +583,21 @@ mod tests {
     }
 
     #[test]
-    fn aged_task_wins_ties_over_urgent_work() {
+    fn legacy_replay_retains_original_reservations() {
+        priority_order(false);
+    }
+    #[test]
+    fn urgent_work_always_precedes_old_lower_priority_work() {
+        priority_order(true);
+    }
+    fn priority_order(strict: bool) {
         let (mut s, p) = queue(6);
         assert_eq!(
             s.wait_reason(&p, 6, "plan"),
             Some("global capacity exhausted")
         );
         assert_eq!(s.wait_reason(&p, 1, "plan"), None);
+        s.strict_priority = strict;
         s.issues.get_mut(&6).unwrap().priority = 3;
         for i in 7..10 {
             let mut urgent = agree(i);
@@ -588,6 +611,11 @@ mod tests {
         }
         assert_eq!(s.runs[&6].issue, 7);
         assert_eq!(s.runs[&7].issue, 8);
+        if strict {
+            assert_eq!(s.runs[&8].issue, 9);
+            assert_eq!(s.runs[&8].waited, 0);
+            return;
+        }
         assert_eq!(s.runs[&8].issue, 6);
         assert_eq!(s.runs[&8].waited, 180);
     }

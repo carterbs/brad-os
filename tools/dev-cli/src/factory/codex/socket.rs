@@ -260,6 +260,7 @@ impl Socket {
     pub(crate) fn launch(
         &mut self,
         profile: Option<&str>,
+        vm: Option<&str>,
         artifact: Option<&ArtifactAccess>,
         model: &str,
         effort: &str,
@@ -292,6 +293,13 @@ impl Socket {
             params.as_object_mut().unwrap().remove("sandbox");
             params["config"]["default_permissions"] = json!(name);
             params["config"]["shell_environment_policy"] = json!({"inherit":"all","set":{"GH_CONFIG_DIR":format!("{}/{name}",identity::ROOT)}});
+        }
+        if let Some(credential) = vm {
+            if profile != Some("code") || artifact.is_some() {
+                return Err("VM requires Code profile".into());
+            }
+            params["config"]["shell_environment_policy"]["set"]["BRAD_VM_LEASE"] =
+                json!(credential);
         }
         let method = if let Some(thread) = resume {
             params["threadId"] = json!(thread);
@@ -441,6 +449,41 @@ pub(in crate::factory) mod tests {
         );
         take(ws, "initialized");
     }
+    pub(in crate::factory) fn terminal_reads(
+        reads: Vec<Value>,
+    ) -> (Socket, std::thread::JoinHandle<()>) {
+        let (socket, server) = serve(move |ws| {
+            init(ws);
+            for thread in reads {
+                let req = take(ws, "thread/read");
+                assert_eq!(req["params"]["threadId"], thread["id"]);
+                assert_eq!(req["params"]["includeTurns"], true);
+                reply(ws, &req, json!({"thread":thread}));
+            }
+        });
+        (socket.unwrap(), server)
+    }
+    pub(in crate::factory) fn early_read(recover: bool) -> (Socket, std::thread::JoinHandle<()>) {
+        let (socket, server) = serve(move |ws| {
+            init(ws);
+            for i in 0..2 {
+                let req = take(ws, "thread/read");
+                assert_eq!(req["params"]["threadId"], "new");
+                if i == 1 && recover {
+                    reply(
+                        ws,
+                        &req,
+                        json!({"thread":{"id":"new","status":{"type":"active","activeFlags":[]},
+                        "turns":[{"id":"turn1","status":"inProgress","items":[]}]}}),
+                    );
+                } else {
+                    ws.send(Message::text(json!({"id":req["id"],"error":{"code":-32600,"message":"not yet readable"}}).to_string())).unwrap();
+                }
+            }
+        });
+        (socket.unwrap(), server)
+    }
+
     // Use a small receive budget to trigger tungstenite's real Capacity path.
     pub(in crate::factory) fn peer_read(oversized: bool) -> (Socket, std::thread::JoinHandle<()>) {
         let (socket, server) = serve(move |ws| {
@@ -634,10 +677,14 @@ pub(in crate::factory) mod tests {
                 init(ws);
                 let r = take(ws, "thread/start");
                 assert!(r["params"].get("sandbox").is_none());
+                assert_eq!(
+                    r["params"]["config"]["shell_environment_policy"]["set"]["BRAD_VM_LEASE"],
+                    "lab"
+                );
                 assert_eq!(r["params"]["config"]["default_permissions"], "code");
                 assert_eq!(
                     r["params"]["config"]["shell_environment_policy"]["set"],
-                    json!({"GH_CONFIG_DIR":format!("{}/code",identity::ROOT)})
+                    json!({"GH_CONFIG_DIR":format!("{}/code",identity::ROOT),"BRAD_VM_LEASE":"lab"})
                 );
                 let mut t = settings();
                 t["cwd"] = json!("/worker");
@@ -652,6 +699,7 @@ pub(in crate::factory) mod tests {
             });
             let result = socket.unwrap().launch(
                 Some("code"),
+                Some("lab"),
                 None,
                 "worker",
                 "medium",
@@ -671,6 +719,7 @@ pub(in crate::factory) mod tests {
     }
     fn launch(socket: &mut Socket, resume: Option<&str>) -> Result<(String, String), String> {
         socket.launch(
+            None,
             None,
             None,
             "worker",

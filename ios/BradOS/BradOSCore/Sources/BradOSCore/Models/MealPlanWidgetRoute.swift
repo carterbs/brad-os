@@ -168,9 +168,45 @@ public struct MealPlanWidgetRoute: Equatable, Sendable {
 public struct MealPlanWidgetRouteDelivery: Equatable, Sendable {
     public let id: UUID
     public let route: MealPlanWidgetRoute?
+    public let todayDayIndex: Int
 
-    public init(route: MealPlanWidgetRoute?) {
+    public init(route: MealPlanWidgetRoute?, todayDayIndex: Int) {
         id = UUID()
+        self.route = route
+        self.todayDayIndex = (0..<7).contains(todayDayIndex) ? todayDayIndex : 0
+    }
+
+    public func selectedDayIndex(in session: MealPlanSession?) -> Int {
+        route?.resolvedDayIndex(in: session) ?? todayDayIndex
+    }
+}
+
+/// The widget content and its destination, derived from one captured date context.
+public struct MealPlanWidgetSnapshot {
+    public let date: Date
+    public let dayName: String
+    public let meals: [MealPlanEntry]
+    public let isEmpty: Bool
+    public let route: MealPlanWidgetRoute?
+
+    public init(session: MealPlanSession?, at date: Date, calendar: Calendar, locale: Locale) {
+        let dateContext = MealPlanDateContext(instant: date, calendar: calendar, locale: locale)
+        self.date = date
+        self.dayName = dateContext.weekdayName
+
+        guard
+            let session,
+            session.isFinalized,
+            let route = MealPlanWidgetRoute(sessionId: session.id, displayedAt: date, calendar: calendar)
+        else {
+            self.meals = []
+            self.isEmpty = true
+            self.route = nil
+            return
+        }
+
+        self.meals = dateContext.visibleEntries(on: route.dayIndex, from: session.plan)
+        self.isEmpty = false
         self.route = route
     }
 }

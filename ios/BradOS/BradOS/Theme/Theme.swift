@@ -13,10 +13,11 @@ struct Theme {
         static let highlight = ThemeColors.highlight
     }
 
-    // MARK: - Text Colors (white at fixed opacities)
+    // MARK: - Semantic Text Colors
     static let textPrimary = ThemeColors.textPrimary
     static let textSecondary = ThemeColors.textSecondary
     static let textTertiary = ThemeColors.textTertiary
+    static let decorativeMuted = ThemeColors.decorativeMuted
     static let textDisabled = Color(hex: "AAA69F")
     static let textOnAccent = Color.white
 
@@ -38,12 +39,13 @@ struct Theme {
     static let cycling = ThemeColors.cycling
 
     // MARK: - Status Colors
-    static let success = Color(hex: "34D399")
+    static let success = ThemeColors.success
     // Warning copy appears directly on the light canvas, so this must carry text contrast.
     static let warning = Color(hex: "935D18")
     static let destructive = Color(hex: "FB7185")
     static let info = Color(hex: "60A5FA")
-    static let neutral = ThemeColors.textTertiary
+    // Neutral status labels are text, so they use the readable secondary role.
+    static let neutral = ThemeColors.textSecondary
 
     // MARK: - Scrims
     static let scrimStandard = Color.black.opacity(0.18)

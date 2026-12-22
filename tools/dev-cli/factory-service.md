@@ -1,5 +1,7 @@
 # Local factory service
 
+For the private BradOS deployment follow [worker-owned QA and frozen release verification](../../docs/factory/worker-qa.md). The Integration role remains in the persisted graph for compatibility. Current-base PR preparation runs in Rust and the exceptional clean refresh uses the read profile. The generic service instructions below also cover other deployments.
+
 Use `factory-service` to run the scheduler against a **dedicated local Codex App Server** and read GitHub evidence. The [operator CLI](factory-cli.md) creates and inspects the SQLite database. The [offline smoke test](factory-smoke.md) exercises scheduling and recovery without a model.
 
 Starting the service can dispatch existing work immediately and incur provider costs. By default the service only reads GitHub via authenticated `gh api` polling. Workers can publish branches and the integrator can open a PR if the host grants them access. An operator performs the protected merge unless explicitly delegated to the service.
@@ -102,6 +104,8 @@ A proposal cannot launch work. Only a verified Dot agreement can create an issue
 - A pending Merge effect records the expected PR, head and base. Wait for it before merging. To authorize the service for a new deployment, append `--protected-merge` to every run command, including the first. This allows one `gh pr merge --merge --match-head-commit` request per newly claimed merge, following a fresh gate check. GitHub binds the head. Strict branch protection must enforce freshness against the base because the CLI cannot atomically pin both. The repository ruleset template alone does not expose the classic protection endpoint this adapter requires. Reconcile uncertain writes before any retry. The poller checks the recorded merge commit and inclusion on the base. It cannot certify arbitrary rewritten history.
 - Release history, macOS QA, signing, TestFlight distribution and notification delivery require separate executors. See the [host contract](factory-cli.md#host-contract).
 
+Integration-to-main promotion and its internal TestFlight delivery are a separate, explicitly invoked trusted-Mac workflow. The scheduler service does not perform those writes. Follow the [promotion runbook](../../docs/factory/delivery.md#on-demand-integration-promotion) after verifying the main-to-integration sync PR.
+
 ## Costs and recovery
 
 Usage groups runs and Codex turns by task, issue and PR. The service subtracts the previous cumulative thread reading to measure each resumed turn. Missing observations, missing baselines and invalid counters can leave totals unknown. An API-equivalent estimate never establishes the provider charge. Without a rate card, estimates remain null.
@@ -200,3 +204,20 @@ factory-scheduler verify-replay "$NEW_DB" "$NEW_POLICY"
 ```
 
 The export requires an initialized mailbox and a nonempty journal. It checks the copy for unconsumed commands and verifies replay before and after recording the policy boundary. Discard failed outputs. Before restarting, install the verified pair at the configured paths while all writers are stopped. Restart one service and reconnect the MCP client. Retain the unchanged original pair for rollback before any new writes. The export does not replace live files, launch models or adjust capacity.
+
+
+## Private local VM activation
+
+Install factory-vm alongside factory-service. Under the protected live/private/vm directory (0700), install signed Tart 2.43 as tart.app and provision vms/vms/factory-base as a stopped, credential-free macOS guest with the Tart agent, four CPUs, 8 GiB RAM, Xcode 26.5 and the iPhone runtime. Use APFS clones. Keep this root denied in all worker profiles. Never mount the host home, repository, agent socket or writable shares.
+
+The kit directory contains the same factory-vm executable, package-lock.json, Package.resolved and kit.tar. Assemble the tar from a clean offline installation with node (22), node_modules, jdk (21), firestore.jar (1.20.2), bin/xcodegen (2.44.1), share/xcodegen presets and the resolved SourcePackages tree relocated to /private/tmp/qa/SourcePackages. Check for credentials and external git alternates before sealing. Requalify on dependency changes. The guest checks both lockfiles and the SwiftLint plugin revision.
+
+Before enabling, run the ignored sandbox_canary twice concurrently with unique VM_WORK checkouts containing factory-vm and Journey.swift, VM_ROOT pointing at the protected directory, VM_LAB containing the pinned codex-aarch64-apple-darwin binary and VM_PROFILE selecting distinct test homes with Code permissions and unique proxy ports. Verify both trees, taps, PNGs, guest teardown and denial of private paths. Use cargo test --locked -p dev-cli --lib factory::vm::tests::sandbox_canary -- --ignored --nocapture. Keep the five-worker policy and provider unchanged.
+
+Back up SQLite and prior executables privately, drain the executor, install binaries atomically and create private/vm/enabled to opt in for new Code turns. Restart only the executor and check live bindings and blocked work. Removing enabled prevents new leases. Let existing leases drain before reverting binaries. Preserve newer ledger writes and all outstanding claims. Never use the enable marker to release a candidate or authorize distribution.
+
+### Recovering a blocked refresh
+
+The read-only refresh runs in a private clone. Never grant a shared seed fetch or write. Reconcile the original turn and exact outstanding approval with the operator. After an authorized cancellation wait for the scheduler to confirm the stopped run, check both remote tips and all PR history, then use the exact stopped-task resolution. Unknown ownership remains held. The host recomputes the merge before publishing.
+
+The live manifest and its deployment-specific restrictions remain pinned. The executor supplies versioned local role updates at assignment time, and refresh turns receive the delivery and private clone instructions. The recovery connector exposes the latest five records per journal through live_get_blockers for clients with an older tool catalog. Use live_list_failures with independent cursors for full history.

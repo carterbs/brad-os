@@ -97,6 +97,45 @@ pub struct Batch {
 }
 
 impl Ledger {
+    // Only a verified two-parent promotion can group several issue receipts
+    // into one main commit. Ordinary Demand never creates an empty release.
+    pub(super) fn promoted(
+        parent: &str,
+        sha: &str,
+        issues: &[u64],
+    ) -> Result<(Self, ReleaseEffect), String> {
+        if parent == sha
+            || sha.is_empty()
+            || issues.is_empty()
+            || issues.iter().collect::<BTreeSet<_>>().len() != issues.len()
+        {
+            return Err("invalid promotion membership".into());
+        }
+        let operation = ReleaseEffect {
+            sha: sha.into(),
+            attempt: 1,
+            action: ReleaseAction::MacQa,
+        };
+        let ledger = Self {
+            boundary: Some(parent.into()),
+            tip: Some(sha.into()),
+            outstanding: issues.to_vec(),
+            active: Some(Batch {
+                sha: sha.into(),
+                issues: issues.to_vec(),
+                triggers: vec!["promotion".into()],
+                build: None,
+                qa: None,
+                failure: None,
+                access: None,
+            }),
+            operation: Some(operation.clone()),
+            attempt: 1,
+            ..Self::default()
+        };
+        Ok((ledger, operation))
+    }
+
     pub fn pending(&self) -> bool {
         self.operation.is_some()
     }

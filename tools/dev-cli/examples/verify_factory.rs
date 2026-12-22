@@ -9,6 +9,8 @@ mod attention;
 mod codex;
 #[path = "verify_factory/delivery.rs"]
 mod delivery;
+#[path = "verify_factory/executor.rs"]
+mod executor;
 #[path = "verify_factory/foreman.rs"]
 mod foreman;
 #[path = "verify_factory/health.rs"]
@@ -48,12 +50,23 @@ fn main() -> Result<(), Box<dyn Error>> {
     for (case, distinct) in [
         ("Admission", 1152),
         ("Artifacts", 4104),
+        ("WorkerQA", 111),
+        ("QaRepair", 192),
+        ("UnsafeQaRepair", 0),
+        ("WorkerPool", 16),
+        ("GuestQueue", 6),
+        ("GuestRace", 0),
+        ("CoupledPool", 0),
+        ("MacSlots", 608),
+        ("DirtyMac", 0),
+        ("StaleQA", 0),
         ("RoleDispatch", 45),
         ("Attention", 40),
         ("Wake", 46080),
         ("Foreman", 128),
         ("TaskRecovery", 3072),
-        ("Reconcile", 520),
+        ("Reconcile", 1552),
+        ("UnsafeRecheck", 0),
         ("Adoption", 353),
         ("Stranded", 0),
         ("FactoryService", 84),
@@ -65,11 +78,21 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("CodexSignals", 316),
         ("OwnershipDeadline", 123),
         ("MissedDeadline", 0),
-        ("StopRecovery", 48),
+        ("Continuation", 40),
+        ("TrustAdvice", 0),
+        ("StopRecovery", 144),
+        ("MissedTimer", 0),
         ("LegacyStop", 0),
         ("FailureJournal", 300),
         ("LostFailure", 0),
         ("ErasedFailure", 0),
+        ("ExecutorProgress", 246),
+        ("Orphan", 0),
+        ("Stale", 0),
+        ("RefillProgress", 7296),
+        ("StrandRefill", 0),
+        ("ForgetRefill", 0),
+        ("SerialRefill", 0),
         ("FloorProgress", 632),
         ("NoWatchdog", 0),
         ("FalseGreen", 0),
@@ -87,12 +110,17 @@ fn main() -> Result<(), Box<dyn Error>> {
     ] {
         let spec = match case {
             "Admission" => "Admission.tla",
+            "WorkerQA" | "StaleQA" => "WorkerQA.tla",
+            "QaRepair" | "UnsafeQaRepair" => "QaRepair.tla",
+            "GuestQueue" | "GuestRace" => "GuestQueue.tla",
+            "WorkerPool" | "CoupledPool" => "WorkerPool.tla",
+            "MacSlots" | "DirtyMac" => "MacSlots.tla",
             "Artifacts" => "Artifacts.tla",
             "RoleDispatch" => "RoleDispatch.tla",
             "Attention" => "Attention.tla",
             "Wake" => "Wake.tla",
             "Foreman" => "Foreman.tla",
-            "Reconcile" => "Reconcile.tla",
+            "Reconcile" | "UnsafeRecheck" => "Reconcile.tla",
             "Adoption" | "Stranded" => "Adoption.tla",
             "TaskRecovery" => "TaskRecovery.tla",
             "FactoryService" | "UnsafeService" => "FactoryService.tla",
@@ -101,10 +129,15 @@ fn main() -> Result<(), Box<dyn Error>> {
             "CodexRead" => "CodexRead.tla",
             "CodexSignals" => "CodexSignals.tla",
             "OwnershipDeadline" | "MissedDeadline" => "OwnershipDeadline.tla",
-            "StopRecovery" | "LegacyStop" => "StopRecovery.tla",
+            "Continuation" | "TrustAdvice" => "Continuation.tla",
+            "StopRecovery" | "LegacyStop" | "MissedTimer" => "StopRecovery.tla",
             "ObserverProgress" | "RestartFirst" => "ObserverProgress.tla",
             "FaultRecovery" | "SilentFault" | "UnsafeAdmission" | "FrozenProbe" => {
                 "FaultRecovery.tla"
+            }
+            "ExecutorProgress" | "Stale" | "Orphan" => "ExecutorProgress.tla",
+            "RefillProgress" | "SerialRefill" | "StrandRefill" | "ForgetRefill" => {
+                "RefillProgress.tla"
             }
             "FloorProgress" | "NoWatchdog" | "FalseGreen" => "FloorProgress.tla",
             "FailureJournal" | "LostFailure" | "ErasedFailure" => "FailureJournal.tla",
@@ -132,8 +165,41 @@ fn main() -> Result<(), Box<dyn Error>> {
         let log = String::from_utf8(output.stdout)?;
         println!("--- {case} ---\n{log}");
         eprint!("{}", String::from_utf8_lossy(&output.stderr));
-        let passed = if matches!(case, "LostFailure" | "ErasedFailure") {
+        let passed = if case == "GuestRace" {
+            output.status.code() == Some(12)
+                && log.contains("Invariant Ordered is violated.")
+                && log.contains("State 2: <Overtake")
+        } else if case == "UnsafeQaRepair" {
+            output.status.code() == Some(12)
+                && log.contains("Invariant Safe is violated.")
+                && log.contains("State 2: <Observe")
+        } else if matches!(case, "LostFailure" | "ErasedFailure") {
             output.status.code() == Some(12) && log.contains("Invariant Inspectable is violated.")
+        } else if matches!(case, "Orphan" | "Stale") {
+            output.status.code() == Some(13)
+                && log.contains("Temporal properties were violated.")
+                && log.contains("Back to state")
+                && if case == "Orphan" {
+                    log.contains("dirty = {1}") && log.contains("step = \"scan\"")
+                } else {
+                    log.contains("decision = <<1, 0>>")
+                }
+        } else if case == "SerialRefill" {
+            output.status.code() == Some(13)
+                && log.contains("Temporal properties were violated.")
+                && log.contains("peer = TRUE")
+                && log.contains("step = \"Scan\"")
+                && log.contains("Back to state")
+        } else if matches!(case, "ForgetRefill" | "StrandRefill") {
+            let stalled = if case == "ForgetRefill" {
+                "Confirm"
+            } else {
+                "Refresh"
+            };
+            output.status.code() == Some(12)
+                && log.contains("Invariant WithinBudget is violated.")
+                && log.contains(&format!("step = \"{stalled}\""))
+                && log.contains("gap = 41")
         } else if case == "NoWatchdog" {
             output.status.code() == Some(12) && log.contains("Invariant NoDeadlock is violated")
         } else if case == "FalseGreen" {
@@ -153,10 +219,26 @@ fn main() -> Result<(), Box<dyn Error>> {
                 && log.contains("Temporal properties were violated.")
                 && log.contains("broken = {1}")
                 && log.contains("unread = 1..5")
+        } else if case == "TrustAdvice" {
+            output.status.code() == Some(12)
+                && log.contains("Invariant Safe is violated.")
+                && log.contains("State 5: <Dispatch")
+        } else if case == "MissedTimer" {
+            output.status.code() == Some(13)
+                && log.contains("Temporal properties were violated")
+                && log.contains(r#"history = "Timer""#)
+                && log.contains("available = TRUE")
+                && log.contains("matchedQuietReads = 0")
         } else if case == "LegacyStop" {
             !output.status.success()
                 && log.contains("Temporal properties were violated")
                 && log.contains("matchedQuietReads = 2")
+        } else if case == "UnsafeRecheck" {
+            output.status.code() == Some(12)
+                && log.contains("Invariant Safety is violated.")
+                && log.contains("State 2:")
+                && log.contains("mode = \"Unverified\"")
+                && log.contains("phase = \"Claimed\"")
         } else if case == "UnsafeService" {
             output.status.code() == Some(12)
                 && log.contains("Invariant Safety is violated.")
@@ -177,6 +259,20 @@ fn main() -> Result<(), Box<dyn Error>> {
                 && log.contains("issueTip = \"Child\"")
                 && log.contains("taskTip = \"Child\"")
                 && log.contains("head = \"Old\"")
+        } else if case == "CoupledPool" {
+            output.status.code() == Some(13)
+                && log.contains("Temporal properties were violated.")
+                && log.contains("started = 2")
+                && log.contains("Back to state")
+        } else if case == "DirtyMac" {
+            output.status.code() == Some(12)
+                && log.contains("Invariant Safety is violated.")
+                && log.contains("State 4: <Acquire")
+        } else if case == "StaleQA" {
+            output.status.code() == Some(12)
+                && log.contains("Invariant Safety is violated.")
+                && log.contains("frozen = 1")
+                && log.contains("promoted = 2")
         } else if case == "Blind" {
             output.status.code() == Some(12)
                 && log.contains("Invariant OneWorker is violated.")
@@ -189,6 +285,12 @@ fn main() -> Result<(), Box<dyn Error>> {
                     ", {distinct} distinct states found, 0 states left on queue."
                 ))
         };
+        if passed && case == "QaRepair" {
+            executor::repair(&dir.join("vectors.dump"))?;
+        }
+        if passed && case == "ExecutorProgress" {
+            executor::verify(&dir.join("vectors.dump"))?;
+        }
         if passed && case == "FaultRecovery" {
             health::verify(&dir.join("vectors.dump"))?;
         }

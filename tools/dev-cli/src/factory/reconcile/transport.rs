@@ -68,7 +68,34 @@ pub(super) fn prepare(
     run(git(dir).args(["bundle", "unbundle"]).arg(bundle))?;
     run(git(dir).args(["fsck", "--strict", "--no-reflogs", &r.candidate]))?;
     let meta = run(git(dir).args(["show", "-s", "--format=%H %T %P", &r.candidate]))?;
-    let from = if let Some(a) = &r.adoption {
+    let from = if let Some(a) = &r.recheck {
+        require(
+            meta.trim() == format!("{} {} {} {}", r.candidate, r.tree, a.published, r.base),
+            "wrong recovery parents or tree",
+        )?;
+        let prior = run(git(dir).args(["show", "-s", "--format=%P", &a.published]))?;
+        require(prior.trim() == r.head, "unexpected published parent")?;
+        run(git(dir).args(["fsck", "--strict", "--no-reflogs", &a.retained]))?;
+        let parent = run(git(dir).args(["rev-parse", &format!("{}^", a.retained)]))?;
+        let parent = parent.trim();
+        let retained = run(git(dir).args(["show", "-s", "--format=%T %P", &a.retained]))?;
+        require(
+            retained.trim() == format!("{} {}", a.retained_tree, parent),
+            "wrong retained tree or ancestry",
+        )?;
+        for (from, to) in [(r.head.as_str(), parent), (parent, r.base.as_str())] {
+            run(git(dir).args(["merge-base", "--is-ancestor", from, to]))?;
+        }
+        for (from, to) in [(r.head.as_str(), &a.published), (parent, &a.retained)] {
+            check_paths(dir, from, to, paths)?;
+            let merged = run(git(dir).args(["merge-tree", "--write-tree", &r.base, to]))?;
+            require(
+                merged.trim() == r.tree,
+                "retained and published changes do not match",
+            )?;
+        }
+        &r.base
+    } else if let Some(a) = &r.adoption {
         require(
             meta.trim() == format!("{} {} {}", r.candidate, r.tree, r.head),
             "not the assigned single-parent commit",
@@ -84,24 +111,76 @@ pub(super) fn prepare(
         &r.head
     } else {
         require(
-            meta.trim() == format!("{} {} {} {}", r.candidate, r.tree, r.head, r.base),
+            meta.trim()
+                == format!(
+                    "{} {} {} {}",
+                    r.candidate,
+                    r.tree,
+                    r.publication_parent(),
+                    r.base
+                ),
             "wrong tree or parent order",
         )?;
-        let merge_base = run(git(dir).args(["merge-base", &r.head, &r.base]))?;
+        let merge_base = run(git(dir).args(["merge-base", r.publication_parent(), &r.base]))?;
         require(
-            merge_base.trim() != r.head && merge_base.trim() != r.base,
+            merge_base.trim() != r.publication_parent() && merge_base.trim() != r.base,
             "histories already ordered",
         )?;
         &r.base
     };
-    let diff = run(git(dir).args([
-        "diff",
-        "--no-renames",
-        "--name-only",
-        "-z",
-        from,
-        &r.candidate,
-    ]))?;
+    if let Some(a) = &r.resolution {
+        check_resolution(dir, r, a, paths)?;
+    }
+    check_paths(dir, from, &r.candidate, paths)
+}
+
+// Reconstruct Git's conflicted result in a bare repository. Checking both
+// comparisons also catches reverting an unapproved file to its base value.
+fn check_resolution(
+    dir: &Path,
+    r: &Request,
+    a: &Proposal,
+    paths: &BTreeSet<String>,
+) -> Result<(), String> {
+    let output = git(dir)
+        .args([
+            "merge-tree",
+            "--write-tree",
+            "--name-only",
+            "--no-messages",
+            "-z",
+            &a.target.tip,
+            &r.base,
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    let raw = std::str::from_utf8(&output.stdout).map_err(|_| "non-UTF8 conflict")?;
+    let (tree, names) = raw.split_once('\0').ok_or("missing Git result")?;
+    require(
+        output.status.code() == Some(1)
+            && valid_hex(tree, 40)
+            && names.ends_with('\0')
+            && !names.is_empty()
+            && names.split_terminator('\0').all(|name| {
+                !name.is_empty() && paths.iter().any(|path| Path::new(name).starts_with(path))
+            }),
+        "expected in-scope conflicts",
+    )?;
+    check_paths(dir, tree, &r.candidate, paths)?;
+    let modes = run(git(dir).args(["diff", "--raw", "--no-renames", "-z", &r.base, &r.candidate]))?;
+    for row in modes.split_terminator('\0').step_by(2) {
+        let mut parts = row.split_whitespace();
+        require(
+            matches!(parts.next(), Some(":100644" | ":000000" | ":100755"))
+                && matches!(parts.next(), Some("100644" | "000000" | "100755")),
+            "unsafe object mode",
+        )?;
+    }
+    Ok(())
+}
+
+fn check_paths(dir: &Path, from: &str, to: &str, paths: &BTreeSet<String>) -> Result<(), String> {
+    let diff = run(git(dir).args(["diff", "--no-renames", "--name-only", "-z", from, to]))?;
     require(
         !diff.is_empty()
             && diff
@@ -120,7 +199,12 @@ fn push(dir: &Path, r: &Request, target: &str, exe: &Path) -> Result<(), String>
     run(git(dir)
         .env(
             "BRAD_EXPECT",
-            format!("{} {} {branch} {}\n", r.candidate, r.candidate, r.head),
+            format!(
+                "{} {} {branch} {}\n",
+                r.candidate,
+                r.candidate,
+                r.publication_parent()
+            ),
         )
         .args([
             "-c",
@@ -148,7 +232,8 @@ pub fn pre_push() -> Result<(), String> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Review {
-    adoption: Adoption,
+    adoption: Option<Adoption>,
+    recheck: Option<Recheck>,
     version: u64,
     reviewer: String,
     approved: bool,
@@ -177,10 +262,11 @@ pub(super) fn verify_evidence(bytes: &[u8], r: &Request) -> Result<(), String> {
         "evidence digest mismatch",
     )?;
     let e: Evidence = serde_json::from_slice(bytes).map_err(|_| "invalid evidence")?;
-    match (&r.adoption, &e.review) {
+    match (r.blocked_run(), &e.review) {
         (None, None) => (),
-        (Some(a), Some(v)) => require(
-            v.adoption == *a
+        (Some(_), Some(v)) => require(
+            v.adoption == r.adoption
+                && v.recheck == r.recheck
                 && v.version == r.version
                 && nonempty(&v.reviewer)
                 && v.approved
@@ -199,6 +285,7 @@ pub(super) fn verify_evidence(bytes: &[u8], r: &Request) -> Result<(), String> {
             && e.base == r.base
             && e.candidate == r.candidate
             && e.tree == r.tree
+            && r.resolution.as_ref().is_none_or(|a| a.log == e.log_digest)
             && e.passed.contains("npm run validate")
             && valid_hex(&e.log_digest, 64),
         "wrong test subject",
@@ -230,21 +317,42 @@ pub fn host(
         }
     } else {
         verify_evidence(&fs::read(evidence).map_err(|e| e.to_string())?, r)?;
+        if s.project == "brados-live" && r.adoption.is_none() && r.recheck.is_none() {
+            github::verified::reviewed(i, r.issue, &r.head, &r.tree, github::verified::path)?;
+        }
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let paths = if let Some(a) = &r.adoption {
+    let task = r
+        .adoption
+        .as_ref()
+        .map(|a| &a.task)
+        .or_else(|| r.recheck.as_ref().map(|a| &a.task));
+    let paths = if let Some(a) = &r.resolution {
         db.verify_replay()?;
+        let worker = s.runs.get(&a.run).ok_or("unknown proposal")?;
+        require(
+            db.question(a.run)?
+                == Some(format!(
+                    "RESOLUTION {} {} {} {}",
+                    r.base, r.tree, a.log, r.candidate
+                )),
+            "wrong worker evidence",
+        )?;
         i.tasks
-            .get(&a.task)
+            .get(&worker.key)
             .ok_or("unknown task")?
             .spec
             .paths
             .clone()
+    } else if let Some(key) = task {
+        db.verify_replay()?;
+        i.tasks.get(key).ok_or("unknown task")?.spec.paths.clone()
     } else {
         i.tasks
             .values()
             .filter(|t| t.spec.kind == Kind::Code)
             .flat_map(|t| t.spec.paths.iter().cloned())
+            .chain(s.repair_paths(r.issue, None))
             .collect()
     };
     execute(
@@ -312,6 +420,8 @@ mod tests {
         let candidate = commit("resolved");
         let tree = g(&["rev-parse", "HEAD^{tree}"]);
         let r = Request {
+            resolution: None,
+            recheck: None,
             adoption: None,
             delivery_ref: DELIVERY_REF.into(),
             service_pin: "a".repeat(64),
@@ -330,6 +440,25 @@ mod tests {
         let bundle = repo.join("full.bundle");
         g(&["bundle", "create", "full.bundle", "issue"]);
         let paths = BTreeSet::from(["src".into()]);
+        let mut resolved = r.clone();
+        resolved.resolution = Some(Proposal {
+            run: 2,
+            log: "f".repeat(64),
+            target: Resolution {
+                tip: r.head.clone(),
+                base: r.base.clone(),
+                prior: None,
+            },
+        });
+        let private = tempfile::tempdir().unwrap();
+        prepare(private.path(), &resolved, &bundle, &paths).unwrap();
+        assert!(check_resolution(
+            private.path(),
+            &resolved,
+            resolved.resolution.as_ref().unwrap(),
+            &BTreeSet::from(["other".into()])
+        )
+        .is_err());
         let work = tempfile::tempdir().unwrap();
         let dir = work.path();
         assert!(prepare(
