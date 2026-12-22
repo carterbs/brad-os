@@ -206,13 +206,10 @@ pub(super) fn choose(
                     continue;
                 }
                 if assessments != 0 {
-                    // One more reader only after a first-publication worker lost
-                    // its verified base. A second move must not create a loop.
-                    if assessments != 1
-                        || t.spec.kind != Kind::Code
-                        || i.pr.is_some()
-                        || !repairing(s, r)
-                    {
+                    // Progress, not the lifetime assessment count, allows a reader.
+                    // The host requires a strict descendant of this attempt's
+                    // base and absence of every task and issue ref.
+                    if t.spec.kind != Kind::Code || i.pr.is_some() || !repairing(s, r) {
                         continue;
                     }
                     let Some(old) = backlog::base(s, r.parent) else {
@@ -410,7 +407,17 @@ mod tests {
         let writer = reassess(&reviewed, resume, true, Some(&new)).unwrap();
         assert_eq!(backlog::base(&writer, Some(5)), Some(new.as_str()));
         let stopped = stop(&writer, 6);
-        assert!(reassess(&stopped, "conflict", true, Some(&"d".repeat(40))).is_none());
+        assert!(reassess(&stopped, "conflict", true, Some(&new)).is_none());
+        let advanced = reassess(&stopped, "conflict", true, Some(&"d".repeat(40))).unwrap();
+        assert!(reviewing(&advanced, &advanced.runs[&7]));
+        assert_eq!(super::original(&advanced, &advanced.runs[&7]), Some(6));
+        assert!(reassess(
+            &stop(&advanced, 7),
+            "Assessment requires review: actual product conflict",
+            true,
+            Some(&"d".repeat(40))
+        )
+        .is_none());
     }
 
     #[test]
