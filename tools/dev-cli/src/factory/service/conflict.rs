@@ -16,11 +16,73 @@ pub(in crate::factory) fn target(s: &Snapshot, r: &Run) -> Option<Resolution> {
     .then_some(x)
 }
 
+pub(super) const LOST: &str = "Factory simulator lease lost before publication";
+
+// Only the host can see that a bound live turn no longer has a broker.
+// A failed app test, old base or worker claim alone cannot authorize a retry.
+pub(super) fn lost_report(q: &str, base: &str, has_lease: bool) -> bool {
+    if has_lease {
+        return false;
+    }
+    // An assignment launched before the upgrade has no structured loss
+    // signal. Require both the transport symptom and explicit nonpublication.
+    let lower = q.to_ascii_lowercase();
+    let disconnected = lower.contains("vm")
+        && lower.contains("connection refused")
+        && lower.contains("no ref was pushed")
+        && ![
+            "safety",
+            "permission",
+            "owner",
+            "uncertain",
+            "failed",
+            "hold",
+            "out of scope",
+        ]
+        .iter()
+        .any(|m| lower.contains(m));
+    q == format!("VM_LOST {base}")
+        || notes(q, "VM_LOST ", base).is_some()
+        || (!q.starts_with("VM_LOST") && disconnected)
+}
+
+#[test]
+fn lease_loss_requires_host_confirmation_and_the_assigned_base() {
+    let base = "a".repeat(40);
+    let q = format!("VM_LOST {base}");
+    assert!(lost_report(&q, &base, false));
+    assert!(lost_report(
+        &format!("{q} NOTES check dismissal"),
+        &base,
+        false
+    ));
+    assert!(!lost_report(&q, &base, true));
+    assert!(!lost_report(&q, &"b".repeat(40), false));
+    let observed = "The assigned VM became unavailable: a fresh run returned an empty reply, and the next returned connection refused. The combined candidate is preserved; npm run validate and all 480 BradOSCore tests passed, but required exact-tree simulator and hosted BradOSTests evidence is incomplete. No ref was pushed. A fresh VM lease is needed to finish QA before publication.";
+    assert!(lost_report(observed, &base, false));
+    assert!(!lost_report(observed, &base, true));
+    assert!(!lost_report(
+        &format!("{observed} Tests failed"),
+        &base,
+        false
+    ));
+    assert!(!lost_report("VM connection refused", &base, false));
+    for bad in [
+        "VM unavailable",
+        "VM_LOST",
+        "permission denied",
+        "tests failed",
+        "Provider safety flag",
+    ] {
+        assert!(!lost_report(bad, &base, false));
+    }
+}
+
 // Prior text is untrusted context. It never enters the target, publication
 // request or evidence. A new worker still verifies the entire combined tree.
-fn observations<'a>(question: &'a str, base: &str) -> Option<&'a str> {
+fn notes<'a>(question: &'a str, prefix: &str, base: &str) -> Option<&'a str> {
     let note = question
-        .strip_prefix("INTEGRATION_MOVED ")?
+        .strip_prefix(prefix)?
         .strip_prefix(base)?
         .strip_prefix(" NOTES ")?;
     (!note.trim().is_empty() && note.len() <= 2048 && !note.chars().any(char::is_control))
@@ -35,10 +97,15 @@ fn previous_observations(
 ) -> Option<String> {
     let n = r.parent.filter(|n| ancestor(s, r, *n))?;
     let old = target(s, &s.runs[&n])?;
-    if old.tip != x.tip || old.prior != x.prior || old.base == x.base {
+    if old.tip != x.tip || old.prior != x.prior {
         return None;
     }
-    observations(&question(n)?, &old.base).map(str::to_owned)
+    let prefix = if old.base == x.base {
+        "VM_LOST "
+    } else {
+        "INTEGRATION_MOVED "
+    };
+    notes(&question(n)?, prefix, &old.base).map(str::to_owned)
 }
 
 pub(in crate::factory) fn configure(
@@ -114,17 +181,23 @@ pub(in crate::factory) fn choose(
         if !vm && !tooling_checks(i, &s.runs[&last]) {
             continue;
         }
-        let attempts = s
+        let attempts: Vec<_> = s
             .runs
             .values()
-            .filter(|r| r.issue == id && r.revision == i.revision && target(s, r).is_some())
-            .count();
-        if attempts >= 3 {
+            .filter(|r| r.issue == id && r.revision == i.revision)
+            .filter_map(|r| target(s, r).map(|x| x.base))
+            .collect();
+        // At most one extra assignment for infrastructure loss. Never loop
+        // a second time on the same base, even after another restart.
+        let lost = vm && matches!(&code.status, Status::Blocked(cause) if cause == LOST);
+        if attempts.len() >= 3 + usize::from(lost)
+            || (lost && attempts.iter().collect::<BTreeSet<_>>().len() != attempts.len())
+        {
             continue;
         }
         for (k, t) in &i.tasks {
             let Some(n) = t.last else { continue };
-            let assessed = attempts == 0
+            let assessed = attempts.is_empty()
                 && matches!(&t.status,Status::Blocked(reason) if reason=="Recovery assessment needs attention")
                 && continuation::reviewing(s, &s.runs[&n]);
             let retry = k == key
@@ -149,17 +222,17 @@ pub(in crate::factory) fn choose(
             {
                 continue;
             }
-            eligible.push((s.runs[&n].parent.unwrap_or(n), n, id, key, last));
+            eligible.push((s.runs[&n].parent.unwrap_or(n), n, id, key, last, lost));
         }
     }
     eligible.sort();
-    for (_, n, id, key, last) in eligible {
+    for (_, n, id, key, last, lost) in eligible {
         let i = &s.issues[&id];
         let Some(mut x) = remote(id, i, &s.runs[&n]) else {
             continue;
         };
         if let Some(old) = target(s, &s.runs[&n]) {
-            if old.base == x.base || old.tip != x.tip || old.prior != x.prior {
+            if (old.base == x.base) != lost || old.tip != x.tip || old.prior != x.prior {
                 continue;
             }
             // A base advance invalidates results, not the agreed technique.
@@ -233,7 +306,7 @@ pub(in crate::factory) fn eligible_report(s: &Snapshot, r: &Run, q: &str) -> boo
     let Some(old) = target(s, r) else {
         return q.starts_with("Assessment requires review: ");
     };
-    if observations(q, &old.base).is_some() {
+    if notes(q, "INTEGRATION_MOVED ", &old.base).is_some() {
         return true;
     }
     let parts = q.split_ascii_whitespace().collect::<Vec<_>>();
@@ -287,6 +360,14 @@ pub(super) fn retry_suite(
     if !vm_ready || !proposal || !missing_suite(spec, q) {
         return None;
     }
+    unpublished(id, n, fetch)
+}
+
+pub(super) fn unpublished(
+    id: u64,
+    n: u64,
+    fetch: impl FnOnce(&str) -> Option<Value>,
+) -> Option<()> {
     let refs = fetch(&format!(
         "repos/{}/git/matching-refs/heads/factory/task-{id}-{n}",
         github::BRADOS

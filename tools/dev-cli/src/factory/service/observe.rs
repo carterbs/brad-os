@@ -269,7 +269,7 @@ impl Service {
                     } else {
                         codex::snapshot::answer(text).report(Ownership::Stopped)
                     };
-                    let outcome = if continuation::reviewing(&state, attempt)
+                    let mut outcome = if continuation::reviewing(&state, attempt)
                         || conflict::target(&state, attempt).is_none()
                         || matches!(outcome, Report::Blocked(_))
                     {
@@ -279,6 +279,19 @@ impl Service {
                     };
                     if !review && matches!(outcome, Report::Blocked(_)) {
                         if let Some(question) = proof.or_else(|| foreman_question(text)) {
+                            if kind == Kind::Code
+                                && !refresh
+                                && !tooling_checks(issue, attempt)
+                                && conflict::target(&state, attempt).is_some_and(|x| {
+                                    conflict::lost_report(
+                                        &question,
+                                        &x.base,
+                                        self.vm_leases.contains_key(&run),
+                                    )
+                                })
+                            {
+                                outcome = Report::Blocked(conflict::LOST.into());
+                            }
                             // Usage ingestion may have drained a concurrent hold.
                             // A superseded turn no longer owns a foreman question.
                             if let Err(e) = self.db.record_question(run, &question) {

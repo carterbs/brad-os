@@ -1267,6 +1267,57 @@ fn conflict_proposal_replays_lost_host_response_and_keeps_review_required() {
         });
         p
     };
+    // Controller restart between successful launch and the first QA result.
+    // A normal blocker on the same base remains stopped.
+    let mut lost = stopped.clone();
+    lost.issues
+        .get_mut(&1)
+        .unwrap()
+        .tasks
+        .get_mut("a")
+        .unwrap()
+        .status = Status::Blocked("Factory simulator lease lost before publication".into());
+    assert!(pick(&stopped).is_none());
+    assert!(service::conflict::choose(&policy(), &lost, 1, false, |_, _, _| panic!()).is_none());
+    let restart = pick(&lost).expect("confirmed lost lease gets one fresh assignment");
+    let resumed = decide(&lost, &restart, &policy()).unwrap().state;
+    assert_eq!(resumed.runs[&5].parent, Some(4));
+    assert_eq!(
+        service::conflict::target(&resumed, &resumed.runs[&5]),
+        Some(x.clone())
+    );
+    let question = format!("VM_LOST {} NOTES {notes}", x.base);
+    let mut prompt = serde_json::json!({});
+    service::conflict::configure(&resumed, &resumed.runs[&5], &mut prompt, &x, |n| {
+        assert_eq!(n, 4);
+        Some(question.clone())
+    });
+    assert_eq!(prompt["conflict"]["previous_observations"], notes);
+    assert!(prompt["conflict"]["evidence"].is_null());
+    assert!(again(&lost, moved.clone()).is_none());
+    let mut repeated = lost.clone();
+    repeated.runs.insert(5, lost.runs[&4].clone());
+    assert!(pick(&repeated).is_none());
+    let mut third = lost.clone();
+    for n in [5, 6] {
+        let mut old = lost.runs[&4].clone();
+        old.parent = Some(n + 10);
+        let prior = Resolution {
+            base: format!("{n:040x}"),
+            ..x.clone()
+        };
+        third.runs.insert(n, old);
+        third.feedback.insert(
+            n + 10,
+            format!(
+                "Conflict proposal v1\n{}",
+                serde_json::to_string(&prior).unwrap()
+            ),
+        );
+    }
+    assert!(pick(&third).is_some());
+    third.runs.insert(7, lost.runs[&4].clone());
+    assert!(pick(&third).is_none());
     let guided = render(&moved, Some(handoff.clone()));
     assert_eq!(guided["conflict"]["previous_observations"], notes);
     assert_eq!(

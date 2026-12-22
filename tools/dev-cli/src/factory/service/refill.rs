@@ -1106,7 +1106,14 @@ pub(super) fn refill(
                 return None;
             }
             let question = db.question(n).ok()??;
-            if !conflict::eligible_report(s, r, &question) {
+            if matches!(&i.tasks[&r.key].status, Status::Blocked(cause) if cause == conflict::LOST)
+            {
+                let old = conflict::target(s, r)?;
+                if !vm_ready || !conflict::lost_report(&question, &old.base, false) {
+                    return None;
+                }
+                conflict::unpublished(id, n, |path| github::get(path, deadline))?;
+            } else if !conflict::eligible_report(s, r, &question) {
                 conflict::retry_suite(
                     vm_ready,
                     conflict::target(s, r).is_some(),
