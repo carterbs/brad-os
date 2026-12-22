@@ -53,6 +53,10 @@ CREATE TABLE IF NOT EXISTS service_ingress(
     rejection TEXT,
     UNIQUE(source,id));
 CREATE INDEX IF NOT EXISTS service_pending ON service_ingress(seq) WHERE consumed=0;
+CREATE TABLE IF NOT EXISTS service_launch(
+ operation TEXT PRIMARY KEY NOT NULL REFERENCES outbox(key),
+ tag TEXT NOT NULL UNIQUE, prompt TEXT NOT NULL, thread TEXT,
+ sealed INTEGER NOT NULL DEFAULT 0 CHECK(sealed=0 OR (sealed=1 AND thread IS NULL)));
 CREATE TABLE IF NOT EXISTS service_bindings(
     operation TEXT PRIMARY KEY NOT NULL REFERENCES outbox(key),
     session TEXT NOT NULL);
@@ -455,6 +459,9 @@ impl Store {
             .execute(
                 "INSERT INTO service_bindings(operation,session)
             SELECT key,? FROM outbox WHERE key=? AND sent=1 AND launch IS NOT NULL
+            AND NOT EXISTS(SELECT 1 FROM service_launch l WHERE l.operation=outbox.key
+                AND (l.thread IS NULL OR l.thread IS NOT json_extract(?1,'$.thread')
+                     OR launch IS NOT CAST(json_extract(?1,'$.run') AS TEXT)))
             ON CONFLICT(operation) DO UPDATE SET session=excluded.session
             WHERE service_bindings.session=excluded.session",
                 params![session, key],

@@ -155,16 +155,22 @@ fn reply(socket: &mut TcpStream, req: &Value, seen: &mut BTreeSet<&'static str>)
 #[test]
 #[ignore = "CI provides pinned Codex App Server and loopback access"]
 fn service_plans_and_refills_through_real_codex() {
-    replay(false)
+    replay(false, false)
 }
 
 #[test]
 #[ignore = "CI provides pinned Codex App Server and loopback access"]
 fn worker_turns_survive_service_crash_without_duplicate_launches() {
-    replay(true)
+    replay(true, false)
 }
 
-fn replay(crash: bool) {
+#[test]
+#[ignore = "CI provides pinned Codex App Server and loopback access"]
+fn lost_worker_binding_recovers_from_exact_provider_input() {
+    replay(true, true)
+}
+
+fn replay(crash: bool, lose_binding: bool) {
     const SERVICE: &str = env!("CARGO_BIN_EXE_factory-service");
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().canonicalize().unwrap();
@@ -267,16 +273,55 @@ fn replay(crash: bool) {
                 .unwrap(),
         )
     };
+    if lose_binding {
+        // Crash only the disposable executor between turn/start and Started.
+        rusqlite::Connection::open(&path).unwrap().execute_batch(
+            "CREATE TRIGGER lose_binding BEFORE INSERT ON service_bindings
+            WHEN json_extract(NEW.session,'$.run')=2 BEGIN SELECT RAISE(ABORT,'lost binding'); END;"
+        ).unwrap();
+    }
     let mut service = run();
     let mut workers = vec![];
     let mut restarted = false;
     let mut seen = BTreeSet::new();
     loop {
-        assert!(service.0.try_wait().unwrap().is_none(), "service exited");
+        if (!lose_binding || seen.contains("a")) && service.0.try_wait().unwrap().is_some() {
+            let exit = service.0.wait().unwrap();
+            assert!(
+                lose_binding && !restarted && !exit.success(),
+                "unexpected service exit"
+            );
+            let op = db.launch_key(2).unwrap().unwrap();
+            assert!(db.binding(&op).unwrap().is_none());
+            assert_eq!(db.snapshot().unwrap().claims().len(), 2);
+            rusqlite::Connection::open(&path)
+                .unwrap()
+                .execute_batch("DROP TRIGGER lose_binding")
+                .unwrap();
+            let provider_thread: String = rusqlite::Connection::open(&path)
+                .unwrap()
+                .query_row(
+                    "SELECT thread FROM service_launch WHERE operation=?",
+                    [op],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let mut observer = codex::socket::Socket::connect(&ws).unwrap();
+            loop {
+                assert!(Instant::now() < deadline);
+                let history = observer.read(&provider_thread).unwrap();
+                if history["status"]["type"] == "idle" {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            service = run();
+            restarted = true;
+        }
         match gateway.accept() {
             Ok((mut socket, _)) => {
                 if let Some(req) = request(&mut socket) {
-                    if crash && !restarted && seen.contains("planner") {
+                    if crash && !lose_binding && !restarted && seen.contains("planner") {
                         workers.push((socket, req));
                     } else {
                         reply(&mut socket, &req, &mut seen);
@@ -319,6 +364,12 @@ fn replay(crash: bool) {
                     let turn = history["turns"].as_array().unwrap().last().unwrap();
                     assert_eq!(turn["id"], binding.turn());
                     if turn["status"] == "completed" && history["status"]["type"] == "idle" {
+                        assert!(
+                            turn["items"][0]["clientId"]
+                                .as_str()
+                                .is_some_and(|s| s.len() == 64),
+                            "missing clientId"
+                        );
                         break;
                     }
                     thread::sleep(Duration::from_millis(20));
@@ -378,7 +429,9 @@ fn replay(crash: bool) {
         20
     );
     if crash {
-        assert!(report["totals"]["input"].is_null());
+        if !lose_binding {
+            assert!(report["totals"]["input"].is_null());
+        }
         for run in [2, 3] {
             let operation = db.launch_key(run).unwrap().unwrap();
             assert_eq!(db.binding(&operation).unwrap(), state.runs[&run].session);

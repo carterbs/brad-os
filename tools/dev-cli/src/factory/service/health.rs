@@ -232,8 +232,8 @@ impl Monitor {
         let shared = matches!(key, "provider" | "notifications" | "launch" | "protection");
         let (strikes, isolated, pause) =
             recovery_step(old.map_or(0, |i| i.strikes), false, limit, shared);
-        let repeated = key.starts_with("poll/")
-            && key.ends_with("/check")
+        let repeated = ((key.starts_with("poll/") && key.ends_with("/check"))
+            || fault == Fault::Unbound)
             && old.is_some_and(|i| i.isolated && i.fault == fault);
         let since = old.map_or(at, |i| i.since);
         self.state.issues.insert(
@@ -435,6 +435,25 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         drop(tx);
         assert!(!expired(rx, Duration::from_secs(1)));
+    }
+    #[test]
+    fn unbound_probes_keep_deadlines_without_flooding_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("project.db");
+        for at in [10, 40, 70] {
+            let mut m = Monitor::open(&path).unwrap();
+            m.fail("run/1", Fault::Unbound, at).unwrap();
+            assert!(!m.due("run/1", at + 29));
+        }
+        let mut m = Monitor::open(&path).unwrap();
+        m.fail("run/2", Fault::Unbound, 70).unwrap();
+        m.clear("run/1", 80).unwrap();
+        m.fail("run/1", Fault::Unbound, 90).unwrap();
+        assert_eq!(
+            m.db.query_row("SELECT count(*) FROM history", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            4
+        );
     }
     #[test]
     fn every_transport_failure_is_classified_and_persisted() {
