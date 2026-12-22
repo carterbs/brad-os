@@ -33,9 +33,17 @@ fn accepts(branch: &str, direct: bool, change: impl Fn(&mut serde_json::Value)) 
 #[test]
 fn exact_classic_protection() {
     assert!(github::protection::pair(github::fixture_protection).is_some());
+    for branch in ["main", "integration"] {
+        assert_eq!(
+            accepts(branch, false, |p| p["required_status_checks"]["strict"] =
+                json!(false)),
+            branch == "integration"
+        );
+    }
     for (pointer, bad) in [
         ("/url", json!("wrong")),
-        ("/required_status_checks/strict", json!(false)),
+        ("/required_status_checks/strict", json!(null)),
+        ("/required_status_checks/strict", json!("false")),
         ("/required_status_checks/checks/0/app_id", json!(42)),
         ("/required_status_checks/checks/1/context", json!("unknown")),
         ("/required_status_checks/contexts/0", json!("extra")),

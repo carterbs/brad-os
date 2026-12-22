@@ -1131,6 +1131,7 @@ fn conflict_proposal_replays_lost_host_response_and_keeps_review_required() {
     stop(&mut db, 3, "Recovery assessment needs attention");
     let s = db.snapshot().unwrap();
     let x = Resolution {
+        verification_method: Some("Use a fixed calendar and real UI taps.".into()),
         tip: r.head.clone(),
         base: r.base.clone(),
         prior: None,
@@ -1161,13 +1162,38 @@ fn conflict_proposal_replays_lost_host_response_and_keeps_review_required() {
     db.apply(&pick(&s).unwrap()).unwrap();
     let assigned = db.snapshot().unwrap();
     let mut prompt = serde_json::json!({"scope":"old","repair":"old"});
-    service::conflict::configure(&assigned, &assigned.runs[&4], &mut prompt, &x);
+    service::conflict::configure(&assigned, &assigned.runs[&4], &mut prompt, &x, |_| panic!());
     assert!(prompt["feedback"]
         .as_str()
         .unwrap()
         .contains("Never push the issue branch"));
     assert!(prompt["scope"].is_null() && prompt["repair"].is_null());
     assert_eq!(prompt["allowed_paths"], serde_json::json!(["src"]));
+    assert_eq!(
+        prompt["conflict"]["verification_method"],
+        "Use a fixed calendar and real UI taps."
+    );
+    let mut legacy = serde_json::to_value(&x).unwrap();
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("verification_method");
+    let plain: Resolution = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&plain).unwrap(), legacy);
+    assert!(plain.verification_method.is_none());
+    for text in ["".to_owned(), "x".repeat(2049)] {
+        let mut wrong = assigned.clone();
+        let mut changed = x.clone();
+        changed.verification_method = Some(text);
+        wrong.feedback.insert(
+            3,
+            format!(
+                "Conflict proposal v1\n{}",
+                serde_json::to_string(&changed).unwrap()
+            ),
+        );
+        assert!(service::conflict::target(&wrong, &wrong.runs[&4]).is_none());
+    }
     stop(&mut db, 4, "proposed");
     let stopped = db.snapshot().unwrap();
     assert!(pick(&stopped).is_none());
@@ -1175,6 +1201,20 @@ fn conflict_proposal_replays_lost_host_response_and_keeps_review_required() {
     assert!(allowed(3, "Assessment requires review: conflict"));
     assert!(allowed(4, &format!("INTEGRATION_MOVED {}", x.base)));
     assert!(!allowed(4, &format!("INTEGRATION_MOVED {}", x.tip)));
+    let notes = "Dismiss must clear the timer. After dismissal relaunch and check Ready.";
+    let handoff = format!("INTEGRATION_MOVED {} NOTES {notes}", x.base);
+    assert!(allowed(4, &handoff));
+    for invalid in ["".to_owned(), " ".into(), "x".repeat(2049), "a\nb".into()] {
+        assert!(!allowed(
+            4,
+            &format!("INTEGRATION_MOVED {} NOTES {invalid}", x.base)
+        ));
+    }
+    assert!(!allowed(
+        4,
+        &format!("INTEGRATION_MOVED {} NOTES {notes}", x.tip)
+    ));
+    assert!(!allowed(4, &format!("INTEGRATION_MOVED {} extra", x.base)));
     assert!(!allowed(4, "unclear intent"));
     assert!(!allowed(4, "Provider safety flag"));
     assert!(allowed(
@@ -1205,13 +1245,105 @@ fn conflict_proposal_replays_lost_host_response_and_keeps_review_required() {
         ..x.clone()
     };
     assert_ne!(moved.base, x.base);
-    let retry = again(&stopped, moved.clone()).expect("changed integration must reopen QA");
+    let retry = again(
+        &stopped,
+        Resolution {
+            verification_method: None,
+            ..moved.clone()
+        },
+    )
+    .expect("changed integration must reopen QA");
     let fresh = decide(&stopped, &retry, &policy()).unwrap().state;
     assert_eq!(
         service::conflict::target(&fresh, &fresh.runs[&5]),
         Some(moved.clone())
     );
     assert_eq!(fresh.runs[&5].parent, Some(4));
+    let render = |next: &Resolution, q: Option<String>| {
+        let mut p = serde_json::json!({});
+        service::conflict::configure(&fresh, &fresh.runs[&5], &mut p, next, |n| {
+            assert_eq!(n, 4);
+            q
+        });
+        p
+    };
+    // Controller restart between successful launch and the first QA result.
+    // A normal blocker on the same base remains stopped.
+    let mut lost = stopped.clone();
+    lost.issues
+        .get_mut(&1)
+        .unwrap()
+        .tasks
+        .get_mut("a")
+        .unwrap()
+        .status = Status::Blocked("Factory simulator lease lost before publication".into());
+    assert!(pick(&stopped).is_none());
+    assert!(service::conflict::choose(&policy(), &lost, 1, false, |_, _, _| panic!()).is_none());
+    let restart = pick(&lost).expect("confirmed lost lease gets one fresh assignment");
+    let resumed = decide(&lost, &restart, &policy()).unwrap().state;
+    assert_eq!(resumed.runs[&5].parent, Some(4));
+    assert_eq!(
+        service::conflict::target(&resumed, &resumed.runs[&5]),
+        Some(x.clone())
+    );
+    let question = format!("VM_LOST {} NOTES {notes}", x.base);
+    let mut prompt = serde_json::json!({});
+    service::conflict::configure(&resumed, &resumed.runs[&5], &mut prompt, &x, |n| {
+        assert_eq!(n, 4);
+        Some(question.clone())
+    });
+    assert_eq!(prompt["conflict"]["previous_observations"], notes);
+    assert!(prompt["conflict"]["evidence"].is_null());
+    assert!(again(&lost, moved.clone()).is_none());
+    let mut repeated = lost.clone();
+    repeated.runs.insert(5, lost.runs[&4].clone());
+    assert!(pick(&repeated).is_none());
+    let mut third = lost.clone();
+    for n in [5, 6] {
+        let mut old = lost.runs[&4].clone();
+        old.parent = Some(n + 10);
+        let prior = Resolution {
+            base: format!("{n:040x}"),
+            ..x.clone()
+        };
+        third.runs.insert(n, old);
+        third.feedback.insert(
+            n + 10,
+            format!(
+                "Conflict proposal v1\n{}",
+                serde_json::to_string(&prior).unwrap()
+            ),
+        );
+    }
+    assert!(pick(&third).is_some());
+    third.runs.insert(7, lost.runs[&4].clone());
+    assert!(pick(&third).is_none());
+    let guided = render(&moved, Some(handoff.clone()));
+    assert_eq!(guided["conflict"]["previous_observations"], notes);
+    assert_eq!(
+        guided["conflict"]["verification_method"],
+        "Use a fixed calendar and real UI taps."
+    );
+    assert_eq!(guided["allowed_paths"], serde_json::json!(["src"]));
+    assert!(render(&moved, None)["conflict"]["previous_observations"].is_null());
+    assert!(
+        render(&moved, Some("unrelated".into()))["conflict"]["previous_observations"].is_null()
+    );
+    for wrong in [
+        x.clone(),
+        Resolution {
+            tip: "e".repeat(40),
+            ..moved.clone()
+        },
+        Resolution {
+            prior: Some(99),
+            ..moved.clone()
+        },
+    ] {
+        assert!(
+            render(&wrong, Some(handoff.clone()))["conflict"]["previous_observations"].is_null()
+        );
+    }
     assert!(again(
         &stopped,
         Resolution {
@@ -1241,10 +1373,19 @@ fn conflict_proposal_replays_lost_host_response_and_keeps_review_required() {
     r.version = db.snapshot().unwrap().version;
     let mut remote = Fake {
         tip: r.head.clone(),
-        integration: r.base.clone(),
+        // The adapter has verified a descendant of the tested base.
+        integration: "9".repeat(40),
         pushes: 0,
         lose: true,
     };
+    let mut removed = r.clone();
+    removed
+        .resolution
+        .as_mut()
+        .unwrap()
+        .target
+        .verification_method = None;
+    assert!(execute(&mut db, &removed, &mut remote).is_err());
     let mut forged = r.clone();
     forged.resolution.as_mut().unwrap().target.tip = "f".repeat(40);
     assert!(execute(&mut db, &forged, &mut remote).is_err());
@@ -1255,7 +1396,7 @@ fn conflict_proposal_replays_lost_host_response_and_keeps_review_required() {
     );
     assert_eq!(
         execute(&mut db, &r, &mut remote).unwrap().observed_base,
-        Some(r.base)
+        Some("9".repeat(40))
     );
     assert_eq!(remote.pushes, 1);
     let after = db.snapshot().unwrap();

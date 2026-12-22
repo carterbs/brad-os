@@ -243,7 +243,11 @@ pub fn scoped(db: &Store, name: &str, args: Value, foreman: bool) -> Result<Valu
                 let _: Empty = parse(args)?;
                 None
             };
-            usage(&state, filter)?
+            let mut report = usage(&state, filter)?;
+            report["delivery"] = db
+                .delivery_metrics(state.version, filter)
+                .map_err(|_| "cannot read delivery metrics")?;
+            report
         }
         "list_events" => {
             let Page { after, limit } = parse(args)?;

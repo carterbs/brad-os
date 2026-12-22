@@ -173,27 +173,43 @@ fn copy_sources(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn stage_includes_all_factory_prompts() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    stage(temp.path())?;
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../factory/prompts");
+    let dest = temp.path().join("factory/prompts");
+    for prompt in fs::read_dir(source)? {
+        let prompt = prompt?;
+        if prompt.file_type()?.is_file() && prompt.path().extension().is_some_and(|e| e == "md") {
+            let staged = dest.join(prompt.file_name());
+            assert!(staged.is_file(), "missing prompt {staged:?}");
+            assert_eq!(fs::read(prompt.path())?, fs::read(staged)?);
+        }
+    }
+    Ok(())
+}
+
 fn stage(workspace: &Path) -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    fs::create_dir_all(workspace.join("factory/prompts"))?;
+    let prompts = Path::new("factory/prompts");
+    fs::create_dir_all(workspace.join(prompts))?;
+    // Mirror the prompt inputs compiled into the host. Never follow links.
+    for entry in fs::read_dir(root.join(prompts))? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() && entry.path().extension().is_some_and(|e| e == "md") {
+            fs::copy(
+                entry.path(),
+                workspace.join(prompts).join(entry.file_name()),
+            )?;
+        }
+    }
     fs::create_dir_all(workspace.join("tools/dev-cli/tests/fixtures"))?;
     for file in [
         "tools/dev-cli/tests/fixtures/KeychainJourney.swift",
         "Cargo.toml",
         "Cargo.lock",
         "factory/agents.toml",
-        "factory/prompts/artifact.md",
-        "factory/prompts/unattended.md",
-        "factory/prompts/foreman.md",
-        "factory/prompts/planner.md",
-        "factory/prompts/worker.md",
-        "factory/prompts/inspector.md",
-        "factory/prompts/integrator.md",
-        "factory/prompts/mac-qa.md",
-        "factory/prompts/refresh.md",
-        "factory/prompts/local-vm.md",
-        "factory/prompts/delivery.md",
-        "factory/prompts/conflict.md",
     ] {
         fs::copy(root.join(file), workspace.join(file))?;
     }

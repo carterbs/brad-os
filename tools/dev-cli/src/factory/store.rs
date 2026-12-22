@@ -12,6 +12,8 @@ mod epochs;
 mod guard;
 pub mod service;
 mod subscriptions;
+mod throughput;
+pub use throughput::simulator_metrics;
 pub use guard::Incident;
 
 const SCHEMA: &str = "

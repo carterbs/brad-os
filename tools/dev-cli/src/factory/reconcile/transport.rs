@@ -445,6 +445,7 @@ mod tests {
             run: 2,
             log: "f".repeat(64),
             target: Resolution {
+                verification_method: None,
                 tip: r.head.clone(),
                 base: r.base.clone(),
                 prior: None,
