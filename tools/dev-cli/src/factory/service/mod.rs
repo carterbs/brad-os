@@ -227,6 +227,11 @@ fn worker_thread<'a>(
     reserved: bool,
     refresh: bool,
 ) -> Option<&'a str> {
+    if reserved {
+        prompt["journey_preflight"] = json!(include_str!(
+            "../../../../../factory/prompts/journey-preflight.md"
+        ));
+    }
     if reserved && prompt["task"]["kind"] == "Check" {
         prompt["local_vm"] = json!(include_str!(
             "../../../../../factory/prompts/native-check.md"
@@ -286,6 +291,10 @@ fn native_check_preserves_evidence_and_never_inherits_publication() {
     let task = p["task"].clone();
     assert_eq!(worker_thread(&mut p, Some(&prior), true, false), None);
     assert_eq!(p["task"], task);
+    assert!(p["journey_preflight"]
+        .as_str()
+        .unwrap()
+        .contains("-typecheck"));
     assert_eq!(p["allowed_paths"], json!([]));
     for k in ["scope", "repair", "mac_qa"] {
         assert!(p[k].is_null());
@@ -314,7 +323,18 @@ fn vm_repairs_never_reuse_a_dead_channel() {
     );
     assert_eq!(worker_thread(&mut prompt, Some(&old), false, true), None);
     assert_eq!(prompt["allowed_paths"], json!(["ios"]));
+    assert!(prompt["journey_preflight"].is_null());
     assert_eq!(worker_thread(&mut prompt, None, true, false), None);
+    let quick = prompt["journey_preflight"].as_str().unwrap();
+    for rule in [
+        "optional",
+        "-typecheck",
+        "-module-cache-path",
+        "factory-vm",
+        "never counts as QA",
+    ] {
+        assert!(quick.contains(rule));
+    }
     assert_eq!(prompt["allowed_paths"], json!(["ios/App.swift"]));
     assert!(prompt["scope"].as_str().unwrap().contains("--no-renames"));
     assert!(prompt["repair"].is_null());
