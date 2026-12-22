@@ -2,8 +2,9 @@
 //! See ../factory-mutations.md for the failure contract.
 use std::{
     error::Error,
+    ffi::OsStr,
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Output},
 };
 
@@ -177,10 +178,20 @@ fn stage(workspace: &Path) -> Result<()> {
     fs::create_dir_all(workspace.join("tools/dev-cli/tests/fixtures"))?;
     for file in [
         "tools/dev-cli/tests/fixtures/KeychainJourney.swift",
-        "Cargo.toml", "Cargo.lock", "factory/agents.toml", "factory/prompts/artifact.md",
-        "factory/prompts/unattended.md", "factory/prompts/foreman.md", "factory/prompts/planner.md",
-        "factory/prompts/worker.md", "factory/prompts/inspector.md", "factory/prompts/integrator.md",
-        "factory/prompts/mac-qa.md", "factory/prompts/refresh.md", "factory/prompts/local-vm.md", "factory/prompts/delivery.md",
+        "Cargo.toml",
+        "Cargo.lock",
+        "factory/agents.toml",
+        "factory/prompts/artifact.md",
+        "factory/prompts/unattended.md",
+        "factory/prompts/foreman.md",
+        "factory/prompts/planner.md",
+        "factory/prompts/worker.md",
+        "factory/prompts/inspector.md",
+        "factory/prompts/integrator.md",
+        "factory/prompts/mac-qa.md",
+        "factory/prompts/refresh.md",
+        "factory/prompts/local-vm.md",
+        "factory/prompts/delivery.md",
         "factory/prompts/conflict.md",
     ] {
         fs::copy(root.join(file), workspace.join(file))?;
@@ -205,7 +216,19 @@ fn stage(workspace: &Path) -> Result<()> {
     Ok(())
 }
 
-fn test(workspace: &Path, cases: &[Mutation]) -> Result<Output> {
+fn shared_target_dir(root: &Path, configured: Option<&OsStr>) -> PathBuf {
+    let Some(configured) = configured.filter(|path| !path.is_empty()) else {
+        return root.join("target");
+    };
+    let configured = Path::new(configured);
+    if configured.is_absolute() {
+        configured.to_path_buf()
+    } else {
+        root.join(configured)
+    }
+}
+
+fn test(workspace: &Path, target_dir: &Path, cases: &[Mutation]) -> Result<Output> {
     Ok(Command::new(env!("CARGO"))
         .current_dir(workspace)
         .args([
@@ -217,10 +240,9 @@ fn test(workspace: &Path, cases: &[Mutation]) -> Result<Output> {
             "--lib",
             "--target-dir",
         ])
-        .arg(workspace.join("target"))
+        .arg(target_dir)
         .args(["--", "--exact", "--test-threads=1", "--format=pretty"])
         .args(cases.iter().map(|c| c.test))
-        .env("CARGO_PROFILE_TEST_DEBUG", "0")
         .env("CARGO_INCREMENTAL", "1")
         .env("CARGO_TERM_COLOR", "never")
         .env("RUST_BACKTRACE", "0")
@@ -235,9 +257,9 @@ fn unique(source: &str, needle: &str) -> Result<usize> {
     }
 }
 
-fn verify(workspace: &Path, mutation: Option<&Mutation>) -> Result<()> {
+fn verify(workspace: &Path, target_dir: &Path, mutation: Option<&Mutation>) -> Result<()> {
     let cases = mutation.map_or(MUTATIONS, std::slice::from_ref);
-    let output = test(workspace, cases)?;
+    let output = test(workspace, target_dir, cases)?;
     let stdout = String::from_utf8(output.stdout)?;
     let stderr = String::from_utf8(output.stderr)?;
     let passed = if let Some(m) = mutation {
@@ -269,7 +291,7 @@ fn verify(workspace: &Path, mutation: Option<&Mutation>) -> Result<()> {
 
 // Run the exact same production-vs-TLC comparison inside the isolated build.
 // A compiler error, a broken baseline or an incomplete dump cannot kill a mutant.
-fn differential(workspace: &Path, dump: &Path, mutated: bool) -> Result<()> {
+fn differential(workspace: &Path, target_dir: &Path, dump: &Path, mutated: bool) -> Result<()> {
     let examples = workspace.join("tools/dev-cli/examples");
     fs::create_dir_all(examples.join("verify_factory"))?;
     fs::copy(
@@ -295,10 +317,9 @@ fn main()->Result<(),Box<dyn std::error::Error>> {
             "probe",
             "--target-dir",
         ])
-        .arg(workspace.join("target"))
+        .arg(target_dir)
         .arg("--")
         .arg(dump)
-        .env("CARGO_PROFILE_DEV_DEBUG", "0")
         .output()?;
     let stderr = String::from_utf8(result.stderr)?;
     if mutated {
@@ -321,15 +342,17 @@ fn main()->Result<(),Box<dyn std::error::Error>> {
 fn main() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let workspace = temp.path();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let target_dir = shared_target_dir(&root, std::env::var_os("CARGO_TARGET_DIR").as_deref());
     stage(workspace)?;
     println!("Checking unmodified scheduler");
-    verify(workspace, None)?;
+    verify(workspace, &target_dir, None)?;
     let dump = std::env::args_os()
         .nth(1)
         .map(fs::canonicalize)
         .transpose()?;
     if let Some(path) = &dump {
-        differential(workspace, path, false)?;
+        differential(workspace, &target_dir, path, false)?;
     }
     for m in MUTATIONS {
         println!("Injecting fault: {}", m.name);
@@ -340,14 +363,52 @@ fn main() -> Result<()> {
             return Err("mutation must target production code".into());
         }
         fs::write(&source, original.replacen(m.original, m.replacement, 1))?;
-        verify(workspace, Some(m))?;
+        verify(workspace, &target_dir, Some(m))?;
         if m.original.starts_with("runner.limit =") {
             if let Some(path) = &dump {
-                differential(workspace, path, true)?;
+                differential(workspace, &target_dir, path, true)?;
             }
         }
         fs::write(source, original)?;
         println!("Killed by {}", m.test);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shared_target_dir;
+    use std::{ffi::OsStr, path::Path};
+
+    #[test]
+    fn defaults_to_the_repository_target_directory() {
+        assert_eq!(
+            shared_target_dir(Path::new("/repo"), None),
+            Path::new("/repo/target")
+        );
+    }
+
+    #[test]
+    fn resolves_relative_target_directories_from_the_repository_root() {
+        assert_eq!(
+            shared_target_dir(Path::new("/repo"), Some(OsStr::new("build/cache"))),
+            Path::new("/repo/build/cache")
+        );
+    }
+
+    #[test]
+    fn preserves_absolute_target_directories() {
+        assert_eq!(
+            shared_target_dir(Path::new("/repo"), Some(OsStr::new("/tmp/cargo-target"))),
+            Path::new("/tmp/cargo-target")
+        );
+    }
+
+    #[test]
+    fn empty_target_configuration_uses_the_repository_default() {
+        assert_eq!(
+            shared_target_dir(Path::new("/repo"), Some(OsStr::new(""))),
+            Path::new("/repo/target")
+        );
+    }
 }

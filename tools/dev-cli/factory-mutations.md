@@ -6,12 +6,15 @@ Run from the repository root with the normal Rust toolchain.
 cargo run --locked -p dev-cli --example factory_mutations
 ```
 
-The example stages the current working tree's Rust sources, workspace manifests and lockfile in a temporary directory. It includes uncommitted Rust changes. The baseline and mutants use the same temporary build directory for incremental compilation. Child Cargo commands use `--locked --offline` after the outer Cargo invocation has resolved the dependencies.
+The example stages the current working tree's Rust sources, workspace manifests and lockfile in a temporary directory. It includes uncommitted Rust changes. The staged source stays isolated, while Cargo uses the checkout's target directory as a shared build cache for compatible dependencies. Child Cargo commands use `--locked --offline` after the outer Cargo invocation has resolved the dependencies. Cargo fingerprints the staged package and its changed sources; each mutant still has to fail at its exact assertion.
 
 First all designated tests must pass on the staged source. The runner then edits one production expression at a time, runs its designated test and restores the original file. The following observations must detect the corresponding faults.
 
 | Injected fault | Expected observation in the correct implementation |
 | --- | --- |
+| Strand a completed worker after a timer | A completed timer releases the escalated writer only after two quiet reads. |
+| Reclaim a running guest disk | A disk is reclaimed only after the provider confirms the guest stopped. |
+| Reuse a guest receipt after changing the pool | A changed pool or unrelated journey cannot qualify the guest receipt. |
 | Adopt after a ref moves | A changed second observation prevents a receipt. |
 | Accept Codex submission before independent stop evidence | The claim remains reserved until a fresh post-stop read. |
 | Increase recorded runner capacity by one | The planner waits when the only approved runner is paused. |
@@ -26,6 +29,6 @@ First all designated tests must pass on the staged source. The runner then edits
 
 A mutant counts as killed only when its exact test fails at the designated assertion. A surviving mutant, missing test, changed or ambiguous source anchor, compiler error, unexpected panic or infrastructure failure fails the check. When refactoring the targeted code or tests, update the corresponding source and assertion snippets in `examples/factory_mutations.rs` and verify the baseline and each kill again.
 
-These checks establish sensitivity to eleven specific defects. They do not quantify mutation coverage across the entire scheduler.
+These checks establish sensitivity to fourteen specific defects. They do not quantify mutation coverage across the entire scheduler.
 
 CI also supplies the admission decision dump emitted by the [refinement runner](examples/verify_factory.rs). The unmodified scheduler must match all 1,152 decisions. In the isolated over-admission build the very same comparison must fail with a TLC counterexample. For example, with two equally ranked tasks, one global slot and zero runner slots, TLC schedules neither. The faulty implementation launches issue 2.

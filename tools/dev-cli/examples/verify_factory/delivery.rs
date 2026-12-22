@@ -386,7 +386,7 @@ impl Driver {
     }
 }
 
-pub fn verify(root: &Path, jar: &Path) -> Result<()> {
+pub fn verify(root: &Path, jar: &Path) -> Result<String> {
     let graph = graph::load(root, jar)?;
     let mut driver = Driver::default();
     driver.apply(Command::Release(ReleaseInput::Baseline("m0".into())))?;
@@ -431,9 +431,8 @@ pub fn verify(root: &Path, jar: &Path) -> Result<()> {
         )
         .into());
     }
-    println!(
+    Ok(format!(
         "Delivery refinement: {} stable states, {count} observable edges",
         seen.len()
-    );
-    Ok(())
+    ))
 }
