@@ -41,6 +41,11 @@ fn command(name: &str, description: &str, mut properties: Value, required: &[&st
     entry
 }
 
+pub fn retire_included() -> Value {
+    command("retire_included","Only after separate registered owner approval. Cancel an independently included, source-missing Check as superseded without delivery credit. Use retire- followed by review_digest as request_id.",
+    json!({"issue":number(),"run":number(),"review_digest":{"type":"string","pattern":"^[0-9a-f]{64}$"}}),&["issue","run","review_digest"])
+}
+
 pub fn recovery() -> [Value; 2] {
     let digest = json!({"type":"string","pattern":"^[0-9a-f]{64}$"});
     [

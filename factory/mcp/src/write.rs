@@ -1,5 +1,6 @@
 //! Legacy approvals and a separately enabled, trusted foreman port.
 mod accept;
+pub mod included;
 pub mod qa;
 mod recover;
 pub use accept::Port;
