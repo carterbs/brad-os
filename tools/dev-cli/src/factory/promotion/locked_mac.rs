@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) fn passes(s: &Value, device: &str) -> bool {
+pub(in crate::factory) fn passes(s: &Value, device: &str) -> bool {
     s["result"] == "Passed"
         && s["totalTestCount"].as_u64().is_some_and(|n| n > 0)
         && s["passedTests"] == s["totalTestCount"]

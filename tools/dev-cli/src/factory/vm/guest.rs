@@ -314,14 +314,15 @@ fn journey(share: &str) -> io::Result<()> {
     )?;
     result?;
     if hosted_requested(&fs::read(format!("{share}/job/Journey.swift"))?) {
-        app_tests(&dest)?;
+        app_tests(id)?;
     }
     Ok(())
 }
 
 // Use the generated project with its test host. No arguments or test paths
 // come from worker text. Preserve the separate UI journey and its captures.
-fn app_tests(dest: &str) -> io::Result<()> {
+fn app_tests(id: &str) -> io::Result<()> {
+    let dest = format!("platform=iOS Simulator,id={id}");
     let log = File::create("hosted.log")?;
     let status = cmd(
         "xcodebuild",
@@ -332,8 +333,10 @@ fn app_tests(dest: &str) -> io::Result<()> {
             "-scheme",
             "BradOS",
             "-only-testing:BradOSTests",
+            "-resultBundlePath",
+            "hosted.xcresult",
             "-destination",
-            dest,
+            &dest,
             "-derivedDataPath",
             "dd",
             "-clonedSourcePackagesDirPath",
@@ -352,48 +355,32 @@ fn app_tests(dest: &str) -> io::Result<()> {
     .stderr(log)
     .status()?;
     require(status.success(), "BradOSTests command failed")?;
-    use std::io::BufRead;
-    let mut passed = false;
-    let mut executed = false;
-    for row in io::BufReader::new(File::open("hosted.log")?).lines() {
-        let row = row?;
-        passed |= row.contains("** TEST SUCCEEDED **");
-        executed |= positive_summary(&row);
-    }
-    require(passed && executed, "no successful BradOSTests execution")
+    // Xcode interleaves app diagnostics with test output, even mid-line.
+    // Use the result bundle for the exact simulator instead of parsing stdout.
+    let summary: serde_json::Value = serde_json::from_slice(&output(&mut cmd(
+        "xcrun",
+        &[
+            "xcresulttool",
+            "get",
+            "test-results",
+            "summary",
+            "--path",
+            "hosted.xcresult",
+        ],
+    ))?)
+    .map_err(Error::other)?;
+    require(
+        crate::factory::promotion::locked_mac::passes(&summary, id),
+        "no successful BradOSTests execution",
+    )?;
+    writeln!(
+        File::options().append(true).open("hosted.log")?,
+        "\
+BradOSTests result bundle passed {} tests on {id} with zero failures or skips",
+        summary["passedTests"]
+    )
 }
-fn positive_summary(row: &str) -> bool {
-    let row = row.trim();
-    let positive = |tail: &str| {
-        tail.split_whitespace()
-            .next()
-            .and_then(|n| n.parse::<u64>().ok())
-            .is_some_and(|n| n > 0)
-    };
-    if let Some(tail) = row.strip_prefix("Executed ") {
-        return positive(tail) && tail.contains("with 0 failures");
-    }
-    row.strip_prefix("✔ Test run with ")
-        .is_some_and(|tail| positive(tail) && tail.contains(" passed after "))
-}
-#[test]
-fn recognizes_xctest_and_swift_testing_counts() {
-    for line in [
-        "Executed 1 test, with 0 failures (0 unexpected)",
-        "✔ Test run with 67 tests in 11 suites passed after 2.212 seconds.",
-    ] {
-        assert!(positive_summary(line));
-    }
-    for line in [
-        "Executed 0 tests, with 0 failures",
-        "✔ Test run with 0 tests passed after 0.1 seconds.",
-        "✔ Test run with 3 tests failed after 2 seconds.",
-        "Executed 3 tests, with 1 failure",
-        "** TEST SUCCEEDED **",
-    ] {
-        assert!(!positive_summary(line));
-    }
-}
+
 // Only synthetic development requests. Never return request bodies, headers
 // or query strings. An incomplete log cannot establish exactly-once behavior.
 fn completion_counts(file: File) -> io::Result<String> {
@@ -550,6 +537,13 @@ mod tests {
             assert!(evidence.passed, "{}", evidence.log);
             assert_eq!(evidence.images.len(), 2);
             assert!(evidence.log.contains("-only-testing:BradOSTests"));
+            assert!(evidence
+                .log
+                .contains("BradOSTests result bundle passed 72 tests"));
+            assert!(app_tests("other").is_err());
+            fs::write("malformed-hosted", "").unwrap();
+            assert!(app_tests("dummy").is_err());
+            fs::remove_file("malformed-hosted").unwrap();
             fs::write("empty-hosted", "").unwrap();
             assert!(app_tests("dummy")
                 .unwrap_err()
@@ -637,7 +631,20 @@ mod tests {
                 }
                 "scripts/factory-worker-test" => "echo \"$@\"; test ! -e reject-core",
                 "xcodebuild" => {
-                    r#"echo "$@"; test ! -e fail-hosted || exit 1; test -e empty-hosted || echo "Executed 3 tests, with 0 failures"; echo "** TEST SUCCEEDED **""#
+                    r#"echo "$@"; test ! -e fail-hosted || exit 1; echo "2026-12-22 01:32:✔ Test run with 72 tests in 12 suites passed after 2.258 seconds."; echo "** TEST SUCCEEDED **""#
+                }
+                "xcrun" => {
+                    r#"
+case "$1 $2" in
+  "simctl create") echo dummy;;
+  "xcresulttool get")
+    test "$*" = "xcresulttool get test-results summary --path hosted.xcresult" || exit 1
+    if test -e malformed-hosted; then echo invalid
+    elif test -e empty-hosted; then echo '{"result":"Passed","totalTestCount":0,"passedTests":0,"failedTests":0,"skippedTests":0,"devicesAndConfigurations":[{"device":{"deviceId":"dummy"}}]}'
+    else echo '{"result":"Passed","totalTestCount":72,"passedTests":72,"failedTests":0,"skippedTests":0,"devicesAndConfigurations":[{"device":{"deviceId":"dummy"}}]}'
+    fi;;
+  *) echo "$@";;
+esac"#
                 }
                 "sips" => "echo png > scaled.png",
                 _ => "echo \"$@\"",
