@@ -69,3 +69,28 @@ Roll up by task, issue, release, project, model and task kind. Show completeness
 ## Restart checklist
 
 Acquire exclusive writer ownership, verify database and policy versions, replay pending inputs and reconcile in-flight effects. Compare worker handles, worktrees, remote refs, PR state, CI evidence, frozen builds and delivery receipts. Resume only confirmed eligible work. Deduplicate callbacks. Retry safe reads and identified effects independently. Preserve unresolved claims and surface discrepancies to Dot. A sleeping Mac can delay processing while remote sessions finish. Reconciliation precedes refill on wake.
+
+## Worker recovery and delivery measurements
+
+Before starting a live Code or Check turn the executor records the run, issue,
+task, revision and private job directory in `private/checkpoints/<run>.json`.
+Keep the job directories while the assignment is open. They survive a service
+restart but macOS can purge temporary storage. A replacement gets pointers to
+stopped ancestors and eligible test setups. It must verify the current refs
+and inspect the retained changes as untrusted data. A missing workspace leaves
+the journal and verified Git refs available. Neither a pointer nor an interrupted
+provider response can satisfy a task.
+
+A private first-publication worker can report
+`DOT: WAIT_FOR <issue> <40-character SHA> <reason>`. The scheduler waits for
+the journaled merge and checks ancestry through protected integration before
+reassessment and before a new writer. Uncertain ownership retains the slot.
+
+Run `factory-scheduler metrics DB POLICY.json EXECUTOR_LOG` for a local summary.
+The delivery section also appears in `get_usage`. It counts approved issues with
+operator events between agreement and merge, excluding automated service,
+reconciliation and recovery sources. External help is invisible. The rate uses
+all approved issues, including open ones. Approval-to-merge percentiles use
+completed jobs. The optional executor log supplies paired simulator attempts
+and execution time for failed attempts after subtracting queue time. An
+unmatched start or finish contributes only to the unpaired count.

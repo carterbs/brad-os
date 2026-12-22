@@ -1,4 +1,7 @@
 use super::*;
+pub(super) const LOST_ANSWER: &str =
+    "Turn stopped without a usable answer. Check published refs or PRs before retrying.";
+
 // Resume after the run that broke the connection, even if it is still
 // escalated. Wrap around once so a permanently unreadable run cannot
 // starve its peers and still gets checked for eventual recovery.
@@ -163,7 +166,7 @@ impl Service {
             let draining = attempt.phase == RunPhase::Draining;
             let confirmed = previously_stopped && stopped(&snapshot, &binding);
             let signal = if confirmed && snapshot["status"]["type"] == "notLoaded" {
-                codex::snapshot::archived_text(turn)
+                archived_result(turn)
             } else {
                 codex::snapshot::terminal(&snapshot, binding.thread(), binding.turn())
             };
@@ -341,10 +344,7 @@ fn settle_result(report: Report, confirmed: bool, kind: Kind) -> Report {
         return report;
     }
     match kind {
-        Kind::Code | Kind::Integration => Report::Blocked(
-            "Turn stopped without a usable answer. Check published refs or PRs before retrying."
-                .into(),
-        ),
+        Kind::Code | Kind::Integration => Report::Blocked(LOST_ANSWER.into()),
         _ => Report::Transient,
     }
 }
@@ -446,6 +446,17 @@ fn failed_read_only_requires_full_bound_terminal_failure() {
         assert!(!failed_review(&copy, &b));
     }
 }
+// The exclusive provider projects an interrupted turn on restart without
+// completedAt. A lost turn may end with plausible but uncommitted output.
+// It can release ownership after two reads, never submit an answer.
+fn archived_result(turn: &Value) -> Result<&str, Signal> {
+    if turn["status"] == "completed" {
+        codex::snapshot::archived_text(turn)
+    } else {
+        Err(Signal::Uncertain("provider interrupted the bound turn"))
+    }
+}
+
 pub(super) fn stopped(snapshot: &Value, binding: &Binding) -> bool {
     let Some((turn, prior)) = snapshot["turns"]
         .as_array()
@@ -456,10 +467,19 @@ pub(super) fn stopped(snapshot: &Value, binding: &Binding) -> bool {
     snapshot["id"] == binding.thread()
         && (snapshot["status"]["type"] == "idle"
             || (snapshot["status"]["type"] == "notLoaded"
-                && turn["status"] == "completed"
                 && turn["itemsView"] == "full"
-                && turn["completedAt"].as_u64().is_some_and(|at| at > 0)
-                && turn.get("error") == Some(&Value::Null)))
+                && turn.get("error") == Some(&Value::Null)
+                && match turn["status"].as_str() {
+                    Some("completed") => turn["completedAt"].as_u64().is_some_and(|at| at > 0),
+                    Some("interrupted") => {
+                        turn["startedAt"].as_u64().is_some_and(|at| at > 0)
+                            && turn.get("completedAt") == Some(&Value::Null)
+                            && turn["items"]
+                                .as_array()
+                                .is_some_and(|items| !items.is_empty())
+                    }
+                    _ => false,
+                }))
         && snapshot["status"].get("activeFlags").is_none()
         && turn["id"] == binding.turn()
         && turn["error"].is_null()
@@ -538,6 +558,39 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn restart_releases_only_a_quiet_interrupted_binding_and_never_its_answer() {
+        let b = binding(1);
+        let snapshot = json!({"id":"thread","status":{"type":"notLoaded"},
+            "turns":[{"id":"turn","status":"interrupted","startedAt":100,"completedAt":null,
+              "itemsView":"full","error":null,"items":[{"type":"commandExecution","status":"completed"},
+                {"type":"agentMessage","phase":"final_answer","text":"ok"}]}]});
+        assert!(stopped(&snapshot, &b));
+        assert!(archived_result(&snapshot["turns"][0]).is_err());
+        for (path, value) in [
+            ("/turns/0/status", json!("inProgress")),
+            ("/turns/0/status", json!("failed")),
+            ("/turns/0/id", json!("newer")),
+            ("/turns/0/itemsView", json!("summary")),
+            ("/turns/0/startedAt", json!(0)),
+            ("/turns/0/completedAt", json!(200)),
+            ("/turns/0/error", json!({"message":"provider denied"})),
+            ("/turns/0/items", json!([])),
+            ("/turns/0/items/0/status", json!("inProgress")),
+            (
+                "/status",
+                json!({"type":"notLoaded","activeFlags":["waitingOnApproval"]}),
+            ),
+        ] {
+            let mut copy = snapshot.clone();
+            *copy.pointer_mut(path).unwrap() = value;
+            assert!(!stopped(&copy, &b), "{path}");
+        }
+        let mut completed = snapshot["turns"][0].clone();
+        completed["status"] = json!("completed");
+        assert_eq!(archived_result(&completed).unwrap(), "ok");
     }
 
     #[test]

@@ -6,6 +6,64 @@ mod tests {
     use crate::factory::fixtures::*;
 
     #[test]
+    fn dependency_requires_checked_inclusion_and_no_publication() {
+        let mut s = blocked();
+        let mut peer = s.issues[&1].clone();
+        let wait = continuation::Wait {
+            issue: 91,
+            head: "b".repeat(40),
+        };
+        peer.head = "c".repeat(40);
+        let merge = "d".repeat(40);
+        peer.phase = Phase::Merged(merge.clone());
+        s.issues.insert(91, peer);
+        let tip = "e".repeat(40);
+        for bad in [
+            "",
+            "issue",
+            "task",
+            "pr",
+            "head",
+            "exact",
+            "merge",
+            "moved",
+            "unavailable",
+        ] {
+            let actual = dependency_base(&s, 1, &s.issues[&1].head, &wait, |p| {
+                if p.contains("matching-refs/") || p.contains("pulls?") {
+                    let existing = match bad {
+                        "issue" => p.contains("issue-"),
+                        "task" => p.contains("task-"),
+                        "pr" => p.contains("pulls?"),
+                        _ => false,
+                    };
+                    return Some(if existing { json!([{}]) } else { json!([]) });
+                }
+                if p.ends_with("/heads/integration") {
+                    return Some(
+                        json!({"ref":"refs/heads/integration","object":{"type":"commit","sha":tip}}),
+                    );
+                }
+                let (base, _) = p.split_once("compare/")?.1.split_once("...")?;
+                if bad == "unavailable" {
+                    return None;
+                }
+                let wrong = match bad {
+                    "head" => base == s.issues[&1].head,
+                    "exact" => base == wait.head,
+                    "merge" => base == s.issues[&91].head,
+                    "moved" => base == merge,
+                    _ => false,
+                };
+                Some(
+                    json!({"status":"ahead","merge_base_commit":{"sha":if wrong {"wrong"} else {base}}}),
+                )
+            });
+            assert_eq!(actual.as_ref() == Some(&tip), bad.is_empty(), "{bad}");
+        }
+    }
+
+    #[test]
     fn remote_ownership_and_current_base_are_required() {
         let head = "a".repeat(40);
         let tip = "b".repeat(40);
@@ -731,6 +789,10 @@ fn select(
                 choices.push((i.priority, n, id, k, n, String::new(), Reentry::Sibling));
             }
             let Some(q) = q else { continue };
+            // Keep structured waits out of legacy free-text recovery paths.
+            if q.starts_with("WAIT_FOR") {
+                continue;
+            }
             // Legacy workers were sent through app QA even on tooling-only
             // jobs. Treat the diagnostic as a hint, never as an instruction.
             if tooling_checks(i, run)
@@ -1041,6 +1103,74 @@ fn available_question(q: Option<String>, root: &Path) -> Option<String> {
         }
     })
 }
+pub(super) fn recovery_base(
+    s: &Snapshot,
+    id: u64,
+    i: &Issue,
+    r: &Run,
+    wait: Option<&continuation::Wait>,
+    mut fetch: impl FnMut(&str) -> Option<Value>,
+) -> Option<String> {
+    let review = continuation::reviewing(s, r);
+    let stopped = if review {
+        s.runs.get(&continuation::original(s, r)?)?
+    } else {
+        r
+    };
+    let private = backlog::base(s, stopped.parent);
+    let base = private.unwrap_or(&i.head);
+    if let Some(wait) = wait {
+        return dependency_base(s, id, base, wait, fetch);
+    }
+    if !review || private.is_some() {
+        return unpublished_base(id, base, &mut fetch);
+    }
+    github::resume_base(id, i, continuation::original(s, r)?, fetch)
+}
+
+fn unpublished_base(
+    id: u64,
+    base: &str,
+    mut fetch: impl FnMut(&str) -> Option<Value>,
+) -> Option<String> {
+    let tip = github::private_base(id, base, &mut fetch)?;
+    let owner = github::BRADOS.split_once('/')?.0;
+    let pulls = fetch(&format!(
+        "repos/{}/pulls?state=all&head={owner}%3Afactory%2Fissue-{id}&per_page=2",
+        github::BRADOS
+    ))?;
+    pulls.as_array()?.is_empty().then_some(tip)
+}
+
+// A journaled merge alone cannot prove that this particular repair landed.
+// Check its ancestry through the peer's head and merge to the protected tip.
+// The same check runs again before resuming a writer.
+fn dependency_base(
+    s: &Snapshot,
+    id: u64,
+    head: &str,
+    wait: &continuation::Wait,
+    mut fetch: impl FnMut(&str) -> Option<Value>,
+) -> Option<String> {
+    let merged = wait.merged(s)?;
+    let peer = &s.issues[&wait.issue].head;
+    let tip = unpublished_base(id, head, &mut fetch)?;
+    for (from, to) in [
+        (wait.head.as_str(), peer.as_str()),
+        (peer.as_str(), merged),
+        (merged, tip.as_str()),
+    ] {
+        if from == to {
+            continue;
+        }
+        let comparison = fetch(&format!("repos/{}/compare/{from}...{to}", github::BRADOS))?;
+        if comparison["status"] != "ahead" || comparison["merge_base_commit"]["sha"] != from {
+            return None;
+        }
+    }
+    Some(tip)
+}
+
 pub(super) fn refill(
     policy: &Policy,
     db: &mut Store,
@@ -1087,21 +1217,12 @@ pub(super) fn refill(
             db.question(n)
         },
         |n, r| reports::new_context(db, s, n, r),
-        |id, i, r| {
+        |id, i, r, wait| {
             let n = i.tasks.get(&r.key)?.last?;
             if db.assigned_head(n).ok()? != i.head {
                 return None;
             }
-            if !continuation::reviewing(s, r) {
-                // Prove ancestry from the worker's actual base, plus
-                // absence of every issue and task ref, before reassessment.
-                return github::private_base(id, backlog::base(s, r.parent)?, |path| {
-                    github::get(path, deadline)
-                });
-            }
-            github::resume_base(id, i, continuation::original(s, r)?, |path| {
-                github::get(path, deadline)
-            })
+            recovery_base(s, id, i, r, wait, |path| github::get(path, deadline))
         },
     )? {
         db.enqueue(&e)?;
@@ -1112,8 +1233,12 @@ pub(super) fn refill(
             if db.assigned_head(n).ok()? != i.head {
                 return None;
             }
-            let question = db.question(n).ok()??;
-            if matches!(&i.tasks[&r.key].status, Status::Blocked(cause) if cause == conflict::LOST)
+            let question = db.question(n).ok()?.unwrap_or_default();
+            if matches!(&i.tasks[&r.key].status, Status::Blocked(cause) if cause == observe::LOST_ANSWER)
+            {
+                conflict::target(s, r)?;
+                conflict::unpublished(id, n, |path| github::get(path, deadline))?;
+            } else if matches!(&i.tasks[&r.key].status, Status::Blocked(cause) if cause == conflict::LOST)
             {
                 let old = conflict::target(s, r)?;
                 if !vm_ready || !conflict::lost_report(&question, &old.base, false) {

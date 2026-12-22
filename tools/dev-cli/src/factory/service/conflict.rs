@@ -189,7 +189,10 @@ pub(in crate::factory) fn choose(
             .collect();
         // At most one extra assignment for infrastructure loss. Never loop
         // a second time on the same base, even after another restart.
-        let lost = vm && matches!(&code.status, Status::Blocked(cause) if cause == LOST);
+        let interrupted =
+            matches!(&code.status, Status::Blocked(cause) if cause == observe::LOST_ANSWER);
+        let lost =
+            interrupted || (vm && matches!(&code.status, Status::Blocked(cause) if cause == LOST));
         if attempts.len() >= 3 + usize::from(lost)
             || (lost && attempts.iter().collect::<BTreeSet<_>>().len() != attempts.len())
         {
@@ -222,17 +225,30 @@ pub(in crate::factory) fn choose(
             {
                 continue;
             }
-            eligible.push((s.runs[&n].parent.unwrap_or(n), n, id, key, last, lost));
+            eligible.push((
+                s.runs[&n].parent.unwrap_or(n),
+                n,
+                id,
+                key,
+                last,
+                lost,
+                interrupted,
+            ));
         }
     }
     eligible.sort();
-    for (_, n, id, key, last, lost) in eligible {
+    for (_, n, id, key, last, lost, interrupted) in eligible {
         let i = &s.issues[&id];
         let Some(mut x) = remote(id, i, &s.runs[&n]) else {
             continue;
         };
         if let Some(old) = target(s, &s.runs[&n]) {
-            if (old.base == x.base) != lost || old.tip != x.tip || old.prior != x.prior {
+            // A confirmed interrupted turn can cross a restart and a base
+            // advance together. The host checked the old task ref is absent.
+            if (!interrupted && (old.base == x.base) != lost)
+                || old.tip != x.tip
+                || old.prior != x.prior
+            {
                 continue;
             }
             // A base advance invalidates results, not the agreed technique.

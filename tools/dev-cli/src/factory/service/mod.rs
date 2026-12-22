@@ -17,6 +17,7 @@ pub mod health;
 pub(in crate::factory) mod identity;
 use health::{Fault, Monitor};
 pub(super) mod backlog;
+mod checkpoint;
 pub(in crate::factory) mod conflict;
 mod continuation;
 mod handoff;
@@ -829,6 +830,16 @@ impl Service {
                 )?
                 .unwrap_or_else(|| continuation::NO_DETAIL.into());
             prompt = continuation::assignment(&state, attempt, &problem);
+            if profile.is_some() && matches!(spec.kind, Kind::Code | Kind::Check) {
+                checkpoint::assess(
+                    &Path::new(identity::ROOT).join("private"),
+                    Path::new("/private/tmp"),
+                    &state,
+                    run,
+                    &mut prompt,
+                    |n| self.db.assigned_head(n).ok(),
+                );
+            }
         } else if refresh {
             prompt = refresh_assignment(&prompt);
         } else if state.recheck_parent(attempt.parent) {
@@ -855,6 +866,26 @@ impl Service {
             reports::attach(&state, attempt, &mut prompt, |n| {
                 self.db.report_for(n).ok()?.map(|(h, v, _)| (h, v))
             });
+        }
+        if profile.is_some()
+            && state.project == "brados-live"
+            && !refresh
+            && matches!(spec.kind, Kind::Code | Kind::Check)
+        {
+            match checkpoint::attach(
+                &Path::new(identity::ROOT).join("private"),
+                Path::new("/private/tmp"),
+                &state,
+                run,
+                &mut prompt,
+                |n| self.db.assigned_head(n).ok(),
+            ) {
+                Ok(()) => instructions.push_str(checkpoint::INSTRUCTIONS),
+                Err(e) => eprintln!(
+                    "worker {run} using private mktemp without checkpoint registration ({:?})",
+                    e.kind()
+                ),
+            }
         }
         let result = self.socket.as_mut().ok_or("disconnected")?.launch(
             profile,
