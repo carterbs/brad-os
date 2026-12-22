@@ -27,6 +27,8 @@ mod roles;
 mod service;
 #[path = "verify_factory/wake.rs"]
 mod wake;
+#[path = "verify_factory/worker_recovery.rs"]
+mod worker_recovery;
 
 use sha2::{Digest, Sha256};
 use std::{
@@ -79,6 +81,10 @@ const CASES: &[TlcCase] = &[
     tlc_case!("Wake", 46080),
     tlc_case!("Foreman", 128),
     tlc_case!("TaskRecovery", 3072),
+    tlc_case!("WorkerRecovery", 327),
+    tlc_case!("SilentRedo", 0),
+    tlc_case!("UnsafeScope", 0),
+    tlc_case!("StalePromotion", 0),
     tlc_case!("Reconcile", 1552),
     tlc_case!("UnsafeRecheck", 0),
     tlc_case!("Adoption", 353),
@@ -221,6 +227,7 @@ fn spec_for(case: &str) -> &'static str {
         "Reconcile" | "UnsafeRecheck" => "Reconcile.tla",
         "Adoption" | "Stranded" => "Adoption.tla",
         "TaskRecovery" => "TaskRecovery.tla",
+        "WorkerRecovery" | "SilentRedo" | "UnsafeScope" | "StalePromotion" => "WorkerRecovery.tla",
         "FactoryService" | "UnsafeService" => "FactoryService.tla",
         "PromptRotation" | "UnsafePromptRotation" => "PromptRotation.tla",
         "IssueGate" => "IssueGate.tla",
@@ -241,7 +248,9 @@ fn spec_for(case: &str) -> &'static str {
 }
 
 fn case_passes(case: TlcCase, status: &ExitStatus, log: &str) -> bool {
-    if case.name == "GuestRace" {
+    if matches!(case.name, "SilentRedo" | "UnsafeScope" | "StalePromotion") {
+        status.code() == Some(12) && worker_recovery::counterexample(case.name, log)
+    } else if case.name == "GuestRace" {
         status.code() == Some(12)
             && log.contains("Invariant Ordered is violated.")
             && log.contains("State 2: <Overtake")
@@ -380,6 +389,13 @@ fn prepare_case(case: TlcCase, root: &Path, temp: &Path) -> Result<TlcWorkspace,
         )
         .map_err(|error| format!("{}: {error}", case.name))?;
     }
+    if spec == "WorkerRecovery.tla" {
+        fs::copy(
+            root.join("TaskRecovery.tla"),
+            directory.join("TaskRecovery.tla"),
+        )
+        .map_err(|error| format!("{}: {error}", case.name))?;
+    }
     let java_temp = directory.join("java-tmp");
     fs::create_dir(&java_temp).map_err(|error| format!("{}: {error}", case.name))?;
     Ok(TlcWorkspace {
@@ -448,6 +464,7 @@ fn verify_case_output(
         "Wake" => wake::verify(&vectors)?,
         "Foreman" => foreman::verify(&vectors)?,
         "TaskRecovery" => recovery::verify(&vectors)?,
+        "WorkerRecovery" => worker_recovery::verify(&vectors)?,
         "FactoryService" => service::verify(&vectors)?,
         "IssueGate" => issue_gate::verify(&vectors)?,
         "CodexRead" => codex::verify_reads(&vectors)?,
@@ -632,7 +649,7 @@ mod tests {
 
     #[test]
     fn case_inventory_is_preserved() {
-        assert_eq!(CASES.len(), 59);
+        assert_eq!(CASES.len(), 63);
         let mut names = std::collections::HashSet::new();
         assert!(CASES.iter().all(|case| names.insert(case.name)));
     }

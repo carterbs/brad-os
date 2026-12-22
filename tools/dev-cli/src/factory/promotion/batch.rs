@@ -93,8 +93,7 @@ fn prepare(
             return Err("manual resolution changed more than factory tooling".into());
         }
     }
-    let tree = git_text(root, &["merge-tree", "--write-tree", frozen, main])
-        .map_err(|_| "batch conflicts with protected main")?;
+    let tree = merge_tree(root, main, frozen)?;
     let sha = git_text(
         root,
         &[
@@ -442,7 +441,13 @@ mod tests {
         assert!(check_refs(root, &p).is_err());
         let revert = commit("product", "Revert prior change");
         assert!(check_reverts(root, &main, &revert).is_err());
-        assert!(prepare(root, &revert, &frozen, None).is_err());
+        let conflict = prepare(root, &revert, &frozen, None).unwrap_err();
+        assert!(
+            conflict.contains("worker") && conflict.contains(&frozen) && conflict.contains(&revert)
+        );
+        assert!(!merge_tree(root, &revert, "missing-revision")
+            .unwrap_err()
+            .contains("conflict"));
         assert!(preview(root, &main, &frozen, &main, &range).is_err());
     }
 

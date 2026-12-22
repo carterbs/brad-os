@@ -9,9 +9,37 @@ struct Job {
     approved: Option<u64>,
     merged: Option<u64>,
     interventions: u64,
+    redos: u64,
 }
 
 impl Store {
+    /// Committed events only. Do not expose worker text or local paths.
+    pub fn lost_work_notices(&self, version: u64) -> Result<Value, String> {
+        let mut query = self
+            .conn
+            .prepare(
+                "SELECT e.seq,e.at,e.summary FROM events e JOIN inbox i ON e.cause=i.seq
+             WHERE e.revision<=? AND i.source='lost-unpublished-redo'
+             AND e.summary GLOB 'issue * resolved: *' ORDER BY e.seq DESC LIMIT 20",
+            )
+            .map_err(error)?;
+        let mut rows = query.query([version]).map_err(error)?;
+        let mut notices = Vec::new();
+        while let Some(row) = rows.next().map_err(error)? {
+            let event: u64 = row.get(0).map_err(error)?;
+            let at: u64 = row.get(1).map_err(error)?;
+            let summary: String = row.get(2).map_err(error)?;
+            if let Some(issue) = summary
+                .split_whitespace()
+                .nth(1)
+                .and_then(|s| s.parse::<u64>().ok())
+            {
+                notices.push(json!({"event":event,"at":at,"issue":issue,"kind":"LostUnpublishedWork","action":"redo_authorized"}));
+            }
+        }
+        Ok(Value::Array(notices))
+    }
+
     pub fn delivery_metrics(&self, version: u64, filter: Option<u64>) -> Result<Value, String> {
         let mut query = self
             .conn
@@ -34,7 +62,9 @@ impl Store {
                 continue;
             }
             let job = jobs.entry(id).or_default();
-            if name == "agreed" {
+            if source == "lost-unpublished-redo" && name.starts_with("resolved: ") {
+                job.redos += 1;
+            } else if name == "agreed" {
                 job.approved.get_or_insert(at);
             } else if name == "merged" {
                 job.merged.get_or_insert(at);
@@ -49,6 +79,7 @@ impl Store {
                         | "private-recovery"
                         | "conflict-recovery"
                         | "worker-recovery"
+                        | "lost-unpublished-redo"
                         | "qa-refill"
                         | "runtime"
                 )
@@ -66,6 +97,8 @@ impl Store {
         durations.sort_unstable();
         let merged = approved.filter(|j| j.merged.is_some());
         Ok(json!({
+            "lost_unpublished_redos":jobs.values().map(|j|j.redos).sum::<u64>(),
+            "repeat_loss_issues":jobs.values().filter(|j| j.redos>1).count(),
             "agreed":count, "issues_with_operator_events":helped,
             "intervention_rate":(count>0).then(||helped as f64/count as f64),
             "merged":merged.clone().count(),
@@ -135,6 +168,8 @@ mod tests {
             ),
             ("foreman-mcp", "issue 2 held: issue 1 merged"),
             ("foreman-mcp", "issue 2 resolved: ok"),
+            ("lost-unpublished-redo", "issue 1 resolved: rebuild"),
+            ("lost-unpublished-redo", "issue 1 resolved: rebuild again"),
             ("factory-service", "issue 1 merged"),
             ("factory-service", "issue 2 merged"),
             ("foreman-mcp", "issue 1 resolved: after merge"),
@@ -158,13 +193,33 @@ mod tests {
                 )
                 .unwrap();
         }
+        assert_eq!(db.lost_work_notices(4).unwrap(), json!([]));
+        assert_eq!(
+            db.lost_work_notices(5).unwrap(),
+            json!([{
+                "event":5,"at":50,"issue":1,"kind":"LostUnpublishedWork","action":"redo_authorized"
+            }])
+        );
+        assert_eq!(db.lost_work_notices(10).unwrap()[0]["event"], 6);
         let m = db.delivery_metrics(10, None).unwrap();
         assert_eq!(
             m,
             json!({"agreed":2,"issues_with_operator_events":1,"intervention_rate":0.5,
-           "merged":2,"merges_without_recorded_intervention":1,"approval_to_merge_seconds_p50":50,"approval_to_merge_seconds_p95":50})
+           "merged":2,"merges_without_recorded_intervention":1,"approval_to_merge_seconds_p50":70,"approval_to_merge_seconds_p95":70,
+           "lost_unpublished_redos":2,"repeat_loss_issues":1})
         );
-        assert_eq!(db.delivery_metrics(5, Some(2)).unwrap()["merged"], 0);
+        assert_eq!(
+            db.delivery_metrics(5, Some(2)).unwrap()["lost_unpublished_redos"],
+            0
+        );
+        assert_eq!(
+            db.delivery_metrics(5, Some(1)).unwrap()["lost_unpublished_redos"],
+            1
+        );
+        assert_eq!(
+            db.delivery_metrics(5, Some(1)).unwrap()["repeat_loss_issues"],
+            0
+        );
         assert!(db.delivery_metrics(0, Some(2)).unwrap()["intervention_rate"].is_null());
     }
     #[test]

@@ -725,6 +725,7 @@ fn select(
         if i.phase != Phase::Active
             || i.intent.artifact.is_some()
             || i.pr.is_some()
+            || decisions::pending(i)
             || s.paused.contains(&id)
             || s.pending.values().any(|e| match e {
                 Effect::Check { run, .. }
@@ -1219,7 +1220,19 @@ pub(super) fn refill(
             }
             db.question(n)
         },
-        |n, r| reports::new_context(db, s, n, r),
+        |proof, n, r| match proof {
+            continuation::Evidence::RecoveredReport => reports::new_context(db, s, n, r),
+            continuation::Evidence::MissingJob => {
+                db.assigned_head(n).is_ok_and(|head| head == s.issues[&r.issue].head)
+                    && checkpoint::missing_job(
+                        &Path::new(identity::ROOT).join("private"),
+                        Path::new("/private/tmp"),
+                        s,
+                        n,
+                    )
+                    && continuation::no_unpublished_refs(s, n, |p| github::get(p, deadline)).is_some()
+            }
+        },
         |id, i, r, wait| {
             let n = i.tasks.get(&r.key)?.last?;
             if db.assigned_head(n).ok()? != i.head {
@@ -1235,6 +1248,12 @@ pub(super) fn refill(
             let n = i.tasks.get(&r.key)?.last?;
             if db.assigned_head(n).ok()? != i.head {
                 return None;
+            }
+            if continuation::reviewing(s, r) {
+                let original = conflict::assessed(s, r)?;
+                if db.assigned_head(original).ok()? != i.head {
+                    return None;
+                }
             }
             let question = db.question(n).ok()?.unwrap_or_default();
             if matches!(&i.tasks[&r.key].status, Status::Blocked(cause) if cause == observe::LOST_ANSWER)

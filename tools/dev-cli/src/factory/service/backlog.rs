@@ -257,6 +257,7 @@ fn eligible(s: &Snapshot, item: &Item) -> bool {
         && i.head == item.head
         && i.pr.is_none()
         && i.intent.artifact.is_none()
+        && !decisions::pending(i)
         && !s.paused.contains(&item.issue)
         && s.confirm_blocked(item.issue, &r.key, item.run).is_ok()
         && i.tasks[&r.key].spec.kind == Kind::Code
@@ -473,6 +474,7 @@ fn repair(
         || !reason.contains("factory-vm")
         || !reason.contains("refused connections")
         || i.phase != Phase::Active
+        || decisions::pending(i)
         || s.paused.contains(&id)
         || t.spec.kind != Kind::Code
         || t.repairs != 1

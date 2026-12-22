@@ -43,6 +43,48 @@ fn summary(state: &Snapshot, id: u64) -> Value {
         "revision":i.revision,"head":i.head,"pr":i.pr,"paused":state.paused.contains(&id)})
 }
 
+#[cfg(test)]
+#[test]
+fn privileged_questions_keep_decisions_separate_from_provider_errors() {
+    for (q, expected) in [
+        ("PREREQUISITE: importer", "Prerequisite"),
+        (
+            "Assessment requires review: INTENT_CONFLICT: choose",
+            "IntentConflict",
+        ),
+        ("Provider safety flag: stopped", "ProviderSafety"),
+        ("Some other failure", "Provider"),
+    ] {
+        let mut row = json!({"category":"Provider"});
+        attach_question(&mut row, q);
+        assert_eq!(row["question"], q);
+        assert_eq!(row["category"], expected);
+        assert_eq!(
+            row["decision"]["owner"] == "foreman",
+            matches!(expected, "Prerequisite" | "IntentConflict")
+        );
+    }
+}
+
+/// Only registered foreman readers can see the worker's full question.
+pub(super) fn attach_question(row: &mut Value, question: &str) {
+    row["question"] = json!(question);
+    if let Some(kind) = dev_cli::factory::service::decision_kind(question) {
+        let (category, action) = if kind == "missing_prerequisite" {
+            ("Prerequisite","Decide whether to plan the prerequisite. Obtain owner approval before expanding scope.")
+        } else {
+            (
+                "IntentConflict",
+                "Choose which conflicting behavior to retain.",
+            )
+        };
+        row["category"] = json!(category);
+        row["decision"] = json!({"owner":"foreman","action":action,"status":"pending"});
+    } else if question.starts_with("Provider safety flag:") {
+        row["category"] = json!("ProviderSafety");
+    }
+}
+
 fn blockers(state: &Snapshot, incident: bool) -> Value {
     let mut rows = Vec::new();
     if incident {
@@ -61,6 +103,8 @@ fn blockers(state: &Snapshot, incident: bool) -> Value {
         if let Phase::Blocked(reason) = &i.phase {
             let category = if reason == "PR closed without merge" {
                 "PullRequest"
+            } else if reason.starts_with(dev_cli::factory::service::CONFLICT_SCOPE) {
+                "ConflictScope"
             } else {
                 "Plan"
             };
@@ -73,10 +117,21 @@ fn blockers(state: &Snapshot, incident: bool) -> Value {
                     "unverified runtime identity" | "role policy mismatch" => "Runtime",
                     "invalid plan" => "Plan",
                     "worker cancelled" => "Cancellation",
+                    "Provider safety flag" => "ProviderSafety",
+                    "Missing prerequisite" => "Prerequisite",
+                    "Conflicting intent" => "IntentConflict",
                     _ if task.repairs > 0 => "Repair",
                     _ => "Provider",
                 };
-                rows.push(json!({"issue":id,"task":key,"kind":"Blocked","run":task.last,"category":category}));
+                let mut row = json!({"issue":id,"task":key,"kind":"Blocked","run":task.last,"category":category});
+                if task
+                    .last
+                    .is_some_and(|n| dev_cli::factory::service::stopped_after_redo(state, n))
+                {
+                    row["stopped_after_redo"] = json!(true);
+                    row["attention"] = json!("Foreman review required before repeating work.");
+                }
+                rows.push(row);
             }
         }
     }
