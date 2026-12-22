@@ -850,6 +850,19 @@ pub(super) fn reconciliation_refs(
         }
         _ => return None,
     }
+    if let Some(a) = &r.revision_carry {
+        let branch = format!("factory/task-{}-{}", r.issue, a.run);
+        if r.pr.is_none()
+            || api.tip(&format!("factory/task-{}-{}", r.issue, a.published_run))? != a.published
+            || !api
+                .read(&format!("git/matching-refs/heads/{branch}"))?
+                .as_array()?
+                .is_empty()
+            || api.parents(&a.published)? != [r.head.as_str()]
+        {
+            return None;
+        }
+    }
     if let Some(a) = &r.recheck {
         // Require a positive empty response, not an ambiguous failed lookup.
         let branch = format!("factory/task-{}-{}", r.issue, a.run);
@@ -2380,6 +2393,7 @@ fn proposal_pins_the_reported_branch_tree_and_both_tests() {
             log: log.clone(),
         };
         let r = Request {
+            revision_carry: None,
             resolution: Some(a.clone()),
             recheck: None,
             adoption: None,

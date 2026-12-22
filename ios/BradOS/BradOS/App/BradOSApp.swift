@@ -114,7 +114,7 @@ struct BradOSApp: App {
         guard url.scheme == "brados" else { return }
         switch url.host {
         case "mealplan":
-            appState.selectedTab = .meals
+            appState.openMealPlan(from: url)
         case "stretch":
             appState.isShowingStretch = true
         default:
@@ -161,6 +161,7 @@ class AppState: ObservableObject {
     @Published var isShowingStretch: Bool = false
     @Published var isShowingMeditation: Bool = false
     @Published var isShowingMealPlan: Bool = false
+    @Published private(set) var mealPlanWidgetRouteDelivery: MealPlanWidgetRouteDelivery?
 
     /// Selected workout ID for navigation to workout detail
     @Published var selectedWorkoutId: String?
@@ -190,6 +191,28 @@ class AppState: ObservableObject {
     func navigateToWorkout(_ workoutId: String) {
         selectedWorkoutId = workoutId
         isShowingLiftingContext = true
+    }
+
+    /// Routes every widget delivery, including an identical repeat tap, to the
+    /// Meals tab. Undated or invalid links intentionally carry a nil route so
+    /// the meal view falls back to its normal current-day selection.
+    func openMealPlan(from url: URL) {
+        selectedTab = .meals
+        let now = Date()
+        let todayDayIndex = MealPlanDateContext(
+            instant: now,
+            calendar: .current,
+            locale: .current
+        ).dayIndex
+        mealPlanWidgetRouteDelivery = MealPlanWidgetRouteDelivery(
+            route: MealPlanWidgetRoute(url: url),
+            todayDayIndex: todayDayIndex
+        )
+    }
+
+    func consumeMealPlanWidgetRouteDelivery(id: UUID) {
+        guard mealPlanWidgetRouteDelivery?.id == id else { return }
+        mealPlanWidgetRouteDelivery = nil
     }
 }
 

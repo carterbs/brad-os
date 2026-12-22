@@ -97,3 +97,60 @@ Use this host-only mode under the same authorized issue hold, drained mailbox, p
 3. Use the held reconciliation request with `head` set to the original scheduler assignment, `candidate` and `tree` set to the resolution, and `pr` null. Omit `adoption`. Add `recheck` with `task`, current numeric `run`, numeric `published_run`, and full Git IDs `published`, `retained` and `retained_tree`. Include the identical object as `review.recheck` in the signed-off review evidence with version, reviewer, approved flag and hashed log as above.
 4. The host conditionally advances only the existing issue ref from the published tip. An uncertain send stays fenced. The same request can confirm an observed resolution but cannot send again. Inspect the receipt, replay, current base and both histories before any separately authorized release of the hold. A changed base requires fresh assessment.
 5. Once released, use `live_resolve_stopped_task` for the exact blocked generation and check `live_get_request`. The successor keeps the parent link and receives a new thread with Worker QA v1. It must have a fresh local VM channel. Confirm an actual passing interaction journey, named screenshots, staged source identity and observations for the changed flow, failure case and nearby behavior. The reconciliation receipt supplies no QA credit.
+
+### Carry a retained implementation through a literal-only contract revision
+
+This exceptional host-only mode is for a previously verified, retained app implementation
+whose same-intent owner-reviewed graph was replaced with a single literal-only
+`contract-revision` Code task. It cannot be triggered through MCP or by a worker.
+The ordinary conflict policy remains unchanged. Authenticate the owner's separate
+approval of the exact PR, revision, both refs, candidate tree, and two mechanical
+conflicts: `formal/factory/Contract.tla` and the tracked
+`ios/BradOS/BradOS.xcodeproj/project.pbxproj`. If there is any other conflict,
+scope change, missing review or unresolved publication, leave the issue held.
+
+Use the normal held reconciliation request plus a `revision_carry` object:
+`task`, `run`, `published_run`, `published`, `previous_revision`,
+`previous_graph`, `verified`, `project_blob`, `owner_decision` and `conflicts`.
+The `verified` map binds each prior Code task to its accepted publication run,
+exact published head, and ordered lineage of every subsequent journal-confirmed
+publication or reconciliation (head and optional second parent). Invalidated
+Code authority is discarded unless a later accepted reconciliation carries
+that exact historical head, or another reviewed publication supersedes it.
+This map must match independently replay-derived values; every Git parent is
+verified in the private bundle. An ambiguous merge base or a special-file mode
+change rejects the carry. The
+`project_blob` binds the exact independently regenerated project content. The blocked runs must be
+members of the current stopped Code ancestry, current PR remains open, current
+ledger head must be the unrecorded publication's parent, and the published
+task and issue refs must agree. The prior scope comes from a complete verified
+journal replay, not from the supplied request, and only Code tasks recorded
+satisfied under the prior graph contribute paths. The prior head, graph and
+intent must match the approved retained work. Prepare the private candidate with
+the published issue commit first and current integration second, not a rebase.
+
+Resolve the specification conflict by preserving all current integration text
+except its derived Revision literal, after reviewing the exact contract inputs.
+Regenerate the tracked Xcode project from the auto-merged project.yml and source
+tree in a disposable checkout without production data or credentials. Preserve
+both parents' target/source memberships. Reject any manual project change
+unrelated to the mechanical generation. If generation emits an unattached
+random temporary identifier, verify that it references no other object and
+preserve the integration identifier; record the regeneration and comparison
+in checked evidence. The candidate may differ from Git's raw three-way result
+only in the exact two conflicted paths, and the full integration-relative path
+set must preserve the old implementation plus the literal.
+
+The evidence review repeats the exact `revision_carry` object and includes the
+trusted reviewer's checked logs. In addition to `npm run validate`, require
+the contract test, XcodeGen comparison and factory models/mutation checks.
+Native QA is deliberately not credited at the carry boundary: the new worker
+performs fresh exact-tree QA after recovery. Owner authority and the XcodeGen observations
+are verified outside the command by its trusted operator; the program validates
+bound bytes and identity, not the authority of a name or test-log assertions.
+Use the same host executable and one-shot conditional push. An unconfirmed send
+is fenced; never resend. The resulting receipt preserves the PR and keeps the
+Code task blocked. Once readback, replay and base freshness are verified, lift
+the hold separately and resolve the exact stopped task so a fresh worker
+assignment performs new exact-tree QA; the carry receipt is not itself QA,
+an approval, a protected merge or release authorization.

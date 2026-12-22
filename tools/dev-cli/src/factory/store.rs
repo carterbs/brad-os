@@ -611,6 +611,82 @@ impl Store {
     /// Verify a restored database or audit a reducer upgrade offline. No effects
     /// leave this read transaction. Include rejections in replay ordering.
     pub fn verify_replay(&self) -> Result<(), String> {
+        self.verify_replay_observing(|_,_,_| {})
+    }
+
+    /// Historical path authority comes only from an accepted Code publication
+    /// and an exact journal-confirmed carried lineage. An invalidated task
+    /// has no authority unless a later confirmed reconciliation carries its
+    /// original verified head, or a new verified publication supersedes it.
+    pub(super) fn retained_revision(
+        &self, id:u64, revision:u64,
+    ) -> Result<(super::Issue,BTreeMap<String,reconcile::VerifiedRevisionProof>),String> {
+        let mut prior=None;
+        let mut proofs:BTreeMap<String,reconcile::VerifiedRevisionProof>=BTreeMap::new();
+        let mut invalidated:BTreeSet<String>=BTreeSet::new();
+        self.verify_replay_observing(|old,new,input| {
+            let Some(issue)=new.issues.get(&id).filter(|i|i.revision==revision) else {return;};
+            if let Some(before)=old.issues.get(&id).filter(|i|i.revision==revision) {
+                if before.graph!=issue.graph || before.tasks.iter().any(|(k,t)|issue.tasks.get(k).is_none_or(|x|x.spec!=t.spec)) {
+                    proofs.clear();invalidated.clear();
+                }
+                for k in proofs.keys() {
+                    if before.tasks.get(k).is_some_and(|t|matches!(t.status,Status::Satisfied(_)))
+                        && !issue.tasks.get(k).is_some_and(|t|matches!(t.status,Status::Satisfied(_))) {
+                        invalidated.insert(k.clone());
+                    }
+                }
+                if before.head!=issue.head {
+                    match &input.command {
+                        Command::ReconcileIssueHead {request, observed_base:Some(base)}
+                            if request.issue==id && request.head==before.head && request.candidate==issue.head
+                                && !base.is_empty() => {
+                            for proof in proofs.values_mut() {
+                                let proof:&mut reconcile::VerifiedRevisionProof=proof;
+                                proof.lineage.push((issue.head.clone(),Some(request.base.clone())));
+                            }
+                            invalidated.clear();
+                        }
+                        Command::Receipt {key,result:Receipt::Published(head)}
+                            if head==&issue.head => {
+                            if let Some(Effect::Publish {run,parent,candidate})=old.pending.get(key) {
+                                if let Some(r)=old.runs.get(run).filter(|r|r.issue==id && r.revision==revision) {
+                                    if parent==&before.head && candidate==head
+                                        && issue.tasks.get(&r.key).is_some_and(|t|t.spec.kind==Kind::Code && t.status==Status::Satisfied(*run)) {
+                                        // Another independent Code publication may carry prior
+                                        // paths only when its reviewed scope is disjoint.
+                                        proofs.retain(|k,proof| {
+                                            if *k==r.key || invalidated.contains(k) {return false;}
+                                            let Some(t)=issue.tasks.get(k) else{return false;};
+                                            let current=&issue.tasks[&r.key];
+                                            let disjoint=t.spec.paths.iter().all(|p|current.spec.paths.iter().all(|q| {
+                                                let a=std::path::Path::new(p);let b=std::path::Path::new(q);
+                                                !a.starts_with(b) && !b.starts_with(a)
+                                            }));
+                                            if disjoint {
+                                                let proof:&mut reconcile::VerifiedRevisionProof=proof;
+                                                proof.lineage.push((head.clone(),None));
+                                            }
+                                            disjoint
+                                        });
+                                        invalidated.retain(|k|proofs.contains_key(k));
+                                        proofs.insert(r.key.clone(),reconcile::VerifiedRevisionProof{run:*run,head:head.clone(),lineage:vec![]});
+                                        invalidated.remove(&r.key);
+                                    } else {proofs.clear();invalidated.clear();}
+                                } else {proofs.clear();invalidated.clear();}
+                            } else {proofs.clear();invalidated.clear();}
+                        }
+                        _=>{proofs.clear();invalidated.clear();}
+                    }
+                }
+            }
+            prior=Some(issue.clone());
+        })?;
+        proofs.retain(|k,_|!invalidated.contains(k));
+        prior.map(|i|(i,proofs)).ok_or_else(||"retained revision unavailable".into())
+    }
+
+    fn verify_replay_observing(&self, mut observe: impl FnMut(&Snapshot,&Snapshot,&Envelope)) -> Result<(),String> {
         let tx = self.conn.unchecked_transaction().map_err(error)?;
         require(!guard::quarantined(&tx)?, "dispatch quarantined")?;
         let mut state = Snapshot::default();
@@ -652,6 +728,7 @@ impl Store {
                 return Err(format!("replay mismatch at input {seq}"));
             }
             if let Ok(change) = actual {
+                observe(&state,&change.state,&input);
                 state = change.state;
             }
             history.after(seq, &mut state)?;
