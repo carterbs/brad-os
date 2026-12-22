@@ -85,7 +85,7 @@ pub(super) fn attach_question(row: &mut Value, question: &str) {
     }
 }
 
-fn blockers(state: &Snapshot, incident: bool) -> Value {
+fn blockers(state: &Snapshot, incident: bool, recovery: Option<&Store>) -> Value {
     let mut rows = Vec::new();
     if incident {
         rows.push(json!({"kind":"Quarantined"}));
@@ -124,6 +124,14 @@ fn blockers(state: &Snapshot, incident: bool) -> Value {
                     _ => "Provider",
                 };
                 let mut row = json!({"issue":id,"task":key,"kind":"Blocked","run":task.last,"category":category});
+                if let (Some(db), Some(run)) = (recovery, task.last) {
+                    let mode = state.stopped_recovery(id, key, run).filter(|mode| {
+                        !incident
+                            && (*mode != "retry_once"
+                                || db.check_retry_launch(state, run, &i.head).is_ok())
+                    });
+                    row["recovery"] = json!(mode.unwrap_or("inspect"));
+                }
                 if task
                     .last
                     .is_some_and(|n| dev_cli::factory::service::stopped_after_redo(state, n))
@@ -289,6 +297,7 @@ pub fn scoped(db: &Store, name: &str, args: Value, foreman: bool) -> Result<Valu
                 db.incident()
                     .map_err(|_| "cannot read incident status")?
                     .is_some(),
+                foreman.then_some(db),
             )
         }
         "get_usage" => {

@@ -80,7 +80,10 @@ const CASES: &[TlcCase] = &[
     tlc_case!("Attention", 40),
     tlc_case!("Wake", 46080),
     tlc_case!("Foreman", 128),
-    tlc_case!("TaskRecovery", 3072),
+    tlc_case!("TaskRecovery", 6144),
+    tlc_case!("McpRecovery", 14),
+    tlc_case!("UnsafeMcpRecovery", 0),
+    tlc_case!("StrandedMcpRecovery", 0),
     tlc_case!("WorkerRecovery", 327),
     tlc_case!("SilentRedo", 0),
     tlc_case!("UnsafeScope", 0),
@@ -227,6 +230,7 @@ fn spec_for(case: &str) -> &'static str {
         "Reconcile" | "UnsafeRecheck" => "Reconcile.tla",
         "Adoption" | "Stranded" => "Adoption.tla",
         "TaskRecovery" => "TaskRecovery.tla",
+        "McpRecovery" | "UnsafeMcpRecovery" | "StrandedMcpRecovery" => "McpRecovery.tla",
         "WorkerRecovery" | "SilentRedo" | "UnsafeScope" | "StalePromotion" => "WorkerRecovery.tla",
         "FactoryService" | "UnsafeService" => "FactoryService.tla",
         "PromptRotation" | "UnsafePromptRotation" => "PromptRotation.tla",
@@ -250,6 +254,14 @@ fn spec_for(case: &str) -> &'static str {
 fn case_passes(case: TlcCase, status: &ExitStatus, log: &str) -> bool {
     if matches!(case.name, "SilentRedo" | "UnsafeScope" | "StalePromotion") {
         status.code() == Some(12) && worker_recovery::counterexample(case.name, log)
+    } else if case.name == "StrandedMcpRecovery" {
+        log.contains("Invariant Consistent is violated") && !status.success()
+            && log.contains("not_found") && log.contains("retry_once")
+    } else if case.name == "UnsafeMcpRecovery" {
+        status.code() == Some(12)
+            && log.contains("Invariant Safety is violated.")
+            && log.contains("State 5: <Fail")
+            && log.contains("\"backoff\"")
     } else if case.name == "GuestRace" {
         status.code() == Some(12)
             && log.contains("Invariant Ordered is violated.")
@@ -464,6 +476,34 @@ fn verify_case_output(
         "Wake" => wake::verify(&vectors)?,
         "Foreman" => foreman::verify(&vectors)?,
         "TaskRecovery" => recovery::verify(&vectors)?,
+        "McpRecovery" => {
+            // Compare TLC with a separately compiled real stdio server and
+            // disposable scheduler, including the executor claim boundary.
+            let result = Command::new(env!("CARGO"))
+                .current_dir(env!("CARGO_MANIFEST_DIR"))
+                .args([
+                    "test",
+                    "--locked",
+                    "-p",
+                    "factory-mcp",
+                    "--test",
+                    "stdio",
+                    "exhausted_code_retry_is_one_shot",
+                    "--",
+                    "--exact",
+                ])
+                .env("FACTORY_MCP_VECTORS", &vectors)
+                .output()?;
+            let stdout = String::from_utf8_lossy(&result.stdout);
+            if !result.status.success() || !stdout.contains("1 passed") {
+                return Err(format!(
+                    "MCP recovery mismatch: {stdout} {}",
+                    String::from_utf8_lossy(&result.stderr)
+                )
+                .into());
+            }
+            println!("All 14 MCP recovery projections match real stdio and scheduler claims");
+        }
         "WorkerRecovery" => worker_recovery::verify(&vectors)?,
         "FactoryService" => service::verify(&vectors)?,
         "IssueGate" => issue_gate::verify(&vectors)?,
@@ -649,7 +689,7 @@ mod tests {
 
     #[test]
     fn case_inventory_is_preserved() {
-        assert_eq!(CASES.len(), 63);
+        assert_eq!(CASES.len(), 66);
         let mut names = std::collections::HashSet::new();
         assert!(CASES.iter().all(|case| names.insert(case.name)));
     }

@@ -389,7 +389,7 @@ impl Snapshot {
         self.ordinal = self.ordinal.saturating_add(1);
         self.pending.insert(key, e);
     }
-    fn consumed(&self, decision: &str) -> bool {
+    pub fn consumed(&self, decision: &str) -> bool {
         self.issues
             .values()
             .any(|i| i.decision == decision || i.previous_decisions.contains(decision))
@@ -665,7 +665,23 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
             action,
         } => {
             let control = s.recovery_command(issue, &key, run, &action)?;
-            s.control(p, control)?;
+            if matches!(action, Recovery::RetryOnce { .. }) {
+                // Keep both budgets intact. A second transient blocks immediately.
+                let Command::Resolve { reason, .. } = control else {
+                    return Err("invalid retry".into());
+                };
+                s.get(issue)?
+                    .tasks
+                    .get_mut(&key)
+                    .ok_or("missing retry task")?
+                    .status = Status::Waiting;
+                s.feedback.insert(run, reason);
+                s.events.push(format!(
+                    "issue {issue} authorized one retry after run {run}"
+                ));
+            } else {
+                s.control(p, control)?;
+            }
             if let Recovery::Revise { proposal, .. } = action {
                 s.links.insert(proposal, issue);
             }

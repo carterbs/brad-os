@@ -30,7 +30,8 @@ TLC 2.19 (5a47802), OpenJDK 21.0.13, breadth-first exploration with one worker p
 | Admission | 2,304 | 1,152 | 1 | Exact launch order matched |
 | RoleDispatch | 375 | 45 | 9 | All 15 task and attempt combinations matched |
 | Attention | 80 | 40 | 1 | Wait, clear, recovery and claim ownership matched |
-| TaskRecovery | 6,144 | 3,072 | 1 | Rejection, same-task recovery and fresh planning matched |
+| McpRecovery | 28 | 14 | 5 | Real stdio, mailbox, claims and second failure matched |
+| TaskRecovery | 12,288 | 6,144 | 1 | Rejection, same-task recovery and fresh planning matched |
 | WorkerRecovery | 654 | 327 | 4 | 25 recovery routes and 64 protected promotion gate combinations matched |
 | Adoption | 705 | 353 | 5 | Held publication safety and conditional progress |
 | Reconcile | 5,174 | 2,584 | 5 | Ordinary, retained, and literal-revision carry publication and confirmation safety |
@@ -70,6 +71,8 @@ cargo build --locked -p dev-cli --bin factory-reconcile
 BRAD_TEST_RECONCILER="$PWD/target/debug/factory-reconcile" cargo test --locked -p dev-cli --lib factory::reconcile
 cargo test --locked -p dev-cli --test factory_scheduler
 ```
+
+[McpRecovery](../../formal/factory/McpRecovery.tla) starts with one exhausted Code attempt and a free slot. The runner compares the complete set of bounded TLC projections with the actual MCP subprocess, SQLite mailbox, reducer and service claim in disposable fixtures. It includes stopped bound and never-started cases, duplicate requests, stale consumption, late binding and a second transient. StrandedMcpRecovery restores the binding-only gate. UnsafeMcpRecovery resets the budget and reaches backoff. Both must fail their intended invariant. The model assumes a trusted readiness observation and abstracts the provider after claim. It does not prove VM availability, arbitrary interleavings or unrelated tools.
 
 [TaskRecovery](../../formal/factory/TaskRecovery.tla) crosses actors, provider phases, version, target, blocker, binding, outstanding input, action and decision freshness. The [comparison](../../tools/dev-cli/examples/verify_factory/recovery.rs) checks the reducer and successor identity. The standalone fixture `recovery_through_real_stdio` drives the MCP binary through a disposable database and verifies the resumed thread, new turn and feedback with a fake provider. It never calls a model or live factory.
 

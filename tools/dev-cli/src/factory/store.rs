@@ -239,6 +239,48 @@ impl Store {
         self.foreman_needs_attention(std::iter::empty())
     }
 
+    fn approval<'a>(
+        tx: &'a Connection,
+        state: &Snapshot,
+        (id, decision, key): (u64, &'a str, Option<&str>),
+    ) -> (wake::Approval, impl FnOnce() -> Result<bool, String> + 'a) {
+        let facts = wake::Approval {
+            adopted: state.issues.contains_key(&id),
+            consumed: state.consumed(decision),
+            proposal: key.map(|k| (state.proposals.contains_key(k), state.links.contains_key(k))),
+        };
+        let db = tx;
+        (facts, move || {
+            db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM service_ingress WHERE consumed=0
+                 AND json_extract(request,'$.command.Agree.decision')=?
+                 AND json_extract(request,'$.command.Agree.issue')=?)",
+                params![decision, id],
+                |r| r.get(0),
+            )
+            .map_err(error)
+        })
+    }
+
+    /// Project the same unclaimed decisions that can wake the foreman.
+    pub fn pending_decisions<'a>(
+        &self,
+        version: u64,
+        approvals: impl Iterator<Item = (u64, &'a str, Option<&'a str>)>,
+    ) -> Result<BTreeSet<String>, String> {
+        let tx = self.conn.unchecked_transaction().map_err(error)?;
+        let state = read(&tx)?;
+        require(state.version == version, "refresh issue list")?;
+        let mut pending = BTreeSet::new();
+        for item in approvals {
+            let (approval, queued) = Self::approval(&tx, &state, item);
+            if approval.pending(queued)? {
+                pending.insert(item.1.to_owned());
+            }
+        }
+        Ok(pending)
+    }
+
     /// Only the trusted launcher supplies (issue, decision, optional proposal).
     /// A durable handoff is already owned by the scheduler, even before adoption.
     pub fn foreman_needs_attention<'a>(
@@ -253,25 +295,7 @@ impl Store {
         } else {
             read(&tx)?
         };
-        let approvals = approvals.map(|(id, decision, key)| {
-            let facts = wake::Approval {
-                adopted: state.issues.contains_key(&id),
-                consumed: state.consumed(decision),
-                proposal: key
-                    .map(|k| (state.proposals.contains_key(k), state.links.contains_key(k))),
-            };
-            let db = &tx;
-            (facts, move || {
-                db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM service_ingress WHERE consumed=0
-                 AND json_extract(request,'$.command.Agree.decision')=?
-                 AND json_extract(request,'$.command.Agree.issue')=?)",
-                    params![decision, id],
-                    |r| r.get(0),
-                )
-                .map_err(error)
-            })
-        });
+        let approvals = approvals.map(|item| Self::approval(&tx, &state, item));
         let issues = state.issues.iter().map(|(id, issue)| {
             let tasks = issue.tasks.values().map(|task| {
                 let waiting =
@@ -433,6 +457,16 @@ impl Store {
             _ => {}
         }
         let result = decide(&old, &observed, &self.policy);
+        if result.is_ok() {
+            if let Command::RecoverTask {
+                run,
+                action: Recovery::RetryOnce { head, .. },
+                ..
+            } = &input.command
+            {
+                service::retry_launch(&tx, &old, *run, head)?;
+            }
+        }
         let tx = match &result {
             Ok(change) => guard::after(tx, &self.policy, &old, &observed, change)?,
             Err(_) => tx,
