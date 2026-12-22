@@ -240,8 +240,9 @@ fn isolated_cargo(workspace: &Path, subcommand: &str) -> Command {
     cmd.current_dir(workspace)
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_BUILD_BUILD_DIR")
-        .env("CARGO_PROFILE_TEST_DEBUG", "0")
-        .env("CARGO_PROFILE_DEV_DEBUG", "0")
+        // Keep dependency profiles compatible. Only local relinks omit symbols.
+        .args(["--config", "profile.test.package.dev-cli.debug=0"])
+        .args(["--config", "profile.dev.package.dev-cli.debug=0"])
         .env("CARGO_INCREMENTAL", "1")
         .args([
             subcommand,
@@ -255,7 +256,80 @@ fn isolated_cargo(workspace: &Path, subcommand: &str) -> Command {
     cmd
 }
 
-fn test(workspace: &Path, cases: &[Mutation]) -> Result<Output> {
+// Copy ordinary files into a fresh directory. Never hard-link or follow
+// symlinks back into the original checkout.
+fn copy_artifact(from: &Path, to: &Path) -> Result<()> {
+    let kind = from.symlink_metadata()?.file_type();
+    if kind.is_dir() {
+        fs::create_dir(to)?;
+        for entry in fs::read_dir(from)? {
+            let entry = entry?;
+            copy_artifact(&entry.path(), &to.join(entry.file_name()))?;
+        }
+    } else if kind.is_file() {
+        fs::copy(from, to)?;
+        fs::File::open(to)?.set_modified(from.metadata()?.modified()?)?;
+    }
+    Ok(())
+}
+
+// Only Cargo's registry packages are eligible. In particular never copy
+// local package fingerprints, examples, incremental caches or test programs.
+fn seed_dependencies(source: &Path, workspace: &Path) -> Result<()> {
+    let lock =
+        fs::read_to_string(workspace.join("Cargo.lock"))?.parse::<toml_edit::DocumentMut>()?;
+    let mut registry = std::collections::BTreeSet::new();
+    let mut local = std::collections::BTreeSet::new();
+    for package in lock["package"]
+        .as_array_of_tables()
+        .ok_or("invalid lockfile")?
+    {
+        let names = if package
+            .get("source")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| s.starts_with("registry+"))
+        {
+            &mut registry
+        } else {
+            &mut local
+        };
+        let name = package["name"].as_str().ok_or("invalid package")?;
+        let crate_name = name.replace('-', "_");
+        names.extend([name.to_owned(), format!("lib{crate_name}"), crate_name]);
+    }
+    registry.retain(|name| !local.contains(name));
+    for dir in [".fingerprint", "build", "deps"] {
+        let path = source.join(dir);
+        if !path.try_exists()? || !path.symlink_metadata()?.is_dir() {
+            continue;
+        }
+        let dest = workspace.join("target/debug").join(dir);
+        fs::create_dir_all(&dest)?;
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            let file = entry.file_name();
+            let name = file.to_string_lossy();
+            // Cargo 1.100 groups outputs by package, then hash.
+            if dir == "build" && registry.contains(name.as_ref()) {
+                copy_artifact(&entry.path(), &dest.join(file))?;
+                continue;
+            }
+            let Some((package, suffix)) = name.rsplit_once('-') else {
+                continue;
+            };
+            let hash = suffix.split('.').next().unwrap_or_default();
+            if registry.contains(package)
+                && hash.len() == 16
+                && hash.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                copy_artifact(&entry.path(), &dest.join(file))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn test(workspace: &Path, cases: &[&Mutation]) -> Result<Output> {
     Ok(isolated_cargo(workspace, "test")
         .arg("--lib")
         .args(["--", "--exact", "--test-threads=1", "--format=pretty"])
@@ -273,11 +347,16 @@ fn unique(source: &str, needle: &str) -> Result<usize> {
     }
 }
 
-fn verify(workspace: &Path, mutation: Option<&Mutation>) -> Result<()> {
-    let cases = mutation.map_or(MUTATIONS, std::slice::from_ref);
+fn verify(workspace: &Path, cases: &[&Mutation], mutation: Option<&Mutation>) -> Result<()> {
     let output = test(workspace, cases)?;
     let stdout = String::from_utf8(output.stdout)?;
     let stderr = String::from_utf8(output.stderr)?;
+    if mutation.is_none() {
+        eprintln!(
+            "Baseline build: {} packages compiled",
+            stderr.matches("Compiling ").count()
+        );
+    }
     let passed = if let Some(m) = mutation {
         let path = format!("{SOURCE}/{}", m.test_file);
         let source = fs::read_to_string(workspace.join(&path))?;
@@ -395,8 +474,11 @@ fn main() -> Result<()> {
     let workspace = temp.path();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     stage(workspace)?;
+    if std::env::var_os("FACTORY_SEED_DEPENDENCIES").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        seed_dependencies(&root.join("target/debug"), workspace)?;
+    }
     println!("Checking unmodified scheduler");
-    verify(workspace, None)?;
+    verify(workspace, &mutations, None)?;
     if let Some(path) = &dump {
         differential(workspace, path, false)?;
     }
@@ -409,7 +491,7 @@ fn main() -> Result<()> {
             return Err("mutation must target production code".into());
         }
         fs::write(&source, original.replacen(m.original, m.replacement, 1))?;
-        verify(workspace, Some(m))?;
+        verify(workspace, &[m], Some(m))?;
         if m.original.starts_with("runner.limit =") {
             if let Some(path) = &dump {
                 differential(workspace, path, true)?;
@@ -448,6 +530,62 @@ fn main() -> Result<()> {
 mod tests {
     use super::{isolated_cargo, selection, MUTATIONS};
     use std::collections::BTreeSet;
+
+    #[test]
+    fn only_private_copies_of_registry_dependencies_enter_the_stage() -> super::Result<()> {
+        use std::fs;
+        let original = tempfile::tempdir()?;
+        let stage = tempfile::tempdir()?;
+        super::stage(stage.path())?;
+        let source = original.path();
+        let dependency = "deps/libregex-0123456789abcdef.rlib";
+        let fingerprint = ".fingerprint/regex-0123456789abcdef/lib-regex";
+        let excluded = [
+            "deps/libdev_cli-0123456789abcdef.rlib",
+            "deps/libregex-bad.rlib",
+            ".fingerprint/dev-cli-0123456789abcdef/dep-lib-dev_cli",
+            "build/dev-cli-0123456789abcdef/out/data",
+            "build/dev-cli/0123456789abcdef/out/data",
+            "deps/unknown",
+            "incremental/regex-0123456789abcdef",
+            "examples/probe",
+        ];
+        let grouped = "build/regex/0123456789abcdef/out/file";
+        for path in [dependency, fingerprint, grouped]
+            .into_iter()
+            .chain(excluded)
+        {
+            let file = source.join(path);
+            fs::create_dir_all(file.parent().unwrap())?;
+            fs::write(file, "original")?;
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(source, source.join("deps/libregex-1123456789abcdef.rlib"))?;
+        // A colliding registry entry must never allow a local workspace crate.
+        let lock = stage.path().join("Cargo.lock");
+        let contents = fs::read_to_string(&lock)?;
+        fs::write(
+            lock,
+            format!("{contents}\n[[package]]\nname = 'dev-cli'\nsource = 'registry+test'\n"),
+        )?;
+        super::seed_dependencies(source, stage.path())?;
+        let target = stage.path().join("target/debug");
+        for path in excluded
+            .into_iter()
+            .chain(["deps/libregex-1123456789abcdef.rlib"])
+        {
+            assert!(
+                target.join(path).symlink_metadata().is_err(),
+                "unexpected artifact {path}"
+            );
+        }
+        for path in [dependency, fingerprint, grouped] {
+            assert_eq!(fs::read(target.join(path))?, b"original");
+            fs::write(target.join(path), "changed")?;
+            assert_eq!(fs::read(source.join(path))?, b"original");
+        }
+        Ok(())
+    }
 
     #[test]
     fn every_production_fault_runs_exactly_once_across_ci() {
