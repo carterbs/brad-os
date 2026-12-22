@@ -85,7 +85,8 @@ pub(super) fn attach_question(row: &mut Value, question: &str) {
     }
 }
 
-fn blockers(state: &Snapshot, incident: bool, recovery: Option<&Store>) -> Value {
+fn blockers(state: &Snapshot, incident: bool, db: &Store, foreman: bool) -> Value {
+    let recovery = foreman.then_some(db);
     let mut rows = Vec::new();
     if incident {
         rows.push(json!({"kind":"Quarantined"}));
@@ -150,11 +151,28 @@ fn blockers(state: &Snapshot, incident: bool, recovery: Option<&Store>) -> Value
         if state.recovering.contains(run) {
             rows.push(json!({"issue":r.issue,"task":r.key,"run":run,"kind":"Recovering"}));
         }
-        if r.phase == RunPhase::Escalated {
-            rows.push(json!({"issue":r.issue,"task":r.key,"run":run,"kind":"Escalated","question":"Ownership unconfirmed for two minutes. Slot reserved. Inspect the bound provider turn before any replacement."}));
-        }
-        if matches!(r.phase, RunPhase::Unknown | RunPhase::Draining) {
-            rows.push(json!({"issue":r.issue,"task":r.key,"run":run,"kind":r.phase}));
+        if matches!(
+            r.phase,
+            RunPhase::Unknown | RunPhase::Escalated | RunPhase::Draining
+        ) {
+            let mut row = json!({"issue":r.issue,"task":r.key,"run":run,"kind":r.phase});
+            if r.session.is_none() {
+                if let Ok(Some(key)) = db.launch_key(*run) {
+                    if matches!(db.binding(&key), Ok(None)) {
+                        row["ownership"] = json!("Unbound");
+                        row["launch_stage"]=json!(db.launch_stage(state,*run).unwrap_or("Unavailable"));
+                        row["revision"] = json!(r.revision);
+                        row["slot"] = json!(r.slot);
+                        row["operation"] = json!(key);
+                        row["source_head"] = json!(db.assigned_head(*run).ok());
+                        row["question"]=json!("Slot reserved. Sent launch has no authenticated turn binding. Require two matching provider reads of the original client ID and assignment, or sealed proof that turn/start was never sent. Unverified launches lack a matching send record. Never relaunch on timeout. Review publication after two terminal reads with no active tools.");
+                    }
+                }
+            }
+            if r.phase == RunPhase::Escalated && row["question"].is_null() {
+                row["question"]=json!("Slot reserved. Verify the launch binding and provider turn before any replacement.");
+            }
+            rows.push(row);
         }
     }
     json!({"blockers":rows})
@@ -297,7 +315,8 @@ pub fn scoped(db: &Store, name: &str, args: Value, foreman: bool) -> Result<Valu
                 db.incident()
                     .map_err(|_| "cannot read incident status")?
                     .is_some(),
-                foreman.then_some(db),
+                db,
+                foreman,
             )
         }
         "get_usage" => {

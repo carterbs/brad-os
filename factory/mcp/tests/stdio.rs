@@ -750,7 +750,7 @@ fn dot_accepts_exact_proposal_once_with_no_operator_registration() {
 #[test]
 fn recovery_is_explicit_scoped_and_replay_safe() {
     use dev_cli::factory::{hash, Actor, Command, Effect, Envelope, Intent, Model, Phase, Report};
-    for (revise, reroute) in [(false, false), (true, false), (false, true)] {
+    for (revise, reroute) in [(false, false), (true, false), (false, true), (true, true)] {
         let (dir, mut db, _) = fixture();
         let root = dir.path();
         let policy = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -828,6 +828,36 @@ fn recovery_is_explicit_scoped_and_replay_safe() {
             },
         );
         let (op, _) = db.service_claim().unwrap().unwrap();
+        if revise && reroute {
+            send(
+                &mut db,
+                Actor::Provider,
+                Command::Observe {
+                    run: 1,
+                    report: Report::Unknown,
+                },
+            );
+            send(
+                &mut db,
+                Actor::Provider,
+                Command::Observe {
+                    run: 1,
+                    report: Report::Escalate,
+                },
+            );
+            let view = client.call(502, "live_get_blockers", json!({}));
+            let row = &view["blockers"][0];
+            assert_eq!(row["ownership"], "Unbound");
+            assert_eq!(row["launch_stage"], "Unverified");
+            assert!(row["question"]
+                .as_str()
+                .unwrap()
+                .contains("no authenticated"));
+            assert_eq!(row["operation"], op);
+            assert_eq!(row["source_head"], "main");
+            assert_eq!(db.snapshot().unwrap().claims().len(), 1);
+            continue;
+        }
         let binding =
             dev_cli::factory::codex::Binding::new(1, "thread".into(), "turn".into()).unwrap();
         let session = json!(binding).to_string();

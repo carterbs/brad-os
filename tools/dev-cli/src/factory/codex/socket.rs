@@ -269,6 +269,7 @@ impl Socket {
         prompt: &str,
         schema: Value,
         resume: Option<&str>,
+        before_send: impl FnOnce(&str) -> Result<String, String>,
     ) -> Result<(String, String), String> {
         if !std::path::Path::new(cwd).is_absolute()
             || [model, effort, prompt].iter().any(|s| s.trim().is_empty())
@@ -331,10 +332,11 @@ impl Socket {
         {
             return Err("unexpected Codex execution settings".into());
         }
+        let tag = before_send(thread)?;
         let turn = self.call(
             "turn/start",
             json!({
-                "threadId":thread,"input":[{"type":"text","text":prompt}],
+                "threadId":thread,"clientUserMessageId":tag,"input":[{"type":"text","text":prompt}],
                 "outputSchema":schema,"model":model,"effort":effort
             }),
         )?;
@@ -688,6 +690,7 @@ pub(in crate::factory) mod tests {
                     "prompt",
                     json!({}),
                     previous,
+                    |_| Ok("fixture".into()),
                 )
                 .unwrap_err();
             assert!(err.contains("fresh Code"));
@@ -741,6 +744,7 @@ pub(in crate::factory) mod tests {
                 "prompt",
                 json!({}),
                 None,
+                |_| Ok("fixture".into()),
             );
             assert_eq!(result.is_ok(), ok);
             server.join().unwrap();
@@ -762,6 +766,7 @@ pub(in crate::factory) mod tests {
             "prompt",
             json!({"type":"object"}),
             resume,
+            |_| Ok("fixture".into()),
         )
     }
 

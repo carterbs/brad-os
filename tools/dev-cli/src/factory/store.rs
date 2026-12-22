@@ -6,6 +6,7 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::{path::Path, time::Duration};
 
 mod artifacts;
+mod launch;
 pub use artifacts::artifact_visible;
 pub mod cutover;
 mod epochs;

@@ -901,6 +901,8 @@ impl Service {
             }
         }
         instructions.push_str(decisions::GUIDANCE);
+        let text = prompt.to_string();
+        let tag = self.db.prepare_launch(&state, run, key, &text)?;
         let result = self.socket.as_mut().ok_or("disconnected")?.launch(
             profile,
             reserved.as_ref().map(|(lease, _)| lease.credential()),
@@ -909,9 +911,13 @@ impl Service {
             &spec.effort,
             &self.cwd,
             &instructions,
-            &prompt.to_string(),
+            &text,
             schema,
             resume_thread,
+            |thread| {
+                self.db.arm_launch(key, &tag, thread)?;
+                Ok(tag)
+            },
         );
         let (thread, turn) = match result {
             Ok(ids) => ids,

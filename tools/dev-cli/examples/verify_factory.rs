@@ -92,6 +92,8 @@ const CASES: &[TlcCase] = &[
     tlc_case!("UnsafeRecheck", 0),
     tlc_case!("Adoption", 353),
     tlc_case!("Stranded", 0),
+    tlc_case!("LaunchFence", 16),
+    tlc_case!("UnsafeLaunchFence", 0),
     tlc_case!("FactoryService", 84),
     tlc_case!("UnsafeService", 0),
     tlc_case!("PromptRotation", 112),
@@ -232,6 +234,7 @@ fn spec_for(case: &str) -> &'static str {
         "TaskRecovery" => "TaskRecovery.tla",
         "McpRecovery" | "UnsafeMcpRecovery" | "StrandedMcpRecovery" => "McpRecovery.tla",
         "WorkerRecovery" | "SilentRedo" | "UnsafeScope" | "StalePromotion" => "WorkerRecovery.tla",
+        "LaunchFence" | "UnsafeLaunchFence" => "LaunchFence.tla",
         "FactoryService" | "UnsafeService" => "FactoryService.tla",
         "PromptRotation" | "UnsafePromptRotation" => "PromptRotation.tla",
         "IssueGate" => "IssueGate.tla",
@@ -255,8 +258,10 @@ fn case_passes(case: TlcCase, status: &ExitStatus, log: &str) -> bool {
     if matches!(case.name, "SilentRedo" | "UnsafeScope" | "StalePromotion") {
         status.code() == Some(12) && worker_recovery::counterexample(case.name, log)
     } else if case.name == "StrandedMcpRecovery" {
-        log.contains("Invariant Consistent is violated") && !status.success()
-            && log.contains("not_found") && log.contains("retry_once")
+        log.contains("Invariant Consistent is violated")
+            && !status.success()
+            && log.contains("not_found")
+            && log.contains("retry_once")
     } else if case.name == "UnsafeMcpRecovery" {
         status.code() == Some(12)
             && log.contains("Invariant Safety is violated.")
@@ -336,6 +341,12 @@ fn case_passes(case: TlcCase, status: &ExitStatus, log: &str) -> bool {
             && log.contains("State 2:")
             && log.contains("mode = \"Unverified\"")
             && log.contains("phase = \"Claimed\"")
+    } else if case.name == "UnsafeLaunchFence" {
+        status.code() == Some(12)
+            && log.contains("Invariant Safety is violated.")
+            && log.contains("State 2: <UnsafeNext")
+            && log.contains("claim = FALSE")
+            && log.contains("bound = FALSE")
     } else if case.name == "UnsafeService" {
         status.code() == Some(12)
             && log.contains("Invariant Safety is violated.")
@@ -689,7 +700,7 @@ mod tests {
 
     #[test]
     fn case_inventory_is_preserved() {
-        assert_eq!(CASES.len(), 66);
+        assert_eq!(CASES.len(), 68);
         let mut names = std::collections::HashSet::new();
         assert!(CASES.iter().all(|case| names.insert(case.name)));
     }
