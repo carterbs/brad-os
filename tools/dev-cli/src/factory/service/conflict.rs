@@ -15,12 +15,47 @@ pub(in crate::factory) fn target(s: &Snapshot, r: &Run) -> Option<Resolution> {
             .is_none_or(|v| !v.trim().is_empty() && v.len() <= 2048))
     .then_some(x)
 }
-pub(in crate::factory) fn configure(s: &Snapshot, r: &Run, prompt: &mut Value, x: &Resolution) {
+
+// Prior text is untrusted context. It never enters the target, publication
+// request or evidence. A new worker still verifies the entire combined tree.
+fn observations<'a>(question: &'a str, base: &str) -> Option<&'a str> {
+    let note = question
+        .strip_prefix("INTEGRATION_MOVED ")?
+        .strip_prefix(base)?
+        .strip_prefix(" NOTES ")?;
+    (!note.trim().is_empty() && note.len() <= 2048 && !note.chars().any(char::is_control))
+        .then_some(note)
+}
+
+fn previous_observations(
+    s: &Snapshot,
+    r: &Run,
+    x: &Resolution,
+    question: impl FnOnce(u64) -> Option<String>,
+) -> Option<String> {
+    let n = r.parent.filter(|n| ancestor(s, r, *n))?;
+    let old = target(s, &s.runs[&n])?;
+    if old.tip != x.tip || old.prior != x.prior || old.base == x.base {
+        return None;
+    }
+    observations(&question(n)?, &old.base).map(str::to_owned)
+}
+
+pub(in crate::factory) fn configure(
+    s: &Snapshot,
+    r: &Run,
+    prompt: &mut Value,
+    x: &Resolution,
+    question: impl FnOnce(u64) -> Option<String>,
+) {
     let i = &s.issues[&r.issue];
     prompt["feedback"] = json!(include_str!("../../../../../factory/prompts/conflict.md"));
     prompt["conflict"] = json!({"issue_tip":x.tip,"integration":x.base,"downstream_requirements":i.tasks.values().filter(|t|t.spec.kind!=Kind::Code).map(|t|&t.spec).collect::<Vec<_>>()});
     if let Some(method) = &x.verification_method {
         prompt["conflict"]["verification_method"] = json!(method);
+    }
+    if let Some(note) = previous_observations(s, r, x, question) {
+        prompt["conflict"]["previous_observations"] = json!(note);
     }
     prompt["allowed_paths"] = json!(i.tasks[&r.key].spec.paths);
     prompt.as_object_mut().unwrap().remove("scope");
@@ -198,6 +233,9 @@ pub(in crate::factory) fn eligible_report(s: &Snapshot, r: &Run, q: &str) -> boo
     let Some(old) = target(s, r) else {
         return q.starts_with("Assessment requires review: ");
     };
+    if observations(q, &old.base).is_some() {
+        return true;
+    }
     let parts = q.split_ascii_whitespace().collect::<Vec<_>>();
     match parts.as_slice() {
         ["INTEGRATION_MOVED", base] => *base == old.base,

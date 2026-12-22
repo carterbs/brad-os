@@ -1162,7 +1162,7 @@ fn conflict_proposal_replays_lost_host_response_and_keeps_review_required() {
     db.apply(&pick(&s).unwrap()).unwrap();
     let assigned = db.snapshot().unwrap();
     let mut prompt = serde_json::json!({"scope":"old","repair":"old"});
-    service::conflict::configure(&assigned, &assigned.runs[&4], &mut prompt, &x);
+    service::conflict::configure(&assigned, &assigned.runs[&4], &mut prompt, &x, |_| panic!());
     assert!(prompt["feedback"]
         .as_str()
         .unwrap()
@@ -1201,6 +1201,20 @@ fn conflict_proposal_replays_lost_host_response_and_keeps_review_required() {
     assert!(allowed(3, "Assessment requires review: conflict"));
     assert!(allowed(4, &format!("INTEGRATION_MOVED {}", x.base)));
     assert!(!allowed(4, &format!("INTEGRATION_MOVED {}", x.tip)));
+    let notes = "Dismiss must clear the timer. After dismissal relaunch and check Ready.";
+    let handoff = format!("INTEGRATION_MOVED {} NOTES {notes}", x.base);
+    assert!(allowed(4, &handoff));
+    for invalid in ["".to_owned(), " ".into(), "x".repeat(2049), "a\nb".into()] {
+        assert!(!allowed(
+            4,
+            &format!("INTEGRATION_MOVED {} NOTES {invalid}", x.base)
+        ));
+    }
+    assert!(!allowed(
+        4,
+        &format!("INTEGRATION_MOVED {} NOTES {notes}", x.tip)
+    ));
+    assert!(!allowed(4, &format!("INTEGRATION_MOVED {} extra", x.base)));
     assert!(!allowed(4, "unclear intent"));
     assert!(!allowed(4, "Provider safety flag"));
     assert!(allowed(
@@ -1245,6 +1259,40 @@ fn conflict_proposal_replays_lost_host_response_and_keeps_review_required() {
         Some(moved.clone())
     );
     assert_eq!(fresh.runs[&5].parent, Some(4));
+    let render = |next: &Resolution, q: Option<String>| {
+        let mut p = serde_json::json!({});
+        service::conflict::configure(&fresh, &fresh.runs[&5], &mut p, next, |n| {
+            assert_eq!(n, 4);
+            q
+        });
+        p
+    };
+    let guided = render(&moved, Some(handoff.clone()));
+    assert_eq!(guided["conflict"]["previous_observations"], notes);
+    assert_eq!(
+        guided["conflict"]["verification_method"],
+        "Use a fixed calendar and real UI taps."
+    );
+    assert_eq!(guided["allowed_paths"], serde_json::json!(["src"]));
+    assert!(render(&moved, None)["conflict"]["previous_observations"].is_null());
+    assert!(
+        render(&moved, Some("unrelated".into()))["conflict"]["previous_observations"].is_null()
+    );
+    for wrong in [
+        x.clone(),
+        Resolution {
+            tip: "e".repeat(40),
+            ..moved.clone()
+        },
+        Resolution {
+            prior: Some(99),
+            ..moved.clone()
+        },
+    ] {
+        assert!(
+            render(&wrong, Some(handoff.clone()))["conflict"]["previous_observations"].is_null()
+        );
+    }
     assert!(again(
         &stopped,
         Resolution {

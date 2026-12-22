@@ -843,7 +843,9 @@ impl Service {
                     Report::Blocked("Conflict resolution requires an isolated Code worker".into()),
                 );
             }
-            conflict::configure(&state, attempt, &mut prompt, &x);
+            conflict::configure(&state, attempt, &mut prompt, &x, |n| {
+                self.db.question(n).ok().flatten()
+            });
             instructions.push_str("\n\n");
             instructions.push_str(include_str!("../../../../../factory/prompts/conflict.md"));
         }
