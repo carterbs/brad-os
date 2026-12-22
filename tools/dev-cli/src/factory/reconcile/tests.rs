@@ -87,6 +87,7 @@ fn seed_head(db: &mut Store, parent: &str) -> Request {
     );
     let s = db.snapshot().unwrap();
     Request {
+        revision_carry: None,
         resolution: None,
         recheck: None,
         adoption: None,
@@ -1410,5 +1411,177 @@ fn conflict_proposal_replays_lost_host_response_and_keeps_review_required() {
         after.issues[&1].tasks["review"].status,
         Status::Assigned(_)
     ));
+    db.verify_replay().unwrap();
+}
+
+#[test]
+fn revision_carry_is_an_exact_new_owner_decision_and_stopped_lineage() {
+    let dir=tempfile::tempdir().unwrap();
+    let mut db = Store::open(&dir.path().join("carry.db"), policy()).unwrap();
+    let mut req=seed(&mut db);
+    let mut state=db.snapshot().unwrap();
+    state.strict_priority=true;
+    let issue=state.issues.get_mut(&1).unwrap();
+    issue.revision=2;
+    issue.pr=Some("17".into());
+    let mut task=issue.tasks.remove("a").unwrap();
+    task.spec.key="contract-revision".into();
+    task.spec.paths=BTreeSet::from([CARRY_CONTRACT.into()]);
+    task.last=Some(3);
+    issue.tasks.values_mut().for_each(|t|t.status=Status::Waiting);
+    issue.tasks.insert("contract-revision".into(),task);
+    let prior=state.runs.get_mut(&2).unwrap();
+    prior.key="contract-revision".into();
+    prior.revision=2;
+    let mut latest=prior.clone();
+    latest.parent=Some(2);
+    latest.session=Some(serde_json::to_string(&codex::Binding::new(3,"thread3".into(),"turn3".into()).unwrap()).unwrap());
+    state.runs.insert(3,latest);
+    req.pr=Some("17".into());
+    let carry=RevisionCarry{task:"contract-revision".into(),run:3,published_run:2,published:"f".repeat(40),
+        previous_graph:"a".repeat(64),verified:BTreeMap::from([("old".into(),VerifiedRevisionProof{run:1,head:req.head.clone(),lineage:vec![]})]),project_blob:"b".repeat(40),previous_revision:1,owner_decision:"fixture-owner-carry".into(),
+        conflicts:BTreeSet::from([CARRY_CONTRACT.into(),CARRY_PROJECT.into()])};
+    req.revision_carry=Some(carry.clone());
+    assert!(req.validate_revision_carry(&state,&carry).is_ok());
+    let mut bad=carry.clone();
+    bad.conflicts.insert("ios/BradOS/BradOS/App/Foo.swift".into());
+    assert!(req.validate_revision_carry(&state,&bad).is_err());
+    let mut bad=carry.clone();bad.previous_revision=0;
+    assert!(req.validate_revision_carry(&state,&bad).is_err());
+    let mut bad=carry.clone();bad.owner_decision=String::new();
+    assert!(req.validate_revision_carry(&state,&bad).is_err());
+    let mut copy=req.clone();copy.id="other".into();
+    state.reconciliations.insert(copy.id.clone(),Claim{request:copy,observed_base:None});
+    assert!(req.validate_revision_carry(&state,&carry).is_err());
+    assert!(state.consumed(&carry.owner_decision));
+    let mut reused=agree(9);
+    if let Command::Agree{decision,..}=&mut reused.command {*decision=carry.owner_decision.clone();}
+    assert!(decide(&state,&reused,&policy()).is_err());
+}
+
+
+#[test]
+fn retained_revision_requires_checked_history_and_does_not_credit_blocked_code() {
+    let dir=tempfile::tempdir().unwrap();
+    let mut db=Store::open(&dir.path().join("history.db"),policy()).unwrap();
+    let req=seed(&mut db);
+    let current=db.snapshot().unwrap();
+    let revision=current.issues[&req.issue].revision;
+    let (prior,satisfied)=db.retained_revision(req.issue,revision).unwrap();
+    assert_eq!(prior,current.issues[&req.issue]);
+    assert!(!satisfied.contains_key("a"));
+    assert!(db.retained_revision(req.issue,revision+1).is_err());
+    assert!(db.retained_revision(req.issue+1,revision).is_err());
+}
+
+#[test]
+fn revision_carry_journal_requires_retained_lineage_and_preserves_fresh_qa() {
+    let dir=tempfile::tempdir().unwrap();
+    let mut policy=policy();
+    policy.paths.extend([CARRY_CONTRACT.into(),CARRY_PROJECT.into()]);
+    let mut db=Store::open(&dir.path().join("carry-journal.db"),policy.clone()).unwrap();
+    let agents=agents::Agents::load(&manifest_path()).unwrap();
+    let (_,pin)=deployment(&agents).pins().unwrap();
+    db.service_init(&pin).unwrap();
+    db.apply(&Envelope{source:"runtime".into(),id:"priority-recover/fixture".into(),
+      actor:Actor::Provider,expected:Some(db.snapshot().unwrap().version),at:0,schema:1,command:Command::Recover}).unwrap();
+    let mut agreement=agree(1);
+    if let Command::Agree {head,..}=&mut agreement.command {*head="a".repeat(40);}
+    db.apply(&agreement).unwrap();
+    let send=|db:&mut Store,actor,command| {
+        let version=db.snapshot().unwrap().version;
+        db.apply(&Envelope{source:"carry-fixture".into(),id:format!("step-{version}"),actor,expected:Some(version),at:0,schema:1,command}).unwrap();
+    };
+    db.service_claim().unwrap().unwrap();
+    let mut original=plan();
+    original.tasks[0].paths=BTreeSet::from([CARRY_PROJECT.into()]);
+    send(&mut db,Actor::Provider,Command::Observe{run:1,report:Report::Plan(original)});
+    let start=|db:&mut Store, id:u64| {
+        let (key,_)=db.service_claim().unwrap().unwrap();
+        let binding=codex::Binding::new(id,format!("thread{id}"),format!("turn{id}")).unwrap();
+        db.bind(&key,&serde_json::to_string(&binding).unwrap()).unwrap();
+        send(db,Actor::Provider,Command::Observe{run:id,report:binding.started(Model::Luna)});
+    };
+    start(&mut db,2);
+    send(&mut db,Actor::Provider,Command::Observe{run:2,report:Report::Submitted});
+    for result in [Receipt::Verified{candidate:Some("b".repeat(40))},Receipt::Published("b".repeat(40)),Receipt::PullRequest("17".into())] {
+        let (key,_)=db.claim().unwrap().unwrap();
+        send(&mut db,Actor::Provider,Command::Receipt{key,result});
+    }
+    let before=db.snapshot().unwrap();
+    let previous_graph=before.issues[&1].graph.clone().unwrap();
+    let revision=before.issues[&1].revision;
+    let (_,verified)=db.retained_revision(1,revision).unwrap();
+    assert_eq!(verified["a"].run,2);
+    assert_eq!(verified["a"].head,"b".repeat(40));
+    send(&mut db,Actor::Provider,Command::Feedback{issue:1,key:"a".into(),reason:"invalidated test".into()});
+    let draining=db.snapshot().unwrap().issues[&1].tasks["a"].last.unwrap();
+    start(&mut db,draining);
+    send(&mut db,Actor::Dot,Command::Hold{issue:1,reason:"carry fixture".into()});
+    db.service_claim().unwrap().unwrap(); // send cancellation
+    send(&mut db,Actor::Provider,Command::Observe{run:draining,report:Report::Cancelled});
+    assert!(db.retained_revision(1,revision).unwrap().1.is_empty());
+    // A recorded ordinary host reconciliation carries the actual previous
+    // publication forward, while an invalidated status alone has no authority.
+    let current=db.snapshot().unwrap();
+    let old=Request{revision_carry:None,resolution:None,recheck:None,adoption:None,
+        delivery_ref:DELIVERY_REF.into(),service_pin:pin.clone(),id:"carry-old".into(),project:current.project.clone(),
+        issue:1,version:current.version,intent:current.issues[&1].digest.clone(),pr:Some("17".into()),
+        head:"b".repeat(40),base:"c".repeat(40),candidate:"d".repeat(40),tree:"e".repeat(40),evidence:"f".repeat(64)};
+    let mut old_remote=Fake{tip:old.head.clone(),integration:old.base.clone(),pushes:0,lose:false};
+    execute(&mut db,&old,&mut old_remote).unwrap();
+    let (_,verified)=db.retained_revision(1,revision).unwrap();
+    assert_eq!(verified["a"].head,"b".repeat(40));
+    assert_eq!(verified["a"].lineage,vec![("d".repeat(40),Some("c".repeat(40)))]);
+    let mut revised=plan();
+    revised.tasks[0].key="contract-revision".into();
+    revised.tasks[0].paths=BTreeSet::from([CARRY_CONTRACT.into()]);
+    send(&mut db,Actor::Dot,Command::Revise{issue:1,plan:revised});
+    let current=db.snapshot().unwrap();
+    let published_run=current.issues[&1].tasks["contract-revision"].last.unwrap();
+    start(&mut db,published_run);
+    send(&mut db,Actor::Provider,Command::Observe{run:published_run,report:Report::Blocked("retained publication".into())});
+    send(&mut db,Actor::Dot,Command::Resolve{issue:1,key:Some("contract-revision".into()),reason:"assess".into()});
+    let run=db.snapshot().unwrap().issues[&1].tasks["contract-revision"].last.unwrap();
+    start(&mut db,run);
+    send(&mut db,Actor::Provider,Command::Observe{run,report:Report::Blocked("review".into())});
+    send(&mut db,Actor::Dot,Command::Hold{issue:1,reason:"approved mechanical carry".into()});
+    let before=db.snapshot().unwrap();
+    let req=Request{revision_carry:Some(RevisionCarry{task:"contract-revision".into(),run,published_run,published:"1".repeat(40),
+        previous_graph,verified,project_blob:"2".repeat(40),previous_revision:revision,owner_decision:"unique-carry".into(),
+        conflicts:BTreeSet::from([CARRY_CONTRACT.into(),CARRY_PROJECT.into()])}),resolution:None,recheck:None,adoption:None,
+        delivery_ref:DELIVERY_REF.into(),service_pin:pin,id:"carry-final".into(),project:before.project.clone(),
+        issue:1,version:before.version,intent:before.issues[&1].digest.clone(),pr:Some("17".into()),
+        head:"d".repeat(40),base:"3".repeat(40),candidate:"4".repeat(40),tree:"5".repeat(40),evidence:"6".repeat(64)};
+    let mut remote=Fake{tip:"1".repeat(40),integration:req.base.clone(),pushes:0,lose:true};
+    assert_eq!(execute(&mut db,&req,&mut remote).unwrap_err(),"connection lost");
+    let sent=remote.tip.clone();
+    remote.tip="1".repeat(40);
+    assert!(execute(&mut db,&req,&mut remote).is_err());
+    assert_eq!(remote.pushes,1);
+    remote.tip=sent;
+    execute(&mut db,&req,&mut remote).unwrap();
+    let held=db.snapshot().unwrap();
+    assert_eq!(held.issues[&1].head,req.candidate);
+    assert_eq!(held.issues[&1].tasks,before.issues[&1].tasks);
+    assert!(held.paused.contains(&1));
+    assert_eq!(held.issues[&1].pr,Some("17".into()));
+    let mut reused=agree(9);
+    if let Command::Agree{decision,..}=&mut reused.command {*decision="unique-carry".into();}
+    assert!(db.apply(&reused).is_err());
+    let mut changed=intent();changed.outcome.push_str(" revised");
+    assert!(db.apply(&Envelope{source:"carry-fixture".into(),id:"reused-amend".into(),actor:Actor::Dot,
+        expected:Some(db.snapshot().unwrap().version),at:0,schema:1,command:Command::Amend {
+          issue:1,digest:hash(&changed),intent:changed,decision:"unique-carry".into()
+        }}).is_err());
+    // Exact same receipt replays, but no second publication may occur.
+    execute(&mut db,&req,&mut remote).unwrap();
+    assert_eq!(remote.pushes,1);
+    send(&mut db,Actor::Dot,Command::Resolve{issue:1,key:None,reason:"release verified carry".into()});
+    send(&mut db,Actor::Dot,Command::RecoverTask{issue:1,key:"contract-revision".into(),run,
+        action:Recovery::Guide{rationale:"fresh exact tree QA".into(),options:None}});
+    let after=db.snapshot().unwrap();
+    assert!(after.pending.values().any(|e|matches!(e,Effect::Launch{head,resume:None,..} if head==&req.candidate)));
+    assert!(after.pending.values().all(|e|!matches!(e,Effect::Launch{head,..} if head==&"1".repeat(40))));
     db.verify_replay().unwrap();
 }

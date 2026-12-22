@@ -393,6 +393,8 @@ impl Snapshot {
         self.issues
             .values()
             .any(|i| i.decision == decision || i.previous_decisions.contains(decision))
+            || self.reconciliations.values().any(|claim|claim.request.revision_carry.as_ref()
+                .is_some_and(|carry|carry.owner_decision==decision))
     }
     fn get(&mut self, id: u64) -> Result<&mut Issue, String> {
         self.issues
