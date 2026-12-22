@@ -343,6 +343,9 @@ impl Service {
                 continue;
             }
             self.report(run, report)?;
+            if confirmed {
+                self.cache.stopped(run);
+            }
         }
         Ok(())
     }

@@ -94,3 +94,37 @@ all approved issues, including open ones. Approval-to-merge percentiles use
 completed jobs. The optional executor log supplies paired simulator attempts
 and execution time for failed attempts after subtracting queue time. An
 unmatched start or finish contributes only to the unpaired count.
+
+## Cargo output retention
+
+The pinned BradOS executor checks stopped attempts after recording the provider
+result and releasing VM leases. It rereads state after private refill. The
+exclusive executor lock serializes cleanup with launch, retry and recovery.
+This maintenance step produces no scheduler command, journal transition,
+claim release or provider action. A crash can leave a partial cache. The
+first cycle and subsequent 30-second passes revisit up to eight run IDs in
+descending order, plus one recent stop per cycle. A restart resets the cursor.
+No directory listing of the temporary root or age threshold grants ownership.
+
+Only a private checkpoint with matching run, task, revision, issue, device and
+inode qualifies. Imported path-only records and unregistered historical jobs
+stay untouched. Within worktree/target only debug and release deps are
+eligible. The host checks Cargo's tag, locks the profile and dependency
+directory, checks owner, device, links, binary header and the exact rustc
+dep-info output path. It uses descriptor-relative operations and never runs
+retained code. Keep evidence outside target. Incremental state, build scripts,
+hard links, alternate trees and all recovery material remain. An active or
+uncertain claim on the issue, pending work on the run, VM lease, failed
+process inventory or job reference in ps or lsof defers cleanup.
+
+Deploy the reviewed service through the normal pinned cutover with
+BRAD_FACTORY_CACHE_MODE unset. Inspect cargo-cache JSON on service stderr
+through a full cursor rotation. Compare allocated_before with allocated_after
+and check deferred reasons. To enable deletion set BRAD_FACTORY_CACHE_MODE=apply
+on the sole executor and restart through the same controlled procedure.
+Unset it and restart to revert to preview. No separate sweeper should run.
+Counters use 512-byte allocated blocks of eligible files with confirmed unlink.
+APFS clones, snapshots and open handles can change actual volume savings.
+An interrupted pass may have no final log. Retry uses remaining files only.
+Process inventory is a snapshot. Keep unrelated writers and manual builds
+out of retained jobs. The executor lock does not fence external operators.

@@ -1,5 +1,6 @@
 //! Save the locator before the worker can be interrupted. Keep the registry
-//! outside the sandbox. Never open a worker file or run Git in a retained job.
+//! outside the sandbox. Locator recovery never opens worker files or runs Git.
+pub(super) mod cache;
 use super::*;
 use std::{
     fs, io,
@@ -24,7 +25,9 @@ Look for HANDOFF.md, Journey.swift, harnesses, evidence, source.txt and journey.
 Adapt reviewed test setup in the new job. For Code recover in-scope work from
 recovery.patch and worktree, including staged, unstaged, untracked and locally
 committed files. Compare with the old base and current head to preserve other work.
-Keep old jobs intact. Use only this run's branch and authority. Checks stay detached
+Keep old jobs intact. Cargo dependency binaries in worktree/target are disposable.
+Keep all evidence and recovery files outside target. Use only this run's branch
+and authority. Checks stay detached
 and read-only. If files are missing, continue from verified refs and the assignment.
 Resolve uncertain publication before any remote write. Keep all current QA and
 publication gates. A checkpoint alone never proves success.";
@@ -274,7 +277,7 @@ mod tests {
     use crate::factory::fixtures::*;
     use std::{fs, os::unix::fs::symlink};
 
-    fn assignment() -> Snapshot {
+    pub(super) fn assignment() -> Snapshot {
         let initial = decide(&Snapshot::default(), &agree(1), &policy())
             .unwrap()
             .state;
@@ -295,7 +298,7 @@ mod tests {
         .state
     }
 
-    fn retry(s: &mut Snapshot, id: u64) {
+    pub(super) fn retry(s: &mut Snapshot, id: u64) {
         let old = s.runs.get_mut(&id).unwrap();
         let mut new = old.clone();
         old.stopped = Some(5);
@@ -304,7 +307,7 @@ mod tests {
         s.runs.insert(id + 1, new);
     }
 
-    fn launch(root: &Path, s: &Snapshot, id: u64) -> Value {
+    pub(super) fn launch(root: &Path, s: &Snapshot, id: u64) -> Value {
         let mut p = json!({"allowed_paths": [], "head": "b".repeat(40)});
         attach(root, root, s, id, &mut p, |_| Some("a".repeat(40))).unwrap();
         assert_eq!(p["allowed_paths"], json!([]));

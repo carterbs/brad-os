@@ -420,6 +420,7 @@ pub struct Service {
     retry_protection: Instant,
     polls: BTreeMap<String, Instant>,
     merge_enabled: bool,
+    cache: checkpoint::cache::Reaper,
     vm_leases: BTreeMap<u64, vm::Lease>,
     _lock: ExecutorLock,
 }
@@ -534,6 +535,7 @@ impl Service {
             retry_protection: Instant::now(),
             polls: BTreeMap::new(),
             merge_enabled,
+            cache: Default::default(),
             vm_leases: BTreeMap::new(),
             _lock: lock,
         };
@@ -1127,10 +1129,12 @@ impl Service {
     }
     fn cycle(&mut self) -> Result<(), String> {
         self.drain()?;
-        let state = self.db.snapshot()?;
+        let mut state = self.db.snapshot()?;
         if Instant::now() >= self.next_batch {
             self.next_batch = Instant::now() + Duration::from_secs(30);
             self.recover_private(&state, now()?)?;
+            // Refill can reserve another attempt. Recheck before releasing leases or caches.
+            state = self.db.snapshot()?;
         }
         self.vm_leases.retain(|id, lease| {
             state.runs.get(id).is_some_and(|run| {
@@ -1139,6 +1143,11 @@ impl Service {
                     && !state.recovering.contains(id)
             })
         });
+        // The executor lock spans this pass and every dispatch/recovery.
+        // A stopped VM lease has been dropped before touching any outputs.
+        if self.agents.endpoint == identity::ENDPOINT && state.project == "brados-live" {
+            self.cache.tick(&state, &self.vm_leases);
+        }
         let at = now()?;
         for (&id, run) in &state.runs {
             if run.phase == RunPhase::Unknown

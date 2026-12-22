@@ -1453,6 +1453,7 @@ mod tests {
                 retry_protection: Instant::now(),
                 polls: BTreeMap::new(),
                 merge_enabled: false,
+                cache: Default::default(),
                 vm_leases: BTreeMap::new(),
                 _lock: executor_lock(&path).unwrap(),
             };
