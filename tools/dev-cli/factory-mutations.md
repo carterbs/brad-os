@@ -6,7 +6,9 @@ Run from the repository root with the normal Rust toolchain.
 cargo run --locked -p dev-cli --example factory_mutations
 ```
 
-The example stages the current working tree's Rust sources, workspace manifests and lockfile in a temporary directory. It includes uncommitted Rust changes. The staged source stays isolated, while Cargo uses the checkout's target directory as a shared build cache for compatible dependencies. Child Cargo commands use `--locked --offline` after the outer Cargo invocation has resolved the dependencies. Cargo fingerprints the staged package and its changed sources; each mutant still has to fail at its exact assertion.
+The example stages the current working tree's Rust sources, workspace manifests and lockfile in a temporary directory. It includes uncommitted Rust changes. Each staged build has a private temporary Cargo target, including when the caller configured another target directory. Child Cargo commands use `--locked --offline` after the outer invocation has resolved dependencies. The checkout’s Cargo target never receives mutant binaries. While the over-admission mutant still exists, the runner builds and runs a clean admission comparison in the checkout against all 1,152 original TLC decisions.
+
+The default command exercises all fourteen faults. CI runs five disjoint shards. Shard zero requires a fresh admission dump from the pinned TLC runner and tests the over-admission defect. Shards one through four divide the other thirteen faults. Each runner verifies its own unmodified baseline before applying faults. Any failed, skipped or cancelled shard prevents the required Factory safety check from succeeding.
 
 First all designated tests must pass on the staged source. The runner then edits one production expression at a time, runs its designated test and restores the original file. The following observations must detect the corresponding faults.
 

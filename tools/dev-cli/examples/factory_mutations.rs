@@ -2,12 +2,13 @@
 //! See ../factory-mutations.md for the failure contract.
 use std::{
     error::Error,
-    ffi::OsStr,
     fs,
     path::{Path, PathBuf},
     process::{Command, Output},
 };
 
+#[path = "verify_factory/admission.rs"]
+mod admission;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const SOURCE: &str = "tools/dev-cli/src/factory";
 
@@ -216,34 +217,33 @@ fn stage(workspace: &Path) -> Result<()> {
     Ok(())
 }
 
-fn shared_target_dir(root: &Path, configured: Option<&OsStr>) -> PathBuf {
-    let Some(configured) = configured.filter(|path| !path.is_empty()) else {
-        return root.join("target");
-    };
-    let configured = Path::new(configured);
-    if configured.is_absolute() {
-        configured.to_path_buf()
-    } else {
-        root.join(configured)
-    }
-}
-
-fn test(workspace: &Path, target_dir: &Path, cases: &[Mutation]) -> Result<Output> {
-    Ok(Command::new(env!("CARGO"))
-        .current_dir(workspace)
+// Cargo fingerprints are not an isolation boundary between copies of the
+// same package. Never let a staged crate write into the invoking checkout.
+fn isolated_cargo(workspace: &Path, subcommand: &str) -> Command {
+    let mut cmd = Command::new(env!("CARGO"));
+    cmd.current_dir(workspace)
+        .env_remove("CARGO_TARGET_DIR")
+        .env_remove("CARGO_BUILD_BUILD_DIR")
+        .env("CARGO_PROFILE_TEST_DEBUG", "0")
+        .env("CARGO_PROFILE_DEV_DEBUG", "0")
+        .env("CARGO_INCREMENTAL", "1")
         .args([
-            "test",
+            subcommand,
             "--locked",
             "--offline",
             "-p",
             "dev-cli",
-            "--lib",
             "--target-dir",
         ])
-        .arg(target_dir)
+        .arg(workspace.join("target"));
+    cmd
+}
+
+fn test(workspace: &Path, cases: &[Mutation]) -> Result<Output> {
+    Ok(isolated_cargo(workspace, "test")
+        .arg("--lib")
         .args(["--", "--exact", "--test-threads=1", "--format=pretty"])
         .args(cases.iter().map(|c| c.test))
-        .env("CARGO_INCREMENTAL", "1")
         .env("CARGO_TERM_COLOR", "never")
         .env("RUST_BACKTRACE", "0")
         .output()?)
@@ -257,9 +257,9 @@ fn unique(source: &str, needle: &str) -> Result<usize> {
     }
 }
 
-fn verify(workspace: &Path, target_dir: &Path, mutation: Option<&Mutation>) -> Result<()> {
+fn verify(workspace: &Path, mutation: Option<&Mutation>) -> Result<()> {
     let cases = mutation.map_or(MUTATIONS, std::slice::from_ref);
-    let output = test(workspace, target_dir, cases)?;
+    let output = test(workspace, cases)?;
     let stdout = String::from_utf8(output.stdout)?;
     let stderr = String::from_utf8(output.stderr)?;
     let passed = if let Some(m) = mutation {
@@ -291,7 +291,7 @@ fn verify(workspace: &Path, target_dir: &Path, mutation: Option<&Mutation>) -> R
 
 // Run the exact same production-vs-TLC comparison inside the isolated build.
 // A compiler error, a broken baseline or an incomplete dump cannot kill a mutant.
-fn differential(workspace: &Path, target_dir: &Path, dump: &Path, mutated: bool) -> Result<()> {
+fn differential(workspace: &Path, dump: &Path, mutated: bool) -> Result<()> {
     let examples = workspace.join("tools/dev-cli/examples");
     fs::create_dir_all(examples.join("verify_factory"))?;
     fs::copy(
@@ -305,19 +305,8 @@ fn main()->Result<(),Box<dyn std::error::Error>> {
     admission::verify(std::path::Path::new(&std::env::args_os().nth(1).unwrap()))
 }"#,
     )?;
-    let result = Command::new(env!("CARGO"))
-        .current_dir(workspace)
-        .args([
-            "run",
-            "--locked",
-            "--offline",
-            "-p",
-            "dev-cli",
-            "--example",
-            "probe",
-            "--target-dir",
-        ])
-        .arg(target_dir)
+    let result = isolated_cargo(workspace, "run")
+        .args(["--example", "probe"])
         .arg("--")
         .arg(dump)
         .output()?;
@@ -339,22 +328,63 @@ fn main()->Result<(),Box<dyn std::error::Error>> {
     Ok(())
 }
 
+// Shard zero owns the TLC differential and must receive its fresh dump.
+// All other jobs independently stage and test their own unmodified baseline.
+fn selection(args: Vec<std::ffi::OsString>) -> Result<(Vec<&'static Mutation>, Option<PathBuf>)> {
+    let (shard, dump) = match args.as_slice() {
+        [] => (None, None),
+        [file] if !file.to_string_lossy().starts_with('-') => (None, Some(PathBuf::from(file))),
+        [flag, id, file] if flag == "--shard" && id == "0" => (Some(0), Some(PathBuf::from(file))),
+        [flag, id] if flag == "--shard" => {
+            let n = id.to_str().ok_or("invalid shard")?.parse::<usize>()?;
+            if !(1..=4).contains(&n) {
+                return Err(
+                    "expected mutation shard 1 through 4 or shard 0 with an admission dump".into(),
+                );
+            }
+            (Some(n), None)
+        }
+        _ => return Err("expected [dump] or --shard N [dump for shard 0]".into()),
+    };
+    let mut index = 0;
+    let mut selected = vec![];
+    for mutation in MUTATIONS {
+        let group = if mutation.original.starts_with("runner.limit =") {
+            0
+        } else {
+            let n = 1 + index % 4;
+            index += 1;
+            n
+        };
+        if shard.is_none_or(|n| n == group) {
+            selected.push(mutation);
+        }
+    }
+    if selected.is_empty() {
+        return Err("empty mutation shard".into());
+    }
+    Ok((selected, dump))
+}
+
 fn main() -> Result<()> {
+    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    if let [mode, path] = args.as_slice() {
+        if mode == "--check-clean" {
+            return admission::verify(Path::new(path));
+        }
+    }
+    let (mutations, dump) = selection(args)?;
+    let dump = dump.map(fs::canonicalize).transpose()?;
     let temp = tempfile::tempdir()?;
     let workspace = temp.path();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let target_dir = shared_target_dir(&root, std::env::var_os("CARGO_TARGET_DIR").as_deref());
     stage(workspace)?;
     println!("Checking unmodified scheduler");
-    verify(workspace, &target_dir, None)?;
-    let dump = std::env::args_os()
-        .nth(1)
-        .map(fs::canonicalize)
-        .transpose()?;
+    verify(workspace, None)?;
     if let Some(path) = &dump {
-        differential(workspace, &target_dir, path, false)?;
+        differential(workspace, path, false)?;
     }
-    for m in MUTATIONS {
+    for m in mutations {
         println!("Injecting fault: {}", m.name);
         let source = workspace.join(SOURCE).join(m.file);
         let original = fs::read_to_string(&source)?;
@@ -363,10 +393,33 @@ fn main() -> Result<()> {
             return Err("mutation must target production code".into());
         }
         fs::write(&source, original.replacen(m.original, m.replacement, 1))?;
-        verify(workspace, &target_dir, Some(m))?;
+        verify(workspace, Some(m))?;
         if m.original.starts_with("runner.limit =") {
             if let Some(path) = &dump {
-                differential(workspace, &target_dir, path, true)?;
+                differential(workspace, path, true)?;
+                // Before restoring the mutant or tearing its workspace down,
+                // build a clean verifier in the original target. A leak from
+                // staged Cargo outputs must fail the same 1,152 decisions.
+                if !Command::new(env!("CARGO"))
+                    .current_dir(&root)
+                    .args([
+                        "run",
+                        "--locked",
+                        "--offline",
+                        "-p",
+                        "dev-cli",
+                        "--example",
+                        "factory_mutations",
+                        "--",
+                        "--check-clean",
+                    ])
+                    .arg(path)
+                    .status()?
+                    .success()
+                {
+                    return Err("mutated artifacts contaminated the clean admission check".into());
+                }
+                println!("Clean checkout still matches all admission decisions");
             }
         }
         fs::write(source, original)?;
@@ -377,38 +430,66 @@ fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::shared_target_dir;
-    use std::{ffi::OsStr, path::Path};
+    use super::{isolated_cargo, selection, MUTATIONS};
+    use std::collections::BTreeSet;
 
     #[test]
-    fn defaults_to_the_repository_target_directory() {
-        assert_eq!(
-            shared_target_dir(Path::new("/repo"), None),
-            Path::new("/repo/target")
-        );
+    fn every_production_fault_runs_exactly_once_across_ci() {
+        let mut all = BTreeSet::new();
+        let workflow = include_str!("../../../.github/workflows/ci.yml");
+        assert!(workflow.contains("shard: [0, 1, 2, 3, 4]"));
+        for shard in 0..=4 {
+            let mut args = vec!["--shard".to_string(), shard.to_string()];
+            if shard == 0 {
+                args.push("vectors.dump".into());
+            }
+            let (selected, dump) = selection(args.iter().map(Into::into).collect()).unwrap();
+            assert_eq!(dump.is_some(), shard == 0);
+            assert!((1..=4).contains(&selected.len()));
+            for item in selected {
+                assert_eq!(item.original.starts_with("runner.limit ="), shard == 0);
+                assert!(all.insert(item.name));
+            }
+        }
+        assert_eq!(all.len(), MUTATIONS.len());
+        assert_eq!(all.len(), 14);
+        assert_eq!(selection(vec![]).unwrap().0.len(), 14);
+        assert!(selection(vec!["vectors.dump".into()]).unwrap().1.is_some());
     }
 
     #[test]
-    fn resolves_relative_target_directories_from_the_repository_root() {
-        assert_eq!(
-            shared_target_dir(Path::new("/repo"), Some(OsStr::new("build/cache"))),
-            Path::new("/repo/build/cache")
-        );
+    fn invalid_or_incomplete_shard_cannot_succeed() {
+        for args in [
+            "--shard",
+            "--shard 0",
+            "--shard 5",
+            "--shard 2 dump",
+            "--shard invalid",
+            "--shard 0 dump extra",
+            "--unknown",
+        ] {
+            assert!(
+                selection(args.split_whitespace().map(Into::into).collect()).is_err(),
+                "{args}"
+            );
+        }
     }
-
     #[test]
-    fn preserves_absolute_target_directories() {
-        assert_eq!(
-            shared_target_dir(Path::new("/repo"), Some(OsStr::new("/tmp/cargo-target"))),
-            Path::new("/tmp/cargo-target")
-        );
-    }
-
-    #[test]
-    fn empty_target_configuration_uses_the_repository_default() {
-        assert_eq!(
-            shared_target_dir(Path::new("/repo"), Some(OsStr::new(""))),
-            Path::new("/repo/target")
-        );
+    fn test_and_differential_commands_ignore_the_parent_target() {
+        let stage = tempfile::tempdir().unwrap();
+        for action in ["test", "run"] {
+            let cmd = isolated_cargo(stage.path(), action);
+            let args = cmd.get_args().collect::<Vec<_>>();
+            assert_eq!(
+                args.last().unwrap(),
+                &stage.path().join("target").as_os_str()
+            );
+            assert_eq!(args[args.len() - 2], "--target-dir");
+            for name in ["CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"] {
+                assert!(cmd
+                    .get_envs()
+                    .any(|(key, value)| key == name && value.is_none()));
+            }
+        }
     }
 }

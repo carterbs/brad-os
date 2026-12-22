@@ -33,7 +33,7 @@ use std::{
     env,
     error::Error,
     fs,
-    panic::{AssertUnwindSafe, catch_unwind},
+    panic::{catch_unwind, AssertUnwindSafe},
     path::{Path, PathBuf},
     process::{Command, ExitStatus},
     sync::{
@@ -170,17 +170,15 @@ where
                 let sender = sender.clone();
                 let next = &next;
                 let run = &run;
-                scope.spawn(move || {
-                    loop {
-                        let index = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(item) = items.get(index) else {
-                            break;
-                        };
-                        let result = catch_unwind(AssertUnwindSafe(|| run(item)))
-                            .unwrap_or_else(|_| Err("verification worker panicked".to_string()));
-                        if sender.send((index, result)).is_err() {
-                            break;
-                        }
+                scope.spawn(move || loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = items.get(index) else {
+                        break;
+                    };
+                    let result = catch_unwind(AssertUnwindSafe(|| run(item)))
+                        .unwrap_or_else(|_| Err("verification worker panicked".to_string()));
+                    if sender.send((index, result)).is_err() {
+                        break;
                     }
                 })
             })
@@ -308,7 +306,7 @@ fn case_passes(case: TlcCase, status: &ExitStatus, log: &str) -> bool {
             && log.contains("available = TRUE")
             && log.contains("matchedQuietReads = 0")
     } else if case.name == "LegacyStop" {
-        !status.success()
+        status.code() == Some(13)
             && log.contains("Temporal properties were violated")
             && log.contains("matchedQuietReads = 2")
     } else if case.name == "UnsafeRecheck" {
@@ -459,6 +457,17 @@ fn verify_case_output(
     Ok(())
 }
 
+fn admission_only(
+    output: Option<&Path>,
+    mode: Option<&std::ffi::OsStr>,
+) -> Result<bool, &'static str> {
+    match mode {
+        None => Ok(false),
+        Some(flag) if flag == "--admission-only" && output.is_some() => Ok(true),
+        _ => Err("expected JAR [DUMP [--admission-only]]"),
+    }
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let jar = env::args_os()
         .nth(1)
@@ -471,6 +480,30 @@ fn main() -> Result<(), Box<dyn Error>> {
     let jar = temp.path().join("tla2tools.jar");
     fs::write(&jar, bytes)?;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../formal/factory");
+    let admission_dump = env::args_os().nth(2).map(PathBuf::from);
+    let mode = env::args_os().nth(3);
+    if env::args_os().nth(4).is_some() {
+        return Err("unexpected model runner argument".into());
+    }
+    if admission_only(admission_dump.as_deref(), mode.as_deref())? {
+        // The mutation shard never consumes another job's unverified artifact.
+        // Run this one small model again with the same jar and Rust comparison.
+        let admission = CASES
+            .iter()
+            .find(|c| c.name == "Admission")
+            .ok_or("missing Admission case")?;
+        let output = run_case(*admission, &root, &jar, temp.path())?;
+        if !output.passed {
+            return Err(format!(
+                "unexpected Admission result: {} {}",
+                output.status, output.stderr
+            )
+            .into());
+        }
+        verify_case_output(&output, admission_dump.as_deref())?;
+        println!("Verified and exported {}", output.case.name);
+        return Ok(());
+    }
     let mut tasks = Vec::with_capacity(CASES.len() + 2);
     tasks.push(VerificationTask::QueueRefinement);
     tasks.extend(
@@ -504,7 +537,6 @@ fn main() -> Result<(), Box<dyn Error>> {
             .map(VerificationOutput::DeliveryRefinement)
             .map_err(|error| format!("Delivery refinement: {error}")),
     });
-    let admission_dump = env::args_os().nth(2).map(PathBuf::from);
     let mut failures = Vec::new();
     let mut case_outputs = std::iter::repeat_with(|| None)
         .take(CASES.len())
@@ -566,8 +598,37 @@ fn main() -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Barrier;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Barrier;
+
+    #[cfg(unix)]
+    #[test]
+    fn legacy_trace_must_end_with_the_expected_temporal_counterexample() {
+        use std::os::unix::process::ExitStatusExt;
+        let case = tlc_case!("LegacyStop", 0);
+        let log = "Temporal properties were violated.\nmatchedQuietReads = 2";
+        for status in [0, 42 << 8, 15, 12 << 8] {
+            assert!(!case_passes(case, &ExitStatus::from_raw(status), log));
+        }
+        let expected = ExitStatus::from_raw(13 << 8);
+        assert!(case_passes(case, &expected, log));
+        assert!(!case_passes(
+            case,
+            &expected,
+            "Temporal properties were violated."
+        ));
+    }
+
+    #[test]
+    fn only_an_explicit_admission_export_can_select_a_single_model() {
+        assert!(!admission_only(None, None).unwrap());
+        assert!(!admission_only(Some("vectors".as_ref()), None).unwrap());
+        assert!(
+            admission_only(Some("vectors".as_ref()), Some("--admission-only".as_ref())).unwrap()
+        );
+        assert!(admission_only(None, Some("--admission-only".as_ref())).is_err());
+        assert!(admission_only(Some("vectors".as_ref()), Some("--unknown".as_ref())).is_err());
+    }
 
     #[test]
     fn case_inventory_is_preserved() {
