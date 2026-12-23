@@ -7,6 +7,9 @@ mod watch;
 pub(super) use watch::requested as paired;
 
 const APP: &str = "com.bradcarter.brad-os";
+// These guests run their own loopback API and Firestore emulator. The separate
+// fixture-only simulator mode bypasses both API requests and Keychain reads.
+const EMULATOR_BUILD: &str = "BRAD_OS_SYNTHETIC_QA=NO";
 fn cmd(name: &str, args: &[&str]) -> Command {
     let mut c = Command::new(name);
     let work = std::env::current_dir().expect("guest work directory");
@@ -310,6 +313,7 @@ fn journey(share: &str, bundles: &mut Vec<proof::Bundle>) -> io::Result<()> {
                 // Simulator-only ad hoc signing preserves the application identifier
                 // required by SecItemAdd. No development certificate or profile.
                 "CODE_SIGN_IDENTITY=-",
+                EMULATOR_BUILD,
                 "build",
             ],
         ),
@@ -481,6 +485,7 @@ fn app_tests(id: &str) -> io::Result<()> {
             "-parallel-testing-enabled",
             "NO",
             "CODE_SIGN_IDENTITY=-",
+            EMULATOR_BUILD,
         ],
     )
     .stdin(Stdio::null())
@@ -835,6 +840,16 @@ mod tests {
             fs::write("Journey/Checks/Journey.swift", "import XCTest").unwrap();
             assert!(watch::Pair::create("dummy").unwrap().is_none());
             assert!(evidence.log.contains("-only-testing:BradOSTests"));
+            let app_commands: Vec<_> = evidence
+                .log
+                .lines()
+                .filter(|line| line.contains("-scheme BradOS "))
+                .collect();
+            assert_eq!(app_commands.len(), 2);
+            for command in app_commands {
+                assert!(command.contains("BRAD_OS_SYNTHETIC_QA=NO"), "{command}");
+                assert!(!command.contains("BRAD_OS_SYNTHETIC_QA=YES"));
+            }
             assert!(evidence
                 .log
                 .contains("BradOSTests result bundle passed 72 tests"));
