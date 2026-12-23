@@ -2,6 +2,7 @@
 //! attachments, is worker evidence and has no authority over release gates.
 use super::*;
 use std::thread::sleep;
+mod fast;
 mod meals;
 mod watch;
 pub(super) use watch::requested as paired;
@@ -168,6 +169,10 @@ fn prepare(share: &str) -> io::Result<()> {
     logged(generate, false)
 }
 fn services() -> io::Result<()> {
+    compile_backend()?;
+    start_backend()
+}
+fn compile_backend() -> io::Result<()> {
     logged(
         cmd(
             "./node",
@@ -178,7 +183,9 @@ fn services() -> io::Result<()> {
             ],
         ),
         false,
-    )?;
+    )
+}
+fn start_backend() -> io::Result<()> {
     logged(
         cmd(
             "jdk/bin/java",
@@ -230,27 +237,63 @@ fn services() -> io::Result<()> {
         logged(api, true)?;
     }
     for _ in 0..120 {
-        if ["18223", "18224"]
-            .iter()
-            .all(|port| output(&mut cmd("nc", &["-z", "127.0.0.1", port])).is_ok())
-            && output(&mut cmd(
-                "curl",
-                &[
-                    "-fsS",
-                    "--max-time",
-                    "2",
-                    "http://127.0.0.1:18221/api/dev/health",
-                ],
-            ))
-            .is_ok()
-        {
+        if healthy() {
             return Ok(());
         }
         sleep(Duration::from_secs(1));
     }
     Err(Error::other("guest service readiness timeout"))
 }
-fn journey(share: &str, bundles: &mut Vec<proof::Bundle>) -> io::Result<()> {
+fn healthy() -> bool {
+    ["18223", "18224"]
+        .iter()
+        .all(|port| output(&mut cmd("nc", &["-z", "127.0.0.1", port])).is_ok())
+        && output(&mut cmd(
+            "curl",
+            &[
+                "-fsS",
+                "--max-time",
+                "2",
+                "http://127.0.0.1:18221/api/dev/health",
+            ],
+        ))
+        .is_ok()
+}
+const CREATE_PHONE: &[&str] = &[
+    "simctl",
+    "create",
+    "Factory",
+    "com.apple.CoreSimulator.SimDeviceType.iPhone-17",
+    "com.apple.CoreSimulator.SimRuntime.iOS-26-5",
+];
+
+fn app_build(dest: &str, jobs: &str, packages: &str) -> Command {
+    cmd(
+        "xcodebuild",
+        &[
+            "-project",
+            "ios/BradOS/BradOS.xcodeproj",
+            "-scheme",
+            "BradOS",
+            "-destination",
+            dest,
+            "-derivedDataPath",
+            "dd",
+            "-clonedSourcePackagesDirPath",
+            packages,
+            "-disableAutomaticPackageResolution",
+            "-skipPackageUpdates",
+            "-jobs",
+            jobs,
+            // Simulator-only ad hoc signing preserves the application identifier
+            // required by SecItemAdd. No development certificate or profile.
+            "CODE_SIGN_IDENTITY=-",
+            EMULATOR_BUILD,
+        ],
+    )
+}
+
+fn standard_start(share: &str) -> io::Result<(String, Option<watch::Pair>)> {
     prepare(share).map_err(|e| Error::new(e.kind(), format!("prepare offline inputs: {e}")))?;
     // Only the opt-in archive includes the wrapper. Run it inside this
     // disposable guest, before starting any backend or simulator processes.
@@ -273,17 +316,8 @@ fn journey(share: &str, bundles: &mut Vec<proof::Bundle>) -> io::Result<()> {
         .status()?;
         require(status.success(), "BradOSCore tests failed")?;
     }
-    let device = String::from_utf8(output(&mut cmd(
-        "xcrun",
-        &[
-            "simctl",
-            "create",
-            "Factory",
-            "com.apple.CoreSimulator.SimDeviceType.iPhone-17",
-            "com.apple.CoreSimulator.SimRuntime.iOS-26-5",
-        ],
-    ))?)
-    .map_err(Error::other)?;
+    let device =
+        String::from_utf8(output(&mut cmd("xcrun", CREATE_PHONE))?).map_err(Error::other)?;
     let id = device.trim();
     let pair = watch::Pair::create(id)?;
     let dest = format!("platform=iOS Simulator,id={id}");
@@ -292,34 +326,46 @@ fn journey(share: &str, bundles: &mut Vec<proof::Bundle>) -> io::Result<()> {
         pair.boot()?;
     }
     services().map_err(|e| Error::new(e.kind(), format!("start synthetic services: {e}")))?;
-    logged(
-        cmd(
-            "xcodebuild",
-            &[
-                "-project",
-                "ios/BradOS/BradOS.xcodeproj",
-                "-scheme",
-                "BradOS",
-                "-destination",
-                &dest,
-                "-derivedDataPath",
-                "dd",
-                "-clonedSourcePackagesDirPath",
-                "SourcePackages",
-                "-disableAutomaticPackageResolution",
-                "-skipPackageUpdates",
-                "-jobs",
-                "3",
-                // Simulator-only ad hoc signing preserves the application identifier
-                // required by SecItemAdd. No development certificate or profile.
-                "CODE_SIGN_IDENTITY=-",
-                EMULATOR_BUILD,
-                "build",
-            ],
-        ),
-        false,
-    )?;
+    let mut build = app_build(&dest, "3", "SourcePackages");
+    build.arg("build");
+    logged(build, false)?;
     logged(cmd("xcrun", &["simctl", "bootstatus", id, "-b"]), false)?;
+    Ok((device, pair))
+}
+
+// Store only elapsed times and fixed phase names. Keep evidence out of the
+// bounded compiler tail so a large build cannot evict timing or test results.
+struct Timing {
+    start: Instant,
+    entries: std::sync::Mutex<String>,
+}
+impl Timing {
+    fn new() -> Self {
+        Self {
+            start: Instant::now(),
+            entries: Default::default(),
+        }
+    }
+    fn record(&self, name: &'static str, duration: Duration) {
+        if let Ok(mut entries) = self.entries.lock() {
+            entries.push_str(&format!("VM timing {name}={}ms\n", duration.as_millis()));
+        }
+    }
+    fn mark(&self, name: &'static str) {
+        self.record(name, self.start.elapsed());
+    }
+}
+
+fn journey(share: &str, bundles: &mut Vec<proof::Bundle>, timing: &Timing) -> io::Result<()> {
+    let (device, pair) = if fast::eligible(share)? {
+        (fast::start(share, timing)?, None)
+    } else {
+        timing.mark("standard");
+        standard_start(share)?
+    };
+    let id = device.trim();
+    let dest = format!("platform=iOS Simulator,id={id}");
+    timing.mark("ready_to_install");
     if let Some(pair) = &pair {
         pair.register()?;
     } else {
@@ -331,6 +377,7 @@ fn journey(share: &str, bundles: &mut Vec<proof::Bundle>) -> io::Result<()> {
         cmd("xcrun", &["simctl", "io", id, "screenshot", "initial.png"]),
         false,
     )?;
+    timing.mark("first_screenshot");
     if let Some(pair) = &pair {
         // Both processes drive only their own simulator. Their two app
         // instances communicate through the real WatchConnectivity session.
@@ -613,7 +660,9 @@ fn run(share: &str, work: &str, writer: impl Write) -> io::Result<()> {
     fs::create_dir(work)?;
     std::env::set_current_dir(work)?;
     let mut bundles = Vec::new();
-    let result = journey(share, &mut bundles);
+    let timing = Timing::new();
+    let result = journey(share, &mut bundles, &timing);
+    timing.mark("journey_end");
     let mut images = Vec::new();
     if let Ok(first) = image(Path::new("initial.png")) {
         images.push(first);
@@ -647,6 +696,7 @@ fn run(share: &str, work: &str, writer: impl Write) -> io::Result<()> {
         }
     }
     let mut log = format!("journey result {result:?}\n");
+    log.push_str(&timing.entries.into_inner().unwrap_or_default());
     fn tail(mut file: File) -> io::Result<String> {
         use std::io::{Seek, SeekFrom};
         file.seek(SeekFrom::Start(
@@ -874,12 +924,14 @@ mod tests {
             fs::remove_file("ios/BradOS/BradOS/GoogleService-Info.plist").unwrap();
             // Prepare extracts the kit again, so use a persistent failure flag.
             fs::write("reject-core", "").unwrap();
-            assert!(
-                journey(root.join("share").to_str().unwrap(), &mut Vec::new())
-                    .unwrap_err()
-                    .to_string()
-                    .contains("BradOSCore tests failed")
-            );
+            assert!(journey(
+                root.join("share").to_str().unwrap(),
+                &mut Vec::new(),
+                &Timing::new()
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("BradOSCore tests failed"));
             assert!(evidence.log.contains("com.bradcarter.brad-os"));
             assert!(evidence.log.contains("-disableAutomaticPackageResolution"));
             assert!(evidence.log.contains("CODE_SIGN_IDENTITY=-"));

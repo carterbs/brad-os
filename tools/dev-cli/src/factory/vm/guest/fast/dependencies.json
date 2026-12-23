@@ -1,0 +1,621 @@
+{
+  "objects": {
+    "defaults": {
+      "INFOPLIST_FILE": "",
+      "PRODUCT_NAME": "$(TARGET_NAME)",
+      "MACH_O_TYPE": "mh_object",
+      "GENERATE_MASTER_OBJECT_FILE": "NO",
+      "CLANG_COVERAGE_MAPPING_LINKER_ARGS": "NO",
+      "CLANG_ENABLE_MODULES": "YES",
+      "CLANG_ENABLE_OBJC_ARC": "YES",
+      "DEFINES_MODULE": "YES",
+      "SWIFT_INSTALL_OBJC_HEADER": "NO",
+      "SKIP_INSTALL": "YES",
+      "USE_HEADERMAP": "NO",
+      "STRIP_INSTALLED_PRODUCT": "NO",
+      "SWIFT_VERSION": "5.0",
+      "SWIFT_ENABLE_BARE_SLASH_REGEX": "NO",
+      "SUPPORTS_TEXT_BASED_API": "NO",
+      "PACKAGE_RESOURCE_TARGET_KIND": "regular",
+      "GENERATED_MODULEMAP_DIR": "$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)",
+      "ASSETCATALOG_COMPILER_APPICON_NAME": "",
+      "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "",
+      "TARGETED_DEVICE_FAMILY": "1,2,3,4,6,7",
+      "KEEP_PRIVATE_EXTERNS": "NO"
+    },
+    "targets": {
+      "BradOSCore": {
+        "source": "BradOSCore/Sources/BradOSCore",
+        "depends": [],
+        "swift": true,
+        "settings": {
+          "PRODUCT_BUNDLE_IDENTIFIER": "bradoscore.BradOSCore",
+          "SWIFT_ACTIVE_COMPILATION_CONDITIONS": "$(inherited) SWIFT_PACKAGE SWIFT_MODULE_RESOURCE_BUNDLE_UNAVAILABLE",
+          "GCC_PREPROCESSOR_DEFINITIONS": "$(inherited)",
+          "GCC_C_LANGUAGE_STANDARD": "",
+          "CLANG_CXX_LANGUAGE_STANDARD": "",
+          "SWIFT_PACKAGE_NAME": "bradoscore",
+          "SWIFT_OBJC_INTERFACE_HEADER_DIR": "$(GENERATED_MODULEMAP_DIR)",
+          "SWIFT_OBJC_INTERFACE_HEADER_NAME": "BradOSCore-Swift.h",
+          "MODULEMAP_PATH": "$(GENERATED_MODULEMAP_DIR)/BradOSCore.modulemap",
+          "MODULEMAP_FILE_CONTENTS": "module BradOSCore {\nheader \"BradOSCore-Swift.h\"\nexport *\n}",
+          "HEADER_SEARCH_PATHS": [
+            "$(inherited)"
+          ],
+          "OTHER_CFLAGS": [
+            "$(inherited)",
+            "-DXcode"
+          ],
+          "OTHER_SWIFT_FLAGS": [
+            "$(inherited)",
+            "-DXcode"
+          ]
+        }
+      },
+      "FirebaseAppCheckInterop": {
+        "source": "../../SourcePackages/checkouts/firebase-ios-sdk/FirebaseAppCheck/Interop",
+        "depends": [],
+        "swift": false,
+        "settings": {
+          "PRODUCT_BUNDLE_IDENTIFIER": "firebase-ios-sdk.FirebaseAppCheckInterop",
+          "SWIFT_ACTIVE_COMPILATION_CONDITIONS": "$(inherited) SWIFT_PACKAGE SWIFT_MODULE_RESOURCE_BUNDLE_UNAVAILABLE",
+          "GCC_PREPROCESSOR_DEFINITIONS": "$(inherited) SWIFT_PACKAGE",
+          "GCC_C_LANGUAGE_STANDARD": "c99",
+          "CLANG_CXX_LANGUAGE_STANDARD": "gnu++14",
+          "MODULEMAP_PATH": "$(GENERATED_MODULEMAP_DIR)/FirebaseAppCheckInterop.modulemap",
+          "MODULEMAP_FILE_CONTENTS": "module FirebaseAppCheckInterop {\numbrella header \"$(SRCROOT)/../../SourcePackages/checkouts/firebase-ios-sdk/FirebaseAppCheck/Interop/Public/FirebaseAppCheckInterop/FirebaseAppCheckInterop.h\"\nexport *\n}",
+          "HEADER_SEARCH_PATHS": [
+            "$(inherited)",
+            "$(SRCROOT)/../../SourcePackages/checkouts/firebase-ios-sdk/FirebaseAppCheck/Interop/Public",
+            "$(SRCROOT)/../../SourcePackages/checkouts/firebase-ios-sdk"
+          ],
+          "OTHER_CFLAGS": [
+            "$(inherited)",
+            "-DXcode"
+          ],
+          "OTHER_SWIFT_FLAGS": [
+            "$(inherited)",
+            "-DXcode"
+          ]
+        }
+      },
+      "Firebase": {
+        "source": "../../SourcePackages/checkouts/firebase-ios-sdk/CoreOnly/Sources",
+        "depends": [],
+        "swift": false,
+        "settings": {
+          "PRODUCT_BUNDLE_IDENTIFIER": "firebase-ios-sdk.Firebase",
+          "SWIFT_ACTIVE_COMPILATION_CONDITIONS": "$(inherited) SWIFT_PACKAGE SWIFT_MODULE_RESOURCE_BUNDLE_UNAVAILABLE",
+          "GCC_PREPROCESSOR_DEFINITIONS": "$(inherited) SWIFT_PACKAGE",
+          "GCC_C_LANGUAGE_STANDARD": "c99",
+          "CLANG_CXX_LANGUAGE_STANDARD": "gnu++14",
+          "MODULEMAP_PATH": "",
+          "MODULEMAP_FILE_CONTENTS": "",
+          "HEADER_SEARCH_PATHS": [
+            "$(inherited)",
+            "$(SRCROOT)/../../SourcePackages/checkouts/firebase-ios-sdk/CoreOnly/Sources"
+          ],
+          "OTHER_CFLAGS": [
+            "$(inherited)",
+            "-DXcode"
+          ],
+          "OTHER_SWIFT_FLAGS": [
+            "$(inherited)",
+            "-DXcode"
+          ]
+        }
+      },
+      "GoogleUtilities-NSData": {
+        "source": "../../SourcePackages/checkouts/GoogleUtilities/GoogleUtilities/NSData+zlib",
+        "depends": [
+          "GoogleUtilities_GoogleUtilities-NSData"
+        ],
+        "swift": false,
+        "settings": {
+          "PRODUCT_BUNDLE_IDENTIFIER": "googleutilities.GoogleUtilities-NSData",
+          "SWIFT_ACTIVE_COMPILATION_CONDITIONS": "$(inherited) SWIFT_PACKAGE SWIFT_MODULE_RESOURCE_BUNDLE_AVAILABLE",
+          "GCC_PREPROCESSOR_DEFINITIONS": "$(inherited) SWIFT_PACKAGE",
+          "GCC_C_LANGUAGE_STANDARD": "c99",
+          "CLANG_CXX_LANGUAGE_STANDARD": "gnu++14",
+          "GENERATE_RESOURCE_ACCESSORS": "YES",
+          "PACKAGE_RESOURCE_BUNDLE_NAME": "GoogleUtilities_GoogleUtilities-NSData",
+          "MODULEMAP_PATH": "$(GENERATED_MODULEMAP_DIR)/GoogleUtilities-NSData.modulemap",
+          "MODULEMAP_FILE_CONTENTS": "module GoogleUtilities_NSData {\numbrella \"$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities/GoogleUtilities/NSData+zlib/Public\"\nexport *\n}",
+          "HEADER_SEARCH_PATHS": [
+            "$(inherited)",
+            "$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities/GoogleUtilities/NSData+zlib/Public",
+            "$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities"
+          ],
+          "OTHER_CFLAGS": [
+            "$(inherited)",
+            "-DXcode"
+          ],
+          "OTHER_SWIFT_FLAGS": [
+            "$(inherited)",
+            "-DXcode"
+          ]
+        }
+      },
+      "FirebaseCoreInternal": {
+        "source": "../../SourcePackages/checkouts/firebase-ios-sdk/FirebaseCore/Internal/Sources",
+        "depends": [
+          "GoogleUtilities-NSData",
+          "Firebase_FirebaseCoreInternal"
+        ],
+        "swift": true,
+        "settings": {
+          "PRODUCT_BUNDLE_IDENTIFIER": "firebase-ios-sdk.FirebaseCoreInternal",
+          "SWIFT_ACTIVE_COMPILATION_CONDITIONS": "$(inherited) SWIFT_PACKAGE SWIFT_MODULE_RESOURCE_BUNDLE_AVAILABLE",
+          "GCC_PREPROCESSOR_DEFINITIONS": "$(inherited)",
+          "GCC_C_LANGUAGE_STANDARD": "c99",
+          "CLANG_CXX_LANGUAGE_STANDARD": "gnu++14",
+          "GENERATE_RESOURCE_ACCESSORS": "YES",
+          "PACKAGE_RESOURCE_BUNDLE_NAME": "Firebase_FirebaseCoreInternal",
+          "SWIFT_PACKAGE_NAME": "firebase_ios_sdk",
+          "SWIFT_OBJC_INTERFACE_HEADER_DIR": "$(GENERATED_MODULEMAP_DIR)",
+          "SWIFT_OBJC_INTERFACE_HEADER_NAME": "FirebaseCoreInternal-Swift.h",
+          "MODULEMAP_PATH": "$(GENERATED_MODULEMAP_DIR)/FirebaseCoreInternal.modulemap",
+          "MODULEMAP_FILE_CONTENTS": "module FirebaseCoreInternal {\nheader \"FirebaseCoreInternal-Swift.h\"\nexport *\n}",
+          "HEADER_SEARCH_PATHS": [
+            "$(inherited)",
+            "$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities/GoogleUtilities/NSData+zlib/Public"
+          ],
+          "OTHER_CFLAGS": [
+            "$(inherited)",
+            "-DXcode",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/GoogleUtilities-NSData.modulemap"
+          ],
+          "OTHER_SWIFT_FLAGS": [
+            "$(inherited)",
+            "-DXcode",
+            "-Xcc",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/GoogleUtilities-NSData.modulemap"
+          ]
+        }
+      },
+      "third-party-IsAppEncrypted": {
+        "source": "../../SourcePackages/checkouts/GoogleUtilities/third_party/IsAppEncrypted",
+        "depends": [],
+        "swift": false,
+        "settings": {
+          "PRODUCT_BUNDLE_IDENTIFIER": "googleutilities.third-party-IsAppEncrypted",
+          "SWIFT_ACTIVE_COMPILATION_CONDITIONS": "$(inherited) SWIFT_PACKAGE SWIFT_MODULE_RESOURCE_BUNDLE_UNAVAILABLE",
+          "GCC_PREPROCESSOR_DEFINITIONS": "$(inherited) SWIFT_PACKAGE",
+          "GCC_C_LANGUAGE_STANDARD": "c99",
+          "CLANG_CXX_LANGUAGE_STANDARD": "gnu++14",
+          "MODULEMAP_PATH": "$(GENERATED_MODULEMAP_DIR)/third-party-IsAppEncrypted.modulemap",
+          "MODULEMAP_FILE_CONTENTS": "module third_party_IsAppEncrypted {\numbrella \"$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities/third_party/IsAppEncrypted/Public\"\nexport *\n}",
+          "HEADER_SEARCH_PATHS": [
+            "$(inherited)",
+            "$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities/third_party/IsAppEncrypted/Public",
+            "$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities"
+          ],
+          "OTHER_CFLAGS": [
+            "$(inherited)",
+            "-DXcode"
+          ],
+          "OTHER_SWIFT_FLAGS": [
+            "$(inherited)",
+            "-DXcode"
+          ]
+        }
+      },
+      "GoogleUtilities-Environment": {
+        "source": "../../SourcePackages/checkouts/GoogleUtilities/GoogleUtilities/Environment",
+        "depends": [
+          "third-party-IsAppEncrypted",
+          "GoogleUtilities_GoogleUtilities-Environment"
+        ],
+        "swift": false,
+        "settings": {
+          "PRODUCT_BUNDLE_IDENTIFIER": "googleutilities.GoogleUtilities-Environment",
+          "SWIFT_ACTIVE_COMPILATION_CONDITIONS": "$(inherited) SWIFT_PACKAGE SWIFT_MODULE_RESOURCE_BUNDLE_AVAILABLE",
+          "GCC_PREPROCESSOR_DEFINITIONS": "$(inherited) SWIFT_PACKAGE",
+          "GCC_C_LANGUAGE_STANDARD": "c99",
+          "CLANG_CXX_LANGUAGE_STANDARD": "gnu++14",
+          "GENERATE_RESOURCE_ACCESSORS": "YES",
+          "PACKAGE_RESOURCE_BUNDLE_NAME": "GoogleUtilities_GoogleUtilities-Environment",
+          "MODULEMAP_PATH": "$(GENERATED_MODULEMAP_DIR)/GoogleUtilities-Environment.modulemap",
+          "MODULEMAP_FILE_CONTENTS": "module GoogleUtilities_Environment {\numbrella \"$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities/GoogleUtilities/Environment/Public\"\nexport *\n}",
+          "HEADER_SEARCH_PATHS": [
+            "$(inherited)",
+            "$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities/third_party/IsAppEncrypted/Public",
+            "$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities/GoogleUtilities/Environment/Public",
+            "$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities"
+          ],
+          "OTHER_CFLAGS": [
+            "$(inherited)",
+            "-DXcode",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/third-party-IsAppEncrypted.modulemap"
+          ],
+          "OTHER_SWIFT_FLAGS": [
+            "$(inherited)",
+            "-DXcode",
+            "-Xcc",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/third-party-IsAppEncrypted.modulemap"
+          ]
+        }
+      },
+      "GoogleUtilities-Logger": {
+        "source": "../../SourcePackages/checkouts/GoogleUtilities/GoogleUtilities/Logger",
+        "depends": [
+          "GoogleUtilities-Environment",
+          "GoogleUtilities_GoogleUtilities-Logger"
+        ],
+        "swift": false,
+        "settings": {
+          "PRODUCT_BUNDLE_IDENTIFIER": "googleutilities.GoogleUtilities-Logger",
+          "SWIFT_ACTIVE_COMPILATION_CONDITIONS": "$(inherited) SWIFT_PACKAGE SWIFT_MODULE_RESOURCE_BUNDLE_AVAILABLE",
+          "GCC_PREPROCESSOR_DEFINITIONS": "$(inherited) SWIFT_PACKAGE",
+          "GCC_C_LANGUAGE_STANDARD": "c99",
+          "CLANG_CXX_LANGUAGE_STANDARD": "gnu++14",
+          "GENERATE_RESOURCE_ACCESSORS": "YES",
+          "PACKAGE_RESOURCE_BUNDLE_NAME": "GoogleUtilities_GoogleUtilities-Logger",
+          "MODULEMAP_PATH": "$(GENERATED_MODULEMAP_DIR)/GoogleUtilities-Logger.modulemap",
+          "MODULEMAP_FILE_CONTENTS": "module GoogleUtilities_Logger {\numbrella \"$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities/GoogleUtilities/Logger/Public\"\nexport *\n}",
+          "HEADER_SEARCH_PATHS": [
+            "$(inherited)",
+            "$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities/third_party/IsAppEncrypted/Public",
+            "$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities/GoogleUtilities/Environment/Public",
+            "$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities/GoogleUtilities/Logger/Public",
+            "$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities"
+          ],
+          "OTHER_CFLAGS": [
+            "$(inherited)",
+            "-DXcode",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/third-party-IsAppEncrypted.modulemap",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/GoogleUtilities-Environment.modulemap"
+          ],
+          "OTHER_SWIFT_FLAGS": [
+            "$(inherited)",
+            "-DXcode",
+            "-Xcc",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/third-party-IsAppEncrypted.modulemap",
+            "-Xcc",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/GoogleUtilities-Environment.modulemap"
+          ]
+        }
+      },
+      "FirebaseCore": {
+        "source": "../../SourcePackages/checkouts/firebase-ios-sdk/FirebaseCore/Sources",
+        "depends": [
+          "Firebase",
+          "FirebaseCoreInternal",
+          "GoogleUtilities-Environment",
+          "GoogleUtilities-Logger",
+          "Firebase_FirebaseCore"
+        ],
+        "swift": false,
+        "settings": {
+          "PRODUCT_BUNDLE_IDENTIFIER": "firebase-ios-sdk.FirebaseCore",
+          "SWIFT_ACTIVE_COMPILATION_CONDITIONS": "$(inherited) SWIFT_PACKAGE SWIFT_MODULE_RESOURCE_BUNDLE_AVAILABLE",
+          "GCC_PREPROCESSOR_DEFINITIONS": "$(inherited) SWIFT_PACKAGE Firebase_VERSION=11.0.0",
+          "GCC_C_LANGUAGE_STANDARD": "c99",
+          "CLANG_CXX_LANGUAGE_STANDARD": "gnu++14",
+          "GENERATE_RESOURCE_ACCESSORS": "YES",
+          "PACKAGE_RESOURCE_BUNDLE_NAME": "Firebase_FirebaseCore",
+          "MODULEMAP_PATH": "$(GENERATED_MODULEMAP_DIR)/FirebaseCore.modulemap",
+          "MODULEMAP_FILE_CONTENTS": "module FirebaseCore {\numbrella header \"$(SRCROOT)/../../SourcePackages/checkouts/firebase-ios-sdk/FirebaseCore/Sources/Public/FirebaseCore/FirebaseCore.h\"\nexport *\n}",
+          "HEADER_SEARCH_PATHS": [
+            "$(inherited)",
+            "$(SRCROOT)/../../SourcePackages/checkouts/firebase-ios-sdk/CoreOnly/Sources",
+            "$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities/GoogleUtilities/NSData+zlib/Public",
+            "$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities/third_party/IsAppEncrypted/Public",
+            "$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities/GoogleUtilities/Environment/Public",
+            "$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities/GoogleUtilities/Logger/Public",
+            "$(SRCROOT)/../../SourcePackages/checkouts/firebase-ios-sdk/FirebaseCore/Sources/Public",
+            "$(SRCROOT)/../../SourcePackages/checkouts/firebase-ios-sdk"
+          ],
+          "OTHER_CFLAGS": [
+            "$(inherited)",
+            "-DXcode",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/GoogleUtilities-NSData.modulemap",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/FirebaseCoreInternal.modulemap",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/third-party-IsAppEncrypted.modulemap",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/GoogleUtilities-Environment.modulemap",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/GoogleUtilities-Logger.modulemap"
+          ],
+          "OTHER_SWIFT_FLAGS": [
+            "$(inherited)",
+            "-DXcode",
+            "-Xcc",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/GoogleUtilities-NSData.modulemap",
+            "-Xcc",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/FirebaseCoreInternal.modulemap",
+            "-Xcc",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/third-party-IsAppEncrypted.modulemap",
+            "-Xcc",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/GoogleUtilities-Environment.modulemap",
+            "-Xcc",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/GoogleUtilities-Logger.modulemap"
+          ]
+        }
+      },
+      "FBLPromises": {
+        "source": "../../SourcePackages/checkouts/promises/Sources/FBLPromises",
+        "depends": [
+          "Promises_FBLPromises"
+        ],
+        "swift": false,
+        "settings": {
+          "PRODUCT_BUNDLE_IDENTIFIER": "promises.FBLPromises",
+          "SWIFT_ACTIVE_COMPILATION_CONDITIONS": "$(inherited) SWIFT_PACKAGE SWIFT_MODULE_RESOURCE_BUNDLE_AVAILABLE",
+          "GCC_PREPROCESSOR_DEFINITIONS": "$(inherited) SWIFT_PACKAGE",
+          "GCC_C_LANGUAGE_STANDARD": "",
+          "CLANG_CXX_LANGUAGE_STANDARD": "",
+          "GENERATE_RESOURCE_ACCESSORS": "YES",
+          "PACKAGE_RESOURCE_BUNDLE_NAME": "Promises_FBLPromises",
+          "MODULEMAP_PATH": "",
+          "MODULEMAP_FILE_CONTENTS": "",
+          "HEADER_SEARCH_PATHS": [
+            "$(inherited)",
+            "$(SRCROOT)/../../SourcePackages/checkouts/promises/Sources/FBLPromises/include"
+          ],
+          "OTHER_CFLAGS": [
+            "$(inherited)",
+            "-DXcode"
+          ],
+          "OTHER_SWIFT_FLAGS": [
+            "$(inherited)",
+            "-DXcode"
+          ]
+        }
+      },
+      "GoogleUtilities-UserDefaults": {
+        "source": "../../SourcePackages/checkouts/GoogleUtilities/GoogleUtilities/UserDefaults",
+        "depends": [
+          "GoogleUtilities-Logger",
+          "GoogleUtilities_GoogleUtilities-UserDefaults"
+        ],
+        "swift": false,
+        "settings": {
+          "PRODUCT_BUNDLE_IDENTIFIER": "googleutilities.GoogleUtilities-UserDefaults",
+          "SWIFT_ACTIVE_COMPILATION_CONDITIONS": "$(inherited) SWIFT_PACKAGE SWIFT_MODULE_RESOURCE_BUNDLE_AVAILABLE",
+          "GCC_PREPROCESSOR_DEFINITIONS": "$(inherited) SWIFT_PACKAGE",
+          "GCC_C_LANGUAGE_STANDARD": "c99",
+          "CLANG_CXX_LANGUAGE_STANDARD": "gnu++14",
+          "GENERATE_RESOURCE_ACCESSORS": "YES",
+          "PACKAGE_RESOURCE_BUNDLE_NAME": "GoogleUtilities_GoogleUtilities-UserDefaults",
+          "MODULEMAP_PATH": "$(GENERATED_MODULEMAP_DIR)/GoogleUtilities-UserDefaults.modulemap",
+          "MODULEMAP_FILE_CONTENTS": "module GoogleUtilities_UserDefaults {\numbrella \"$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities/GoogleUtilities/UserDefaults/Public\"\nexport *\n}",
+          "HEADER_SEARCH_PATHS": [
+            "$(inherited)",
+            "$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities/third_party/IsAppEncrypted/Public",
+            "$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities/GoogleUtilities/Environment/Public",
+            "$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities/GoogleUtilities/Logger/Public",
+            "$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities/GoogleUtilities/UserDefaults/Public",
+            "$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities"
+          ],
+          "OTHER_CFLAGS": [
+            "$(inherited)",
+            "-DXcode",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/third-party-IsAppEncrypted.modulemap",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/GoogleUtilities-Environment.modulemap",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/GoogleUtilities-Logger.modulemap"
+          ],
+          "OTHER_SWIFT_FLAGS": [
+            "$(inherited)",
+            "-DXcode",
+            "-Xcc",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/third-party-IsAppEncrypted.modulemap",
+            "-Xcc",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/GoogleUtilities-Environment.modulemap",
+            "-Xcc",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/GoogleUtilities-Logger.modulemap"
+          ]
+        }
+      },
+      "AppCheckCore": {
+        "source": "../../SourcePackages/checkouts/app-check/AppCheckCore/Sources",
+        "depends": [
+          "FBLPromises",
+          "GoogleUtilities-Environment",
+          "GoogleUtilities-UserDefaults"
+        ],
+        "swift": false,
+        "settings": {
+          "PRODUCT_BUNDLE_IDENTIFIER": "app-check.AppCheckCore",
+          "SWIFT_ACTIVE_COMPILATION_CONDITIONS": "$(inherited) SWIFT_PACKAGE SWIFT_MODULE_RESOURCE_BUNDLE_UNAVAILABLE",
+          "GCC_PREPROCESSOR_DEFINITIONS": "$(inherited) SWIFT_PACKAGE",
+          "GCC_C_LANGUAGE_STANDARD": "",
+          "CLANG_CXX_LANGUAGE_STANDARD": "",
+          "MODULEMAP_PATH": "$(GENERATED_MODULEMAP_DIR)/AppCheckCore.modulemap",
+          "MODULEMAP_FILE_CONTENTS": "module AppCheckCore {\numbrella header \"$(SRCROOT)/../../SourcePackages/checkouts/app-check/AppCheckCore/Sources/Public/AppCheckCore/AppCheckCore.h\"\nexport *\n}",
+          "HEADER_SEARCH_PATHS": [
+            "$(inherited)",
+            "$(SRCROOT)/../../SourcePackages/checkouts/promises/Sources/FBLPromises/include",
+            "$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities/third_party/IsAppEncrypted/Public",
+            "$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities/GoogleUtilities/Environment/Public",
+            "$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities/GoogleUtilities/Logger/Public",
+            "$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities/GoogleUtilities/UserDefaults/Public",
+            "$(SRCROOT)/../../SourcePackages/checkouts/app-check/AppCheckCore/Sources/Public",
+            "$(SRCROOT)/../../SourcePackages/checkouts/app-check"
+          ],
+          "OTHER_CFLAGS": [
+            "$(inherited)",
+            "-DXcode",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/third-party-IsAppEncrypted.modulemap",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/GoogleUtilities-Environment.modulemap",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/GoogleUtilities-Logger.modulemap",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/GoogleUtilities-UserDefaults.modulemap"
+          ],
+          "OTHER_SWIFT_FLAGS": [
+            "$(inherited)",
+            "-DXcode",
+            "-Xcc",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/third-party-IsAppEncrypted.modulemap",
+            "-Xcc",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/GoogleUtilities-Environment.modulemap",
+            "-Xcc",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/GoogleUtilities-Logger.modulemap",
+            "-Xcc",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/GoogleUtilities-UserDefaults.modulemap"
+          ]
+        }
+      },
+      "FirebaseAppCheck": {
+        "source": "../../SourcePackages/checkouts/firebase-ios-sdk/FirebaseAppCheck/Sources",
+        "depends": [
+          "FirebaseAppCheckInterop",
+          "FirebaseCore",
+          "AppCheckCore",
+          "GoogleUtilities-Environment",
+          "GoogleUtilities-UserDefaults"
+        ],
+        "swift": false,
+        "settings": {
+          "PRODUCT_BUNDLE_IDENTIFIER": "firebase-ios-sdk.FirebaseAppCheck",
+          "SWIFT_ACTIVE_COMPILATION_CONDITIONS": "$(inherited) SWIFT_PACKAGE SWIFT_MODULE_RESOURCE_BUNDLE_UNAVAILABLE",
+          "GCC_PREPROCESSOR_DEFINITIONS": "$(inherited) SWIFT_PACKAGE",
+          "GCC_C_LANGUAGE_STANDARD": "c99",
+          "CLANG_CXX_LANGUAGE_STANDARD": "gnu++14",
+          "MODULEMAP_PATH": "$(GENERATED_MODULEMAP_DIR)/FirebaseAppCheck.modulemap",
+          "MODULEMAP_FILE_CONTENTS": "module FirebaseAppCheck {\numbrella header \"$(SRCROOT)/../../SourcePackages/checkouts/firebase-ios-sdk/FirebaseAppCheck/Sources/Public/FirebaseAppCheck/FirebaseAppCheck.h\"\nexport *\n}",
+          "HEADER_SEARCH_PATHS": [
+            "$(inherited)",
+            "$(SRCROOT)/../../SourcePackages/checkouts/firebase-ios-sdk/FirebaseAppCheck/Interop/Public",
+            "$(SRCROOT)/../../SourcePackages/checkouts/firebase-ios-sdk/CoreOnly/Sources",
+            "$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities/GoogleUtilities/NSData+zlib/Public",
+            "$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities/third_party/IsAppEncrypted/Public",
+            "$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities/GoogleUtilities/Environment/Public",
+            "$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities/GoogleUtilities/Logger/Public",
+            "$(SRCROOT)/../../SourcePackages/checkouts/firebase-ios-sdk/FirebaseCore/Sources/Public",
+            "$(SRCROOT)/../../SourcePackages/checkouts/promises/Sources/FBLPromises/include",
+            "$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities/GoogleUtilities/UserDefaults/Public",
+            "$(SRCROOT)/../../SourcePackages/checkouts/app-check/AppCheckCore/Sources/Public",
+            "$(SRCROOT)/../../SourcePackages/checkouts/firebase-ios-sdk/FirebaseAppCheck/Sources/Public",
+            "$(SRCROOT)/../../SourcePackages/checkouts/firebase-ios-sdk"
+          ],
+          "OTHER_CFLAGS": [
+            "$(inherited)",
+            "-DXcode",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/FirebaseAppCheckInterop.modulemap",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/GoogleUtilities-NSData.modulemap",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/FirebaseCoreInternal.modulemap",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/third-party-IsAppEncrypted.modulemap",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/GoogleUtilities-Environment.modulemap",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/GoogleUtilities-Logger.modulemap",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/FirebaseCore.modulemap",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/GoogleUtilities-UserDefaults.modulemap",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/AppCheckCore.modulemap"
+          ],
+          "OTHER_SWIFT_FLAGS": [
+            "$(inherited)",
+            "-DXcode",
+            "-Xcc",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/FirebaseAppCheckInterop.modulemap",
+            "-Xcc",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/GoogleUtilities-NSData.modulemap",
+            "-Xcc",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/FirebaseCoreInternal.modulemap",
+            "-Xcc",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/third-party-IsAppEncrypted.modulemap",
+            "-Xcc",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/GoogleUtilities-Environment.modulemap",
+            "-Xcc",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/GoogleUtilities-Logger.modulemap",
+            "-Xcc",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/FirebaseCore.modulemap",
+            "-Xcc",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/GoogleUtilities-UserDefaults.modulemap",
+            "-Xcc",
+            "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/AppCheckCore.modulemap"
+          ]
+        }
+      }
+    }
+  },
+  "bundles": {
+    "defaults": {
+      "INFOPLIST_FILE": "",
+      "GENERATE_INFOPLIST_FILE": "YES",
+      "EXECUTABLE_NAME": "",
+      "PACKAGE_RESOURCE_TARGET_KIND": "resource",
+      "SKIP_INSTALL": "YES",
+      "PRODUCT_NAME": "$(TARGET_NAME)",
+      "ASSETCATALOG_COMPILER_APPICON_NAME": "",
+      "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": ""
+    },
+    "targets": {
+      "GoogleUtilities_GoogleUtilities-Environment": {
+        "source": "../../SourcePackages/checkouts/GoogleUtilities/GoogleUtilities/Environment/Resources/PrivacyInfo.xcprivacy",
+        "settings": {
+          "PRODUCT_BUNDLE_IDENTIFIER": "googleutilities.GoogleUtilities-Environment.resources"
+        }
+      },
+      "GoogleUtilities_GoogleUtilities-Logger": {
+        "source": "../../SourcePackages/checkouts/GoogleUtilities/GoogleUtilities/Logger/Resources/PrivacyInfo.xcprivacy",
+        "settings": {
+          "PRODUCT_BUNDLE_IDENTIFIER": "googleutilities.GoogleUtilities-Logger.resources"
+        }
+      },
+      "GoogleUtilities_GoogleUtilities-NSData": {
+        "source": "../../SourcePackages/checkouts/GoogleUtilities/GoogleUtilities/NSData+zlib/Resources/PrivacyInfo.xcprivacy",
+        "settings": {
+          "PRODUCT_BUNDLE_IDENTIFIER": "googleutilities.GoogleUtilities-NSData.resources"
+        }
+      },
+      "GoogleUtilities_GoogleUtilities-UserDefaults": {
+        "source": "../../SourcePackages/checkouts/GoogleUtilities/GoogleUtilities/UserDefaults/Resources/PrivacyInfo.xcprivacy",
+        "settings": {
+          "PRODUCT_BUNDLE_IDENTIFIER": "googleutilities.GoogleUtilities-UserDefaults.resources"
+        }
+      },
+      "Promises_FBLPromises": {
+        "source": "../../SourcePackages/checkouts/promises/Sources/FBLPromises/Resources/PrivacyInfo.xcprivacy",
+        "settings": {
+          "PRODUCT_BUNDLE_IDENTIFIER": "promises.FBLPromises.resources"
+        }
+      },
+      "Firebase_FirebaseCoreInternal": {
+        "source": "../../SourcePackages/checkouts/firebase-ios-sdk/FirebaseCore/Internal/Sources/Resources/PrivacyInfo.xcprivacy",
+        "settings": {
+          "PRODUCT_BUNDLE_IDENTIFIER": "firebase-ios-sdk.FirebaseCoreInternal.resources"
+        }
+      },
+      "Firebase_FirebaseCore": {
+        "source": "../../SourcePackages/checkouts/firebase-ios-sdk/FirebaseCore/Sources/Resources/PrivacyInfo.xcprivacy",
+        "settings": {
+          "PRODUCT_BUNDLE_IDENTIFIER": "firebase-ios-sdk.FirebaseCore.resources"
+        }
+      }
+    }
+  },
+  "app": {
+    "HEADER_SEARCH_PATHS": [
+      "$(inherited)",
+      "$(SRCROOT)/../../SourcePackages/checkouts/firebase-ios-sdk/FirebaseAppCheck/Interop/Public",
+      "$(SRCROOT)/../../SourcePackages/checkouts/firebase-ios-sdk/CoreOnly/Sources",
+      "$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities/GoogleUtilities/NSData+zlib/Public",
+      "$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities/third_party/IsAppEncrypted/Public",
+      "$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities/GoogleUtilities/Environment/Public",
+      "$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities/GoogleUtilities/Logger/Public",
+      "$(SRCROOT)/../../SourcePackages/checkouts/firebase-ios-sdk/FirebaseCore/Sources/Public",
+      "$(SRCROOT)/../../SourcePackages/checkouts/promises/Sources/FBLPromises/include",
+      "$(SRCROOT)/../../SourcePackages/checkouts/GoogleUtilities/GoogleUtilities/UserDefaults/Public",
+      "$(SRCROOT)/../../SourcePackages/checkouts/app-check/AppCheckCore/Sources/Public",
+      "$(SRCROOT)/../../SourcePackages/checkouts/firebase-ios-sdk/FirebaseAppCheck/Sources/Public"
+    ],
+    "OTHER_SWIFT_FLAGS": [
+      "$(inherited)",
+      "-Xcc",
+      "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/FirebaseAppCheckInterop.modulemap",
+      "-Xcc",
+      "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/GoogleUtilities-NSData.modulemap",
+      "-Xcc",
+      "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/third-party-IsAppEncrypted.modulemap",
+      "-Xcc",
+      "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/GoogleUtilities-Environment.modulemap",
+      "-Xcc",
+      "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/GoogleUtilities-Logger.modulemap",
+      "-Xcc",
+      "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/FirebaseCore.modulemap",
+      "-Xcc",
+      "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/GoogleUtilities-UserDefaults.modulemap",
+      "-Xcc",
+      "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/AppCheckCore.modulemap",
+      "-Xcc",
+      "-fmodule-map-file=$(OBJROOT)/GeneratedModuleMaps$(EFFECTIVE_PLATFORM_NAME)/FirebaseAppCheck.modulemap"
+    ]
+  }
+}

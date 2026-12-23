@@ -152,7 +152,7 @@ struct WorkoutView: View {
         .refreshable {
             await loadWorkout()
         }
-        .alert("Complete Workout?", isPresented: $showingCompleteAlert) {
+        .alert("Complete Workout?" as LocalizedStringKey, isPresented: $showingCompleteAlert) {
             Button("Cancel", role: .cancel) {}
             Button("Complete") {
                 Task { await completeWorkout() }
@@ -167,7 +167,7 @@ struct WorkoutView: View {
                 Text("Great work! Mark this workout as complete?")
             }
         }
-        .alert("Skip Workout?", isPresented: $showingSkipAlert) {
+        .alert("Skip Workout?" as LocalizedStringKey, isPresented: $showingSkipAlert) {
             Button("Cancel", role: .cancel) {}
             Button("Skip", role: .destructive) {
                 Task { await skipWorkout() }
@@ -175,7 +175,7 @@ struct WorkoutView: View {
         } message: {
             Text("This workout will be marked as skipped.")
         }
-        .alert("Time to Stretch?", isPresented: $showingStretchPrompt) {
+        .alert("Time to Stretch?" as LocalizedStringKey, isPresented: $showingStretchPrompt) {
             Button("Not Now", role: .cancel) {}
             Button("Start Stretch") {
                 appState.isShowingLiftingContext = false

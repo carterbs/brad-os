@@ -1,4 +1,98 @@
-#if DEBUG
+#if DEBUG && BRAD_OS_FACTORY_OTLP
+import Foundation
+
+/// Emit the string-valued OTLP fields consumed by scripts/otel-collector.
+enum DebugLogExporter {
+    static func export(
+        to transport: DebugOTLPTransport,
+        severity: DebugTelemetry.Severity,
+        message: String,
+        attributes: [String: String]
+    ) {
+        let record: [String: Any] = [
+            "timeUnixNano": String(DebugOTLPTransport.now()),
+            "severityText": severity.rawValue,
+            "body": ["stringValue": message],
+            "attributes": DebugOTLPTransport.attributes(attributes)
+        ]
+        let resourceLogs: [String: Any] = [
+            "resource": transport.resource,
+            "scopeLogs": [["logRecords": [record]]]
+        ]
+        transport.sendLog(["resourceLogs": [resourceLogs]])
+    }
+}
+
+/// Records are submitted immediately, with no batch timer or dependency on an SDK.
+final class DebugOTLPTransport {
+    private let session: URLSession
+    private let logs: URL
+    private let traces: URL
+    private let lock = NSLock()
+    private var isClosed = false
+    let resource: [String: Any]
+
+    init(baseURL: String, resource: [String: String]) {
+        let base = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
+        guard let logs = URL(string: "\(base)/v1/logs"),
+              let traces = URL(string: "\(base)/v1/traces") else {
+            fatalError("Invalid BRAD_OS_OTEL_BASE_URL: \(baseURL)")
+        }
+        self.logs = logs
+        self.traces = traces
+        self.resource = ["attributes": Self.attributes(resource)]
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 5
+        config.connectionProxyDictionary = [:]
+        session = URLSession(configuration: config)
+    }
+
+    static func attributes(_ values: [String: String]) -> [[String: Any]] {
+        values.map { key, value in
+            ["key": key, "value": ["stringValue": value]]
+        }
+    }
+
+    static func now() -> Int64 {
+        Int64(Date().timeIntervalSince1970 * 1_000_000_000)
+    }
+
+    func sendLog(_ body: [String: Any]) {
+        post(body, to: logs)
+    }
+
+    func sendSpan(_ body: [String: Any]) {
+        post(body, to: traces)
+    }
+
+    private func post(_ body: [String: Any], to endpoint: URL) {
+        guard let data = try? JSONSerialization.data(withJSONObject: body) else { return }
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = data
+        lock.withLock {
+            guard !isClosed else { return }
+            session.dataTask(with: request).resume()
+        }
+    }
+
+    func flush() {
+        lock.withLock {
+            guard !isClosed else { return }
+            session.flush(completionHandler: {})
+        }
+    }
+
+    func shutdown() {
+        lock.withLock {
+            guard !isClosed else { return }
+            isClosed = true
+            session.finishTasksAndInvalidate()
+        }
+    }
+}
+#elseif DEBUG
 import Foundation
 import OpenTelemetrySdk
 
