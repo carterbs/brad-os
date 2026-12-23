@@ -578,6 +578,14 @@ impl Store {
         &mut self,
         accept: impl Fn(&Effect) -> bool,
     ) -> Result<Option<(String, Effect)>, String> {
+        self.claim_matching_with(accept, |_, _, _, _| Ok(()))
+    }
+
+    fn claim_matching_with(
+        &mut self,
+        accept: impl Fn(&Effect) -> bool,
+        record: impl FnOnce(&Connection, &Snapshot, &str, &Effect) -> Result<(), String>,
+    ) -> Result<Option<(String, Effect)>, String> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -601,9 +609,10 @@ impl Store {
             }
             selected
         };
-        if let Some((key, _)) = &selected {
+        if let Some((key, effect)) = &selected {
             tx.execute("UPDATE outbox SET sent=1 WHERE key=?", [key])
                 .map_err(error)?;
+            record(&tx, &state, key, effect)?;
         }
         tx.commit().map_err(error)?;
         Ok(selected)

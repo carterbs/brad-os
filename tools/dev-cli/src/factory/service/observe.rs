@@ -930,6 +930,63 @@ mod tests {
         service.db.verify_replay().unwrap();
     }
     #[test]
+    fn guarded_worker_claim_survives_crash_before_prompt_setup() {
+        for finish_setup in [false, true] {
+            let dir = tempdir().unwrap();
+            let mut service = host(dir.path());
+            let (key, _) = service.db.service_claim().unwrap().unwrap();
+            let p = binding(1);
+            service.db.bind(&key, &json!(p).to_string()).unwrap();
+            service.report(1, p.started(Model::Sol)).unwrap();
+            service
+                .report(1, Report::Plan(crate::factory::fixtures::plan()))
+                .unwrap();
+            let (key, _) = service.db.guarded_claim(|| true).unwrap().unwrap();
+            let state = service.db.snapshot().unwrap();
+            assert_eq!(
+                service.db.launch_stage(&state, 2).unwrap(),
+                "BeforeTurnStart"
+            );
+            let marker = service.db.launch_evidence(&state, 2).unwrap().unwrap();
+            assert!(service.db.arm_launch(&key, &marker.tag, "worker").is_err());
+            assert!(service
+                .db
+                .bind(&key, &json!(binding(2)).to_string())
+                .is_err());
+            if finish_setup {
+                let tag = service
+                    .db
+                    .prepare_launch(&state, 2, &key, "prompt")
+                    .unwrap();
+                assert_ne!(tag, marker.tag);
+                assert!(!service.db.seal_unsent(&marker).unwrap());
+                assert!(service
+                    .db
+                    .prepare_launch(&state, 2, &key, "different")
+                    .is_err());
+                service.db.arm_launch(&key, &tag, "worker").unwrap();
+            }
+            let agents = service.agents.clone();
+            drop(service);
+            let mut service = Service::open(
+                &dir.path().join("factory.db"),
+                policy(),
+                agents,
+                dir.path(),
+                None,
+                false,
+            )
+            .unwrap();
+            service.observe().unwrap();
+            let after = service.db.snapshot().unwrap();
+            assert_eq!(after.claims().len(), usize::from(finish_setup));
+            assert_eq!(after.runs.len(), 2);
+            assert!(service.db.prepare_launch(&state, 2, &key, "late").is_err());
+            assert!(service.db.binding(&key).unwrap().is_none());
+            service.db.verify_replay().unwrap();
+        }
+    }
+    #[test]
     fn send_boundary_survives_restart_and_never_infers_stop_from_missing_reads() {
         for armed in [false, true] {
             let dir = tempdir().unwrap();
