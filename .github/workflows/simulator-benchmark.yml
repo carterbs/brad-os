@@ -1,0 +1,65 @@
+name: Simulator clean build experiment
+on:
+  push:
+    branches: [codex/measure-simulator-cold]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: baseline
+            jobs: 3
+            flags: ''
+          - variant: candidate
+            jobs: 4
+            flags: ARCHS=arm64 COMPILER_INDEX_STORE_ENABLE=NO GCC_GENERATE_DEBUGGING_SYMBOLS=NO SWIFT_ENABLE_EXPLICIT_MODULES=NO CLANG_ENABLE_EXPLICIT_MODULES=NO
+          - variant: whole-module
+            jobs: 4
+            flags: ARCHS=arm64 COMPILER_INDEX_STORE_ENABLE=NO GCC_GENERATE_DEBUGGING_SYMBOLS=NO SWIFT_ENABLE_EXPLICIT_MODULES=NO CLANG_ENABLE_EXPLICIT_MODULES=NO SWIFT_COMPILATION_MODE=wholemodule SWIFT_EAGER_MODULE_EMISSION_IN_WMO=NO
+    name: ${{ matrix.variant }}
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 3c980b3b8c2ca8886b3a0c11e7a1fddc817470bf
+          persist-credentials: false
+      - name: Check image and original tree
+        run: |
+          test "$(git rev-parse HEAD^{tree})" = 32cb378ce4a889ed74d5fcf3b81bda05f680394e
+          test "$(uname -m)" = arm64
+          sysctl hw.ncpu hw.memsize
+          xcodebuild -version
+          xcodebuild -version | grep -F '17F42'
+          command -v xcodegen || brew install xcodegen
+          cp tools/dev-cli/src/qa_start/synthetic.plist ios/BradOS/BradOS/GoogleService-Info.plist
+          cd ios/BradOS
+          xcodegen generate
+          git restore BradOS.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+      - name: Prepare pinned packages and simulator outside the timer
+        run: |
+          xcodebuild -resolvePackageDependencies -project ios/BradOS/BradOS.xcodeproj -scheme BradOS -derivedDataPath prepare -clonedSourcePackagesDirPath SourcePackages -onlyUsePackageVersionsFromResolvedFile
+          test "$(git -C SourcePackages/checkouts/SwiftLintPlugins rev-parse HEAD)" = ef7d692fc6706e8f5628e26bcafaefa445c58a97
+          test -z "$(git -C SourcePackages/checkouts/SwiftLintPlugins status --porcelain)"
+          mkdir -p ~/Library/org.swift.swiftpm/security
+          echo '[{"fingerprint":"ef7d692fc6706e8f5628e26bcafaefa445c58a97","packageIdentity":"swiftlintplugins","targetName":"SwiftLintBuildToolPlugin"}]' > ~/Library/org.swift.swiftpm/security/plugins.json
+          id=$(xcrun simctl create Factory com.apple.CoreSimulator.SimDeviceType.iPhone-17 com.apple.CoreSimulator.SimRuntime.iOS-26-5)
+          echo "DEVICE_ID=$id" >> "$GITHUB_ENV"
+          xcrun simctl bootstatus "$id" -b
+      - name: Time full clean scheme
+        shell: bash
+        run: |
+          test ! -e dd
+          /usr/bin/time -p xcodebuild -project ios/BradOS/BradOS.xcodeproj -scheme BradOS -destination "platform=iOS Simulator,id=$DEVICE_ID" -derivedDataPath dd -clonedSourcePackagesDirPath SourcePackages -disableAutomaticPackageResolution -skipPackageUpdates -jobs ${{ matrix.jobs }} CODE_SIGN_IDENTITY=- ${{ matrix.flags }} -showBuildTimingSummary build 2>&1 | tee result.log | tail -100
+      - name: Check both signed apps and install the phone app
+        run: |
+          codesign --verify --deep "dd/Build/Products/Debug-iphonesimulator/Brad OS.app"
+          codesign --verify --deep "dd/Build/Products/Debug-watchsimulator/Brad OS Watch.app"
+          xcrun simctl install "$DEVICE_ID" "dd/Build/Products/Debug-iphonesimulator/Brad OS.app"
+          grep '^real ' result.log >> "$GITHUB_STEP_SUMMARY"
