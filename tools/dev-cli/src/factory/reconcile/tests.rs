@@ -550,6 +550,7 @@ fn adopt_only_the_confirmed_blocked_publication() {
     let mut db = Store::open(&dir.path().join("db"), policy()).unwrap();
     let mut r = seed(&mut db);
     r.adoption = Some(Adoption {
+        submitted: None,
         task: "a".into(),
         run: 2,
         tested_tree: "f".repeat(40),
@@ -690,6 +691,7 @@ fn checked_adoption_cli() {
     r.tree = tree;
     r.candidate = child;
     r.adoption = Some(Adoption {
+        submitted: None,
         task: "a".into(),
         run: 2,
         tested_tree: g(&["merge-tree", "--write-tree", "integration", "child"]),
