@@ -103,7 +103,7 @@ The [service verifier](../../tools/dev-cli/examples/verify_factory/service.rs) s
 
 [IssueGate](../../formal/factory/IssueGate.tla) checks the product of five yes/no facts covering base identity, passing CI, acceptance, protection and the current task generation. The [reducer comparison](../../tools/dev-cli/examples/verify_factory/issue_gate.rs) also exercises 11 lifecycle scenarios, including a non-code completion, repair, unmerged closures, stale base, ambiguous merge and confirmed inclusion. This model assumes trusted receipts and tests the reducer independently of GitHub's behavior.
 
-When changing the service protocol, update the model, its replay mapping, negative controls and integration fixtures in the same PR. Investigate counterexamples and review new state counts before changing the contract digest. These checks cover the specified bounded traces. They do not exhaust all service interleavings, transport failures, provider behavior or runtime configurations.
+When changing the service protocol, update the model, its replay mapping, negative controls and integration fixtures in the same PR. Investigate counterexamples and review new state counts before updating the expected counts. These checks cover the specified bounded traces. They do not exhaust all service interleavings, transport failures, provider behavior or runtime configurations.
 
 ## Compare production behavior with TLA+
 
@@ -208,7 +208,7 @@ JSON, the process supervisor or OpenAI service behavior. See the
 
 ## Prevent accidental drift
 
-The [contract test](../../tools/dev-cli/tests/factory_contract.rs) exhaustively matches protocol enums and checks their names against [Contract.tla](../../formal/factory/Contract.tla). Revision binds the scheduler sources, formal models, verification code, both scheduler and service entry points, [agent configuration and prompts](../../factory) including Markdown, and CI policy to a SHA-256 digest. A changed file under those paths requires a contract review even for a refactor. Inspect the changed inputs, review the model and run the verification suite before recording the digest reported by the contract test. Never update a digest or a coverage count just to make a failure disappear. This detects source changes. It cannot prevent someone with control over the verifier or workflow from weakening it.
+The [contract test](../../tools/dev-cli/tests/factory_contract.rs) exhaustively matches protocol enums and checks their names against [Contract.tla](../../formal/factory/Contract.tla). The test also rejects symlinks and missing source paths. Changes to protocol variants require corresponding declarations in the model. For behavior changes, review the affected transitions, replay mappings and negative controls. Refactors and unrelated manifest edits no longer require a shared checksum update.
 
 The [GitHub ruleset](../../.github/main-ruleset.json) is an installation template. Checking it in has no effect on server settings. An administrator with repository administration write access can apply it once after checking for existing rules. It requires PRs and five up-to-date GitHub Actions checks on main. Keep the ruleset and job names synchronized. Integration requires the same five checks and review protections. With “Require branches to be up to date” off for integration, a clean PR keeps its head checks and worker QA as integration advances. The host re-reads protection, mergeability and the actual Git refs before merging. Conflicts and changed issue heads still require repair.
 

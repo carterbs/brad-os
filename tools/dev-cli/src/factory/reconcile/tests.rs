@@ -407,18 +407,18 @@ fn protected_observation() {
         )
     };
     let prior = "f".repeat(40);
-    assert!(verify(true, false, false, "integration", &prior, "ahead").is_some());
-    for result in ["missing", "diverged", "behind"] {
-        assert!(verify(true, false, false, "integration", &prior, result).is_none());
+    for strict in [true, false] {
+        assert!(verify(strict, false, false, "integration", &prior, "ahead").is_some());
+        for result in ["missing", "diverged", "behind"] {
+            assert!(verify(strict, false, false, "integration", &prior, result).is_none());
+        }
+        assert!(verify(strict, false, false, "main", &prior, "ahead").is_none());
+        let check = |dup, wrong, name: &str| verify(strict, dup, wrong, name, &r.base, "missing");
+        assert!(check(false, false, "main").is_none());
+        assert!(check(false, false, "integration").is_some());
+        assert!(check(true, false, "integration").is_none());
+        assert!(check(false, true, "integration").is_none());
     }
-    assert!(verify(true, false, false, "main", &prior, "ahead").is_none());
-    let check =
-        |strict, dup, wrong, name: &str| verify(strict, dup, wrong, name, &r.base, "missing");
-    assert!(check(true, false, false, "main").is_none());
-    assert!(check(true, false, false, "integration").is_some());
-    assert!(check(false, false, false, "integration").is_none());
-    assert!(check(true, true, false, "integration").is_none());
-    assert!(check(true, false, true, "integration").is_none());
 }
 
 #[test]
@@ -1787,30 +1787,7 @@ fn baseline_recheck_requires_retired_bindings_foreman_and_unpublished_attempts()
         .unwrap();
     };
     let path_name = "tools/dev-cli/examples/verify_factory.rs";
-    let mut graph = plan();
-    graph.tasks[0].paths = BTreeSet::from([path_name.into()]);
-    graph.tasks[0].deps.insert(baseline::KEY.into());
-    graph.tasks.push(Spec {
-        key: baseline::KEY.into(),
-        kind: Kind::Check,
-        paths: BTreeSet::new(),
-        ..spec()
-    });
-    graph.tasks.push(Spec {
-        key: "review".into(),
-        kind: Kind::Review,
-        paths: BTreeSet::new(),
-        deps: BTreeSet::from(["a".into()]),
-        review: Some("a".into()),
-        ..spec()
-    });
-    graph.tasks.push(Spec {
-        key: "integration".into(),
-        kind: Kind::Integration,
-        paths: BTreeSet::new(),
-        deps: BTreeSet::from(["a".into(), "review".into()]),
-        ..spec()
-    });
+    let graph = tooling_plan(path_name);
     apply(
         &mut db,
         Actor::Provider,
@@ -1984,3 +1961,34 @@ fn baseline_recheck_requires_retired_bindings_foreman_and_unpublished_attempts()
 #[path = "carried_tests.rs"]
 mod carried_tests;
 use carried_tests::exercise_carried_proposal;
+
+fn tooling_plan(path_name: &str) -> Plan {
+    let mut graph = plan();
+    graph.tasks[0].paths = BTreeSet::from([path_name.into()]);
+    graph.tasks[0].deps.insert(baseline::KEY.into());
+    graph.tasks.push(Spec {
+        key: baseline::KEY.into(),
+        kind: Kind::Check,
+        paths: BTreeSet::new(),
+        ..spec()
+    });
+    graph.tasks.push(Spec {
+        key: "review".into(),
+        kind: Kind::Review,
+        paths: BTreeSet::new(),
+        deps: BTreeSet::from(["a".into()]),
+        review: Some("a".into()),
+        ..spec()
+    });
+    graph.tasks.push(Spec {
+        key: "integration".into(),
+        kind: Kind::Integration,
+        paths: BTreeSet::new(),
+        deps: BTreeSet::from(["a".into(), "review".into()]),
+        ..spec()
+    });
+    graph
+}
+
+#[path = "published_tests.rs"]
+mod published_tests;

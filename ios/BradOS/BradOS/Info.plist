@@ -4,6 +4,8 @@
 <dict>
 	<key>AdultBreakfastEnabled</key>
 	<string>$(ADULT_BREAKFAST_ENABLED)</string>
+	<key>SyntheticQAMode</key>
+	<string>$(BRAD_OS_SYNTHETIC_QA)</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleExecutable</key>

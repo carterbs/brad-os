@@ -21,20 +21,15 @@ impl Drop for Server {
 }
 fn plan(issue: u64) -> Value {
     let code = issue != 1;
-    let mut work = json!({"key":"work","kind":"Check","objective":"Check the boundary","evidence":"Observe inclusive date","paths":[],"deps":[],"criteria":["inclusive"],"review":null,"contract":{"inputs":[],"delivery":"Verified","output":"Evidence"}});
+    let mut work = json!({"key":"work","kind":"Check","objective":"Check the boundary","evidence":"Observe inclusive date","paths":[],"deps":[],"criteria":["inclusive"],"review":null,"contract":{"inputs":[]}});
     if code {
         work["kind"] = json!("Code");
         work["paths"] = json!(["src"]);
-        work["contract"] = json!({"inputs":[],"delivery":"Integration","output":"Change"});
     }
     if issue == 10 {
         work["contract"]["inputs"] = json!([{"issue":2,"revision":1,"task":"work","output":"Change"},{"issue":1,"revision":1,"task":"work","output":"Evidence"}]);
     }
-    let mut tasks = vec![work];
-    if code {
-        tasks.push(json!({"key":"deliver","kind":"Integration","objective":"Deliver issue","evidence":"Protected merge","paths":[],"deps":["work"],"criteria":[],"review":null,"contract":{"inputs":[],"delivery":"Integration","output":"Integration"}}));
-    }
-    json!({"outcome":"submitted","reason":"","tasks":tasks})
+    json!({"outcome":"submitted","reason":"","tasks":[work]})
 }
 fn work(w: &mut World, prompt: &Value, issue: u64, run: u64, with_native: bool) -> Value {
     let head = prompt["head"].as_str().unwrap();

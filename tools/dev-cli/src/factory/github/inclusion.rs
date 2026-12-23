@@ -98,7 +98,7 @@ fn verify(
     {
         return None;
     }
-    let checks = api.checks(&pr_head, policy, None)?.ok()?;
+    let checks = api.checks(&pr_head, &policy.checks, None)?.ok()?;
     for run in runs {
         if !api
             .read(&format!(

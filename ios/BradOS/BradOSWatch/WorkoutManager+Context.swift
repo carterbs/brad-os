@@ -39,6 +39,43 @@ extension WorkoutManager {
         }
     }
 
+    func handleApplicationContext(_ context: WorkoutApplicationContext) {
+        handleRestTimerSnapshot(context.restTimerSnapshot)
+        if let workoutElapsedState = context.workoutElapsedState {
+            handleWorkoutElapsedState(workoutElapsedState)
+        }
+    }
+
+    func handleWorkoutElapsedState(_ state: WorkoutElapsedState) {
+        let latest = WorkoutElapsedStateReducer.apply(state, to: workoutElapsedState)
+        workoutElapsedNow = Date()
+        guard latest != workoutElapsedState else { return }
+
+        workoutElapsedState = latest
+        persistWorkoutElapsedState(latest)
+        if latest.isActive, latest.startedAt != nil {
+            startWorkoutElapsedTicker()
+        } else {
+            stopWorkoutElapsedTicker()
+        }
+    }
+
+    func reconcileWorkoutElapsedState() {
+        if let data = UserDefaults.standard.data(forKey: workoutElapsedStorageKey),
+           let persisted = try? JSONDecoder().decode(WorkoutElapsedState.self, from: data) {
+            handleWorkoutElapsedState(persisted)
+        } else {
+            workoutElapsedNow = Date()
+            if workoutElapsedState?.isActive == true, workoutElapsedState?.startedAt != nil {
+                startWorkoutElapsedTicker()
+            }
+        }
+    }
+
+    var formattedWorkoutElapsedTime: String? {
+        workoutElapsedState?.formattedElapsedTime(at: workoutElapsedNow)
+    }
+
     /// Send a set log request to iPhone
     func requestSetLog(setId: String, exerciseId: String) {
         guard let session = wcSession, session.isReachable else { return }
@@ -91,10 +128,16 @@ extension WorkoutManager {
         session.sendMessage(
             ["restTimerSyncRequest": true],
             replyHandler: { [weak self] reply in
-                guard let data = reply[WCMessageKey.restTimerEvent] as? Data,
-                      let snapshot = try? JSONDecoder().decode(RestTimerSnapshot.self, from: data) else { return }
-                Task { @MainActor in
-                    self?.handleRestTimerSnapshot(snapshot)
+                if let data = reply[WCMessageKey.applicationState] as? Data,
+                   let context = try? JSONDecoder().decode(WorkoutApplicationContext.self, from: data) {
+                    Task { @MainActor in
+                        self?.handleApplicationContext(context)
+                    }
+                } else if let data = reply[WCMessageKey.restTimerEvent] as? Data,
+                          let snapshot = try? JSONDecoder().decode(RestTimerSnapshot.self, from: data) {
+                    Task { @MainActor in
+                        self?.handleRestTimerSnapshot(snapshot)
+                    }
                 }
             },
             errorHandler: nil
@@ -118,6 +161,26 @@ extension WorkoutManager {
     private func stopRestTimerTicker() {
         restTimer?.invalidate()
         restTimer = nil
+    }
+
+    private func persistWorkoutElapsedState(_ state: WorkoutElapsedState) {
+        guard let data = try? JSONEncoder().encode(state) else { return }
+        UserDefaults.standard.set(data, forKey: workoutElapsedStorageKey)
+    }
+
+    private func startWorkoutElapsedTicker() {
+        workoutElapsedTimer?.invalidate()
+        workoutElapsedNow = Date()
+        workoutElapsedTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.workoutElapsedNow = Date()
+            }
+        }
+    }
+
+    private func stopWorkoutElapsedTicker() {
+        workoutElapsedTimer?.invalidate()
+        workoutElapsedTimer = nil
     }
 }
 

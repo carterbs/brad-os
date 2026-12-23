@@ -21,15 +21,17 @@ impl Permit {
 pub(crate) struct Lease {
     pub(super) credential: String,
     permit: Permit,
-    binding: String,
-    until: Instant,
+    pub(in crate::factory) binding: String,
+    pub(super) until: Instant,
+    pub(super) durable: bool,
+    suspended: Arc<AtomicBool>,
 }
 impl Drop for Lease {
     fn drop(&mut self) {
         self.permit.0.store(false, Ordering::Release);
     }
 }
-fn read(stream: impl Read, token: &str) -> io::Result<Vec<u8>> {
+fn read(stream: impl Read, token: &str) -> io::Result<(Vec<u8>, Option<String>)> {
     let mut reader = BufReader::new(stream);
     let mut headers = String::new();
     loop {
@@ -48,9 +50,17 @@ fn read(stream: impl Read, token: &str) -> io::Result<Vec<u8>> {
     require(lines.next() == Some("POST /qa HTTP/1.1"), "bad operation")?;
     let mut length = None;
     let mut auth = false;
+    let mut tree = None;
     for line in lines {
         let (key, value) = line.split_once(':').ok_or(Error::other("invalid header"))?;
         match key.to_ascii_lowercase().as_str() {
+            "x-factory-tree" => {
+                require(
+                    tree.is_none() && crate::factory::github::valid_sha(value.trim()),
+                    "bad tree",
+                )?;
+                tree = Some(value.trim().to_owned());
+            }
             "authorization" => {
                 require(!auth && value.trim() == format!("Bearer {token}"), "denied")?;
                 auth = true;
@@ -71,7 +81,7 @@ fn read(stream: impl Read, token: &str) -> io::Result<Vec<u8>> {
     let mut bytes = vec![0; len];
     reader.read_exact(&mut bytes)?;
     unpack(&bytes)?;
-    Ok(bytes)
+    Ok((bytes, tree))
 }
 fn respond(mut socket: TcpStream, status: &str, body: &[u8]) -> io::Result<()> {
     write!(socket,"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len())?;
@@ -109,6 +119,19 @@ fn reject(stream: TcpStream, run: u64, reason: &str, until: Instant) {
 }
 
 impl Lease {
+    pub(super) fn proxy(credential: String, binding: String) -> Self {
+        Self {
+            credential,
+            binding,
+            permit: Permit::new(),
+            until: Instant::now() + Duration::from_secs(7200),
+            durable: true,
+            suspended: Arc::new(AtomicBool::new(false)),
+        }
+    }
+    pub(super) fn suspend(&self, value: bool) {
+        self.suspended.store(value, Ordering::Release);
+    }
     pub(crate) fn reserve() -> io::Result<(Self, TcpListener)> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         listener.set_nonblocking(true)?;
@@ -120,6 +143,8 @@ impl Lease {
                 credential,
                 permit: Permit::new(),
                 binding: String::new(),
+                suspended: Arc::new(AtomicBool::new(false)),
+                durable: false,
                 until: Instant::now() + Duration::from_secs(7200),
             },
             listener,
@@ -151,6 +176,9 @@ impl Lease {
     ) {
         self.binding = binding;
         let token = self.credential.split_once('.').unwrap().1.to_owned();
+        let durable = self.durable;
+        let suspended = self.suspended.clone();
+        let session = self.binding.clone();
         let permit = self.permit.clone();
         let until = self.until;
         thread::spawn(move || {
@@ -168,7 +196,7 @@ impl Lease {
                 }
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
                 let _ = stream.set_write_timeout(Some(Duration::from_secs(20)));
-                let Ok(body) = read(&stream, &token) else {
+                let Ok((body, tree)) = read(&stream, &token) else {
                     let _ = respond(stream, "403 Forbidden", b"");
                     continue;
                 };
@@ -176,8 +204,24 @@ impl Lease {
                     reject(stream, run, reason, until);
                     continue;
                 }
+                let ready = || {
+                    while suspended.load(Ordering::Acquire)
+                        && permit.active()
+                        && Instant::now() < until - CHECKPOINT
+                    {
+                        thread::sleep(Duration::from_millis(100));
+                    }
+                    require(
+                        permit.active()
+                            && !suspended.load(Ordering::Acquire)
+                            && Instant::now() < until - CHECKPOINT,
+                        "lease unavailable",
+                    )
+                };
                 let started = Instant::now();
                 let check = || {
+                    ready()?;
+                    require(!durable || tree.is_some(), "missing staged tree")?;
                     require(
                         !production || qualified(&root),
                         "guest requires qualification",
@@ -187,12 +231,30 @@ impl Lease {
                 let mut queued_out = false;
                 let result = check()
                     .and_then(|_| {
+                        if durable {
+                            proof::begin(&root, run)?;
+                        }
                         host::run(&root, &job, &body, || {
+                            ready()?;
                             queued_out = until.saturating_duration_since(Instant::now()) < JOB;
                             require(!queued_out && job.active(), "VM admission closed")
                         })
                     })
-                    .and_then(|data| check().map(|_| data));
+                    .and_then(|data| {
+                        check()?;
+                        if durable {
+                            proof::record(
+                                &root,
+                                run,
+                                &session,
+                                tree.as_deref().unwrap(),
+                                &body,
+                                &data,
+                            )?;
+                            check()?;
+                        }
+                        Ok(data)
+                    });
                 finish(stream, run, &permit, until, queued_out, started, result);
             }
         });
@@ -236,7 +298,7 @@ mod tests {
             )
         };
         let valid = "Authorization: Bearer correct\r\nContent-Length: 6";
-        assert_eq!(request(valid).unwrap(), b"\0\0\0\x01st");
+        assert_eq!(request(valid).unwrap().0, b"\0\0\0\x01st");
         for header in [
             "authorization: Bearer other\r\ncontent-length: 6",
             "Content-length: 6",
@@ -271,6 +333,8 @@ mod tests {
         let mut run = s.runs[&1].clone();
         let mut lease = Lease {
             credential: "protected".into(),
+            suspended: Arc::new(AtomicBool::new(false)),
+            durable: false,
             binding: "session".into(),
             until: Instant::now() + Duration::from_secs(5),
             permit: Permit::new(),

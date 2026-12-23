@@ -21,7 +21,7 @@ fn manifest() -> Agents {
     Agents::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../factory/agents.toml")).unwrap()
 }
 fn accepts(branch: &str, direct: bool, change: impl Fn(&mut serde_json::Value)) -> bool {
-    github::protection::pair(|path| {
+    github::protection::cutover_digest(|path| {
         let mut response = github::fixture_protection(path)?;
         if path.contains(branch) && path.ends_with("/required_pull_request_reviews") == direct {
             change(&mut response);
@@ -32,7 +32,7 @@ fn accepts(branch: &str, direct: bool, change: impl Fn(&mut serde_json::Value)) 
 }
 #[test]
 fn exact_classic_protection() {
-    assert!(github::protection::pair(github::fixture_protection).is_some());
+    assert!(github::protection::cutover_digest(github::fixture_protection).is_some());
     for branch in ["main", "integration"] {
         assert_eq!(
             accepts(branch, false, |p| p["required_status_checks"]["strict"] =
@@ -344,7 +344,7 @@ fn paired_review_policy_and_capabilities() {
             ["required_pull_request_reviews"] =
             json!({"required_approving_review_count":2})));
         for direct in [false, true] {
-            assert!(github::protection::pair(|path| {
+            assert!(github::protection::cutover_digest(|path| {
                 if path.contains(branch)
                     && path.ends_with("/required_pull_request_reviews") == direct
                 {

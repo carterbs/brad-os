@@ -320,7 +320,7 @@ fn safe_modes(dir:&Path,r:&Request)->Result<(),String>{
 
 mod projection;
 use projection::{conflicts,projected_tree};
-pub(in crate::factory) use projection::projection_preflight;
+pub(in crate::factory) use projection::{projection_preflight,published_preflight};
 
 fn check_paths(dir: &Path, from: &str, to: &str, paths: &BTreeSet<String>) -> Result<(), String> {
     let diff = run(git(dir).args(["diff", "--no-renames", "--name-only", "-z", from, to]))?;
@@ -465,6 +465,12 @@ pub fn host(
         }
     } else {
         verify_evidence(&fs::read(evidence).map_err(|e| e.to_string())?, r)?;
+        if let Some(proposal) = &r.resolution {
+            require(
+                crate::factory::vm::proof::verified(&s, proposal.run, &r.candidate)?,
+                "missing VM evidence for conflict proposal",
+            )?;
+        }
         if s.project == "brados-live" && r.adoption.is_none() && r.recheck.is_none() {
             github::verified::reviewed(i, r.issue, &r.head, &r.tree, github::verified::path)?;
         }
@@ -542,7 +548,7 @@ pub fn host(
                 let worker=s.runs.get(&a.run)?;
                 Some((carried::receipt(&s,worker,&a.target)?,worker.parent?))
             }),
-            projection: r.resolution.as_ref()
+            projection: r.resolution.as_ref().filter(|a|s.runs[&a.run].deps.is_empty())
                 .map(|a| db.projection(a.run, &s.runs[&a.run])).transpose()?.flatten(),
             target: TARGET,
             exe: &exe,

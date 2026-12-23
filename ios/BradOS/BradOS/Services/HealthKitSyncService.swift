@@ -34,6 +34,7 @@ class HealthKitSyncService: ObservableObject {
 
     init(healthKitManager: HealthKitManager) {
         self.healthKitManager = healthKitManager
+        guard !SyntheticQAConfiguration.isEnabled else { return }
         // Load persisted last sync date
         if let storedDate = UserDefaults.standard.object(forKey: lastSyncKey) as? Date {
             lastSyncDate = storedDate
@@ -52,6 +53,7 @@ class HealthKitSyncService: ObservableObject {
 
     /// Sync only if enough time has passed since last sync
     func syncIfNeeded() async {
+        guard !SyntheticQAConfiguration.isEnabled else { return }
         guard needsSync else {
             DebugLogger.warn("Skipping sync — last sync was \(Int(Date().timeIntervalSince(lastSyncDate ?? .distantPast)))s ago", attributes: ["source": "HealthKitSyncService"])
             return
@@ -61,6 +63,7 @@ class HealthKitSyncService: ObservableObject {
 
     /// Performs a recent-only sync suitable for a short HealthKit background wake.
     func syncForBackground() async {
+        guard !SyntheticQAConfiguration.isEnabled else { return }
         // HealthKit already coalesces observer delivery to the requested hourly cadence.
         // Do not acknowledge a newly delivered sample solely because foreground sync ran recently.
         await performSync(mode: .background)
@@ -68,6 +71,7 @@ class HealthKitSyncService: ObservableObject {
 
     /// Force a sync regardless of timing
     func sync() async {
+        guard !SyntheticQAConfiguration.isEnabled else { return }
         await performSync(mode: .foreground)
     }
 
@@ -206,26 +210,31 @@ class HealthKitSyncService: ObservableObject {
 
     /// Force sync only weight data from HealthKit to Firebase
     func forceSyncWeight() async {
+        guard !SyntheticQAConfiguration.isEnabled else { return }
         await performSingleMetricSync(.weight) { await syncWeightHistory() }
     }
 
     /// Force sync only HRV data from HealthKit to Firebase
     func forceSyncHRV() async {
+        guard !SyntheticQAConfiguration.isEnabled else { return }
         await performSingleMetricSync(.hrv) { await syncHRVHistory() }
     }
 
     /// Force sync only RHR data from HealthKit to Firebase
     func forceSyncRHR() async {
+        guard !SyntheticQAConfiguration.isEnabled else { return }
         await performSingleMetricSync(.rhr) { await syncRHRHistory() }
     }
 
     /// Force sync only sleep data from HealthKit to Firebase
     func forceSyncSleep() async {
+        guard !SyntheticQAConfiguration.isEnabled else { return }
         await performSingleMetricSync(.sleep) { await syncSleepHistory() }
     }
 
     /// Force sync recovery snapshot to Firebase
     func forceSyncRecovery() async {
+        guard !SyntheticQAConfiguration.isEnabled else { return }
         await performSingleMetricSync(.recovery) {
             await syncRecovery(for: .foreground)
         }
@@ -282,6 +291,7 @@ class HealthKitSyncService: ObservableObject {
 
     /// Reset backfill flags so next sync does a full 10-year backfill for all types
     func resetBackfill() {
+        guard !SyntheticQAConfiguration.isEnabled else { return }
         UserDefaults.standard.removeObject(forKey: hrvBackfillCompleteKey)
         UserDefaults.standard.removeObject(forKey: rhrBackfillCompleteKey)
         UserDefaults.standard.removeObject(forKey: sleepBackfillCompleteKey)

@@ -30,6 +30,8 @@ class WorkoutManager: NSObject, ObservableObject {
     @Published var currentExerciseIndex: Int = 0
     @Published var restTimerSnapshot: RestTimerSnapshot?
     @Published var restTimerNow = Date()
+    @Published var workoutElapsedState: WorkoutElapsedState?
+    @Published var workoutElapsedNow = Date()
 
     // MARK: - Private Properties
 
@@ -41,9 +43,11 @@ class WorkoutManager: NSObject, ObservableObject {
     var startDate: Date?
     var elapsedTimer: Timer?
     var restTimer: Timer?
+    var workoutElapsedTimer: Timer?
     var wcSession: WCSession?
 
     let restTimerStorageKey = "brad_os_watch_rest_timer_snapshot"
+    let workoutElapsedStorageKey = "brad_os_watch_workout_elapsed_state"
 
     var restTimerActive: Bool { restTimerSnapshot?.timer != nil }
     var restTimerTarget: Int { restTimerSnapshot?.timer?.targetSeconds ?? 0 }
@@ -57,6 +61,7 @@ class WorkoutManager: NSObject, ObservableObject {
     override init() {
         super.init()
         reconcileRestTimer()
+        reconcileWorkoutElapsedState()
         setupWatchConnectivity()
         requestHealthKitAuthorization()
     }

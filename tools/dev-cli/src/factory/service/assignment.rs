@@ -258,7 +258,8 @@ mod tests {
         route_tools(&mut p);
         let mut instructions = WORKER.to_string();
         prepare(&state(Kind::Code), 1, &mut p, &mut instructions);
-        assert!(p["local_tools"]
+        pinned::attach(&mut p, true, Kind::Code, || (true, true));
+        assert!(p["pinned_tools"]
             .as_str()
             .unwrap()
             .contains("JAVA_TOOL_OPTIONS"));

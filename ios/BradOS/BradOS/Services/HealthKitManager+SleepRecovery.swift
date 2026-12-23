@@ -8,6 +8,7 @@ extension HealthKitManager {
 
     /// Fetch sleep data for a specific date (looks at previous night's sleep)
     func fetchSleepData(for date: Date) async throws -> SleepMetrics {
+        guard !SyntheticQAConfiguration.isEnabled else { throw HealthKitError.notAvailable }
         let sleepType = HKCategoryType(.sleepAnalysis)
 
         // Sleep for a given date typically starts the evening before
@@ -43,6 +44,7 @@ extension HealthKitManager {
     /// Fetch sleep history for multiple nights, grouped by date.
     /// Uses 6 PM cutoff: samples after 6 PM are attributed to the next day's sleep.
     func fetchSleepHistory(days: Int) async throws -> [(date: String, metrics: SleepMetrics)] {
+        guard !SyntheticQAConfiguration.isEnabled else { throw HealthKitError.notAvailable }
         let sleepType = HKCategoryType(.sleepAnalysis)
         let calendar = Calendar.current
         let now = Date()
@@ -137,6 +139,7 @@ extension HealthKitManager {
 
     /// Calculate complete recovery data
     func calculateRecoveryScore() async throws -> RecoveryData {
+        guard !SyntheticQAConfiguration.isEnabled else { throw HealthKitError.notAvailable }
         isLoading = true
         defer { isLoading = false }
 
@@ -170,6 +173,7 @@ extension HealthKitManager {
         recovery: RecoveryData,
         baseline: RecoveryBaseline?
     ) {
+        guard !SyntheticQAConfiguration.isEnabled else { throw HealthKitError.notAvailable }
         isLoading = true
         defer { isLoading = false }
 

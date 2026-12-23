@@ -24,6 +24,7 @@ settings:
   base:
     SWIFT_VERSION: "5.9"
     ADULT_BREAKFAST_ENABLED: "NO"
+    BRAD_OS_SYNTHETIC_QA: "NO"
     TARGETED_DEVICE_FAMILY: "1,4"
     INFOPLIST_FILE: BradOS/Info.plist
     ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -41,12 +42,9 @@ targets:
         excludes:
           - "*.xcassets"
           - "Resources/Audio"
-          - "GoogleService-Info.plist"
       - path: BradOS/Assets.xcassets
       - path: BradOS/Resources/Audio
         type: folder
-        buildPhase: resources
-      - path: BradOS/GoogleService-Info.plist
         buildPhase: resources
     dependencies:
       - package: BradOSCore
@@ -70,11 +68,15 @@ targets:
         GENERATE_INFOPLIST_FILE: false
         INFOPLIST_FILE: BradOS/Info.plist
         CODE_SIGN_ENTITLEMENTS: BradOS/BradOS.entitlements
+      configs:
+        Debug:
+          "BRAD_OS_SYNTHETIC_QA[sdk=iphonesimulator*]": "YES"
     info:
       path: BradOS/Info.plist
       properties:
         ITSAppUsesNonExemptEncryption: false
         AdultBreakfastEnabled: "$(ADULT_BREAKFAST_ENABLED)"
+        SyntheticQAMode: "$(BRAD_OS_SYNTHETIC_QA)"
         UILaunchScreen:
           UIColorName: LaunchBackground
         UIUserInterfaceStyle: Light
@@ -152,6 +154,7 @@ targets:
         excludes:
           - "*.entitlements"
       - path: BradOSCore/Sources/BradOSCore/Services/RestTimerState.swift
+      - path: BradOSCore/Sources/BradOSCore/Services/WorkoutElapsedState.swift
     buildToolPlugins:
       - plugin: SwiftLintBuildToolPlugin
         package: SwiftLintPlugins

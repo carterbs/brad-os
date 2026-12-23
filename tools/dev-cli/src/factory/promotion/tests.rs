@@ -74,6 +74,9 @@ fn promotion_gates_bind_app_check_review_and_mergeability_to_the_exact_heads() {
     assert!(evidence.validate(&preview, &pr, &protection).is_ok());
 
     let mut live = protection.clone();
+    live.strict = false;
+    assert!(evidence.validate(&preview, &pr, &live).is_err());
+    live.strict = true;
     live.dismiss_stale_reviews = false;
     assert!(evidence.validate(&preview, &pr, &live).is_ok());
     evidence.reviews[0].commit_sha = preview.main_sha.clone();

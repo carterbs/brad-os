@@ -11,6 +11,12 @@ struct APIConfiguration {
     /// Hosted API base URLs
     private static let devHostedAPIURL = "https://brad-os.web.app/api/dev"
     private static let prodHostedAPIURL = "https://brad-os.web.app/api/prod"
+    private static let syntheticQAURL: URL = {
+        guard let url = URL(string: "https://synthetic.invalid/api/dev") else {
+            preconditionFailure("Invalid synthetic QA API base URL")
+        }
+        return url
+    }()
 
     /// Whether we're running on a physical device (not simulator)
     private static var isPhysicalDevice: Bool {
@@ -26,7 +32,8 @@ struct APIConfiguration {
         #if DEBUG
         return resolveDefault(
             environment: ProcessInfo.processInfo.environment,
-            isPhysicalDevice: isPhysicalDevice
+            isPhysicalDevice: isPhysicalDevice,
+            syntheticQAEnabled: SyntheticQAConfiguration.isEnabled
         )
         #else
         let urlString = prodHostedAPIURL
@@ -41,8 +48,14 @@ struct APIConfiguration {
     /// Resolve debug configuration, including an optional standalone local API.
     static func resolveDefault(
         environment: [String: String],
-        isPhysicalDevice: Bool
+        isPhysicalDevice: Bool,
+        syntheticQAEnabled: Bool = false
     ) -> APIConfiguration {
+        if syntheticQAEnabled {
+            DebugLogger.info("Using in-process synthetic QA fixtures", attributes: ["source": "APIConfiguration"])
+            return APIConfiguration(baseURL: syntheticQAURL)
+        }
+
         if let envURL = environment["BRAD_OS_API_URL"] {
             DebugLogger.info("Using CUSTOM: \(envURL)", attributes: ["source": "APIConfiguration"])
             guard let url = URL(string: envURL) else {

@@ -106,6 +106,33 @@ pub(super) fn attach_question(row: &mut Value, question: &str) {
     }
 }
 
+// Polling stays local. Only an explicit foreman detail read may consult
+// GitHub, using the identity from the ledger instead of request parameters.
+fn tracked_review(state: &Snapshot, id: u64, foreman: bool, incident: bool) -> bool {
+    let i = &state.issues[&id];
+    foreman
+        && !incident
+        && state.project == "brados-live"
+        && i.pr.is_some()
+        && (matches!(i.phase, Phase::Blocked(_))
+            || (i.phase == Phase::Active
+                && i.tasks
+                    .values()
+                    .any(|t| matches!(t.status, Status::Blocked(_)))))
+}
+
+fn review_projection(observed: Option<dev_cli::factory::github::tracked::TrackedMerge>) -> Value {
+    match observed {
+        Some(evidence) => json!({
+            "status":"ReviewRequired", "evidence":evidence,
+            "action":"Check the merged diff against intent and any later commits before retrying. Seek owner review for retirement. Inclusion grants no acceptance or QA credit."
+        }),
+        None => {
+            json!({"status":"Unverified","action":"Check the tracked PR before retrying. Missing evidence does not prove absence."})
+        }
+    }
+}
+
 fn blockers(state: &Snapshot, incident: bool, db: &Store, foreman: bool) -> Value {
     let recovery = foreman.then_some(db);
     let mut rows = Vec::new();
@@ -119,6 +146,7 @@ fn blockers(state: &Snapshot, incident: bool, db: &Store, foreman: bool) -> Valu
         ) {
             continue;
         }
+        let start = rows.len();
         if state.paused.contains(&id) {
             rows.push(json!({"issue":id,"kind":"Paused"}));
         }
@@ -162,6 +190,14 @@ fn blockers(state: &Snapshot, incident: bool, db: &Store, foreman: bool) -> Valu
                     row["attention"] = json!("Foreman review required before repeating work.");
                 }
                 rows.push(row);
+            }
+        }
+        if tracked_review(state, id, foreman, incident) {
+            for row in &mut rows[start..] {
+                if row["kind"] == "Blocked" {
+                    row["tracked_merge"] =
+                        json!("Check get_issue for PR inclusion before retrying.");
+                }
             }
         }
     }
@@ -314,6 +350,17 @@ pub fn scoped(db: &Store, name: &str, args: Value, foreman: bool) -> Result<Valu
             detail["next_actions"] =
                 Value::Array(issue_actions(db.next_actions(&state), issue, foreman));
             if foreman {
+                if tracked_review(&state, issue, foreman, false)
+                    && db
+                        .incident()
+                        .map_err(|_| "cannot read incident status")?
+                        .is_none()
+                {
+                    let observed = i.pr.as_deref().and_then(|pr| {
+                        dev_cli::factory::github::tracked::inspect(issue, &i.head, pr)
+                    });
+                    detail["tracked_merge"] = review_projection(observed);
+                }
                 detail["artifacts"] = if i.intent.artifact.is_some() && i.phase == Phase::Verified {
                     let artifacts = db
                         .artifacts(issue)
@@ -605,6 +652,46 @@ mod tests {
                 report: Report::Blocked("private".into()),
             },
         );
+        let mut state = db.snapshot().unwrap();
+        let issue = state.issues.get_mut(&1).unwrap();
+        issue.phase = Phase::Blocked("hold".into());
+        issue.pr = Some("7".into());
+        assert!(!tracked_review(&state, 1, true, false));
+        state.project = "brados-live".into();
+        for (foreman, incident, show) in [
+            (true, false, true),
+            (false, false, false),
+            (true, true, false),
+        ] {
+            let rows = blockers(&state, incident, &db, foreman);
+            assert_eq!(rows.to_string().contains("tracked_merge"), show);
+            assert_eq!(tracked_review(&state, 1, foreman, incident), show);
+        }
+        state.issues.get_mut(&1).unwrap().phase = Phase::Active;
+        state
+            .issues
+            .get_mut(&1)
+            .unwrap()
+            .tasks
+            .get_mut("plan")
+            .unwrap()
+            .status = Status::Blocked("reason".into());
+        assert!(tracked_review(&state, 1, true, false));
+        state.issues.get_mut(&1).unwrap().pr = None;
+        assert!(!tracked_review(&state, 1, true, false));
+        assert_eq!(review_projection(None)["status"], "Unverified");
+        let evidence = dev_cli::factory::github::tracked::TrackedMerge {
+            pr: 7,
+            recorded_head: "a".repeat(40),
+            pr_head: "b".repeat(40),
+            exact_head: false,
+            base: "c".repeat(40),
+            merge: "d".repeat(40),
+            integration: "e".repeat(40),
+        };
+        let result = review_projection(Some(evidence));
+        assert_eq!(result["status"], "ReviewRequired");
+        assert_eq!(result["evidence"]["exact_head"], false);
         for (name, args) in [
             ("get_issue", json!({"issue":1})),
             ("get_usage", json!({"issue":1})),

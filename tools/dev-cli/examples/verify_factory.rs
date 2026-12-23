@@ -88,7 +88,7 @@ const CASES: &[TlcCase] = &[
     tlc_case!("SilentRedo", 0),
     tlc_case!("UnsafeScope", 0),
     tlc_case!("StalePromotion", 0),
-    tlc_case!("Reconcile", 4648),
+    tlc_case!("Reconcile", 5680),
     tlc_case!("UnsafeRecheck", 0),
     tlc_case!("Adoption", 353),
     tlc_case!("Stranded", 0),
@@ -370,7 +370,8 @@ fn case_passes(case: TlcCase, status: &ExitStatus, log: &str) -> bool {
             && log.contains("State 2:")
             && (log.contains("mode = \"Unverified\"") || log.contains("mode = \"UnverifiedProjection\"")
                 || log.contains("mode = \"UnverifiedCarry\"")
-                || log.contains("mode = \"UnverifiedQA\""))
+                || log.contains("mode = \"UnverifiedQA\"")
+                || log.contains("mode = \"UnverifiedContinuation\""))
             && log.contains("phase = \"Claimed\"")
     } else if case.name == "UnsafeLaunchFence" {
         status.code() == Some(12)

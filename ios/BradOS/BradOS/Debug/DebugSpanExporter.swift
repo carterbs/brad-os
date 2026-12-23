@@ -1,4 +1,73 @@
-#if DEBUG
+#if DEBUG && BRAD_OS_FACTORY_OTLP
+import Foundation
+
+/// Copies of a span handle share one mutable record and emit it at most once.
+final class DebugSpanExporter {
+    private let transport: DebugOTLPTransport
+    private let name: String
+    private let kind: DebugSpanKind
+    private let start = DebugOTLPTransport.now()
+    private let traceID = DebugSpanExporter.makeID() + DebugSpanExporter.makeID()
+    private let spanID = DebugSpanExporter.makeID()
+    private let lock = NSLock()
+    private var attributes: [String: String]
+    private var statusCode = 0
+    private var ended = false
+
+    init(transport: DebugOTLPTransport, name: String, kind: DebugSpanKind, attributes: [String: String]) {
+        self.transport = transport
+        self.name = name
+        self.kind = kind
+        self.attributes = attributes
+    }
+
+    private static func makeID() -> String {
+        let hex = String(UInt64.random(in: 1...UInt64.max), radix: 16)
+        return String(repeating: "0", count: 16 - hex.count) + hex
+    }
+
+    func setAttribute(key: String, value: String) {
+        lock.withLock {
+            guard !ended else { return }
+            attributes[key] = value
+        }
+    }
+
+    // The existing local exporter omits event names and error descriptions.
+    func addEvent(name _: String) {}
+
+    func setError(_: Error) {
+        lock.withLock {
+            guard !ended else { return }
+            statusCode = 2
+        }
+    }
+
+    func end() {
+        guard let span = lock.withLock({ finish() }) else { return }
+        let resourceSpans: [String: Any] = [
+            "resource": transport.resource,
+            "scopeSpans": [["spans": [span]]]
+        ]
+        transport.sendSpan(["resourceSpans": [resourceSpans]])
+    }
+
+    private func finish() -> [String: Any]? {
+        guard !ended else { return nil }
+        ended = true
+        return [
+            "name": name,
+            "traceId": traceID,
+            "spanId": spanID,
+            "startTimeUnixNano": String(start),
+            "endTimeUnixNano": String(max(start, DebugOTLPTransport.now())),
+            "kind": kind.rawValue,
+            "status": ["code": statusCode],
+            "attributes": DebugOTLPTransport.attributes(attributes)
+        ]
+    }
+}
+#elseif DEBUG
 import Foundation
 import OpenTelemetryApi
 import OpenTelemetrySdk

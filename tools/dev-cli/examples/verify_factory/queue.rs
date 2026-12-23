@@ -261,7 +261,7 @@ fn execute(w: &mut World, p: &Policy, v: View, next: View) -> Result<(), String>
             w.apply(
                 p,
                 Actor::Provider,
-                Command::Restart { unsent: w.unsent() },
+                Command::Restart { unsent: w.unsent(), execution: None },
                 0,
             )?;
         }

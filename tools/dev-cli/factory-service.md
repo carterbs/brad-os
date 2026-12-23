@@ -1,10 +1,18 @@
 # Local factory service
 
-For the private BradOS deployment follow [worker-owned QA and frozen release verification](../../docs/factory/worker-qa.md). The Integration role remains in the persisted graph for compatibility. Current-base PR preparation runs in Rust and the exceptional clean refresh uses the read profile. The generic service instructions below also cover other deployments.
+For the private BradOS deployment follow [worker-owned QA and frozen release verification](../../docs/factory/worker-qa.md). The executor derives the Integration step from approved worker jobs at admission. Prior journal entries remain readable for replay. Current-base PR preparation runs in Rust and the exceptional clean refresh uses the read profile. The generic service instructions below also cover other deployments.
 
 Use `factory-service` to run the scheduler against a **dedicated local Codex App Server** and read GitHub evidence. The [operator CLI](factory-cli.md) creates and inspects the SQLite database. The [offline smoke test](factory-smoke.md) exercises scheduling and recovery without a model.
 
 Starting the service can dispatch existing work immediately and incur provider costs. By default the service only reads GitHub via authenticated `gh api` polling. Workers can publish branches and the integrator can open a PR if the host grants them access. An operator performs the protected merge unless explicitly delegated to the service.
+
+## Upgrade an existing queue
+
+Before switching executors, run the candidate against a private disposable SQLite backup. Set `FACTORY_REPLAY_DB` to the operator database and `FACTORY_REPLAY_AGENTS` to the verified manifest. Run `cargo test --locked -p dev-cli --lib factory::execution::live::activate_disposable_store`. This test opens the source read-only, checks recovery on the copy, reopens it and verifies replay. It needs sqlite3 and free space for one database copy. It never drives a worker or GitHub effect.
+
+Use the existing backup, stop and service-pin procedures. Requalify a changed VM kit before admitting native jobs. Confirm the executor holds the exclusive lock, then inspect startup events. Previously sent claims must reconcile. Never clear a claim on timeout or start a second executor. A prior worker can finish under its original assignment. New admissions require the current contract. An old publication without bound evidence needs verification before delivery.
+
+The host probes missing Node, verification tools and guest readiness before retrying. Guest loss also needs a matching recorded denial, a retired launch and unchanged publication evidence. Check the broker log for enrolled runs and the executor log for earlier embedded runs. A prerequisite request alone grants no retry. Follow the current next actions for safety stops, ambiguous writes and changes to scope.
 
 ## Try two tasks without inference
 
@@ -132,7 +140,7 @@ Deploy the CI trigger first. Verify the workflow is present for integration PRs 
 - Production Cloud Run container
 - Credential-free Firestore integration
 
-New BradOS launches require fresh classic protection reads for both branches before claiming the outbox effect. Both must enforce administrators, deny force pushes and deletion, and require exactly the five strict checks above from app 15368. The aggregate can omit reviews. Always read the [direct review subresource](https://docs.github.com/en/rest/branches/branch-protection#get-pull-request-review-protection) on both branches. Require matching branch-bound responses with one approving review, stale dismissal off, code-owner review off and last-push approval off. Missing or unauthorized direct reads, additional exemptions, conflicting embedded policies or changed settings block dispatch, reconciliation and gates pending review. GitHub must report a clean PR and enforce the eligible approving review. No self-approval or bypass is authorized. Never disable a reviewer requirement to pass this guard. Confirm the runtime identity can read all four protection endpoints. The pinned policy must name a nonempty subset of the five checks. Failed reads leave launches unsent and delay the next probe by 30 seconds. Existing observations and cancellation can continue. An issue gate additionally checks the exact PR, base, head and check results. Keep the policy's required check names covered. There is no cross-system transaction between GitHub and SQLite.
+New BradOS launches require fresh classic protection reads for both branches before claiming the outbox effect. Both must enforce administrators, deny force pushes and deletion, and require exactly the five checks above from app 15368. Both freshness flags must be Boolean. Ordinary delivery follows integration’s setting even when main does not require up-to-date branches. Initial cutover and promotion still require strict main protection. The aggregate can omit reviews. Always read the [direct review subresource](https://docs.github.com/en/rest/branches/branch-protection#get-pull-request-review-protection) on both branches. Require matching branch-bound responses with one approving review, stale dismissal off, code-owner review off and last-push approval off. Missing or unauthorized direct reads, additional exemptions, conflicting embedded policies or changed settings block dispatch, reconciliation and gates pending review. GitHub must report a clean PR and enforce the eligible approving review. No self-approval or bypass is authorized. Never disable a reviewer requirement to pass this guard. Confirm the runtime identity can read all four protection endpoints. The pinned policy must name a nonempty subset of the five checks. Failed reads leave launches unsent and delay the next probe by 30 seconds. Existing observations and cancellation can continue. An issue gate additionally checks the exact PR, base, head and check results. Keep the policy's required check names covered. There is no cross-system transaction between GitHub and SQLite.
 
 ### Offline procedure
 
@@ -212,9 +220,48 @@ Install factory-vm alongside factory-service. Under the protected live/private/v
 
 The kit directory contains the same factory-vm executable, package-lock.json, Package.resolved and kit.tar. Assemble the tar from a clean offline installation with node (22), node_modules, jdk (21), firestore.jar (1.20.2), bin/xcodegen (2.44.1), share/xcodegen presets and the resolved SourcePackages tree relocated to /private/tmp/qa/SourcePackages. Check for credentials and external git alternates before sealing. Requalify on dependency changes. The guest checks both lockfiles and the SwiftLint plugin revision.
 
+Factory app builds and hosted tests set `BRAD_OS_SYNTHETIC_QA=NO` inside the offline guest. This keeps them on the guest’s loopback API and Firestore emulator and exercises real simulator Keychain storage. The separate `npm run qa:synthetic` scenario uses fixture-only responses and skips saved Strava tokens.
+
+For a phone journey with no extension directive or Core test inputs, simulator creation overlaps input preparation. The guest starts its local services during the build, boots the phone after compilation and checks service health again before installation. Hosted, paired Watch, Meals and Core requests keep their existing startup sequence.
+
+The phone build uses a native Xcode graph for the pinned project, package resolution, Core manifest and lint rules in `guest/fast/project.rs`. It compiles the offline package sources from scratch. The app, widget and Watch still use the staged project and sources. Only this Debug simulator path uses `BRAD_OS_FACTORY_OTLP` for the local collector. A changed manifest or older app without the exporter falls back to SwiftPM. An invalid kit checkout, unexpected generated project, missing lint inputs, wrong privacy manifest or invalid embedded signature fails the job. When updating pins, recheck the dependency settings, resources, SwiftLint input sets and widget embed order before updating the recognized hashes.
+
+Install the matching host and guest executables and qualify with the merged source tree. Inspect `VM timing` lines in `proof/journey.log`. The `native`, `swiftpm` and `standard` markers identify the chosen path. Times are milliseconds since guest execution began except `cold_build`, which measures the project transformation and app build. Host elapsed time also includes VM startup and evidence transport.
+
 Before enabling, run the ignored sandbox_canary twice concurrently with unique VM_WORK checkouts containing factory-vm and Journey.swift, VM_ROOT pointing at the protected directory, VM_LAB containing the pinned codex-aarch64-apple-darwin binary and VM_PROFILE selecting distinct test homes with Code permissions and unique proxy ports. Verify both trees, taps, PNGs, guest teardown and denial of private paths. Use cargo test --locked -p dev-cli --lib factory::vm::tests::sandbox_canary -- --ignored --nocapture. Keep the five-worker policy and provider unchanged.
 
 Back up SQLite and prior executables privately, drain the executor, install binaries atomically and create private/vm/enabled to opt in for new Code turns. Restart only the executor and check live bindings and blocked work. Removing enabled prevents new leases. Let existing leases drain before reverting binaries. Preserve newer ledger writes and all outstanding claims. Never use the enable marker to release a candidate or authorize distribution.
+
+### Independent VM broker
+
+Deploy only after the current guests and native turns drain. Back up the journal and
+executables, verify replay, and install the matching factory-service, factory-reconcile,
+factory-vm client and kit executable. Repeat the existing guest qualification above.
+Keep the worker profiles and private pool isolated. The executor and trusted reconciler
+need read access to the GitHub repository over their existing SSH path for proof checks.
+
+1. With the executor stopped, create an empty private/vm/receipts directory owned by
+   the operator with mode 0700. Its presence selects the independent broker. Preserve
+   this directory and every existing enrollment on later upgrades.
+2. Load [the LaunchAgent](factory-vm-broker.plist) as a separate job under the
+   operator's GUI domain. It runs factory-service vm-broker with no GitHub or Codex
+   credentials. It holds broker.lock and listens on private/vm/qa.sock. Check the
+   job and socket before starting the executor. Without this socket new reservations
+   fail closed. An installation without the directory uses the original embedded mode.
+3. Start the executor. Confirm one synthetic run creates a numbered private receipt
+   directory. During a controlled canary restart only the executor while a guest is
+   running. Check for the original session, one clone, one returned journey, a decoded
+   screenshot and a verified candidate archive. The broker and guest must stay up.
+4. For rollback, disable new VM reservations, drain running turns and any outstanding
+   evidence checks, then stop both jobs before restoring the previous matched binaries
+   and qualification. Retain the private receipts with the journal. Never delete a
+   receipt to make a blocked verification proceed.
+
+The broker never dispatches work or writes to the factory database. It reads the pinned
+snapshot and claim index. The control socket issues the original token once during
+launch. After restart status returns a digest of the bound session only. A broker
+crash or reboot still requires the existing lost-lease procedure. Monitor private
+storage and preserve receipts while their assignment or recovery can still be checked.
 
 ### Recovering a blocked refresh
 
