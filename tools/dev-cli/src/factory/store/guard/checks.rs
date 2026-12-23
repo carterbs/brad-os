@@ -309,6 +309,15 @@ fn admissions(old: &Snapshot, new: &Snapshot, p: &Policy, input: &Envelope) -> R
         } else if next.stopped.is_some() {
             require(
                 matches!(&input.command,Command::Observe{run,report} if run==id&&!matches!(report,Report::Unknown|Report::Escalate|Report::Started{..}))
+                    || matches!(&input.command, Command::Restart { unsent, execution: Some(execution) }
+                        if input.actor == Actor::Provider && input.expected == Some(old.version)
+                        && old.execution.as_ref() != Some(execution) && new.execution.as_ref() == Some(execution)
+                        && unsent.contains(id) && r.phase == RunPhase::Launching
+                        && r.started.is_none() && r.session.is_none() && r.quarantine.is_none()
+                        && old.pending.values().any(|e| matches!(e, Effect::Launch { run, spec, .. }
+                            if run == id && spec.kind != Kind::Planning))
+                        && next.stopped == Some(new.now)
+                        && next.phase == RunPhase::Stopped("unsent-reconfigured".into()))
                     || matches!(&input.command,Command::RetireUnbound(a)
                         if input.actor==Actor::Dot && input.expected==Some(old.version)
                         && a.run==*id && a.issue==r.issue && a.key==r.key
@@ -332,6 +341,11 @@ fn admissions(old: &Snapshot, new: &Snapshot, p: &Policy, input: &Envelope) -> R
             "invalid admission generation",
         )?;
         let issue = &new.issues[&r.issue];
+        let spec = &issue.tasks[&r.key].spec;
+        require(
+            new.execution.is_none() || spec.kind == Kind::Planning || spec.contract.is_some(),
+            "cannot launch an unprojected assignment",
+        )?;
         if let Some(contract) = &issue.tasks[&r.key].spec.contract {
             let inputs = new
                 .consumed_inputs

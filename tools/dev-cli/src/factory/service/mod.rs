@@ -24,6 +24,8 @@ pub(in crate::factory) mod conflict;
 pub(in crate::factory) mod continuation;
 pub(in crate::factory) mod decisions;
 mod grants;
+mod guest;
+mod infra;
 pub use decisions::{decision_kind, recovery_route, SCOPE as CONFLICT_SCOPE};
 
 /// A new stop after a rebuild deserves attention even if the cause has changed.
@@ -579,7 +581,7 @@ impl Service {
             _lock: lock,
         };
         host.drain()?;
-        runtime::recover(&mut host.db, now()?)?;
+        runtime::recover_current(&mut host.db, now()?, &host.agents)?;
         host.meter = Meter::restore(&host.db.snapshot()?.usage);
         if let Some(rates) = rates {
             host.meter = host.meter.with_rates(rates);
@@ -858,17 +860,8 @@ impl Service {
         } else {
             agent.prompt.clone()
         };
-        let profile = if artifact.is_none() && self.agents.endpoint == identity::ENDPOINT {
-            let role = identity::profile(if refresh { Kind::Check } else { spec.kind });
-            match identity::provision(role) {
-                Ok(expires) if role == "code" => self.renewal.record(expires),
-                Ok(_) => (),
-                Err(error) => return self.report(run, Report::Blocked(error)),
-            }
-            Some(role)
-        } else {
-            None
-        };
+        let profile = (artifact.is_none() && self.agents.endpoint == identity::ENDPOINT)
+            .then(|| identity::profile(if refresh { Kind::Check } else { spec.kind }));
         // Only a privileged operator can enable the local kit. No assignment
         // fields or repository files select the host, VM or capability.
         let vm_root = Path::new(identity::ROOT).join("private/vm");
@@ -882,22 +875,25 @@ impl Service {
         let check_vm = native_check(&spec, profile, refresh);
         let native =
             check_vm || (profile == Some("code") && !tools_only && spec.kind == Kind::Code);
-        if profile.is_some() {
-            if let Err(reason) =
-                handoff::ready(&Path::new(identity::ROOT).join("bin"), tools_only, native)
-            {
+        let needs = infra::Needs::route(tools_only, native);
+        let pins = std::cell::OnceCell::new();
+        let installed = || *pins.get_or_init(pinned::installed);
+        let park = contracted && self.host_delivery();
+        if let Some(role) = profile {
+            if let Err(reason) = needs.check(Path::new(identity::ROOT), installed, vm::qualified) {
                 eprintln!("worker preflight for {run}: {reason}");
-                return self.report(run, Report::Transient);
+                return self.report(run, needs.wait(park));
+            }
+            match identity::provision(role) {
+                Ok(expires) if role == "code" => self.renewal.record(expires),
+                Ok(_) => (),
+                Err(error) => return self.report(run, Report::Blocked(error)),
             }
         }
         if tools_only {
             route_tools(&mut prompt);
         }
         let reserved = if native {
-            if !vm_root.join("enabled").is_file() || !vm::qualified(&vm_root) {
-                eprintln!("worker preflight for {run}: waiting for qualified VM");
-                return self.report(run, Report::Transient);
-            }
             match vm::supervisor::reserve(&vm_root, run) {
                 Ok(pair) => {
                     if check_vm {
@@ -910,7 +906,7 @@ impl Service {
                 }
                 Err(_) => {
                     eprintln!("worker preflight for {run}: VM broker unavailable");
-                    return self.report(run, Report::Transient);
+                    return self.report(run, needs.wait(park));
                 }
             }
         } else {
@@ -1018,6 +1014,9 @@ impl Service {
                 prompt["task"]["criteria"] = json!(spec.criteria);
                 assignment::prepare(&state, run, &mut prompt, &mut instructions);
                 instructions.push_str(result::INSTRUCTIONS);
+                if native {
+                    instructions.push_str("\nOnly when a guest explicitly reports vm_revoked, vm_expired, vm_budget or vm_checkpoint before publication, preserve your checkpoint and return blocked with reason exactly DOT: VM_LOST <assigned head> unpublished. Substitute the full assignment SHA. Never use this for failed tests, permission decisions, scope changes, or an uncertain write.");
+                }
             }
         }
         // Refresh and recovery can replace the entire packet. Add verified
@@ -1026,7 +1025,7 @@ impl Service {
             &mut prompt,
             profile.is_some() && state.project == "brados-live",
             if refresh { Kind::Check } else { spec.kind },
-            pinned::installed,
+            installed,
         );
         let text = prompt.to_string();
         let tag = self.db.prepare_launch(&state, run, key, &text)?;
@@ -1331,9 +1330,11 @@ impl Service {
             state = self.db.snapshot()?;
             if self.host_delivery() && self.db.ingress_count()? == 0 {
                 let deadline = Instant::now() + Duration::from_secs(20);
-                if let Some(e) = ownership::recover(&state, &self.policy, now()?, |path| {
-                    github::get(path, deadline)
-                }) {
+                if let Some(e) = ownership::recover_live(
+                    &state, &self.policy, now()?,
+                    |path| github::get(path, deadline),
+                    |n, why| guest::verified(&self.db, &state, n, why),
+                ) {
                     self.db.enqueue(&e)?;
                 }
             }
@@ -1611,8 +1612,15 @@ pub(super) mod tests {
         for id in [1, 2] {
             let mut input = agree(id);
             input.at = now().unwrap();
+            let Command::Agree { head, .. } = &mut input.command else { unreachable!() };
+            *head = "a".repeat(40);
+            let proof = TaskProof {
+                head: head.clone(),
+                tree: Some("d".repeat(40)),
+                observations: [("inclusive".into(), "Boundary included".into())].into(),
+            };
             host.db.apply(&input).unwrap();
-            for report in [Report::Plan(fixtures::plan()), Report::Submitted] {
+            for report in [Report::Plan(fixtures::plan()), Report::Proven(proof)] {
                 let (_, Effect::Launch { run, .. }) = host.db.service_claim().unwrap().unwrap()
                 else {
                     panic!()
@@ -1710,20 +1718,6 @@ pub(super) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("factory.db");
         let mut db = Store::open(&path, policy()).unwrap();
-        db.apply(&agree(1)).unwrap();
-        db.claim_runtime().unwrap().unwrap();
-        let mut plan = fixtures::plan();
-        plan.tasks[0].kind = Kind::Check;
-        db.apply(&Envelope {
-            actor: Actor::Provider,
-            id: "plan".into(),
-            command: Command::Observe {
-                run: 1,
-                report: Report::Plan(plan),
-            },
-            ..agree(1)
-        })
-        .unwrap();
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../factory/agents.toml");
         let mut host = Service::open(
             &path,
@@ -1733,6 +1727,27 @@ pub(super) mod tests {
             None,
             false,
         )
+        .unwrap();
+        let mut input = agree(1);
+        input.at = now().unwrap();
+        if let Command::Agree { head, .. } = &mut input.command {
+            *head = "a".repeat(40);
+        }
+        db.apply(&input).unwrap();
+        db.service_claim().unwrap().unwrap();
+        let mut plan = fixtures::plan();
+        plan.tasks[0].kind = Kind::Check;
+        plan.tasks[0].paths.clear();
+        db.apply(&Envelope {
+            actor: Actor::Provider,
+            id: "plan".into(),
+            at: now().unwrap(),
+            command: Command::Observe {
+                run: 1,
+                report: Report::Plan(plan),
+            },
+            ..agree(1)
+        })
         .unwrap();
         for resume in [false, true] {
             let answer = if resume {
@@ -1754,9 +1769,9 @@ pub(super) mod tests {
                     })
                     .unwrap();
                 }
-                json!({"outcome":"submitted","reason":"","head":"main","evidence":"check passed"})
+                json!({"outcome":"submitted","reason":"","head":"a".repeat(40),"tree":"","target":"","observations":[{"criterion":"inclusive","result":"Boundary included"}]})
             } else {
-                json!({"outcome":"blocked","reason":"missing file","head":"main","evidence":""})
+                json!({"outcome":"blocked","reason":"missing file","head":"a".repeat(40),"tree":"","target":"","observations":[]})
             };
             let (socket, server) = codex::socket::tests::assignment(answer, resume);
             host.socket = Some(socket);

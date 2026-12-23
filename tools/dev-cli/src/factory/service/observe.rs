@@ -844,18 +844,24 @@ mod tests {
             effort: p.planner.effort.clone(),
             prompt: "plan".into(),
         };
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../factory/agents.toml");
+        let mut roles = super::super::fixture_agents(&manifest).roles;
+        roles.insert(Role::Planner, planner);
         let agents = Agents {
-            roles: BTreeMap::from([(Role::Planner, planner)]),
+            roles,
             repo: "owner/demo".into(),
             base: "main".into(),
             endpoint: "ws://127.0.0.1:1".into(),
             digest: "fixture".into(),
         };
         let mut host = Service::open(&db, p, agents, root, None, false).unwrap();
-        let input = Envelope {
+        let mut input = Envelope {
             at: now().unwrap(),
             ..agree(1)
         };
+        if let Command::Agree { head, .. } = &mut input.command {
+            *head = "a".repeat(40);
+        }
         host.db.apply(&input).unwrap();
         host
     }
@@ -914,7 +920,7 @@ mod tests {
             let first = json!({"id":"thread","status":{"type":"notLoaded"},"turns":[{"id":"turn","status":"completed","itemsView":"full","completedAt":40,"error":null,"items":[
                 {"type":"sleep","id":"timer","durationMs":30000,"startedAtMs":1000,"completedAtMs":31000},
                 {"type":"commandExecution","status":"completed"},
-                {"type":"agentMessage","phase":"final_answer","text":r#"{"outcome":"blocked","reason":"DOT: Published but checks are pending"}"#}
+                {"type":"agentMessage","phase":"final_answer","text":json!({"outcome":"blocked","reason":"DOT: Published but checks are pending","head":"a".repeat(40),"tree":"","target":"","observations":[]}).to_string()}
             ]}]});
             let mut second = first.clone();
             if busy {
