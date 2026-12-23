@@ -704,6 +704,9 @@ pub fn run() -> Result<SimulationEvidence, String> {
 #[cfg(test)]
 #[path = "repair_tests.rs"]
 mod repair_tests;
+#[cfg(test)]
+#[path = "supersede_tests.rs"]
+mod supersede_tests;
 
 #[cfg(test)]
 mod tests {

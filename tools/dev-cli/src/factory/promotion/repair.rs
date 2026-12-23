@@ -7,7 +7,7 @@ const CONFLICT: &str = "hold for worker: repair does not apply exactly to the fr
 const SCOPE: &str = "expected only regular iOS Swift source and test changes";
 const STALE: &str = "wrong or stale release, receipt or repair request";
 
-fn tooling(root: &Path, from: &str, to: &str) -> Result<(), String> {
+pub(super) fn tooling(root: &Path, from: &str, to: &str) -> Result<(), String> {
     let files = git_text(
         root,
         &["diff", "--no-renames", "--name-only", "-z", from, to],
@@ -73,7 +73,7 @@ pub(in crate::factory::promotion) fn lineage(
     Ok(tail)
 }
 
-fn tree(root: &Path, sha: &str) -> Result<String, String> {
+pub(super) fn tree(root: &Path, sha: &str) -> Result<String, String> {
     Ok(
         git_text(root, &["rev-parse", "--verify", &format!("{sha}^{{tree}}")])?
             .trim()
@@ -136,7 +136,7 @@ pub(in crate::factory::promotion) fn replay(
 
 // Stable metadata means a crash after the leased push can be reconciled
 // solely by observing the exact same head. Never copy a host identity.
-fn commit(
+pub(super) fn commit(
     root: &Path,
     tree: &str,
     parents: &[&str],
@@ -163,7 +163,7 @@ fn commit(
     Ok(sha.trim().into())
 }
 
-fn record(dir: &Path, name: &str, value: Value) -> Result<(), String> {
+pub(super) fn record(dir: &Path, name: &str, value: Value) -> Result<(), String> {
     let path = dir.join(name);
     if path.exists() {
         return if read::<Value>(&path)? == value {
@@ -179,6 +179,44 @@ fn record(dir: &Path, name: &str, value: Value) -> Result<(), String> {
     fs::File::open(dir)
         .and_then(|d| d.sync_all())
         .map_err(|_| STALE.to_string())
+}
+
+pub(super) fn guard(
+    cfg: &Config,
+    s: &PromotionState,
+    number: u64,
+    previous: &str,
+) -> Result<(), String> {
+    let p = &s.preview;
+    let prior_pr = s.promotion_pr.as_ref().ok_or(STALE)?;
+    let old_dir = cfg.directory.join(p.identity());
+    if s.schema != 1
+        || s.repository != "carterbs/brad-os"
+        || p.repository != s.repository
+        || s.sync_pr != 0
+        || p.sync_pr != 0
+        || prior_pr.number != number
+        || p.integration_sha != previous
+        || !valid_promotion_pr(prior_pr, p)
+        || s.pr_create != WriteState::Confirmed
+        || s.merge != WriteState::NotStarted
+        || s.release.is_some()
+        || s.dot_marker.is_some()
+        || s.merge_sha.is_some()
+        || prior_pr.merged
+        || prior_pr.draft
+        || prior_pr.state != "open"
+        || prior_pr.author.is_empty()
+        || s.writes.promotion_merge != 0
+        || s.writes.testflight_upload != 0
+        || s.writes.testflight_group_assignment != 0
+        || ["dot.json", "sent.json", "hold.json", "evidence.json"]
+            .iter()
+            .any(|name| old_dir.join(name).exists() || cfg.directory.join(name).exists())
+    {
+        return Err("hold: wrong batch or review or merge already attempted".into());
+    }
+    Ok(())
 }
 
 pub(in crate::factory::promotion) fn run<G: GitHubProvider>(
@@ -208,35 +246,10 @@ pub(in crate::factory::promotion) fn run<G: GitHubProvider>(
     let cfg = private_config(Path::new(file))?;
     let (mut store, saved) = state::StateFile::open(&cfg.directory.join("active.json"))?;
     let mut s = saved.ok_or(STALE)?;
+    guard(&cfg, &s, number, previous)?;
     let p = &s.preview;
     let prior_pr = s.promotion_pr.as_ref().ok_or(STALE)?;
     let old_dir = cfg.directory.join(p.identity());
-    if s.schema != 1
-        || s.repository != "carterbs/brad-os"
-        || p.repository != s.repository
-        || s.sync_pr != 0
-        || p.sync_pr != 0
-        || prior_pr.number != number
-        || p.integration_sha != *previous
-        || !valid_promotion_pr(prior_pr, p)
-        || s.pr_create != WriteState::Confirmed
-        || s.merge != WriteState::NotStarted
-        || s.release.is_some()
-        || s.dot_marker.is_some()
-        || s.merge_sha.is_some()
-        || prior_pr.merged
-        || prior_pr.draft
-        || prior_pr.state != "open"
-        || prior_pr.author.is_empty()
-        || s.writes.promotion_merge != 0
-        || s.writes.testflight_upload != 0
-        || s.writes.testflight_group_assignment != 0
-        || ["dot.json", "sent.json", "hold.json", "evidence.json"]
-            .iter()
-            .any(|name| old_dir.join(name).exists() || cfg.directory.join(name).exists())
-    {
-        return Err("hold: wrong batch or review or merge already attempted".into());
-    }
     let root = &cfg.root;
     fetch(root)?;
     let main = current_ref(root, "main")?;
