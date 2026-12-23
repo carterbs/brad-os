@@ -1,4 +1,4 @@
-name: Simulator compilation cache experiment
+name: Simulator clean build experiment
 on:
   push:
     branches: [codex/measure-simulator-cold]
@@ -7,8 +7,18 @@ permissions:
 jobs:
   build:
     runs-on: macos-latest
-    timeout-minutes: 25
-    name: Shared compiler cache
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: baseline
+            jobs: 3
+            flags: ''
+          - variant: candidate
+            jobs: 4
+            flags: ARCHS=arm64 COMPILER_INDEX_STORE_ENABLE=NO GCC_GENERATE_DEBUGGING_SYMBOLS=NO SWIFT_ENABLE_EXPLICIT_MODULES=NO CLANG_ENABLE_EXPLICIT_MODULES=NO
+    name: ${{ matrix.variant }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
       HOMEBREW_NO_AUTO_UPDATE: '1'
@@ -39,38 +49,14 @@ jobs:
           id=$(xcrun simctl create Factory com.apple.CoreSimulator.SimDeviceType.iPhone-17 com.apple.CoreSimulator.SimRuntime.iOS-26-5)
           echo "DEVICE_ID=$id" >> "$GITHUB_ENV"
           xcrun simctl bootstatus "$id" -b
-      - name: Build a trusted compiler cache
+      - name: Time full clean scheme
         shell: bash
         run: |
           test ! -e dd
-          touch -t 200001010000 ios/BradOS/BradOS/App/BradOSApp.swift
-          /usr/bin/time -p xcodebuild -project ios/BradOS/BradOS.xcodeproj -scheme BradOS -destination "platform=iOS Simulator,id=$DEVICE_ID" -derivedDataPath dd -clonedSourcePackagesDirPath SourcePackages -disableAutomaticPackageResolution -skipPackageUpdates -jobs 4 CODE_SIGN_IDENTITY=- ARCHS=arm64 COMPILER_INDEX_STORE_ENABLE=NO GCC_GENERATE_DEBUGGING_SYMBOLS=NO COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS=YES -showBuildTimingSummary build 2>&1 | tee result.log | tail -100
+          /usr/bin/time -p xcodebuild -project ios/BradOS/BradOS.xcodeproj -scheme BradOS -destination "platform=iOS Simulator,id=$DEVICE_ID" -derivedDataPath dd -clonedSourcePackagesDirPath SourcePackages -disableAutomaticPackageResolution -skipPackageUpdates -jobs ${{ matrix.jobs }} CODE_SIGN_IDENTITY=- ${{ matrix.flags }} -showBuildTimingSummary build 2>&1 | tee result.log | tail -100
       - name: Check both signed apps and install the phone app
         run: |
           codesign --verify --deep "dd/Build/Products/Debug-iphonesimulator/Brad OS.app"
           codesign --verify --deep "dd/Build/Products/Debug-watchsimulator/Brad OS Watch.app"
           xcrun simctl install "$DEVICE_ID" "dd/Build/Products/Debug-iphonesimulator/Brad OS.app"
           grep '^real ' result.log >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Isolate the compiler cache from all other build output
-        run: |
-          du -sh dd/CompilationCache.noindex
-          mv dd/CompilationCache.noindex trusted-cache
-          mv dd first-worker
-          mkdir dd
-          cp -cR trusted-cache dd/CompilationCache.noindex
-          test ! -e dd/Build
-          sed -i '' 's/XCTestConfigurationFilePath/CacheProbeVerificationKey42/' ios/BradOS/BradOS/App/BradOSApp.swift
-          touch -t 200001010000 ios/BradOS/BradOS/App/BradOSApp.swift
-      - name: Build a changed source file in a fresh worker directory
-        shell: bash
-        run: |
-          /usr/bin/time -p xcodebuild -project ios/BradOS/BradOS.xcodeproj -scheme BradOS -destination "platform=iOS Simulator,id=$DEVICE_ID" -derivedDataPath dd -clonedSourcePackagesDirPath SourcePackages -disableAutomaticPackageResolution -skipPackageUpdates -jobs 4 CODE_SIGN_IDENTITY=- ARCHS=arm64 COMPILER_INDEX_STORE_ENABLE=NO GCC_GENERATE_DEBUGGING_SYMBOLS=NO COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS=YES -showBuildTimingSummary build 2>&1 | tee changed.log | tail -100
-      - name: Verify the changed binary and report cache statistics
-        run: |
-          codesign --verify --deep "dd/Build/Products/Debug-iphonesimulator/Brad OS.app"
-          codesign --verify --deep "dd/Build/Products/Debug-watchsimulator/Brad OS Watch.app"
-          grep -aFql CacheProbeVerificationKey42 dd/Build/Products/Debug-iphonesimulator/"Brad OS.app"/"Brad OS"*
-          xcrun simctl install "$DEVICE_ID" "dd/Build/Products/Debug-iphonesimulator/Brad OS.app"
-          grep '^real ' changed.log >> "$GITHUB_STEP_SUMMARY"
-          grep -Ei 'cache hit|cache miss|compilation cache' changed.log | tail -15
