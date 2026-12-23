@@ -366,6 +366,9 @@ impl Store {
         }
         let (tx, old) = guard::before(tx, &self.policy, Some(input))?;
         if let Command::ReconcileIssueHead { request, .. } = &input.command {
+            if let Some(a) = &request.resolution {
+                reconcile::baseline::provenance(&tx, &old, request, a)?;
+            }
             if let Some(a) = request.adoption.as_ref().filter(|a| a.submitted.is_some()) {
                 a.check_launches(&tx, &old, request)?;
             }

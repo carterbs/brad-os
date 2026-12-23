@@ -1,4 +1,5 @@
 //! Host-only, held-issue publication. Claims and receipts are journaled with the snapshot.
+pub(super) mod baseline;
 pub(super) mod correction;
 mod submitted;
 #[cfg(test)]
@@ -321,11 +322,12 @@ impl Request {
                     && s.strict_priority
                     && i.phase == Phase::Active
                     && i.tasks[&run.key].spec.kind == Kind::Code
-                    && i.tasks[&run.key].spec.deps.is_empty()
-                    && i.tasks.iter().all(|(key, t)| {
-                        key == &run.key
-                            || (t.spec.kind != Kind::Code && t.status == Status::Waiting)
-                    })
+                    && ((i.tasks[&run.key].spec.deps.is_empty()
+                        && i.tasks.iter().all(|(key, t)| {
+                            key == &run.key
+                                || (t.spec.kind != Kind::Code && t.status == Status::Waiting)
+                        }))
+                        || baseline::eligible(s, i, run, &a.target))
                     && service::conflict::target(s, run).as_ref() == Some(&a.target)
                     && valid_hex(&a.log, 64)
                     && a.target.base == self.base
@@ -505,10 +507,16 @@ pub(super) fn transition(
             i.tasks.get_mut(key).unwrap().status = Status::Satisfied(a.run);
         }
         i.phase = Phase::Active;
+        let preserve_baseline = r
+            .resolution
+            .as_ref()
+            .is_some_and(|a| s.runs[&a.run].deps.contains_key(baseline::KEY));
         let mut stale: BTreeSet<_> = i
             .tasks
             .iter()
-            .filter(|(_, t)| t.spec.kind != Kind::Code)
+            .filter(|(key, t)| {
+                t.spec.kind != Kind::Code && !(preserve_baseline && key.as_str() == baseline::KEY)
+            })
             .map(|(k, _)| k.clone())
             .collect();
         loop {

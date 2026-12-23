@@ -1588,3 +1588,350 @@ fn revision_carry_journal_requires_retained_lineage_and_preserves_fresh_qa() {
     assert!(after.pending.values().all(|e|!matches!(e,Effect::Launch{head,..} if head==&"1".repeat(40))));
     db.verify_replay().unwrap();
 }
+
+#[test]
+fn tooling_proposal_keeps_only_the_exact_historical_check_and_requires_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Store::open(&dir.path().join("db"), policy()).unwrap();
+    let mut r = seed(&mut db);
+    let mut s = db.snapshot().unwrap();
+    s.strict_priority = true;
+    let i = s.issues.get_mut(&1).unwrap();
+    let mut check = i.tasks["a"].clone();
+    check.status = Status::Satisfied(2);
+    check.spec.kind = Kind::Check;
+    check.spec.key = "hosted-baseline".into();
+    check.spec.paths.clear();
+    i.tasks.insert(check.spec.key.clone(), check);
+    let writer = i.tasks.get_mut("a").unwrap();
+    writer.spec.paths = BTreeSet::from(["tools/dev-cli/examples/verify_factory.rs".into()]);
+    writer.spec.deps.insert("hosted-baseline".into());
+    writer.last = Some(4);
+    let mut gate = i.tasks["review"].clone();
+    gate.spec.key = "integration".into();
+    gate.spec.kind = Kind::Integration;
+    gate.spec.review = None;
+    gate.spec.deps.insert("review".into());
+    i.tasks.insert(gate.spec.key.clone(), gate);
+    let mut worker = s.runs[&2].clone();
+    let check = s.runs.get_mut(&2).unwrap();
+    check.key = "hosted-baseline".into();
+    check.phase = RunPhase::Stopped("Submitted".into());
+    worker.deps.insert("hosted-baseline".into(), 2);
+    for n in [3, 4] {
+        worker.session = Some(
+            serde_json::to_string(
+                &codex::Binding::new(n, format!("thread{n}"), "turn".into()).unwrap(),
+            )
+            .unwrap(),
+        );
+        s.runs.insert(n, worker.clone());
+        worker.parent = Some(n);
+    }
+    let target = Resolution {
+        tip: r.head.clone(),
+        base: r.base.clone(),
+        prior: None,
+        verification_method: Some(
+            "Verify retained change against the recorded hosted baseline.".into(),
+        ),
+    };
+    s.feedback.insert(3, service::conflict::feedback(&target));
+    r.resolution = Some(Proposal {
+        target,
+        run: 4,
+        log: "a".repeat(64),
+    });
+    r.validate(&s).unwrap();
+    for bad in [
+        "revision",
+        "check",
+        "dependency",
+        "writer",
+        "scope",
+        "review",
+        "pending",
+        "lineage",
+        "held",
+        "second",
+    ] {
+        let mut wrong = s.clone();
+        let i = wrong.issues.get_mut(&1).unwrap();
+        match bad {
+            "revision" => wrong.runs.get_mut(&2).unwrap().revision += 1,
+            "check" => i.tasks.get_mut("hosted-baseline").unwrap().spec.kind = Kind::Review,
+            "dependency" => wrong.runs.get_mut(&4).unwrap().deps.clear(),
+            "writer" => i
+                .tasks
+                .get_mut("a")
+                .unwrap()
+                .spec
+                .paths
+                .insert("ios".into())
+                .then_some(())
+                .unwrap(),
+            "scope" => i
+                .tasks
+                .get_mut("hosted-baseline")
+                .unwrap()
+                .spec
+                .paths
+                .insert("src".into())
+                .then_some(())
+                .unwrap(),
+            "review" => i.tasks.get_mut("review").unwrap().spec.review = None,
+            "pending" => {
+                wrong.attention.insert(2);
+            }
+            "lineage" => wrong.runs.get_mut(&3).unwrap().revision += 1,
+            "held" => wrong.paused.clear(),
+            _ => {
+                i.tasks.insert("another".into(), i.tasks["a"].clone());
+            }
+        }
+        assert!(r.validate(&wrong).is_err(), "{bad}");
+    }
+    let claim = decide(&s, &r.envelope(None, &s), &policy()).unwrap().state;
+    let after = decide(&claim, &r.envelope(Some(r.base.clone()), &claim), &policy())
+        .unwrap()
+        .state;
+    let tasks = &after.issues[&1].tasks;
+    assert_eq!(
+        tasks["hosted-baseline"],
+        s.issues[&1].tasks["hosted-baseline"]
+    );
+    assert_eq!(tasks["a"].status, Status::Satisfied(4));
+    assert_eq!(tasks["review"].status, Status::Waiting);
+    assert_eq!(tasks["integration"].status, Status::Waiting);
+    assert!(after.paused.contains(&1));
+}
+
+#[test]
+fn baseline_recheck_requires_retired_bindings_foreman_and_unpublished_attempts() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db");
+    let mut p = policy();
+    p.paths.insert("tools".into());
+    let mut db = Store::open(&path, p).unwrap();
+    let head = "a".repeat(40);
+    let pin = "b".repeat(64);
+    db.service_init(&pin).unwrap();
+    let mut first = agree(1);
+    if let Command::Agree { head: h, .. } = &mut first.command {
+        *h = head.clone();
+    }
+    db.apply(&first).unwrap();
+    db.service_claim().unwrap().unwrap();
+    runtime::recover(&mut db, 1).unwrap();
+    let apply = |db: &mut Store, actor, command| {
+        let s = db.snapshot().unwrap();
+        db.apply(&Envelope {
+            source: if actor == Actor::Dot {
+                "foreman-mcp"
+            } else {
+                "factory-service"
+            }
+            .into(),
+            id: format!("fixture-{}", s.version),
+            actor,
+            expected: Some(s.version),
+            at: s.now,
+            schema: 1,
+            command,
+        })
+        .unwrap();
+    };
+    let path_name = "tools/dev-cli/examples/verify_factory.rs";
+    let mut graph = plan();
+    graph.tasks[0].paths = BTreeSet::from([path_name.into()]);
+    graph.tasks[0].deps.insert(baseline::KEY.into());
+    graph.tasks.push(Spec {
+        key: baseline::KEY.into(),
+        kind: Kind::Check,
+        paths: BTreeSet::new(),
+        ..spec()
+    });
+    graph.tasks.push(Spec {
+        key: "review".into(),
+        kind: Kind::Review,
+        paths: BTreeSet::new(),
+        deps: BTreeSet::from(["a".into()]),
+        review: Some("a".into()),
+        ..spec()
+    });
+    graph.tasks.push(Spec {
+        key: "integration".into(),
+        kind: Kind::Integration,
+        paths: BTreeSet::new(),
+        deps: BTreeSet::from(["a".into(), "review".into()]),
+        ..spec()
+    });
+    apply(
+        &mut db,
+        Actor::Provider,
+        Command::Observe {
+            run: 1,
+            report: Report::Plan(graph),
+        },
+    );
+    let target = Resolution {
+        tip: head.clone(),
+        base: "c".repeat(40),
+        prior: None,
+        verification_method: Some("Verify both histories against the historical baseline.".into()),
+    };
+    for n in 2..=5 {
+        let (key, _) = db.service_claim().unwrap().unwrap();
+        let binding = codex::Binding::new(n, format!("thread{n}"), "turn".into()).unwrap();
+        db.bind(&key, &serde_json::to_string(&binding).unwrap())
+            .unwrap();
+        apply(
+            &mut db,
+            Actor::Provider,
+            Command::Observe {
+                run: n,
+                report: binding.started(Model::Luna),
+            },
+        );
+        if n == 2 {
+            db.save_report(n, &head, "historical timing sample", false)
+                .unwrap();
+            apply(
+                &mut db,
+                Actor::Provider,
+                Command::Observe {
+                    run: n,
+                    report: Report::Submitted,
+                },
+            );
+            let (key, _) = db.claim().unwrap().unwrap();
+            apply(
+                &mut db,
+                Actor::Provider,
+                Command::Receipt {
+                    key,
+                    result: Receipt::Verified { candidate: None },
+                },
+            );
+            continue;
+        }
+        if n == 5 {
+            let s = db.snapshot().unwrap();
+            for bad in ["", "scope", "moved", "published", "missing"] {
+                let fetch = |p: &str| {
+                    if p.contains("matching-refs") {
+                        return match bad {
+                            "missing" => None,
+                            "published" => Some(json!([{}])),
+                            _ => Some(json!([])),
+                        };
+                    }
+                    if p.contains("compare/") {
+                        return Some(
+                            json!({"status":"diverged","merge_base_commit":{"sha":"e".repeat(40)},"files":[{"filename":if bad=="scope"{"other"}else{path_name}}]}),
+                        );
+                    }
+                    if p.contains("pulls?") {
+                        return Some(json!([]));
+                    }
+                    let name = p.split_once("git/ref/heads/")?.1;
+                    Some(
+                        json!({"ref":format!("refs/heads/{name}"),"object":{"type":"commit","sha":if name=="integration"&&bad!="moved"{&target.base}else{&head}}}),
+                    )
+                };
+                assert_eq!(
+                    baseline::preflight(&s, n, &target, fetch).is_some(),
+                    bad.is_empty()
+                );
+            }
+        }
+        apply(
+            &mut db,
+            Actor::Provider,
+            Command::Observe {
+                run: n,
+                report: Report::Blocked("refresh".into()),
+            },
+        );
+        if n < 5 {
+            apply(
+                &mut db,
+                Actor::Dot,
+                Command::RecoverTask {
+                    issue: 1,
+                    key: "a".into(),
+                    run: n,
+                    action: Recovery::Guide {
+                        rationale: if n == 3 {
+                            "Retry with renewed grant".into()
+                        } else {
+                            service::conflict::feedback(&target)
+                        },
+                        options: None,
+                    },
+                },
+            );
+        }
+    }
+    apply(
+        &mut db,
+        Actor::Dot,
+        Command::Hold {
+            issue: 1,
+            reason: "check".into(),
+        },
+    );
+    let s = db.snapshot().unwrap();
+    let r = Request {
+        project: s.project.clone(),
+        version: s.version,
+        id: "test".into(),
+        issue: 1,
+        delivery_ref: DELIVERY_REF.into(),
+        service_pin: pin,
+        intent: s.issues[&1].digest.clone(),
+        pr: None,
+        head,
+        base: target.base.clone(),
+        candidate: "e".repeat(40),
+        tree: "f".repeat(40),
+        evidence: "a".repeat(64),
+        resolution: Some(Proposal {
+            target,
+            run: 5,
+            log: "d".repeat(64),
+        }),
+        adoption: None,
+        recheck: None,
+        revision_carry: None,
+    };
+    let mut conn = rusqlite::Connection::open(&path).unwrap();
+    for sql in [
+        "DELETE FROM service_reports",
+        "UPDATE inbox SET source='other' WHERE source='foreman-mcp'",
+        "DELETE FROM service_bindings",
+    ] {
+        let tx = conn.transaction().unwrap();
+        assert!(tx.execute(sql, []).unwrap() > 0);
+        assert!(baseline::provenance(&tx, &s, &r, r.resolution.as_ref().unwrap()).is_err());
+        tx.rollback().unwrap();
+    }
+    let claim = db.ingest(&r.envelope(None, &s)).unwrap().state;
+    let receipt = r.envelope(Some(r.base.clone()), &claim);
+    let after = db.ingest(&receipt).unwrap().state;
+    assert_eq!(db.ingest(&receipt).unwrap().state, after);
+    apply(
+        &mut db,
+        Actor::Dot,
+        Command::Resolve {
+            issue: 1,
+            key: None,
+            reason: "release".into(),
+        },
+    );
+    let next = db.snapshot().unwrap();
+    assert_eq!(next.issues[&1].tasks["review"].status, Status::Assigned(6));
+    assert_eq!(next.issues[&1].tasks["integration"].status, Status::Waiting);
+    db.verify_replay().unwrap();
+}
