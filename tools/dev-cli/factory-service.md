@@ -216,6 +216,24 @@ Before enabling, run the ignored sandbox_canary twice concurrently with unique V
 
 Back up SQLite and prior executables privately, drain the executor, install binaries atomically and create private/vm/enabled to opt in for new Code turns. Restart only the executor and check live bindings and blocked work. Removing enabled prevents new leases. Let existing leases drain before reverting binaries. Preserve newer ledger writes and all outstanding claims. Never use the enable marker to release a candidate or authorize distribution.
 
+### Sharing a trusted simulator build
+
+Workers can start from the same signed simulator apps without sharing a VM, writable directory or test result. The broker checks the requesting lease first. If that misses, it checks two optional, read-only baseline files directly under the private pool. It copies matching bytes into the individual read-only job and the fresh guest verifies both signatures before installing. Look for `products=shared` on a hit. A changed source archive or pool, an invalid file or a failed signature check triggers the ordinary build.
+
+Only the trusted operator command below publishes baselines. Run it from the trusted host against a **separate, inactive, qualified staging pool**. Use a reviewed full commit ID from the protected branch and the same guest and host binaries intended for that pool. The command fetches the branch into a fresh bare repository. The guest remains offline. The lab must have private permissions, its own VM storage and no `enabled`, `receipts` or `qa.sock`. Never create the lab marker in a live pool.
+
+```sh
+# LAB_POOL is the staging pool. REVISION is the reviewed 40-character commit ID.
+cp "$LAB_POOL/qualified" "$LAB_POOL/vm-seed-lab"
+factory-service vm-seed "$LAB_POOL" integration "$REVISION"
+factory-service vm-seed "$LAB_POOL" integration "$REVISION" --brados-core
+rm "$LAB_POOL/vm-seed-lab"
+```
+
+The second invocation is optional. The standard and core-enabled archives differ and occupy separate slots, `trusted-ui.apps` and `trusted-core.apps`. Either command can use `main` instead of `integration`. The operator verifies the fetched tip, builds cold and runs the fixed Keychain journey. A second disposable clone must restore the apps and pass the journey again. Both checks use the normal screenshot and result validation. Only then can the operator atomically replace the corresponding slot. The host never extracts the apps. Worker cache writes cannot update these files.
+
+The slot header binds SHA-256 digests of the input archive, pool identity and product bytes. Each payload is limited to 128 MiB. Digests detect corruption and operational drift. Trust still depends on operator-only storage. Promote a qualified staging pool as a unit with its file identities intact. Copying a baseline into a different pool yields a miss. To disable sharing, leave the slots absent. Before activation test two independent leases on the same source and confirm both produce fresh evidence. Change a staged input and verify the next guest rebuilds.
+
 ### Independent VM broker
 
 Deploy only after the current guests and native turns drain. Back up the journal and

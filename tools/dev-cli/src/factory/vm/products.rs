@@ -38,7 +38,7 @@ impl Cache {
     }
 }
 
-fn digest(file: &mut File) -> io::Result<String> {
+pub(super) fn digest(file: &mut File) -> io::Result<String> {
     file.rewind()?;
     let mut digest = Sha256::new();
     let size = io::copy(&mut file.take(LIMIT + 1), &mut digest)?;

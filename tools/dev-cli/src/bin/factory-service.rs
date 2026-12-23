@@ -5,9 +5,13 @@ const HELP: &str =
     "factory-service run DB POLICY.json AGENTS.toml REPO_PATH [RATES.json] [--protected-merge]
 factory-service enqueue DB POLICY.json < trusted-envelope.json
 factory-service usage DB POLICY.json
-factory-service vm-broker";
+factory-service vm-broker
+factory-service vm-seed LAB_POOL integration|main FULL_COMMIT [--brados-core]";
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args().skip(1).collect::<Vec<_>>();
+    if args.first().is_some_and(|op| op == "vm-seed") {
+        return Ok(dev_cli::factory::vm::provision(&args[1..])?);
+    }
     if args == ["vm-broker"] {
         return Ok(dev_cli::factory::vm::serve_broker()?);
     }

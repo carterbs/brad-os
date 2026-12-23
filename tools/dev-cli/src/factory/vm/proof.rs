@@ -47,7 +47,7 @@ fn screenshot(encoded: &str) -> io::Result<()> {
     reader.finish().map_err(Error::other)
 }
 
-fn validate(swift: &str, data: &[u8]) -> io::Result<bool> {
+pub(super) fn validate(swift: &str, data: &[u8]) -> io::Result<bool> {
     let e: Evidence = serde_json::from_slice(data)?;
     require(
         e.passed && e.log.lines().next() == Some("journey result Ok(())"),

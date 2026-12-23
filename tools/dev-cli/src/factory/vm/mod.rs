@@ -20,6 +20,8 @@ mod preflight;
 pub(in crate::factory) mod proof;
 mod products;
 mod qualification;
+mod seed;
+pub use seed::provision;
 pub(crate) use broker::Lease;
 pub(crate) use qualification::qualified;
 const ENV: &str = "BRAD_VM_LEASE";
@@ -485,6 +487,7 @@ exec:*/factory-vm)
     file=$(find . -name simulator-apps.tar.gz -print -quit)
     if test -n "$file"; then
       cmp "$file" product || exit 1
+      if test -f restored.json; then cat restored.json; exit 0; fi
       echo '{"products":"Restored","passed":true,"log":"fresh UI","images":[]}'
     else
       cat built.json

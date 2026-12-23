@@ -1,7 +1,7 @@
 //! Operator-controlled pool admission. Workers cannot write the host receipt.
 use super::*;
 use std::os::unix::fs::MetadataExt;
-const FIXTURE: &[u8] = include_bytes!("../../../tests/fixtures/KeychainJourney.swift");
+pub(super) const FIXTURE: &[u8] = include_bytes!("../../../tests/fixtures/KeychainJourney.swift");
 pub(super) const INPUTS: [&str; 8] = [
     "kit/factory-vm",
     "kit/kit.tar",
@@ -23,6 +23,7 @@ pub(super) fn version(root: &Path) -> io::Result<String> {
     digest.update(include_bytes!("supervisor.rs"));
     digest.update(include_bytes!("proof.rs"));
     digest.update(include_bytes!("products.rs"));
+    digest.update(include_bytes!("seed.rs"));
     for input in INPUTS {
         let m = root.join(input).symlink_metadata()?;
         require(m.is_file(), "invalid QA input")?;

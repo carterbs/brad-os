@@ -234,6 +234,27 @@ pub(super) fn run(
     permit: &Permit,
     body: &[u8],
     cache: &mut products::Cache,
+    admit: impl FnMut() -> io::Result<()>,
+) -> io::Result<Vec<u8>> {
+    run_job(root, permit, body, cache, true, admit)
+}
+
+pub(super) fn run_isolated(
+    root: &Path,
+    permit: &Permit,
+    body: &[u8],
+    cache: &mut products::Cache,
+    admit: impl FnMut() -> io::Result<()>,
+) -> io::Result<Vec<u8>> {
+    run_job(root, permit, body, cache, false, admit)
+}
+
+fn run_job(
+    root: &Path,
+    permit: &Permit,
+    body: &[u8],
+    cache: &mut products::Cache,
+    allow_seed: bool,
     mut admit: impl FnMut() -> io::Result<()>,
 ) -> io::Result<Vec<u8>> {
     let (swift, archive) = unpack(body)?;
@@ -256,6 +277,7 @@ pub(super) fn run(
     fs::write(job.join("Journey.swift"), swift)?;
     let pool = qualification::version(root)?;
     let staged = cache.stage(&job, &source, &pool).unwrap_or(false);
+    let shared = !staged && allow_seed && seed::stage(root, &job, &source, &pool).is_ok();
     boot(&mut vm, &job, permit)?;
     let mut exec = tart(
         root,
@@ -281,6 +303,7 @@ pub(super) fn run(
     let evidence: Evidence = serde_json::from_slice(&reply)?;
     let status = match evidence.products {
         Some(products::Report::Restored) if staged => "restored",
+        Some(products::Report::Restored) if shared => "shared",
         Some(products::Report::Built(digest)) if permit.active() => {
             match collect(&vm, permit, digest) {
                 Ok(file) if permit.active() && qualification::version(root)? == pool => {
