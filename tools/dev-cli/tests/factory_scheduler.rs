@@ -273,3 +273,29 @@ fn reconciliation_hook_rejects_absent_or_additional_updates() {
         assert_eq!(child.wait().unwrap().success(), input == expected);
     }
 }
+
+#[test]
+fn factory_safety_cannot_pass_a_skipped_or_failed_prerequisite() {
+    let ci = include_str!("../../../.github/workflows/ci.yml");
+    let gate = ci
+        .split_once("  factory-verification:\n")
+        .unwrap()
+        .1
+        .split_once("  validate:\n")
+        .unwrap()
+        .0;
+    assert!(gate.contains("if: ${{ always() }}"));
+    assert!(gate.contains("run: test \"$ALL_PASSED\" = true"));
+    for name in [
+        "factory-models",
+        "factory-runtime",
+        "factory-protocol",
+        "factory-proofs",
+        "factory-mutants",
+    ] {
+        assert!(ci.contains(&format!("  {name}:\n")));
+        assert!(gate.contains(&format!("needs.{name}.result == 'success'")));
+    }
+    assert!(ci.contains("fail-fast: false"));
+    assert!(!ci.contains("continue-on-error: true"));
+}

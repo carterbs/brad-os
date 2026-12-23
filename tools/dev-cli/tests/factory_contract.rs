@@ -24,6 +24,8 @@ fn protocol_alphabet_matches_specification() {
     let declarations = [
         inventory!(Actor, Reconciler, Dot, Provider, Worker),
         inventory!(Kind, Planning, Code, Check, Review, Integration),
+        inventory!(OutputKind, Change, Evidence, Artifact, Integration),
+        inventory!(Destination, Verified, Integration),
         inventory!(Role, Foreman, Planner, Worker, Inspector, Integrator),
         inventory!(Model, Luna, Sol, Astra),
         inventory!(
@@ -45,6 +47,8 @@ fn protocol_alphabet_matches_specification() {
         inventory!(
             Command,
             ReconcileIssueHead,
+            ResumeStopped,
+            BindInputs,
             Tick,
             Recover,
             Restart,
@@ -54,6 +58,8 @@ fn protocol_alphabet_matches_specification() {
             Amend,
             Revise,
             Hold,
+            ProjectConflict,
+            RetireUnbound,
             RecoverTask,
             Resolve,
             Cancel,
@@ -69,7 +75,8 @@ fn protocol_alphabet_matches_specification() {
             Release
         ),
         inventory!(
-            Report, Started, Unknown, Escalate, Submitted, Transient, Blocked, Cancelled, Plan
+            Report, Started, Unknown, Escalate, Submitted, Proven, Continue, Finding, Transient,
+            Blocked, Cancelled, Plan
         ),
         inventory!(Effect, Launch, Observe, Cancel, Check, Publish, Pr, Gate, Merge, Release),
         inventory!(
@@ -78,6 +85,7 @@ fn protocol_alphabet_matches_specification() {
             Failed,
             Verified,
             Published,
+            PublishedRepair,
             LostRace,
             PullRequest,
             Evidence,
@@ -143,8 +151,19 @@ fn implementation_and_proof_are_bound_to_contract() {
         "tools/dev-cli/src/factory",
         "tools/dev-cli/src/bin/factory-reconcile.rs",
         "tools/dev-cli/src/bin/factory-scheduler.rs",
+        "tools/dev-cli/src/bin/factory-batch-test.rs",
+        "tools/dev-cli/src/runner.rs",
+        "tools/dev-cli/src/qa_process.rs",
+        "tools/dev-cli/factory-policy.example.json",
+        "tools/dev-cli/src/qa_start.rs",
+        "tools/dev-cli/src/qa_start",
+        "tools/dev-cli/src/qa_stop",
+        "scripts/qa-build.sh",
+        "scripts/qa-launch.sh",
         "tools/dev-cli/src/bin/factory-service.rs",
+        "tools/dev-cli/src/bin/factory-vm.rs",
         "tools/dev-cli/src/bin/factory-integration-cutover.rs",
+        "tools/dev-cli/src/bin/factory-promotion.rs",
         "tools/dev-cli/src/bin/factory-worktree-check.rs",
         "hooks/pre-commit",
         "tools/dev-cli/examples/verify_factory",
@@ -152,9 +171,11 @@ fn implementation_and_proof_are_bound_to_contract() {
         "tools/dev-cli/examples/factory_smoke.rs",
         "tools/dev-cli/examples/factory_mutations.rs",
         "tools/dev-cli/tests/factory_contract.rs",
+        "tools/dev-cli/tests/fixtures/KeychainJourney.swift",
         "tools/dev-cli/tests/codex_signals.rs",
         "tools/dev-cli/tests/factory_scheduler.rs",
         "tools/dev-cli/tests/factory_service.rs",
+        "tools/dev-cli/tests/factory_promotion.rs",
         "Cargo.toml",
         "tools/dev-cli/Cargo.toml",
         ".github/workflows/ci.yml",

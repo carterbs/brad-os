@@ -1,5 +1,6 @@
 //! Legacy approvals and a separately enabled, trusted foreman port.
 mod accept;
+pub mod included;
 pub mod qa;
 mod recover;
 pub use accept::Port;
@@ -116,13 +117,18 @@ impl Registry {
         .map_err(|_| UNAVAILABLE.into())
     }
 
-    // Only expose references for current, unadopted proposals to this authenticated foreman.
-    pub fn available(&self, view: &Value) -> Vec<Value> {
-        self.decisions.iter().filter_map(|d|{
-            let key=d.proposal.as_ref()?;
-            if view["proposals"].get(key).is_none() || view["links"].get(key).is_some(){return None}
-            Some(json!({"proposal":key,"decision":d.decision,"issue":d.issue,"intent":d.intent,"head":d.head}))
-        }).collect()
+    pub fn available(&self, db: &Store, version: u64) -> Result<Vec<Value>, String> {
+        let pending = db
+            .pending_decisions(
+                version,
+                self.decisions
+                    .iter()
+                    .map(|d| (d.issue, d.decision.as_str(), d.proposal.as_deref())),
+            )
+            .map_err(|_| UNAVAILABLE)?;
+        Ok(self.decisions.iter().filter(|d|pending.contains(&d.decision)).map(|d|
+            json!({"proposal":d.proposal,"decision":d.decision,"issue":d.issue,"intent":d.intent,"head":d.head})
+        ).collect())
     }
     pub fn submit(&self, db: &mut Store, name: &str, mut args: Value) -> Result<Value, String> {
         let key = string(&mut args, "request_id", true)?;
@@ -399,12 +405,34 @@ mod tests {
 #[test]
 fn registered_proposals_only() {
     let registry=Registry::load(json!({"project":"demo","decisions":[{"decision":"only","proposal":"key","issue":1,"priority":1,"head":"a".repeat(40),"intent":{"outcome":"test","criteria":["ok"],"constraints":"local"}}]}).to_string().as_bytes(),"demo").unwrap();
-    assert!(registry.available(&json!({"proposals":{}})).is_empty());
-    assert!(registry
-        .available(&json!({"proposals":{"key":"ok"},"links":{"key":1}}))
-        .is_empty());
-    assert_eq!(
-        registry.available(&json!({"proposals":{"key":"ok"},"links":{}}))[0]["decision"],
-        "only"
-    );
+    let mut db = Store::open(
+        std::path::Path::new(":memory:"),
+        serde_json::from_str(include_str!(
+            "../../../tools/dev-cli/factory-policy.example.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    db.service_init("fixture").unwrap();
+    assert!(registry.available(&db, 0).unwrap().is_empty());
+    registry
+        .submit(
+            &mut db,
+            "propose_issue",
+            json!({"key":"key","text":"ok","request_id":"proposal","expected_version":0}),
+        )
+        .unwrap();
+    db.consume().unwrap();
+    assert!(registry.available(&db, 0).is_err());
+    assert_eq!(registry.available(&db, 1).unwrap()[0]["decision"], "only");
+    registry
+        .submit(
+            &mut db,
+            "approve_issue",
+            json!({"decision":"only","request_id":"adopt","expected_version":1}),
+        )
+        .unwrap();
+    assert!(registry.available(&db, 1).unwrap().is_empty());
+    db.consume().unwrap();
+    assert!(registry.available(&db, 2).unwrap().is_empty());
 }

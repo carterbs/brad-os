@@ -9,15 +9,23 @@ Result(actor,phase,fresh,exact,blocked,bound,clear,revision,approved) ==
         \/ ~bound \/ ~clear THEN "Reject"
     ELSE IF ~revision THEN "Resume"
     ELSE IF approved THEN "Replan" ELSE "Reject"
+\* Retry vectors use b for exact exhaustion, t for bound vs never started,
+\* r for an already spent recovery and d for independent readiness evidence.
+Retry(a,p,v,k,b,t,c,r,d) ==
+    IF a = "Dot" /\ p = "Stopped" /\ v /\ k /\ b /\ c /\ ~r /\ d
+    THEN "RetryOnce" ELSE "Reject"
 Init ==
-    \E a \in Actor, p \in RunPhase, v,k,b,t,c,r,d \in BOOLEAN :
-        decision = <<a,p,v,k,b,t,c,r,d,Result(a,p,v,k,b,t,c,r,d)>>
+    \E a \in Actor, p \in RunPhase, v,k,b,t,c,r,d,x \in BOOLEAN :
+        decision = <<a,p,v,k,b,t,c,r,d,x,IF x THEN Retry(a,p,v,k,b,t,c,r,d)
+                                          ELSE Result(a,p,v,k,b,t,c,r,d)>>
 Next == UNCHANGED decision
 Safety ==
     LET ok == /\ decision[1] = "Dot" /\ decision[2] = "Stopped"
-              /\ \A j \in 3..7: decision[j]
-        answer == decision[10]
-    IN /\ (answer = "Resume") <=> (ok /\ ~decision[8])
-       /\ (answer = "Replan") <=> (ok /\ decision[8] /\ decision[9])
-       /\ answer \in {"Resume","Replan","Reject"}
+              /\ decision[3] /\ decision[4] /\ decision[5] /\ decision[7]
+        ordinary == ok /\ decision[6] /\ ~decision[10]
+        answer == decision[11]
+    IN /\ (answer = "Resume") <=> (ordinary /\ ~decision[8])
+       /\ (answer = "Replan") <=> (ordinary /\ decision[8] /\ decision[9])
+       /\ (answer = "RetryOnce") <=> (ok /\ decision[10] /\ ~decision[8] /\ decision[9])
+       /\ answer \in {"Resume","Replan","RetryOnce","Reject"}
 =====================================================================

@@ -1,0 +1,177 @@
+# Worker-owned QA on BradOS
+
+The live adapter applies the compiled Mac instructions to ordinary work. New Code tasks carry the Worker QA v1 rationale. Their commits must record tests, self-review, UI observations or a justified non-UI exclusion, and the exact Git tree. The observer reads the task commit directly. It rejects missing, duplicate or stale fields. These are worker reports. The host cannot infer visual correctness from a commit message. Private artifacts, existing task graphs, active turns and held work retain their original contracts.
+
+The worker owns repairs and repeat verification. An Inspector is optional for an identified exceptional risk. Branch protection remains mandatory. The Integration node keeps its existing dependencies, durable claim and recovery behavior. On a current base the trusted service reconciles all PR history for the issue ref, uses the scoped PR grant at most once and lets the existing observer verify the exact PR and checks. A divergent base gets a read-profile validation turn for the existing clean refresh protocol. A conflict, uncertain write or closed PR needs reconciliation. Never recreate or discard an old candidate. Only the protected merge executor can request inclusion.
+
+## Five workers and two local Macs
+
+When a restart drops a conflict worker’s simulator connection, the host must confirm the stopped turn has lost its lease and no task ref exists. It may then grant one fresh attempt on the same confirmed issue and integration tips. This can add at most one run to the usual three attempts. No old credentials or QA results transfer.
+
+If integration advances before a conflict proposal is published, the implementor can append a single line of observations to the stop reason. Only the next attempt for that same task, revision, issue tip and prior publication receives those observations. They have no authority over the assignment and cannot satisfy a check.
+
+The foreman can include an optional `verification_method` of up to 2048 bytes in a conflict proposal. The host binds it to the resolution and carries it across integration advances for the same issue, task and tip. The implementor must still supply fresh evidence for every required scenario on the combined tree.
+
+The private executor supports five concurrent assignments. Only a native QA request occupies one of two exclusive slots. Other work proceeds while both slots are busy. A request waits up to 20 minutes for a clean slot. There is no global simulator claim for new plans. Existing claims and blocked candidates retain their original rules.
+
+The implementor owns routine testing, UI verification and repair. An explicitly assigned native Check can use the same disposable guest with read-only GitHub access and a fresh lease. It runs on the clean assigned tree, reports independent observations and cannot publish. Planning, artifact, assessment and refresh assignments receive no guest lease.
+
+For a Code assignment with local_vm, stage your changes and run the following from the worktree. Supply a standalone Swift XCTestCase outside the staged tree. Use XCUIApplication(bundleIdentifier: "com.bradcarter.brad-os"), activate the installed app and check an actual interaction. Capture named XCTAttachment screenshots with lifetime .keepAlways. Follow the launch environment in the assignment when relaunching.
+
+```sh
+/Users/bradcarter/.local/share/brados-factory/live/bin/factory-vm Journey.swift proof-1
+cat proof-1/source.txt
+git write-tree
+```
+
+The first line is the staged tree. The remaining lines identify the journey and compressed archive by SHA-256. By default, only ios/BradOS, packages/functions, scripts/otel-collector, package.json, package-lock.json and tsconfig.json are archived. Inspect journey.log and screen-*.png. Keep evidence private and untracked. Report anything outside this scope separately. Use a fresh directory after every repair.
+
+When SwiftPM tests are assigned, append `--brados-core` after the evidence directory. This adds the staged .nvmrc, scripts/check-node-version.js and scripts/factory-worker-test to the archive. The disposable guest runs BradOSCore tests with the wrapper before the UI journey. Check core.log for passing tests. A guest without the extension fails this request. When checking workout completion, require the synthetic original ID, completed server state and exactly one successful PUT with no duplicates. The guest appends development API completion counts per workout ID to journey.log as [total, successful]. Missing or incomplete counts cannot establish exactly-once delivery.
+
+A correlated rejection on the first reads of a freshly bound VM turn can race transcript creation. The executor retries only the read once on the same connection within the startup window. An unresolved read follows the normal ownership and revocation rules. Explicit recovery of a blocked recheck on the same confirmed issue head and revision requires another fresh turn and new evidence.
+
+The service gives each eligible Code turn a random loopback bearer lease via the shell environment. Never log or forward it. The listener starts processing after the durable thread and turn binding. It serves only that lease, accepts one request at a time and expires after two hours or earlier on cancellation, quarantine, pause, lost ownership or executor restart. The host fixes all paths and commands. Only a read-only offline kit and the individual job enter each fresh Tart clone. Each guest has a disconnected network adapter, its own loopback API, emulator, telemetry, build directories and iPhone. Guest results are untrusted worker observations. They cannot authorize promotion. The executor logs slot, queue time, digests, reported pass, attachment count and elapsed time.
+
+The MacSlots model covers five claimants, cancellation, restart and dirty disks. DirtyMac must fail when cleanup is bypassed. Never reassign a guest or share a guest between unrelated builds. A leftover clone fences its slot. Confirm no live owner and stop that exact guest before deleting a stale clone. Never remove a lock to recover capacity.
+
+## Separate operator runner
+
+Use a fresh isolated checkout per run, Node 22, Java 21 or newer, the cached Firestore 1.20.2 jar, XcodeGen and a trusted Xcode installation. Run the following on an isolated Mac QA runner. Select a dedicated disposable iPhone by UDID. Change the suffix on a fresh retry and retain evidence from earlier runs.
+
+```sh
+session=factory-72433-148
+scripts/factory-worker-test npm run qa:start -- --id "$session" --device "$udid"
+xcrun simctl io "$udid" screenshot "/tmp/brad-os-qa/sessions/$session/today.png"
+scripts/factory-worker-test npm run qa:stop -- --id "$session" --shutdown-simulator
+```
+
+Factory session IDs select synthetic Firebase configuration, a new loopback emulator, development-only API with emulator App Check mode, OTel files and session DerivedData. Credentials and real development preflight are unnecessary. Refuse an existing real Firebase plist. Use a new session for each independent stack. During repairs reuse qa:build and qa:launch for the same session. Record the exact staged tree using git write-tree. Inspect the changed journey, adverse cases and adjacent screens. Retain screenshots privately.
+
+A host success does not establish sandbox access. The private provider runs workspace-write with a network proxy. CoreSimulator requires Mach service access beyond ordinary loopback and filesystem permissions. Do not give arbitrary candidate code an unsandboxed shell, the executor identity or access to the host's other simulators. Activation requires a successful worker-level canary with independent device lifecycles and inaccessible host secrets. The local VM command keeps CoreSimulator inside a disposable guest. Operator runner evidence alone cannot qualify that path.
+
+## Batch release rehearsal
+
+Use a trusted private operator checkout and verified backup. Fetch both refs from the authoritative remote immediately before freezing and verifying. Keep all files private. The operator runs `factory-scheduler freeze-qa DB POLICY > MANIFEST`. It verifies replay and main ancestry, records ordered first-parent integration history and binds the original agreed intents by merge SHA. Review unrelated commits and reverts explicitly. The command rejects empty membership. This is a manual freeze separate from the distribution ledger.
+
+On an isolated QA runner check out the manifest integration SHA detached. Run the trusted binary `factory-batch-test MANIFEST NEW_LOG NEW_RECEIPT` with both outputs outside the checkout. It checks cleanliness before and after the full integration suite and records the candidate digest and log SHA-256. Use a separate clean checkout of that SHA for exploratory UI testing. Read every outcome and constraint, try each criterion and test interactions between features. Preserve failed runs.
+
+Prepare a private evidence JSON object with the manifest digest in `candidate`, the entire receipt in `integration_tests`, an exploratory report reference in `exploratory_ui`, and `observations` keyed by issue ID then exact criterion text with observed results. List all defects under `failures`. Run `factory-scheduler verify-qa DB POLICY MANIFEST EVIDENCE LOG` on the trusted host. Missing evidence, failures, log mismatch or changed refs hold promotion. Recheck the remote, reviews and CI under the protected release process. The CLI validates supplied evidence and local refs. It does not approve, merge or distribute. Never substitute this check for an independently protected promotion gate.
+
+Use `factory-scheduler metrics DB POLICY` on successive snapshots to measure merged issues, runs, queue seconds, blocked runs, current graph repairs and retries, active work and archived batch failures. Calculate throughput from deltas over elapsed time. Graph counters can reset when a plan changes.
+
+## Recovering unpublished Code work
+
+A trusted operator may authorize a finite batch of retained private candidates in
+`private/recovery-batch.json` under the live host root. Keep this file private.
+Set `until` to the UTC epoch second when admission stops, `limit` to the maximum
+number of merged issues and `items` to an ordered array of at most 32 records.
+Each record binds the numeric `issue`, stopped `run`, scheduler `head`, retained
+commit `candidate` and private worktree `path`. Verify scope, task authorization,
+candidate identity and the simulator scenarios before inclusion. Omit scope
+changes, uncertain publications and work requiring a separate owner decision.
+
+The service selects one eligible issue at a time. It requires a confirmed blocked
+Code generation with a matching Mac QA question, no hold, a single independent
+Code task, no PR, positive absence of remote task and issue refs and a protected
+integration descendant. A versioned RecoverTask command records the chosen base.
+The worker gets a fresh VM session and repeats QA on that base. Check and Publish
+both require the new task and issue tips to agree, the recorded parent to remain
+in integration history, and Worker QA v1 evidence for the published tree.
+A failed successor needs new authorization. Expiry does not terminate live work.
+The backlog health entry reports unheld blocked or checking Code with no live,
+ready or delayed work. It cannot release a claim or override a hold.
+
+Every VM-backed turn starts a new thread, including CI repairs. A resumed
+thread could inherit the previous turn's closed broker endpoint. Retry
+authorization for a stopped CI repair can be attached to the original batch
+item as `repair` with the exact stopped `run`, retained worktree `path` and
+staged Git `tree`. The host checks the original publication lineage, first
+repair, failed check, stopped binding, VM connection refusal, unchanged open
+PR and positive absence of the failed task ref. The next run must publish
+under its own identity and provide new QA. A new failure cannot reuse the
+same authorization.
+
+### Reviewed historical publications
+
+A stopped first Code run may have published on a newer protected parent
+before the host could observe its Check. Keep the pending effect. For a
+clean, independently tested projection, the trusted host may install
+`private/verified-publications/<run>.json` and its sibling `<run>.log`
+outside worker access. Record the numeric issue, run, predecessor
+(`after_issue`), expiry (`until`, Unix seconds), original head, actual parent,
+candidate, predecessor base_tree, projected tested_tree and SHA-256 log_digest.
+Use full Git object IDs. Retain both files through delivery.
+
+Check and Publish require the recorded predecessor merge at the protected
+tip, matching trees and evidence, both published refs and protected ancestry.
+A clean refresh checks the resulting tree against the record again. An expired
+admission, conflicting edit or changed tip needs fresh review. The record
+does not authorize clearing holds or bypassing protected CI.
+
+### Automatic recovery of stopped Mac QA work
+
+The live host can enable discovery with the private file
+`private/automatic-recovery`. This mode supersedes the batch file. It needs
+the normal live merge and VM settings. Removing the file stops new admissions.
+Do not interrupt a refresh in flight. No issue list or worker-supplied command
+is needed. The executor selects from existing approved tasks only, behind
+ordinary runnable work and durable mailbox commands.
+
+A confirmed stopped Mac QA handoff can supply an object ID and a strictly
+formatted private worktree locator. These are untrusted hints for the isolated
+worker. The executor never opens that path. It verifies remote ownership,
+checks for existing PRs on published issues and leaves ambiguous writes alone.
+A missing Integration QA result can reopen its sole satisfied Code dependency
+through the normal repair budget. Published heads behind integration first
+receive a read-only refresh using the existing validated two-parent protocol.
+Only then does the worker get a fresh guest. A failed refresh cannot count as QA.
+
+The run lineage normally permits one automatic admission per Code task per
+revision. A lost VM on a private first publication can retry once from the
+original MAC_QA locator after verifying absent task and issue refs. A silent
+read-only preflight may retry once after a later sibling Code submission is
+satisfied, only when fresh validation remains necessary. Neither exception
+changes the approval or CI repair budget. A blocked
+successor does not consume the next issue's turn. A scope change, safety stop,
+unknown publication, unresolved conflict or missing evidence remains blocked.
+Inspect the qa-refill inbox records, service questions and reconciliation
+receipts before any exceptional recovery. Keep holds and release gates intact.
+
+Run `factory-scheduler backlog DB POLICY.json` for local task categories,
+retry counts and recommended follow-up. Worker text stays private. These
+diagnostic hints do not verify remote ownership or authorize a retry.
+
+Independent recoveries share the five worker slots with ordinary assignments.
+The existing runner, model, issue, resource and ownership checks still apply.
+A stopped preflight consumes no slot. Each active worker can request a guest
+when needed. The host serializes use of each disposable clone under its own
+lock. Two simultaneous guest journeys do not prevent another worker starting.
+
+### Guest Keychain regression
+
+Before promoting a guest image, Xcode update or simulator signing change, run the
+sandbox canary with a disposable checkout whose index is the candidate app tree.
+Place the matching factory-vm client at its root and install the candidate guest
+binary in the isolated test kit. Set VM_LAB to the lab containing the pinned
+codex-aarch64-apple-darwin, VM_PROFILE to the sandbox profile directory, VM_ROOT
+to the test VM pool and VM_WORK to the disposable checkout without prior proof.
+
+```sh
+cp -n tools/dev-cli/tests/fixtures/KeychainJourney.swift "$VM_WORK/Journey.swift"
+cmp tools/dev-cli/tests/fixtures/KeychainJourney.swift "$VM_WORK/Journey.swift" &&
+VM_QUALIFY=1 cargo test --locked -p dev-cli --lib factory::vm::tests::sandbox_canary -- --ignored --nocapture
+```
+
+Require a passing testSyntheticConnectionSurvivesRelaunch in proof/journey.log
+and inspect the connection-after-relaunch attachment. The fixture uses synthetic
+values in the offline simulator. The first connected screen exercises a write.
+The second requires recovery after process death. Keep this qualification
+separate from issue QA. A missing UI control invalidates the probe.
+
+The trusted operator test records a pool receipt after the exact fixture passes.
+The service checks it at admission and before and after a broker request. An
+image, kit, Tart, host broker or fixture change requires requalification.
+Large immutable files are identified by filesystem identity, size and
+modification time. This detects operational drift and assumes trusted host
+storage. It does not authenticate a hostile replacement. Keep VM_ROOT private
+and run qualification from a trusted checkout with the approved client.

@@ -502,3 +502,116 @@ fn attention_clears_on_loss_of_running_status_without_releasing_live_claims() {
         assert!(decide(&after, &input(&after, waiting.clone()), &policy()).is_err());
     }
 }
+
+#[test]
+fn missing_prerequisite_waits_for_an_explicit_foreman_decision() {
+    for reason in [service::decisions::MISSING, service::decisions::CHOICE] {
+        let mut s = setup(plan());
+        let key = s.runs[&2].key.clone();
+        observe(&mut s, 2, Report::Blocked(reason.into()));
+        assert!(!s.fits_recovery(&policy(), 1, &s.issues[&1].tasks[&key].spec));
+        let mut request = input(
+            &s,
+            Command::Resolve {
+                issue: 1,
+                key: Some(key.clone()),
+                reason: "Use the existing approved route".into(),
+            },
+        );
+        request.actor = Actor::Dot;
+        let next = decide(&s, &request, &policy()).unwrap().state;
+        assert!(!service::decisions::pending(&next.issues[&1]));
+        assert_eq!(next.feedback[&2], "Use the existing approved route");
+    }
+}
+
+#[test]
+fn unsupported_conflict_requests_a_scope_decision_without_launching_a_writer() {
+    let mut s = setup(plan());
+    candidate(&mut s);
+    receipt(&mut s, Receipt::PullRequest("7".into()));
+    let why = "Conflict scope review required: combined file has two owners";
+    receipt(&mut s, Receipt::Failed(why.into()));
+    assert_eq!(s.issues[&1].phase, Phase::Blocked(why.into()));
+    assert!(s.pending.is_empty() && s.claims().is_empty());
+    assert_eq!(s.issues[&1].pr.as_deref(), Some("7"));
+}
+
+#[test]
+fn projected_conflict_requires_exact_held_gate_and_fresh_admission() {
+    let mut s = setup(plan());
+    s.strict_priority = true;
+    candidate(&mut s);
+    receipt(&mut s, Receipt::PullRequest("7".into()));
+    receipt(&mut s,Receipt::Failed(format!("{}issue 1 against integration {}. issue changes extend beyond the implementation task's approved paths",service::decisions::SCOPE,"a".repeat(40))));
+    s.issues.get_mut(&1).unwrap().head = "b".repeat(40);
+    let a = ProjectConflict {
+        issue: 1,
+        key: "a".into(),
+        run: 2,
+        revision: s.issues[&1].revision,
+        pr: "7".into(),
+        head: "b".repeat(40),
+        base: "c".repeat(40),
+        snapshot: "d".repeat(40),
+    };
+    let mut req = input(&s, Command::ProjectConflict(a.clone()));
+    assert!(decide(&s, &req, &policy()).is_err());
+    req.actor = Actor::Dot;
+    for bad in [
+        ProjectConflict {
+            run: 1,
+            ..a.clone()
+        },
+        ProjectConflict {
+            pr: "9".into(),
+            ..a.clone()
+        },
+        ProjectConflict {
+            snapshot: a.base.clone(),
+            ..a.clone()
+        },
+    ] {
+        assert!(decide(
+            &s,
+            &Envelope {
+                command: Command::ProjectConflict(bad),
+                ..req.clone()
+            },
+            &policy()
+        )
+        .is_err());
+    }
+    for n in 0..5 {
+        let mut bad = s.clone();
+        match n {
+            0 => {
+                bad.paused.insert(1);
+            }
+            1 => bad.capacity = Some((0, BTreeMap::new())),
+            2 => bad.issues.get_mut(&1).unwrap().phase = Phase::Blocked("other".into()),
+            3 => {
+                bad.issues
+                    .get_mut(&1)
+                    .unwrap()
+                    .tasks
+                    .get_mut("a")
+                    .unwrap()
+                    .repairs = policy().repair_limit
+            }
+            _ => bad.runs.get_mut(&2).unwrap().quarantine = Some("unsafe".into()),
+        }
+        assert!(decide(&bad, &req, &policy()).is_err());
+    }
+    let next = decide(&s, &req, &policy()).unwrap().state;
+    assert_eq!(next.issues[&1].tasks["a"].status, Status::Assigned(3));
+    assert_eq!(next.issues[&1].tasks["a"].repairs, 1);
+    assert_eq!(next.issues[&1].pr, s.issues[&1].pr);
+    assert_eq!(next.runs[&3].parent, Some(2));
+    assert!(service::conflict::target(&next, &next.runs[&3])
+        .unwrap()
+        .verification_method
+        .unwrap()
+        .contains(&a.snapshot));
+    assert!(decide(&next, &req, &policy()).is_err());
+}

@@ -69,3 +69,62 @@ Roll up by task, issue, release, project, model and task kind. Show completeness
 ## Restart checklist
 
 Acquire exclusive writer ownership, verify database and policy versions, replay pending inputs and reconcile in-flight effects. Compare worker handles, worktrees, remote refs, PR state, CI evidence, frozen builds and delivery receipts. Resume only confirmed eligible work. Deduplicate callbacks. Retry safe reads and identified effects independently. Preserve unresolved claims and surface discrepancies to Dot. A sleeping Mac can delay processing while remote sessions finish. Reconciliation precedes refill on wake.
+
+## Worker recovery and delivery measurements
+
+Before starting a live Code or Check turn the executor records the run, issue,
+task, revision and private job directory in `private/checkpoints/<run>.json`.
+Keep the job directories while the assignment is open. They survive a service
+restart but macOS can purge temporary storage. A replacement gets pointers to
+stopped ancestors and eligible test setups. It must verify the current refs
+and inspect the retained changes as untrusted data. A missing workspace leaves
+the journal and verified Git refs available. Neither a pointer nor an interrupted
+provider response can satisfy a task.
+
+A private first-publication worker can report
+`DOT: WAIT_FOR <issue> <40-character SHA> <reason>`. The scheduler waits for
+the journaled merge and checks ancestry through protected integration before
+reassessment and before a new writer. Uncertain ownership retains the slot.
+
+Run `factory-scheduler metrics DB POLICY.json EXECUTOR_LOG` for a local summary.
+The delivery section also appears in `get_usage`. It counts approved issues with
+operator events between agreement and merge, excluding automated service,
+reconciliation and recovery sources. External help is invisible. The rate uses
+all approved issues, including open ones. Approval-to-merge percentiles use
+completed jobs. The optional executor log supplies paired simulator attempts
+and execution time for failed attempts after subtracting queue time. An
+unmatched start or finish contributes only to the unpaired count.
+
+## Cargo output retention
+
+The pinned BradOS executor checks stopped attempts after recording the provider
+result and releasing VM leases. It rereads state after private refill. The
+exclusive executor lock serializes cleanup with launch, retry and recovery.
+This maintenance step produces no scheduler command, journal transition,
+claim release or provider action. A crash can leave a partial cache. The
+first cycle and subsequent 30-second passes revisit up to eight run IDs in
+descending order, plus one recent stop per cycle. A restart resets the cursor.
+No directory listing of the temporary root or age threshold grants ownership.
+
+Only a private checkpoint with matching run, task, revision, issue, device and
+inode qualifies. Imported path-only records and unregistered historical jobs
+stay untouched. Within worktree/target only debug and release deps are
+eligible. The host checks Cargo's tag, locks the profile and dependency
+directory, checks owner, device, links, binary header and the exact rustc
+dep-info output path. It uses descriptor-relative operations and never runs
+retained code. Keep evidence outside target. Incremental state, build scripts,
+hard links, alternate trees and all recovery material remain. An active or
+uncertain claim on the issue, pending work on the run, VM lease, failed
+process inventory or job reference in ps or lsof defers cleanup.
+
+Deploy the reviewed service through the normal pinned cutover with
+BRAD_FACTORY_CACHE_MODE unset. Inspect cargo-cache JSON on service stderr
+through a full cursor rotation. Compare allocated_before with allocated_after
+and check deferred reasons. To enable deletion set BRAD_FACTORY_CACHE_MODE=apply
+on the sole executor and restart through the same controlled procedure.
+Unset it and restart to revert to preview. No separate sweeper should run.
+Counters use 512-byte allocated blocks of eligible files with confirmed unlink.
+APFS clones, snapshots and open handles can change actual volume savings.
+An interrupted pass may have no final log. Retry uses remaining files only.
+Process inventory is a snapshot. Keep unrelated writers and manual builds
+out of retained jobs. The executor lock does not fence external operators.

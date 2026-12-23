@@ -40,10 +40,15 @@ struct ToolState {
 /// Provider item IDs remain in this in-memory per-turn set only. The durable
 /// projection stores the aggregate state and never stores these identifiers.
 #[derive(Debug, Default)]
-pub(super) struct ToolItems(BTreeMap<String, ToolState>);
+pub(in crate::factory) struct ToolItems(BTreeMap<String, ToolState>);
 
 impl ToolItems {
-    pub(super) fn observe(&mut self, id: String, at_ms: u64, running: bool) -> Option<bool> {
+    pub(in crate::factory) fn observe(
+        &mut self,
+        id: String,
+        at_ms: u64,
+        running: bool,
+    ) -> Option<bool> {
         let next = ToolState {
             at_ms,
             running: Some(running),
@@ -67,7 +72,7 @@ impl ToolItems {
         self.any_running()
     }
 
-    pub(super) fn merge(&mut self, other: &Self) {
+    pub(in crate::factory) fn merge(&mut self, other: &Self) {
         for (id, incoming) in &other.0 {
             match self.0.get(id).copied() {
                 Some(current) if current.at_ms > incoming.at_ms => {}
@@ -95,6 +100,11 @@ impl ToolItems {
             .values()
             .any(|item| item.running == Some(true))
             .then_some(true)
+    }
+
+    #[cfg(test)]
+    pub(in crate::factory) fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 }
 

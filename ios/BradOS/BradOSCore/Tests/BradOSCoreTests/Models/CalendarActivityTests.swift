@@ -14,6 +14,9 @@ struct CalendarActivityTests {
             "completedAt": "2026-01-15T18:00:00Z",
             "summary": {
                 "durationMinutes": 52,
+                "distanceMeters": 36500.5,
+                "avgPower": 210.4,
+                "avgHeartRate": 152.2,
                 "tss": 67,
                 "cyclingType": "threshold"
             }
@@ -25,8 +28,35 @@ struct CalendarActivityTests {
         #expect(activity.id == "cycling-1")
         #expect(activity.type == .cycling)
         #expect(activity.summary.durationMinutes == 52)
+        #expect(activity.summary.distanceMeters == 36500.5)
+        #expect(activity.summary.avgPower == 210.4)
+        #expect(activity.summary.avgHeartRate == 152.2)
         #expect(activity.summary.tss == 67)
         #expect(activity.summary.cyclingType == "threshold")
+    }
+
+    @Test("decodes legacy cycling summary without optional metrics")
+    func decodesLegacyCyclingSummaryWithoutOptionalMetrics() throws {
+        let json = """
+        {
+            "id": "cycling-legacy",
+            "type": "cycling",
+            "date": "2024-01-15T10:30:00Z",
+            "completedAt": "2024-01-15T10:30:00Z",
+            "summary": {
+                "durationMinutes": 93,
+                "cyclingType": "unknown"
+            }
+        }
+        """.data(using: .utf8)!
+
+        let activity = try makeDecoder().decode(CalendarActivity.self, from: json)
+
+        #expect(activity.summary.durationMinutes == 93)
+        #expect(activity.summary.distanceMeters == nil)
+        #expect(activity.summary.avgPower == nil)
+        #expect(activity.summary.avgHeartRate == nil)
+        #expect(activity.summary.tss == nil)
     }
 
     @Test("CalendarDayData hasCycling reflects mixed activity arrays")

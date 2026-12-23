@@ -1,5 +1,4 @@
 import HealthKit
-import WatchKit
 import WatchConnectivity
 import Foundation
 
@@ -29,10 +28,8 @@ class WorkoutManager: NSObject, ObservableObject {
     @Published var isWorkoutActive = false
     @Published var workoutContext: WatchWorkoutContext?
     @Published var currentExerciseIndex: Int = 0
-    @Published var restTimerActive: Bool = false
-    @Published var restTimerTarget: Int = 0
-    @Published var restTimerElapsed: Int = 0
-    @Published var restExerciseName: String?
+    @Published var restTimerSnapshot: RestTimerSnapshot?
+    @Published var restTimerNow = Date()
 
     // MARK: - Private Properties
 
@@ -46,10 +43,20 @@ class WorkoutManager: NSObject, ObservableObject {
     var restTimer: Timer?
     var wcSession: WCSession?
 
+    let restTimerStorageKey = "brad_os_watch_rest_timer_snapshot"
+
+    var restTimerActive: Bool { restTimerSnapshot?.timer != nil }
+    var restTimerTarget: Int { restTimerSnapshot?.timer?.targetSeconds ?? 0 }
+    var restTimerElapsed: Int { restTimerSnapshot?.timer?.elapsedSeconds(at: restTimerNow) ?? 0 }
+    var restTimerRemaining: Int { restTimerSnapshot?.timer?.remainingSeconds(at: restTimerNow) ?? 0 }
+    var restTimerComplete: Bool { restTimerSnapshot?.timer?.isComplete(at: restTimerNow) ?? false }
+    var restExerciseName: String? { restTimerSnapshot?.timer?.exerciseName }
+
     // MARK: - Initialization
 
     override init() {
         super.init()
+        reconcileRestTimer()
         setupWatchConnectivity()
         requestHealthKitAuthorization()
     }
@@ -212,8 +219,6 @@ class WorkoutManager: NSObject, ObservableObject {
         isWorkoutActive = false
         workoutContext = nil
         currentExerciseIndex = 0
-        dismissRestTimer()
-
         // Send summary to iPhone
         sendSummaryToiPhone(summary)
 

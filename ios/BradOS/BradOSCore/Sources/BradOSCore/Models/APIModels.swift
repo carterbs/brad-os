@@ -66,6 +66,17 @@ public struct ExerciseHistory: Codable, Sendable {
         self.personalRecord = personalRecord
     }
 
+    /// Last completed set from the most recent history entry that contains sets.
+    public var mostRecentSet: HistorySet? {
+        guard let latestEntryWithSets = entries
+            .filter({ !$0.sets.isEmpty })
+            .max(by: { $0.date < $1.date }) else {
+            return nil
+        }
+
+        return latestEntryWithSets.sets.max(by: { $0.setNumber < $1.setNumber })
+    }
+
     /// Creates a minimal Exercise object from the history data
     public var exercise: Exercise {
         Exercise(

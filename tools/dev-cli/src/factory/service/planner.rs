@@ -1,16 +1,43 @@
 //! The model proposes work, never a runnable identity or an authority.
 use super::*;
 
+pub(super) const INSTRUCTIONS: &str = r#"
+
+Include a required `contract` object on every task. This schema supersedes any earlier list of task fields. For an independent verification task on an evidence-only issue, use `{"inputs":[],"output":"Evidence","delivery":"Verified"}`.
+
+- Set `delivery` to `Integration` on every task when any task produces code, otherwise use `Verified`.
+- Set `output` to `Change` for Code, `Evidence` for Check or Review and `Integration` for the host delivery task. For an approved private file, use one independent Check with `Artifact` output, empty paths and no dependencies.
+- Assign at least one exact agreement criterion to each Code, Check and Review. Together they must cover every criterion. Integration has empty `criteria` and `inputs`. The host verifies worker evidence and cannot supply its own observation.
+- For each required producer in another issue, copy its exact `issue`, `revision`, `task` and `output` from `available_inputs` into the consuming worker’s `inputs` array. Only request an input needed by this agreement. A verified artifact provides metadata only. Keep same-issue dependencies in `deps`. If a required producer is missing, return blocked with tasks [] and a concise DOT: PREREQUISITE: reason. Never use WAIT_FOR. Never invent an issue, guess a revision or put a wait instruction in the objective.
+"#;
+
 pub(super) fn schema() -> Value {
     let list = json!({"type":"array","items":{"type":"string"}});
+    let output = json!({"type":"string","enum":["Change","Evidence","Artifact","Integration"]});
+    let input = json!({
+        "type":"object","additionalProperties":false,
+        "required":["issue","revision","task","output"],
+        "properties":{
+            "issue":{"type":"integer"},"revision":{"type":"integer"},
+            "task":{"type":"string"},"output":output
+        }
+    });
+    let contract = json!({
+        "type":"object","additionalProperties":false,
+        "required":["inputs","output","delivery"],
+        "properties":{
+            "inputs":{"type":"array","items":input},"output":output,
+            "delivery":{"type":"string","enum":["Verified","Integration"]}
+        }
+    });
     let mut schema = codex::output_schema();
     schema["required"] = json!(["outcome", "reason", "tasks"]);
     schema["properties"]["tasks"] = json!({"type":"array","items":{
     "type":"object","additionalProperties":false,
-    "required":["key","kind","objective","evidence","deps","paths","criteria","review"],
+    "required":["key","kind","objective","evidence","deps","paths","criteria","review","contract"],
     "properties":{"key":{"type":"string"},"kind":{"type":"string","enum":["Code","Check","Review","Integration"]},
     "objective":{"type":"string"},"evidence":{"type":"string"},"deps":list,"paths":list,"criteria":list,
-    "review":{"type":["string","null"]}}
+    "review":{"type":["string","null"]},"contract":contract}
     }});
     schema
 }
@@ -26,6 +53,7 @@ struct Proposal {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Job {
+    contract: TaskContract,
     key: String,
     kind: Kind,
     objective: String,
@@ -59,37 +87,37 @@ pub(super) fn resolve(text: &str, agents: &Agents, issue: &Issue, policy: &Polic
             "artifact plan requires one read-only Check covering all criteria".into(),
         );
     }
-    let code = jobs.iter().any(|j| j.kind == Kind::Code);
-    let mut integration = jobs.iter().filter(|j| j.kind == Kind::Integration);
-    let keys = jobs
-        .iter()
-        .filter(|j| j.kind != Kind::Integration)
-        .map(|j| j.key.clone())
-        .collect::<BTreeSet<_>>();
-    if jobs.len() > 128
-        || jobs.iter().any(|j| j.kind == Kind::Planning)
-        || match integration.next() {
-            Some(last) => !code || last.deps != keys || integration.next().is_some(),
-            None => code,
-        }
-    {
-        return Report::Blocked("Invalid plan size or integration dependencies".into());
+    if jobs.is_empty() || jobs.len() > 128 || jobs.iter().any(|j| j.kind == Kind::Planning) {
+        return Report::Blocked("Invalid plan size or bootstrap task".into());
     }
     let tasks = jobs
         .into_iter()
         .map(|j| {
             let role = Role::for_kind(j.kind);
+            let live_code = j.kind == Kind::Code && policy.project == "brados-live";
+            let instructions = |text: String| {
+                if live_code {
+                    qa_route::route(&text)
+                } else {
+                    text
+                }
+            };
             let agent = &agents.roles[&role];
             Spec {
+                contract: Some(j.contract),
                 key: j.key,
                 kind: j.kind,
-                objective: j.objective,
-                evidence: j.evidence,
+                objective: instructions(j.objective),
+                evidence: instructions(j.evidence),
                 deps: j.deps,
                 resources: BTreeSet::new(),
                 model: agent.tier,
                 effort: agent.effort.clone(),
-                rationale: format!("Configured {role:?}"),
+                rationale: if live_code {
+                    super::super::github::WORKER_QA.into()
+                } else {
+                    format!("Configured {role:?}")
+                },
                 runners: vec!["local".into()],
                 paths: j.paths,
                 criteria: j.criteria,
@@ -97,11 +125,15 @@ pub(super) fn resolve(text: &str, agents: &Agents, issue: &Issue, policy: &Polic
             }
         })
         .collect();
-    Report::Plan(Plan {
+    let plan = Plan {
         project: policy.project.clone(),
         digest: issue.digest.clone(),
         tasks,
-    })
+    };
+    match plan.validate_contracts(&issue.intent) {
+        Ok(()) => Report::Plan(plan),
+        Err(reason) => Report::Blocked(reason),
+    }
 }
 
 pub(super) fn evidence_schema() -> Value {
@@ -147,8 +179,26 @@ mod tests {
     use crate::factory::{agents::Agent, fixtures};
 
     fn job(key: &str, kind: &str, deps: &[&str]) -> Value {
-        json!({"key":key,"kind":kind,"deps":deps,"paths":["src"],"criteria":["inclusive"],
-            "objective":"Filter by date","evidence":"Date boundary tests","review":null})
+        let output = match kind {
+            "Code" => "Change",
+            "Integration" => "Integration",
+            _ => "Evidence",
+        };
+        let integration = kind == "Integration";
+        let paths = if kind == "Code" { vec!["src"] } else { vec![] };
+        let criteria = if integration {
+            vec![]
+        } else {
+            vec!["inclusive"]
+        };
+        let delivery = if kind == "Check" {
+            "Verified"
+        } else {
+            "Integration"
+        };
+        json!({"key":key,"kind":kind,"deps":deps,"paths":paths,"criteria":criteria,
+            "objective":"Filter by date","evidence":"Date boundary tests","review":null,
+            "contract":{"inputs":[],"output":output,"delivery":delivery}})
     }
 
     fn proposal(tasks: Vec<Value>) -> Value {
@@ -159,6 +209,9 @@ mod tests {
         read_as(text, None)
     }
     fn read_as(text: &str, format: Option<ArtifactFormat>) -> Report {
+        read_project(text, format, fixtures::policy())
+    }
+    fn read_project(text: &str, format: Option<ArtifactFormat>, policy: Policy) -> Report {
         let roles = [
             (Role::Worker, Model::Luna),
             (Role::Inspector, Model::Sol),
@@ -184,7 +237,6 @@ mod tests {
             endpoint: String::new(),
             digest: "pinned".into(),
         };
-        let policy = fixtures::policy();
         let state = decide(&Snapshot::default(), &fixtures::agree(1), &policy)
             .unwrap()
             .state;
@@ -195,9 +247,115 @@ mod tests {
     }
 
     #[test]
+    fn planner_must_supply_an_explicit_contract_without_new_authority() {
+        for term in [
+            "supersedes",
+            "available_inputs",
+            "Integration",
+            "Artifact",
+            "Evidence",
+            "Verified",
+        ] {
+            assert!(INSTRUCTIONS.contains(term));
+        }
+        let job_schema = &schema()["properties"]["tasks"]["items"];
+        assert!(job_schema["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("contract")));
+        let contract = &job_schema["properties"]["contract"];
+        assert_eq!(contract["additionalProperties"], false);
+        assert_eq!(
+            contract["properties"]["inputs"]["items"]["additionalProperties"],
+            false
+        );
+        let mut check = job("check", "Check", &[]);
+        let source = json!({"issue":77,"revision":3,"task":"verify","output":"Evidence"});
+        check["contract"]["inputs"] = json!([source]);
+        let parse = |task| read(&proposal(vec![task]).to_string());
+        let Report::Plan(parsed) = parse(check.clone()) else {
+            panic!("valid contract rejected")
+        };
+        let input = parsed.tasks[0]
+            .contract
+            .as_ref()
+            .unwrap()
+            .inputs
+            .first()
+            .unwrap();
+        assert_eq!(json!(input), source);
+        for field in ["inputs", "output", "delivery"] {
+            let mut invalid = check.clone();
+            invalid["contract"].as_object_mut().unwrap().remove(field);
+            assert_eq!(parse(invalid), Report::Unknown);
+        }
+        let mut bad = check.clone();
+        bad["contract"]["delivery"] = json!("Production");
+        assert_eq!(parse(bad), Report::Unknown);
+        let mut bad = check.clone();
+        bad["contract"]["inputs"][0]["role"] = json!("Foreman");
+        assert_eq!(parse(bad), Report::Unknown);
+        let mut bad = check.clone();
+        bad["contract"]["access"] = json!("all");
+        assert_eq!(parse(bad), Report::Unknown);
+        check.as_object_mut().unwrap().remove("contract");
+        assert_eq!(parse(check), Report::Unknown);
+    }
+
+    #[test]
+    fn invalid_delivery_and_uncovered_criteria_stop_before_dispatch() {
+        let mut code = job("impl", "Code", &[]);
+        let mut delivery = job("publish", "Integration", &["impl"]);
+        code["criteria"] = json!([]);
+        delivery["criteria"] = json!(["inclusive"]);
+        assert!(matches!(
+            read(&proposal(vec![code, delivery]).to_string()),
+            Report::Blocked(_)
+        ));
+        let mut check = job("check", "Check", &[]);
+        check["contract"]["delivery"] = json!("Integration");
+        assert!(matches!(
+            read(&proposal(vec![check]).to_string()),
+            Report::Blocked(_)
+        ));
+    }
+
+    #[test]
+    fn live_code_plans_store_vm_routing_without_altering_reviews() {
+        let mut policy = fixtures::policy();
+        policy.project = "brados-live".into();
+        let mut code = job("app", "Code", &[]);
+        let original="Preserve the candidate and return DOT: MAC_QA with its tree. Ask the foreman to open Profile.";
+        code["evidence"] = json!(original);
+        let mut inspect = job("audit", "Review", &["app"]);
+        inspect["review"] = json!("app");
+        inspect["evidence"] = json!(original);
+        let text = proposal(vec![
+            code,
+            inspect,
+            job("ship", "Integration", &["app", "audit"]),
+        ])
+        .to_string();
+        let Report::Plan(plan) = read_project(&text, None, policy) else {
+            panic!("missing plan")
+        };
+        assert_eq!(plan.tasks[0].rationale, github::WORKER_QA);
+        assert!(plan.tasks[0].evidence.contains("assigned VM, open Profile"));
+        assert!(!plan.tasks[0].evidence.contains("MAC_QA"));
+        assert_eq!(plan.tasks[1].evidence, original);
+        let Report::Plan(old) = read(&text) else {
+            panic!("missing original")
+        };
+        assert_eq!(old.tasks[0].evidence, original);
+    }
+
+    #[test]
     fn artifact_planner_rejects_repository_work() {
         let mut check = job("mockup", "Check", &[]);
         let parse = |j| read_as(&proposal(vec![j]).to_string(), Some(ArtifactFormat::Html));
+        assert!(matches!(parse(check.clone()), Report::Blocked(_)));
+        check["contract"]["output"] = json!("Artifact");
+        check["paths"] = json!(["src"]);
         assert!(matches!(parse(check.clone()), Report::Blocked(_)));
         check["paths"] = json!([]);
         assert!(matches!(parse(check.clone()), Report::Plan(_)));

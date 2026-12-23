@@ -5,17 +5,16 @@ A personal operating system for tracking wellness and fitness. Built as a learni
 ## Screenshots
 
 <p align="center">
-  <img src="docs/today.png" width="30%" alt="Today with meals and a scheduled workout" />
-  <img src="docs/health.png" width="30%" alt="Health activities and metric history" />
-  <img src="docs/meal-plan.png" width="30%" alt="Weekly breakfast plan" />
+  <img src="docs/health.png" width="30%" alt="Health activities and metrics with synthetic sample data" />
+  <img src="docs/meal-plan.png" width="30%" alt="Weekly meal plan with synthetic sample meals" />
+  <img src="docs/lifting.png" width="30%" alt="Synthetic lifting plan and weekly schedule" />
 </p>
 <p align="center">
-  <img src="docs/lifting.png" width="30%" alt="Active and completed lifting mesocycles" />
-  <img src="docs/stretching.png" width="30%" alt="Stretching regions and session duration" />
-  <img src="docs/profile.png" width="30%" alt="Profile, connections and settings" />
+  <img src="docs/stretching.png" width="30%" alt="Stretch setup with region and duration controls" />
+  <img src="docs/profile.png" width="30%" alt="Profile health and settings links" />
 </p>
 
-Captured in the iOS Simulator with sample data.
+Captured from the native iOS app in a disposable simulator with synthetic data. Today is deferred; see the [screenshot capture guide](docs/guides/ios-screenshot-capture.md) for the baseline and repeatable setup.
 
 ## Features
 

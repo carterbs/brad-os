@@ -8,7 +8,7 @@ fn branch(fetch: &mut impl FnMut(&str) -> Option<Value>, name: &str) -> Option<(
     let protection = fetch(&path)?;
     let required = &protection["required_status_checks"];
     let contexts = required["contexts"].as_array()?;
-    if !baseline(&protection)
+    if !baseline(&protection, name)
         || protection["url"] != url
         || protection["enforce_admins"]["url"] != format!("{url}/enforce_admins")
         || required["url"] != format!("{url}/required_status_checks")

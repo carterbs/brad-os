@@ -157,7 +157,11 @@ fn compare(case: &str, flags: [bool; 5], expected: &str) -> Result<(), String> {
         {
             "Repair"
         }
-        (Ok(()), Phase::Candidate, [Effect::Gate { issue: 1, head }]) if head == "head" => {
+        (Ok(()), Phase::Candidate, [Effect::Gate { issue: 1, head }])
+            if head == "head"
+                && issue.tasks["a"].status == Status::Satisfied(2)
+                && s.runs.len() == 2 =>
+        {
             "Recheck"
         }
         (Ok(()), Phase::Merging, [Effect::Merge { .. }]) => "Merging",

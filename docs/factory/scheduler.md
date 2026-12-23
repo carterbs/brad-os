@@ -1,6 +1,6 @@
 # Rust scheduler specification
 
-This is the behavioral contract for the [Rust reducer](../../tools/dev-cli/src/factory/mod.rs). [Decisions](decisions.md) set the policy. Algorithms and names below are proposed. See [persistence](persistence.md) for transaction boundaries and [verification](verification.md) for executable acceptance scenarios.
+This is the behavioral contract for the [Rust reducer](../../tools/dev-cli/src/factory/mod.rs). [Decisions](decisions.md) set the policy. See [persistence](persistence.md) for transaction boundaries and [verification](verification.md) for executable acceptance scenarios.
 
 ## Determinism boundary
 
@@ -47,6 +47,8 @@ The [admission model](../../formal/factory/Foreman.tla) starts after authenticat
 
 The [trusted recovery port](../../factory/mcp/README.md#stopped-task-recovery) records the exact issue, task, provider run, scheduler version and action in the mailbox. Only Dot may submit. The reducer repeats the checks at consumption. Require a current blocked assignment with a matching stopped provider binding, no outstanding ownership question and no hold. Scope-preserving guidance uses the normal Resolve transition. It carries optional suggestions to the successor through parent feedback.
 
+The separate RetryOnce action covers a terminal Code transient after two automatic retries. Require current revision, digest and head, independent readiness attestation and a sent, retired launch on that head. Either the saved binding matches the started session or both binding and start are absent. A late binding rejects the mailbox entry. Preserve the retry and repair counters, existing claims and evidence. Record parent feedback so another transient cannot repeat this exception. Ordinary admission and executor preflight still govern the successor.
+
 Changing scope requires an unused owner decision, a reviewed and unlinked structured proposal, both digests, and a settled issue without a PR. The Amend transition and new proposal link commit together. The previous decision, history and stopped runs remain available. The replacement graph must pass every existing policy check. Prior results cannot satisfy the new revision.
 
 ### Intent and issue
@@ -73,9 +75,24 @@ A confirmed merge wins a cancellation race. Keep an audit record. Never silently
 
 ### Plan validation
 
-The local Planner emits up to 128 tasks with stable keys, kind, objective, evidence, dependencies, approved paths, acceptance criteria and any review subject. Rust supplies project and intent identity, local routing, model tier, effort and assignment rationale. Code and Check use Worker, Review uses Inspector, and Integration uses Integrator. Foreman is outside dispatch. A code plan requires exactly one Integration task listing every other task as a direct prerequisite. Evidence-only plans omit Integration. An [artifact intent](artifacts.md) requires one Check with empty paths covering all criteria. A planning run is charged to its issue. Its graph excludes the bootstrap planning task. Require a nonempty delivery plan, unique keys, known references, no self edges, and a complete topological traversal. Require each acceptance criterion to map to a check or explicit evidence. Check positive limits, project identity, intent digest, allowed model/runner pairs, allowed paths and reserved resources. Review cannot depend on its own approval. Reject partial graphs as a unit.
+The local Planner emits up to 128 tasks with stable keys, kind, objective, evidence, dependencies, approved paths, acceptance criteria and any review subject. Rust supplies project and intent identity, local routing, model tier, effort and assignment rationale. Code and Check use Worker, Review uses Inspector, and Integration retains the Integrator routing identity. The private host executes current-base delivery without a model. New plans reserve no global simulator resource. Each Mac run leases a distinct device. Foreman is outside dispatch. A code plan requires exactly one Integration task listing every other task as a direct prerequisite. Evidence-only plans omit Integration. An [artifact intent](artifacts.md) requires one Check with empty paths covering all criteria. A planning run is charged to its issue. Its graph excludes the bootstrap planning task. Require a nonempty delivery plan, unique keys, known references, no self edges, and a complete topological traversal. Require each acceptance criterion to map to a check or explicit evidence. Check positive limits, project identity, intent digest, allowed model/runner pairs, allowed paths and reserved resources. Review cannot depend on its own approval. Reject partial graphs as a unit.
 
 Record the canonical graph hash and revision. Re-submission of the same graph is idempotent. A changed graph requires an explicit revision command. Validate structure and authority mechanically. The planner owns semantic adequacy. No additional model evaluates the plan.
+
+### Assignment and delivery contracts
+
+The [ten agent stories](agent-stories.md) apply to every new service plan. The planner proposes a contract on every task. Existing journal entries keep their original graph, identifiers and provider protocol for replay. A plan cannot mix the two protocols.
+
+| Agent or host | Declared output | Required receipt |
+| --- | --- | --- |
+| Code worker | Change | Observations for the assigned criteria, original head and exact tested Git tree. The host verifies publication, scope and ancestry. |
+| Check or Review worker | Evidence | Observations on the assigned source. An obsolete read-only check runs again on the current source. |
+| Private Check worker | Artifact | Host-captured bytes and matching digest. Dependents receive metadata only. |
+| Host | Integration | Every planned job accepted, current protected checks and confirmed inclusion of the exact candidate. |
+
+Same-issue dependencies use task keys. Cross-issue inputs name the issue, plan revision, task and expected output kind. The scheduler rejects unknown references and cycles. Waiting uses no slot. Code inputs require a verified common integration tip containing every required merge and the approved source. A new base cannot replace an existing PR through revision. A held producer can be released. A cancelled or superseded producer requires replanning before first use. Each started task retains its input receipts across attempts.
+
+The [assignment](../../factory/prompts/assignment.md) leaves work sequencing, private rebase, implementation, local testing, self-review and in-scope conflict resolution to the worker. An unpublished checkpoint can request another turn. A repeated checkpoint or eighth consecutive continuation blocks the task. A finding identifies an eligible writer and reopens that writer's dependents. A diagnosing writer can pass a CI failure to a sibling while preserving its own previously accepted publication. An unchanged PR is reused. Approval, protected delivery and distribution authority stay with their existing owners.
 
 ### Task and run
 
@@ -88,7 +105,7 @@ Record the canonical graph hash and revision. Re-submission of the same graph is
 | Integrating | Publish a verified candidate against the expected issue ref. On success mark satisfied. A non-code task can finish directly from checking. |
 | Repair | Send findings to the original worker when eligible. Resume the session when possible. Preserve old evidence and supersede stale results. |
 | Backoff | Re-enter ready only at or after the recorded retry deadline. |
-| Blocked | Needs an explicit resolution. Independent work may proceed. |
+| Blocked | The host can recover a sealed unsent assignment or a confirmed stopped worker with no answer after verifying the generation and remote refs. Other blockers need explicit resolution. Independent work may proceed. |
 | Satisfied | Dependency satisfied for a specific input revision. Invalidate affected dependents if that evidence changes. |
 | Cancelled | No further work for this revision. Retain history. |
 
@@ -105,6 +122,12 @@ The reducer uses P0 through P3, where P0 is highest. Set a positive aging interv
 5. Commit together. Execute effects after commit. Refill on each individual completion. Git, model calls, CI, reviews and QA cannot hold the scheduling transaction.
 
 Example with five slots. A and B run, C is launching, D has unknown status, E has confirmed stop and local verification pending. Four worker slots remain occupied. F depends on E and waits for integration. G needs an unavailable Mac. H is independent Cloud work. Admit H immediately. If E needs repair it re-enters normal selection. Track signing, simulator and expensive test capacity separately.
+
+## Progress and ownership
+
+Run `factory-scheduler next-actions DB POLICY.json` or inspect an issue through MCP. Each pending task shows its revision, generation and next action. After all tasks succeed, a code issue shows the remaining PR, gate or merge read. Terminal issues disappear. The executor re-evaluates due retries and ready work, checks source inclusion, observes bound claims and reconciles durable effects. The projection grants no execution authority.
+
+A preflight claim and an armed external write are distinct durable records. A process recovering a proven unsent operation can seal it and retry through the normal checks. An armed operation requires provider readback. A missing record in an old journal proves nothing about whether a call was sent. Silent or uncertain turns retain their slots and cannot transfer their write permission by timeout. The health journal tracks the age of each claim, dependency and merge separately from service activity.
 
 ## Failure classification
 

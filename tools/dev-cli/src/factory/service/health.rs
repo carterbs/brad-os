@@ -3,6 +3,7 @@
 use super::*;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::sync::mpsc;
+mod progress;
 
 // A completed pass, never a notification or a successful reconnect,
 // resets the timer. The live launchd job restarts this process. The
@@ -67,12 +68,32 @@ pub(super) enum Fault {
     Github,
     GithubLimit,
     GithubTimeout,
+    GithubAuthentication,
+    GithubForbidden,
+    GithubNotFoundOrHidden,
+    GithubSourceMissing,
+    GithubRateLimited,
+    GithubUnavailable,
+    GithubUnknown,
     Stalled,
     NoCompletion,
     ExecutorError,
     RefreshFailed,
 }
 impl Fault {
+    pub(super) fn github(error: &str) -> Self {
+        match error {
+            github::GH_LIMIT => Self::GithubLimit,
+            github::GH_TIMEOUT => Self::GithubTimeout,
+            github::GH_AUTH => Self::GithubAuthentication,
+            github::GH_DENIED => Self::GithubForbidden,
+            github::GH_HIDDEN => Self::GithubNotFoundOrHidden,
+            github::GH_MISSING => Self::GithubSourceMissing,
+            github::GH_RATE => Self::GithubRateLimited,
+            github::GH_DOWN => Self::GithubUnavailable,
+            _ => Self::GithubUnknown,
+        }
+    }
     pub(super) fn classify(message: &str) -> Self {
         use super::codex::socket::*;
         match message {
@@ -115,8 +136,17 @@ struct Incident {
 #[derive(Default, Clone, Serialize, Deserialize)]
 struct Status {
     heartbeat: u64,
-    last_completion: Option<u64>,
+    #[serde(default)]
+    verified: usize,
+    #[serde(default)]
+    progress: progress::Progress,
     busy_since: Option<u64>,
+    #[serde(default)]
+    waiting_since: BTreeMap<u64, u64>,
+    #[serde(default)]
+    confirmed: usize,
+    #[serde(default)]
+    delivery_since: Option<u64>,
     cursor: Option<u64>,
     issues: BTreeMap<String, Incident>,
 }
@@ -172,6 +202,17 @@ impl Monitor {
             .get(key)
             .is_none_or(|i| !i.isolated || at < i.at || at - i.at >= PROBE)
     }
+    // Persist the probe deadline across restarts. A check never pauses peers.
+    pub(super) fn check_due(&self, key: &str, at: u64) -> bool {
+        self.state.issues.get(key).is_none_or(|i| {
+            let wait = match i.strikes {
+                0 | 1 => 30,
+                2 => 90,
+                _ => 600,
+            };
+            at < i.at || at - i.at >= wait
+        })
+    }
     pub(super) fn admit(&self, at: u64) -> bool {
         !self
             .state
@@ -195,6 +236,9 @@ impl Monitor {
         let shared = matches!(key, "provider" | "notifications" | "launch" | "protection");
         let (strikes, isolated, pause) =
             recovery_step(old.map_or(0, |i| i.strikes), false, limit, shared);
+        let repeated = ((key.starts_with("poll/") && key.ends_with("/check"))
+            || fault == Fault::Unbound)
+            && old.is_some_and(|i| i.isolated && i.fault == fault);
         let since = old.map_or(at, |i| i.since);
         self.state.issues.insert(
             key.to_string(),
@@ -207,11 +251,37 @@ impl Monitor {
                 pause,
             },
         );
-        self.save(Some((at, key, &format!("{fault:?}"), strikes)))
+        self.save((!repeated).then_some((at, key, &format!("{fault:?}"), strikes)))
     }
     pub(super) fn clear(&mut self, key: &str, at: u64) -> Result<(), String> {
         if self.state.issues.remove(key).is_some() {
             self.save(Some((at, key, "Recovered", 0)))?;
+        }
+        Ok(())
+    }
+    fn progress(&mut self, s: &Snapshot, at: u64) -> Result<(), String> {
+        let warnings = self.state.observe(s, at);
+        for key in self
+            .state
+            .issues
+            .keys()
+            .filter(|k| {
+                matches!(
+                    k.split('/').next(),
+                    Some("delivery" | "throughput" | "claim" | "merge" | "input")
+                )
+            })
+            .cloned()
+            .collect::<Vec<_>>()
+        {
+            if !warnings.contains(&key) {
+                self.clear(&key, at)?;
+            }
+        }
+        for key in warnings {
+            if !self.state.issues.contains_key(&key) {
+                self.fail(&key, Fault::NoCompletion, at)?;
+            }
         }
         Ok(())
     }
@@ -225,26 +295,14 @@ impl Monitor {
         } else {
             self.clear("executor", at)?;
         }
-        let completed = s.runs.values().filter_map(|r| r.stopped).max();
-        let busy = s.runs.values().any(|r| r.stopped.is_none())
-            || !s.pending.is_empty()
-            || s.issues.iter().any(|(id, i)| {
-                !s.paused.contains(id)
-                    && i.tasks
-                        .values()
-                        .any(|t| matches!(t.status, StatusTask::Ready { .. }))
-            });
-        if !busy || completed != self.state.last_completion {
-            self.state.busy_since = None;
-        }
-        self.state.last_completion = completed;
-        if busy && at.saturating_sub(*self.state.busy_since.get_or_insert(at)) >= NO_COMPLETION {
-            if !self.state.issues.contains_key("throughput") {
-                self.fail("throughput", Fault::NoCompletion, at)?;
+        if backlog::starved(s) {
+            if !self.state.issues.contains_key("backlog") {
+                self.fail("backlog", Fault::NoCompletion, at)?;
             }
         } else {
-            self.clear("throughput", at)?;
+            self.clear("backlog", at)?;
         }
+        self.progress(s, at)?;
         for key in self.state.issues.keys().cloned().collect::<Vec<_>>() {
             if let Some(id) = key.strip_prefix("run/").and_then(|v| v.parse::<u64>().ok()) {
                 if s.runs.get(&id).is_none_or(|r| r.stopped.is_some()) {
@@ -301,6 +359,33 @@ mod tests {
         assert_eq!(inspect(&path, Some(3), 10).unwrap()["records"], json!([]));
     }
     #[test]
+    fn busy_peers_and_stopped_runs_cannot_erase_delivery_age() {
+        use crate::factory::fixtures::*;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("project.db");
+        let mut m = Monitor::open(&path).unwrap();
+        let mut s = decide(&Snapshot::default(), &agree(1), &policy())
+            .unwrap()
+            .state;
+        s.issues.get_mut(&1).unwrap().phase = Phase::Active;
+        s.issues.insert(2, s.issues[&1].clone());
+        m.beat(&s, 10).unwrap();
+        drop(m);
+        let mut m = Monitor::open(&path).unwrap();
+        s.runs.get_mut(&1).unwrap().stopped = Some(1809);
+        m.beat(&s, 1810).unwrap();
+        assert!(m.state.issues.contains_key("delivery"));
+        s.issues.get_mut(&2).unwrap().phase = Phase::Merged("sha".into());
+        m.beat(&s, 1820).unwrap();
+        assert!(!m.state.issues.contains_key("delivery"));
+        assert!(m.state.issues.contains_key("delivery/1"));
+        assert!(!m.state.issues.contains_key("delivery/2"));
+        s.paused.insert(1);
+        m.beat(&s, 1830).unwrap();
+        assert!(m.state.delivery_since.is_none());
+        assert!(!m.state.issues.contains_key("delivery/1"));
+    }
+    #[test]
     fn watchdog_distinguishes_a_hung_pass_from_shutdown() {
         let (tx, rx) = mpsc::channel();
         tx.send(()).unwrap();
@@ -308,6 +393,25 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         drop(tx);
         assert!(!expired(rx, Duration::from_secs(1)));
+    }
+    #[test]
+    fn unbound_probes_keep_deadlines_without_flooding_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("project.db");
+        for at in [10, 40, 70] {
+            let mut m = Monitor::open(&path).unwrap();
+            m.fail("run/1", Fault::Unbound, at).unwrap();
+            assert!(!m.due("run/1", at + 29));
+        }
+        let mut m = Monitor::open(&path).unwrap();
+        m.fail("run/2", Fault::Unbound, 70).unwrap();
+        m.clear("run/1", 80).unwrap();
+        m.fail("run/1", Fault::Unbound, 90).unwrap();
+        assert_eq!(
+            m.db.query_row("SELECT count(*) FROM history", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            4
+        );
     }
     #[test]
     fn every_transport_failure_is_classified_and_persisted() {
@@ -404,6 +508,7 @@ pub fn inspect(path: &Path, after: Option<u64>, limit: u32) -> Result<Value, Str
             let scope: String = r.get(2)?;
             let run = scope
                 .strip_prefix("run/")
+                .or_else(|| scope.strip_prefix("claim/"))
                 .and_then(|v| v.parse::<u64>().ok());
             Ok(
                 json!({"sequence":r.get::<_,u64>(0)?,"at":r.get::<_,u64>(1)?,"scope":scope,
@@ -425,6 +530,7 @@ pub fn inspect(path: &Path, after: Option<u64>, limit: u32) -> Result<Value, Str
     let stale = current < s.heartbeat || current - s.heartbeat >= STALE;
     Ok(
         json!({"heartbeat":s.heartbeat,"stale":stale,"attention":stale||!s.issues.is_empty(),
-        "active":s.issues,"records":rows,"next_after":cursor}),
+        "active":s.issues,"unmerged_since":s.waiting_since,"delivery_since":s.delivery_since,"confirmed_merges":s.confirmed,
+        "confirmed_verified":s.verified,"progress":s.progress_view(),"records":rows,"next_after":cursor}),
     )
 }
