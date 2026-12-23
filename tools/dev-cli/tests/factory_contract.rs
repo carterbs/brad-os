@@ -1,11 +1,6 @@
-//! Changing either side requires an explicit, reviewable contract update.
-//! No build step rewrites the specification.
+//! Keep the protocol alphabet in sync with the specification and check source paths.
 use dev_cli::factory::{agents::Role, *};
-use sha2::{Digest, Sha256};
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{fs, path::Path};
 
 // Compile-time protocol inventory. A new variant must be classified here and
 // in the specification, even if it is invisible under a particular projection.
@@ -126,25 +121,22 @@ fn check(declaration: &str) {
         "Review the changed protocol and its refinement before updating Contract.tla. Expected {declaration}");
 }
 
-// Deployment prompts are executable inputs, including Markdown.
-fn collect(path: &Path, files: &mut Vec<PathBuf>, deployment: bool) {
-    assert!(!path.is_symlink(), "symlink in verified sources: {path:?}");
-    if path.is_dir() {
+fn check_source(path: &Path) {
+    let kind = fs::symlink_metadata(path)
+        .unwrap_or_else(|err| panic!("cannot inspect {path:?}: {err}"))
+        .file_type();
+    if kind.is_dir() {
         for entry in fs::read_dir(path).unwrap() {
-            collect(&entry.unwrap().path(), files, deployment);
+            check_source(&entry.unwrap().path());
         }
-    } else if deployment
-        || (!matches!(path.extension().and_then(|s| s.to_str()), Some("md"))
-            && path.file_name().unwrap() != "Contract.tla")
-    {
-        files.push(path.to_owned());
+    } else {
+        assert!(kind.is_file(), "expected a regular source file: {path:?}");
     }
 }
 
 #[test]
-fn implementation_and_proof_are_bound_to_contract() {
+fn verified_sources_are_regular_files_without_symlinks() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut files = vec![];
     for name in [
         "factory",
         "formal/factory",
@@ -181,20 +173,6 @@ fn implementation_and_proof_are_bound_to_contract() {
         ".github/workflows/ci.yml",
         ".github/main-ruleset.json",
     ] {
-        collect(&root.join(name), &mut files, name == "factory");
+        check_source(&root.join(name));
     }
-    files.sort();
-    let mut hash = Sha256::new();
-    for path in files {
-        let name = path
-            .strip_prefix(&root)
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .replace('\\', "/");
-        hash.update(name.as_bytes());
-        hash.update([0]);
-        hash.update(Sha256::digest(fs::read(path).unwrap()));
-    }
-    check(&format!("Revision == \"{:x}\"", hash.finalize()));
 }

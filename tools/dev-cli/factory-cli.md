@@ -126,6 +126,9 @@ After separate release and guidance, require new evidence on the combined tree. 
 
 ### Carry a retained implementation through a literal-only contract revision
 
+This procedure applies only to historical bases that still contain the
+`Revision` declaration. Never restore it to resolve a new conflict.
+
 This exceptional host-only mode is for a previously verified, retained app implementation
 whose same-intent owner-reviewed graph was replaced with a single literal-only
 `contract-revision` Code task. It cannot be triggered through MCP or by a worker.
@@ -216,6 +219,9 @@ Guide the latest verification run with the same conflict protocol, issue tip, pu
 Only the new assignment can publish on its unique task ref. Preserve both histories and revalidate the changed tree. Earlier reports cannot satisfy the new proposal, the independent checks or protected integration. The host rejects a prior publication, changed ancestry, conflicting reports and any second continuation.
 
 ### Recover a rejected evidence-only revision carry
+
+This procedure applies only to historical bases that still contain the
+`Revision` declaration. Never restore it to resolve a new conflict.
 
 Use this path only when a confirmed literal revision carry was followed by a
 submitted QA commit with the identical tree and a single parent equal to the

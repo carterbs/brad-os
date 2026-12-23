@@ -142,6 +142,9 @@ If direct access fails, retain pending events. A local Luna session can be asked
 
 ### QA after a verified revision carry
 
+This procedure applies only to historical bases that still contain the
+`Revision` declaration. Never restore it to resolve a new conflict.
+
 A submitted worker can satisfy a confirmed revision carry with a single-parent
 evidence commit on the exact carried tree. Both remote refs and all QA trailers
 must match. If an earlier executor rejected that publication after Check, keep
