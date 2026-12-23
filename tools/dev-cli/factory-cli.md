@@ -229,3 +229,20 @@ from both parents, checks the inherited path set against the confirmed carry,
 and requires the new proposal's QA and validation log. A lost send must be
 confirmed by exact readback. Never resend a pending publication. Keep the
 existing PR and wait for protected checks on its new head.
+
+### Published tooling PR with a historical hosted baseline
+
+For the independent-scope gate failure on an existing PR, use the trusted
+`ProjectConflict` procedure above with source `host-projection`. This case
+requires exactly one tooling writer depending on a read-only `hosted-baseline`,
+a submitted independent Review and a submitted Integration. Verify the recorded
+baseline report and measurement rules, the protected current base, open PR,
+issue and task heads and the complete issue-side diff. Use the unique actual
+merge base as `snapshot`. A copied tree is ineligible here.
+
+The host checks the published parent against the original launch and checks
+the downstream bindings before assigning a new worker. The issue and PR stay
+in place. The worker must resolve only approved conflicts and verify the
+complete combined tree. The original timing sample stays historical.
+Recheck the new independent review, protected CI and matched hosted timings
+on the updated PR. A proposal or a local timing is insufficient.

@@ -13,7 +13,7 @@ use store::Store;
 #[cfg(test)]
 mod tests;
 mod transport;
-pub(super) use transport::projection_preflight;
+pub(super) use transport::{projection_preflight,published_preflight};
 pub use transport::{host, pre_push};
 pub(super) const DELIVERY_REF: &str = "refs/heads/integration";
 
