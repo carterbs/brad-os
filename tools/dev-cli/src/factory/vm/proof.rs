@@ -278,9 +278,12 @@ pub(super) mod tests {
         assert!(!ok(swift, &v));
         let mut pair = v.clone();
         pair["captures"] = json!([1, 1]);
-        pair["images"][1] = v["images"][0].clone();
-        pair["bundles"][1] = suite("hosted.xcresult", "phone");
-        pair["bundles"][2] = suite("watch.xcresult", "watch");
+        pair["images"] = json!([v["images"][0], v["images"][0]]);
+        pair["bundles"] = json!([
+            v["bundles"][0],
+            suite("hosted.xcresult", "phone"),
+            suite("watch.xcresult", "watch")
+        ]);
         assert!(ok(swift, &pair));
         pair["bundles"][2] = suite("watch.xcresult", "phone");
         assert!(!ok(swift, &pair));
