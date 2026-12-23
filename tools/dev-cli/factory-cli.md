@@ -185,3 +185,15 @@ Use one authenticated `live_resolve_stopped_task` request for the latest blocked
 ```
 
 Read back the request ID before further action. The service checks both refs, the assigned scope and all three task branch absences before starting an isolated worker. The worker must verify the retained change independently, resolve both histories, run the full assigned checks and publish only the unique task proposal. The host verifies both parents, exact tree, QA, log and scope and holds only this issue while applying the receipt. Never manually push the issue branch. Check for a new independent review after confirmation and hold release. Verify the new PR and all required hosted checks separately.
+
+### Recover a submitted Code tip on an intervening integration merge
+
+Use this pre-PR path only when a provider Check failed on the published single-parent Code tip because its parent merged the originally assigned head with an older integration commit. Verify the issue ref equals the publisher task ref and the older integration commit is strictly behind the new protected base. Reproduce in-scope Git conflicts privately. The three later attempts must be the immediate blocked Check successor, a blocked foreman-guided writer and its stopped read-only recovery assessment. Confirm all their task refs are absent.
+
+Use the authenticated stopped-task guide above for the assessment run with no options. Set `prior` to the submitted publisher run, and append this field after `verification_method` in the compact JSON, replacing each placeholder with its observed value.
+
+```json
+"intermediate":{"parent":"<merge SHA>","integration":"<second parent SHA>","stopped":[5,6,7]}
+```
+
+The service verifies launch causes, retired sessions, the failed Check and remote history before starting a new worker. The host repeats the ownership checks on claim and confirmation. Require fresh full verification of the combined tree and the normal task-only proposal. Verify receipt replay, downstream checks and protected integration independently. Never reuse a historical test result or substitute a private bundle for the published tip.

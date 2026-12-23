@@ -1135,6 +1135,7 @@ fn conflict_proposal_replays_lost_host_response_and_keeps_review_required() {
     stop(&mut db, 3, "Recovery assessment needs attention");
     let s = db.snapshot().unwrap();
     let x = Resolution {
+        intermediate: None,
         verification_method: Some("Use a fixed calendar and real UI taps.".into()),
         tip: r.head.clone(),
         base: r.base.clone(),
@@ -1252,6 +1253,7 @@ fn conflict_proposal_replays_lost_host_response_and_keeps_review_required() {
     let retry = again(
         &stopped,
         Resolution {
+            intermediate: None,
             verification_method: None,
             ..moved.clone()
         },
@@ -1632,6 +1634,7 @@ fn tooling_proposal_keeps_only_the_exact_historical_check_and_requires_review() 
         tip: r.head.clone(),
         base: r.base.clone(),
         prior: None,
+        intermediate: None,
         verification_method: Some(
             "Verify retained change against the recorded hosted baseline.".into(),
         ),
@@ -1779,6 +1782,7 @@ fn baseline_recheck_requires_retired_bindings_foreman_and_unpublished_attempts()
         tip: head.clone(),
         base: "c".repeat(40),
         prior: None,
+        intermediate: None,
         verification_method: Some("Verify both histories against the historical baseline.".into()),
     };
     for n in 2..=5 {

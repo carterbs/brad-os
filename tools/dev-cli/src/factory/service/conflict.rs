@@ -524,6 +524,7 @@ fn reader_is_distinct_from_the_bound_stopped_implementor() {
         tip: "a".repeat(40),
         base: "b".repeat(40),
         prior: None,
+        intermediate: None,
         verification_method: None,
     };
     state.feedback.insert(3, feedback(&x));

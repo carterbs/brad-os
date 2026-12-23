@@ -653,6 +653,20 @@ impl Service {
             .then(|| backlog::base(&state, attempt.parent))
             .flatten();
         let proposal = conflict::target(&state, attempt);
+        if let Some(x) = proposal.as_ref().filter(|x| x.intermediate.is_some()) {
+            let deadline = Instant::now() + Duration::from_secs(45);
+            if self.db.check_intermediate(&state, run, x).is_err()
+                || github::intermediate_preflight(&state, run, x, |path| {
+                    github::get(path, deadline)
+                })
+                .is_none()
+            {
+                return self.report(
+                    run,
+                    Report::Blocked("Cannot verify submitted conflict lineage".into()),
+                );
+            }
+        }
         if let Some(x) = proposal.as_ref().filter(|_| !attempt.deps.is_empty()) {
             let deadline = Instant::now() + Duration::from_secs(45);
             if reconcile::baseline::preflight(&state, run, x, |path| github::get(path, deadline))

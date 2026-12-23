@@ -587,3 +587,199 @@ fn submitted_recovery() {
     }
     db.verify_replay().unwrap();
 }
+
+#[test]
+fn submitted_merge_requires_original_check_and_exact_assessment_chain() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("db");
+    let mut p = policy();
+    p.paths.insert("ios".into());
+    let mut db = Store::open(&path, p).unwrap();
+    let pin = "a".repeat(64);
+    db.service_init(&pin).unwrap();
+    let head = "a".repeat(40);
+    let parent = "b".repeat(40);
+    let tip = "c".repeat(40);
+    let base = "d".repeat(40);
+    let integration = "e".repeat(40);
+    let chain = Intermediate {
+        parent: parent.clone(),
+        integration: integration.clone(),
+        stopped: [5, 6, 7],
+    };
+    let x = Resolution {
+        prior: Some(4),
+        tip: tip.clone(),
+        base: base.clone(),
+        verification_method: Some("Verify both changes".into()),
+        intermediate: Some(chain.clone()),
+    };
+    seed(&mut db, &head, &parent, &tip, &"f".repeat(40));
+    runtime::recover(&mut db, 0).unwrap();
+    send(
+        &mut db,
+        "dot",
+        Actor::Dot,
+        Command::Resolve {
+            issue: 1,
+            key: None,
+            reason: "inspect".into(),
+        },
+    );
+    for (n, source, rationale) in [
+        (6, "foreman-mcp", "inspect again".into()),
+        (
+            7,
+            "worker-recovery",
+            "Read-only recovery assessment v1".into(),
+        ),
+        (8, "foreman-mcp", service::conflict::feedback(&x)),
+    ] {
+        send(
+            &mut db,
+            source,
+            Actor::Dot,
+            Command::RecoverTask {
+                issue: 1,
+                key: "a".into(),
+                run: n - 1,
+                action: Recovery::Guide {
+                    rationale,
+                    options: None,
+                },
+            },
+        );
+        let (op, _) = db.service_claim().unwrap().unwrap();
+        let b = codex::Binding::new(n, format!("thread{n}"), "turn".into()).unwrap();
+        if n == 8 {
+            let s = db.snapshot().unwrap();
+            db.check_intermediate(&s, n, &x).unwrap();
+            for bad in [
+                "",
+                "parent",
+                "tip",
+                "integration",
+                "scope",
+                "reader",
+                "new",
+                "history",
+                "protection",
+                "pr",
+            ] {
+                let result = github::intermediate_preflight(&s, n, &x, |path| {
+                    let name = path.strip_prefix("repos/carterbs/brad-os/")?;
+                    Some(match name {
+                        "branches/integration/protection" if bad == "protection" => json!({}),
+                        "branches/integration/protection" => github::fixture_protection(path)?,
+                        "git/ref/heads/factory/task-1-4"
+                        | "git/ref/heads/factory/issue-1"
+                        | "git/ref/heads/integration" => {
+                            json!({"ref":name.trim_start_matches("git/").replacen("ref/","refs/",1),"object":{"type":"commit","sha":if name.ends_with("integration"){&base}else if bad=="tip"{&head}else{&tip}}})
+                        }
+                        v if v == format!("git/commits/{tip}") => {
+                            json!({"sha":tip,"parents":[{"sha":parent}]})
+                        }
+                        v if v == format!("git/commits/{parent}") => {
+                            json!({"sha":parent,"parents":[{"sha":if bad=="parent"{&tip}else{&head}},{"sha":integration}]})
+                        }
+                        v if v == format!("compare/{integration}...{base}") => {
+                            json!({"status":if bad=="integration"{"diverged"}else{"ahead"},"merge_base_commit":{"sha":integration}})
+                        }
+                        v if v.starts_with("compare/") => {
+                            json!({"status":if bad=="history"{"ahead"}else{"diverged"},"merge_base_commit":{"sha":integration},"files":[{"filename":if bad=="scope"{"other/file"}else{"src/file"}}]})
+                        }
+                        v if v.starts_with("git/matching-refs/") => {
+                            if (bad == "reader" && v.ends_with("-7"))
+                                || (bad == "new" && v.ends_with("-8"))
+                            {
+                                json!([{}])
+                            } else {
+                                json!([])
+                            }
+                        }
+                        v if v.starts_with("pulls?") => {
+                            if bad == "pr" {
+                                json!([{}])
+                            } else {
+                                json!([])
+                            }
+                        }
+                        _ => panic!("{name}"),
+                    })
+                });
+                assert_eq!(result.is_some(), bad.is_empty(), "{bad}");
+            }
+        }
+        db.bind(&op, &serde_json::to_string(&b).unwrap()).unwrap();
+        for report in [b.started(Model::Luna), Report::Blocked("stopped".into())] {
+            send(
+                &mut db,
+                "factory-service",
+                Actor::Provider,
+                Command::Observe { run: n, report },
+            );
+        }
+    }
+    send(
+        &mut db,
+        "dot",
+        Actor::Dot,
+        Command::Hold {
+            issue: 1,
+            reason: "inspect".into(),
+        },
+    );
+    let s = db.snapshot().unwrap();
+    let r:Request=serde_json::from_value(json!({"delivery_ref":DELIVERY_REF,"service_pin":pin,"id":"fixture","issue":1,
+        "project":s.project,"version":s.version,"intent":s.issues[&1].digest,"head":head,"base":base,"candidate":"f".repeat(40),"tree":"1".repeat(40),"evidence":"e".repeat(64),
+        "resolution":{"run":8,"target":x,"log":"a".repeat(64)}})).unwrap();
+    r.validate(&s).unwrap();
+    for bad in [
+        "feedback",
+        "revision",
+        "reader",
+        "attention",
+        "submitted",
+        "skipped",
+        "head",
+    ] {
+        let mut t = s.clone();
+        match bad {
+            "feedback" => {
+                t.feedback.remove(&4);
+            }
+            "revision" => t.runs.get_mut(&6).unwrap().revision += 1,
+            "reader" => {
+                t.feedback.remove(&6);
+            }
+            "attention" => {
+                t.attention.insert(4);
+            }
+            "submitted" => t.runs.get_mut(&4).unwrap().phase = RunPhase::Stopped("blocked".into()),
+            "skipped" => t.runs.get_mut(&7).unwrap().parent = Some(5),
+            _ => t.issues.get_mut(&1).unwrap().head = base.clone(),
+        }
+        assert!(r.validate(&t).is_err(), "{bad}");
+    }
+    let mut conn = rusqlite::Connection::open(path).unwrap();
+    for sql in [
+        "UPDATE outbox SET retired=0 WHERE launch='4'",
+        "UPDATE outbox SET sent=0 WHERE json_extract(effect,'$.Check.run')=4",
+        "UPDATE inbox SET source='other' WHERE source='worker-recovery'",
+        "UPDATE inbox SET observed='{}' WHERE source='foreman-mcp'",
+    ] {
+        let tx = conn.transaction().unwrap();
+        assert!(tx.execute(sql, []).unwrap() > 0);
+        assert!(chain.authenticate(&tx, &s, 8, &x, true).is_err());
+    }
+    let claim = db.ingest(&r.envelope(None, &s)).unwrap().state;
+    let receipt = r.envelope(Some(base), &claim);
+    let after = db.ingest(&receipt).unwrap().state;
+    assert_eq!(db.ingest(&receipt).unwrap().state, after);
+    assert_eq!(after.issues[&1].tasks["a"].status, Status::Satisfied(8));
+    assert_eq!(
+        after.issues[&1].tasks["integration"].status,
+        Status::Waiting
+    );
+    db.verify_replay().unwrap();
+}

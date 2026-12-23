@@ -1,6 +1,8 @@
 //! Host-only, held-issue publication. Claims and receipts are journaled with the snapshot.
 pub(super) mod baseline;
 pub(super) mod correction;
+pub(super) mod intermediate;
+pub use intermediate::Intermediate;
 mod submitted;
 #[cfg(test)]
 mod submitted_tests;
@@ -46,6 +48,8 @@ pub struct Resolution {
     // fresh tests, never a substitute for the new tree's results.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verification_method: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intermediate: Option<Intermediate>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -333,9 +337,13 @@ impl Request {
                     && a.target.base == self.base
                     && a.target.tip != self.candidate
                     && a.target.prior.is_some() == (self.head != a.target.tip)
-                    && a.target
-                        .prior
-                        .is_none_or(|n| service::conflict::ancestor(s, run, n)),
+                    && match &a.target.intermediate {
+                        Some(chain) => chain.valid(s, a.run, &a.target),
+                        None => a
+                            .target
+                            .prior
+                            .is_none_or(|n| service::conflict::ancestor(s, run, n)),
+                    },
                 "invalid conflict proposal",
             )?;
         }

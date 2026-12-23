@@ -43,6 +43,20 @@ pub struct Store {
     policy: Policy,
 }
 
+impl Store {
+    pub(super) fn check_intermediate(
+        &self,
+        state: &Snapshot,
+        run: u64,
+        x: &reconcile::Resolution,
+    ) -> Result<(), String> {
+        if let Some(chain) = &x.intermediate {
+            chain.authenticate(&self.conn, state, run, x, false)?;
+        }
+        Ok(())
+    }
+}
+
 fn check_pin(conn: &Connection, expected: &str) -> Result<(), String> {
     let matches: bool = conn
         .query_row(
@@ -367,6 +381,9 @@ impl Store {
         let (tx, old) = guard::before(tx, &self.policy, Some(input))?;
         if let Command::ReconcileIssueHead { request, .. } = &input.command {
             if let Some(a) = &request.resolution {
+                if let Some(chain) = &a.target.intermediate {
+                    chain.authenticate(&tx, &old, a.run, &a.target, true)?;
+                }
                 reconcile::baseline::provenance(&tx, &old, request, a)?;
             }
             if let Some(a) = request.adoption.as_ref().filter(|a| a.submitted.is_some()) {
