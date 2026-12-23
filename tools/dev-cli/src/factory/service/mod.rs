@@ -189,9 +189,11 @@ fn native_requirement(line: &str) -> bool {
         .any(|w| lower.contains(w))
 }
 pub(super) fn tooling_checks(i: &Issue, r: &Run) -> bool {
+    i.pr.is_none() && tooling_requirements(i, r)
+}
+pub(super) fn tooling_requirements(i: &Issue, r: &Run) -> bool {
     let spec = &i.tasks[&r.key].spec;
     tooling(spec)
-        && i.pr.is_none()
         && ![&i.intent.outcome, &i.intent.constraints]
             .into_iter()
             .chain(&i.intent.criteria)
@@ -734,7 +736,12 @@ impl Service {
                 );
             }
         }
+        let mut published_tooling = false;
         if let Some(x) = proposal.as_ref().filter(|_| !attempt.deps.is_empty()) {
+            if let Some(pr) = state.issues[&issue].pr.as_ref() {
+                self.db.check_published_projection(run, attempt, x, pr)?;
+                published_tooling = true;
+            }
             let deadline = Instant::now() + Duration::from_secs(45);
             if reconcile::baseline::preflight(&state, run, x, |path| github::get(path, deadline))
                 .is_none()
@@ -867,7 +874,8 @@ impl Service {
         let tools_only = profile == Some("code")
             && state.project == "brados-live"
             && !refresh
-            && tooling_checks(&state.issues[&issue], attempt)
+            && (tooling_checks(&state.issues[&issue], attempt)
+                || published_tooling)
             && !state.recheck_parent(attempt.parent)
             && !refill::required(&state, attempt.parent);
         let check_vm = native_check(&spec, profile, refresh);
