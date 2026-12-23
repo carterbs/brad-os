@@ -1349,6 +1349,16 @@ mod tests {
 
         service
             .observe_activity_event(&json!({"method":"item/started","params":{
+                "threadId":"task","turnId":"activity-turn",
+                "item":{"id":"missing-time","type":"commandExecution"}}}))
+            .unwrap();
+        let (_, facts) = service.db.activity_view().unwrap();
+        assert_eq!(facts[&1].last_activity_at_ms, Some(1_000_300));
+        assert_eq!(facts[&1].tool_running, None);
+        assert!(!facts[&1].covered);
+
+        service
+            .observe_activity_event(&json!({"method":"item/started","params":{
                 "threadId":"task","turnId":"activity-turn","startedAtMs":1000400,
                 "item":{"id":"new-item","type":"commandExecution"}}}))
             .unwrap();

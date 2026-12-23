@@ -207,6 +207,14 @@ Use the authenticated stopped-task guide above for the assessment run with no op
 
 The service verifies launch causes, retired sessions, the failed Check and remote history before starting a new worker. The host repeats the ownership checks on claim and confirmation. Require fresh full verification of the combined tree and the normal task-only proposal. Verify receipt replay, downstream checks and protected integration independently. Never reuse a historical test result or substitute a private bundle for the published tip.
 
+### Continue an unpublished intermediate proposal on newer integration
+
+Only use this extension for one stopped intermediate proposal followed directly by one stopped verification assignment under the same approval. Verify both retained reports, their exact common tree, their authenticated foreman guides and the absence of both task refs. Reproduce the conflict against the new protected base before requesting work. Keep the old worktrees intact.
+
+Guide the latest verification run with the same conflict protocol, issue tip, publisher and intermediate history. Set the new target base to current integration. Append a `continuation` object inside `intermediate` with numeric `proposal` and `verification` run IDs, the original assigned `base` and the retained `tree` SHA. Describe the approved local verification tools and retained evidence in `verification_method`. Do not include options. Check the request readback and actual worker binding.
+
+Only the new assignment can publish on its unique task ref. Preserve both histories and revalidate the changed tree. Earlier reports cannot satisfy the new proposal, the independent checks or protected integration. The host rejects a prior publication, changed ancestry, conflicting reports and any second continuation.
+
 ### Recover a rejected evidence-only revision carry
 
 Use this path only when a confirmed literal revision carry was followed by a
@@ -229,3 +237,20 @@ from both parents, checks the inherited path set against the confirmed carry,
 and requires the new proposal's QA and validation log. A lost send must be
 confirmed by exact readback. Never resend a pending publication. Keep the
 existing PR and wait for protected checks on its new head.
+
+### Published tooling PR with a historical hosted baseline
+
+For the independent-scope gate failure on an existing PR, use the trusted
+`ProjectConflict` procedure above with source `host-projection`. This case
+requires exactly one tooling writer depending on a read-only `hosted-baseline`,
+a submitted independent Review and a submitted Integration. Verify the recorded
+baseline report and measurement rules, the protected current base, open PR,
+issue and task heads and the complete issue-side diff. Use the unique actual
+merge base as `snapshot`. A copied tree is ineligible here.
+
+The host checks the published parent against the original launch and checks
+the downstream bindings before assigning a new worker. The issue and PR stay
+in place. The worker must resolve only approved conflicts and verify the
+complete combined tree. The original timing sample stays historical.
+Recheck the new independent review, protected CI and matched hosted timings
+on the updated PR. A proposal or a local timing is insufficient.

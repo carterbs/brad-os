@@ -806,6 +806,13 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
         require(matches!(s.issues[&a.issue].tasks[&a.key].status,Status::Assigned(n)
             if !state.runs.contains_key(&n) && s.runs[&n].parent==Some(a.run)),
             "no fresh conflict worker available")?;
+        if !state.runs[&a.run].deps.is_empty() {
+            let i = &s.issues[&a.issue];
+            let r = &s.runs[&i.tasks[&a.key].last.ok_or("missing proposal")?];
+            require(input.source == "host-projection" && service::conflict::target(&s,r)
+                .is_some_and(|x| reconcile::baseline::eligible(&s,i,r,&x)),
+                "unverified historical check or review graph")?;
+        }
     }
     reconcile::fence(state, &s)?;
     let idle = s.claims().is_empty()

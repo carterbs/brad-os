@@ -2495,6 +2495,23 @@ fn conflict_scope<'a>(
     conflict_files(owner, history)
 }
 
+pub(super) fn published_baseline_refs(
+    id: u64, previous: u64, pr: &str, owner: &super::Task,
+    x: &super::reconcile::Resolution, mut fetch: impl FnMut(&str) -> Option<Value>,
+) -> Option<()> {
+    let mut api = Api {repo: BRADOS, base: INTEGRATION, fetch: &mut fetch};
+    let row = api.pr(id, &x.tip, Some(pr))?;
+    if row["state"] != "open" || row["draft"] != false || row["merged"] != false
+        || !api.contains(&x.base, oid(&row["base"]["sha"])?)
+        || api.tip(&format!("factory/task-{id}-{previous}"))? != x.tip
+        || api.tip(&format!("factory/issue-{id}"))? != x.tip {
+        return None;
+    }
+    let history = api.read(&format!("compare/{}...{}",x.base,x.tip))?;
+    conflict_files(owner, &history).ok()?;
+    (api.tip(INTEGRATION)? == x.base).then_some(())
+}
+
 pub(super) fn baseline_refs(
     id: u64,
     owner: &super::Task,
@@ -2720,6 +2737,14 @@ fn intermediate_refs(
         || api.relation(&chain.integration, &x.base)? != "ahead"
     {
         return None;
+    }
+    if let Some(c) = &chain.continuation {
+        if api.relation(&c.base, &x.base)? != "ahead" {
+            return None;
+        }
+        for n in [c.proposal, c.verification] {
+            super::service::conflict::unpublished(id, n, &mut api.fetch)?;
+        }
     }
     for n in chain.stopped {
         super::service::conflict::unpublished(id, n, &mut api.fetch)?;
