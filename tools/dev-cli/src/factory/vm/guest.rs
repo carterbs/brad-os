@@ -612,6 +612,30 @@ fn image(path: &Path) -> io::Result<String> {
 pub(super) fn main() -> io::Result<()> {
     run("/Volumes/My Shared Files", "/private/tmp/qa", io::stdout())
 }
+// Only the host broker can distinguish same-lease from operator-seeded products.
+fn append_build_report(
+    log: &mut String,
+    build_time: Option<(Duration, bool)>,
+    restored: bool,
+    qa_log: &Path,
+) {
+    if let Some((elapsed, cached)) = build_time {
+        log.push_str(&format!("Compiler seed available={cached}\n"));
+        if cached {
+            if let Ok(file) = File::open(qa_log) {
+                let (hits, misses) = compiler::replays(file);
+                log.push_str(&format!(
+                    "Compiler cache diagnostics hits={hits} misses={misses}\n"
+                ));
+            }
+        }
+        log.push_str(&format!("App build elapsed_ms={}\n", elapsed.as_millis()));
+    }
+    if restored {
+        log.push_str("Restored simulator apps from a private copy. Running fresh UI tests.\n");
+    }
+}
+
 fn run(share: &str, work: &str, writer: impl Write) -> io::Result<()> {
     require(
         Path::new(share).join("job/source.tar.gz").is_file(),
@@ -656,18 +680,12 @@ fn run(share: &str, work: &str, writer: impl Write) -> io::Result<()> {
         }
     }
     let mut log = format!("journey result {result:?}\n");
-    if let Some((elapsed, cached)) = build_time {
-        log.push_str(&format!("Compiler seed available={cached}\n"));
-        if cached {
-            if let Ok(file) = File::open("qa.log") {
-                let (hits, misses) = compiler::replays(file);
-                log.push_str(&format!(
-                    "Compiler cache diagnostics hits={hits} misses={misses}\n"
-                ));
-            }
-        }
-        log.push_str(&format!("App build elapsed_ms={}\n", elapsed.as_millis()));
-    }
+    append_build_report(
+        &mut log,
+        build_time,
+        matches!(products, Some(products::Report::Restored)),
+        Path::new("qa.log"),
+    );
     fn tail(mut file: File) -> io::Result<String> {
         use std::io::{Seek, SeekFrom};
         file.seek(SeekFrom::Start(
@@ -676,9 +694,6 @@ fn run(share: &str, work: &str, writer: impl Write) -> io::Result<()> {
         let mut bytes = Vec::new();
         file.take(32768).read_to_end(&mut bytes)?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
-    }
-    if matches!(products, Some(products::Report::Restored)) {
-        log.push_str("Restored simulator apps from this lease. Running fresh UI tests.\n");
     }
     if let Ok(file) = File::open("offline-pins.log") {
         log.push_str(&tail(file)?);
@@ -813,6 +828,31 @@ mod tests {
             fs::write(root.join("Package.resolved"), bad).unwrap();
             assert!(read().is_err());
         }
+    }
+
+    #[test]
+    fn report_replays_separately_from_app_restores() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("qa.log");
+        fs::write(
+            &path,
+            b"remark: replayed cache hit x\nremark: cache miss y\n",
+        )
+        .unwrap();
+        let mut log = String::new();
+        append_build_report(
+            &mut log,
+            Some((Duration::from_millis(17), true)),
+            false,
+            &path,
+        );
+        assert!(log.contains("hits=1 misses=1"));
+        assert!(log.contains("App build elapsed_ms=17"));
+        log.clear();
+        append_build_report(&mut log, None, true, &path);
+        assert!(log.contains("Restored simulator apps from a private copy."));
+        assert!(!log.contains("App build elapsed_ms"));
+        assert!(!log.contains("this lease"));
     }
 
     // Spawn a separate test process so the simulated guest never changes the

@@ -463,7 +463,7 @@ mod tests {
         let next = work.join("proof-retry");
         let cold = fs::read_to_string(first.join("journey.log"))?;
         let retry = fs::read_to_string(next.join("journey.log"))?;
-        let restored = "Restored simulator apps from this lease.";
+        let restored = "Restored simulator apps from a private copy.";
         require(
             first.join("screen-1.png").is_file()
                 && next.join("screen-1.png").is_file()
@@ -495,7 +495,7 @@ mod tests {
         }
         assert!(verify_repeat(work).is_err());
         let retry = work.join("proof-retry");
-        fs::write(retry.join("journey.log"), "journey result Ok(())\nRestored simulator apps from this lease. Running fresh UI tests.\n").unwrap();
+        fs::write(retry.join("journey.log"), "journey result Ok(())\nRestored simulator apps from a private copy. Running fresh UI tests.\n").unwrap();
         verify_repeat(work).unwrap();
         fs::write(retry.join("source.txt"), "changed").unwrap();
         assert!(verify_repeat(work).is_err());
