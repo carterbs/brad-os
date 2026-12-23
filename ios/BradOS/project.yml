@@ -74,6 +74,7 @@ targets:
     info:
       path: BradOS/Info.plist
       properties:
+        ITSAppUsesNonExemptEncryption: false
         AdultBreakfastEnabled: "$(ADULT_BREAKFAST_ENABLED)"
         SyntheticQAMode: "$(BRAD_OS_SYNTHETIC_QA)"
         UILaunchScreen:
@@ -83,6 +84,11 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         UIBackgroundModes:
           - audio
         LSApplicationQueriesSchemes:
@@ -143,6 +149,7 @@ targets:
     type: application
     platform: watchOS
     sources:
+      - path: BradOS/Assets.xcassets
       - path: BradOSWatch
         excludes:
           - "*.entitlements"
@@ -166,6 +173,7 @@ targets:
     info:
       path: BradOSWatch/Info.plist
       properties:
+        ITSAppUsesNonExemptEncryption: false
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         WKCompanionAppBundleIdentifier: com.bradcarter.brad-os

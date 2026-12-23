@@ -4,6 +4,16 @@ import Testing
 @Suite("HealthStatusModels")
 struct HealthStatusModelsTests {
 
+    @Test("a failed or incomplete sync cannot delay the next foreground retry")
+    func retryAfterFailedSync() {
+        for failure in [HealthSyncOutcome.failed(.query), .failed(.history), .failed(.upload), .unavailable, .setupNeeded] {
+            #expect(!HealthSyncReport(recovery: failure, weight: .upToDate).canAdvanceLastSync)
+            #expect(!HealthSyncReport(recovery: .synced(count: 1), sleep: failure).canAdvanceLastSync)
+        }
+        #expect(!HealthSyncReport().canAdvanceLastSync)
+        #expect(HealthSyncReport(recovery: .noVisibleSamples, weight: .upToDate).canAdvanceLastSync)
+    }
+
     @Test("successful empty reads report no visible samples without an access verdict")
     func emptyReadIsNeutral() {
         let outcome = HealthSyncOutcome.successfulRead(sampleCount: 0, newEntryCount: 0)

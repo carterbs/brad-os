@@ -111,8 +111,10 @@ class HealthKitSyncService: ObservableObject {
             sleep: historyReport.sleep
         )
 
-        lastSyncDate = Date()
-        UserDefaults.standard.set(lastSyncDate, forKey: lastSyncKey)
+        if latestReport.canAdvanceLastSync {
+            lastSyncDate = Date()
+            UserDefaults.standard.set(lastSyncDate, forKey: lastSyncKey)
+        }
         DebugLogger.info(
             "Sync completed: \(latestReport.summary)",
             attributes: ["source": "HealthKitSyncService"]

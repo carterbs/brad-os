@@ -51,15 +51,14 @@ struct WorkoutView: View {
                         errorContent(error)
                     } else if let workout = workout {
                         workoutContent(workout)
+                            .id(workout.id)
+                            // Watch startup can suspend while the loading view is still visible.
+                            .onChange(of: workout.exercises?.map(\.exerciseId), initial: true) { _, _ in
+                                restoreExercisePosition(using: scrollProxy)
+                            }
                     } else {
                         emptyContent
                     }
-                }
-                .onChange(of: workout?.id) { _, _ in
-                    restoreExercisePosition(using: scrollProxy)
-                }
-                .onChange(of: workout?.exercises?.map(\.exerciseId) ?? []) { _, _ in
-                    restoreExercisePosition(using: scrollProxy)
                 }
             }
 
