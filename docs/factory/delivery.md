@@ -139,3 +139,14 @@ The event envelope carries a stable ID, project, sequence, type, entity revision
 | Idle or new proposal | Dot may consolidate for a later conversation. Never auto-create issues. |
 
 If direct access fails, retain pending events. A local Luna session can be asked to query the Mac using a factory skill once MCP access is verified. That fallback alone cannot wake Dot. Do not introduce periodic model polling by default.
+
+### QA after a verified revision carry
+
+A submitted worker can satisfy a confirmed revision carry with a single-parent
+evidence commit on the exact carried tree. Both remote refs and all QA trailers
+must match. If an earlier executor rejected that publication after Check, keep
+the journal intact. A foreman-guided conflict proposal can retain that tip as
+its first parent and protected integration as its second. The original verified
+paths remain read-only. Only the Revision literal may differ from the automatic
+merge, and the new tree requires fresh verification. See the
+[recovery procedure](../../tools/dev-cli/factory-cli.md#recover-a-rejected-evidence-only-revision-carry).

@@ -707,6 +707,19 @@ impl Service {
             .then(|| backlog::base(&state, attempt.parent))
             .flatten();
         let proposal = legacy.then(|| conflict::target(&state, attempt)).flatten();
+        if let Some(x) = proposal.as_ref() {
+            if self.db.check_carried(&state, run, x).is_err() {
+                return self.report(run, Report::Blocked("Cannot verify carried QA journal".into()));
+            }
+            if let Some(original) = reconcile::carried::receipt(&state, attempt, x) {
+                let deadline = Instant::now() + Duration::from_secs(45);
+                if github::carry_refs(original, x, attempt.parent.unwrap(), true, |path| {
+                    github::get(path, deadline)
+                }).is_none() {
+                    return self.report(run, Report::Blocked("Cannot verify carried QA refs".into()));
+                }
+            }
+        }
         if let Some(x) = proposal.as_ref().filter(|x| x.intermediate.is_some()) {
             let deadline = Instant::now() + Duration::from_secs(45);
             if self.db.check_intermediate(&state, run, x).is_err()

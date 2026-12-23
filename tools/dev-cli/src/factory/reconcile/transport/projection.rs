@@ -215,7 +215,7 @@ fn copied_base_requires_exact_refs_history_and_both_scope_checks() {
     let check = |req: &Request, proof: Option<&ProjectConflict>| {
         g(&["bundle", "create", "full.bundle", "proposal"]);
         let dest = tempfile::tempdir().unwrap();
-        prepare_with(proof, dest.path(), req, &repo.join("full.bundle"), &paths)
+        prepare_with(proof, None, dest.path(), req, &repo.join("full.bundle"), &paths)
     };
     check(&r, Some(&x)).unwrap();
     assert!(check(&r, None).is_err());
