@@ -344,6 +344,11 @@ fn inspect(
 
 pub(super) const WORKER_QA: &str = "Worker QA v1";
 
+// This exact diagnostic is part of the durable recovery protocol.
+pub(super) fn intermediate_parent(sha: &str, actual: &str, parent: &str) -> String {
+    format!("Published {sha} on intermediate parent {actual}, expected {parent}. Preserve both refs. Reconcile the intervening history before publishing again.")
+}
+
 fn qa_record(commit: &Value) -> Option<()> {
     let tree = oid(&commit["tree"]["sha"])?;
     let message = commit["message"].as_str()?;
@@ -799,9 +804,7 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
                                     && !issue.tasks.values().any(|other| matches!(other.status,
                                         Status::Checking(n) | Status::Integrating(n) if n != *run)) =>
                                 {
-                                    Some(Receipt::Failed(format!(
-                                        "Published {sha} on intermediate parent {actual}, expected {parent}. Preserve both refs. Reconcile the intervening history before publishing again."
-                                    )))
+                                    Some(Receipt::Failed(intermediate_parent(&sha, actual, parent)))
                                 }
                                 _ => None,
                             };
@@ -984,16 +987,29 @@ pub(super) fn reconciliation_refs(
                 .read(&format!("git/matching-refs/heads/{branch}"))?
                 .as_array()?
                 .is_empty()
-            || api.parents(&a.published)? != [r.head.as_str()]
+            || api.parents(&a.published)? != [a.parent(r)]
         {
             return None;
+        }
+        if let Some(c) = &a.correction {
+            let commit = api.read(&format!("git/commits/{}", a.published))?;
+            if commit["sha"] != a.published
+                || commit["tree"]["sha"] != c.published_tree
+                || base != r.base
+            {
+                return None;
+            }
+            qa_record(&commit)?;
         }
     }
     if let Some(a) = &r.adoption {
         if r.pr.is_some()
             || head != r.candidate
             || base != r.base
-            || api.tip(&format!("factory/task-{}-{}", r.issue, a.run))? != head
+            || api.tip(&format!("factory/task-{}-{}", r.issue, a.publisher()))? != head
+            || (a.submitted.is_some()
+                && !api.read(&format!("git/matching-refs/heads/factory/task-{}-{}", r.issue, a.run))?
+                    .as_array()?.is_empty())
         {
             return None;
         }
@@ -1003,8 +1019,11 @@ pub(super) fn reconciliation_refs(
         if commit["sha"] != head
             || commit["tree"]["sha"] != r.tree
             || api.parents(&head)?
-                != if r.adoption.is_some() {
-                    vec![r.head.as_str()]
+                != if let Some(a) = &r.adoption {
+                    if a.submitted.is_some() {
+                        qa_record(&commit)?;
+                    }
+                    vec![a.parent(r)]
                 } else {
                     vec![r.publication_parent(), r.base.as_str()]
                 }
@@ -2685,4 +2704,17 @@ fn resume_pinned_pre_pr_proposal_only_after_confirmed_interruption() {
             "{mode}"
         );
     }
+}
+
+#[cfg(test)]
+pub(super) fn test_publication(
+    state: &Snapshot,
+    policy: &Policy,
+    diff: &Value,
+    run: u64,
+    sha: &str,
+) -> Option<Receipt> {
+    Api{repo:BRADOS,base:INTEGRATION,fetch:|path:&str|match path.split_once("git/ref/heads/"){
+    Some((_,name))=>Some(serde_json::json!({"ref":format!("refs/heads/{name}"),"object":{"type":"commit","sha":sha}})),
+    None=>Some(diff.clone())}}.publication(policy,state,run,sha)
 }

@@ -9,13 +9,13 @@ use std::{
     thread,
 };
 #[derive(Clone)]
-pub(super) struct Permit(pub(super) Arc<AtomicBool>);
+pub(super) struct Permit(pub(super) Arc<AtomicBool>, Option<Instant>);
 impl Permit {
     pub(super) fn new() -> Self {
-        Self(Arc::new(AtomicBool::new(true)))
+        Self(Arc::new(AtomicBool::new(true)), None)
     }
     pub(super) fn active(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.0.load(Ordering::Acquire) && self.1.is_none_or(|end| Instant::now() < end)
     }
 }
 pub(crate) struct Lease {
@@ -77,6 +77,37 @@ fn respond(mut socket: TcpStream, status: &str, body: &[u8]) -> io::Result<()> {
     write!(socket,"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len())?;
     socket.write_all(body)
 }
+// 20 min execution, 90s clone, 10 x 23s boot, cleanup and checkpoint.
+// Queue time is extra. Recheck before creating a disposable guest.
+const JOB: Duration = Duration::from_secs(1800);
+const CHECKPOINT: Duration = Duration::from_secs(120);
+
+fn stop_reason(
+    permit: &Permit,
+    until: Instant,
+    now: Instant,
+    admission: bool,
+) -> Option<&'static str> {
+    if now >= until {
+        Some("vm_expired")
+    } else if !permit.0.load(Ordering::Acquire) {
+        Some("vm_revoked")
+    } else if until - now <= CHECKPOINT {
+        Some("vm_checkpoint")
+    } else if admission && until - now < JOB {
+        Some("vm_budget")
+    } else {
+        None
+    }
+}
+
+fn reject(stream: TcpStream, run: u64, reason: &str, until: Instant) {
+    let remaining = until.saturating_duration_since(Instant::now()).as_secs();
+    eprintln!("VM QA run={run} reason={reason} remaining_s={remaining}");
+    let message = serde_json::json!({"reason":reason,"run":run,"remaining_s":remaining});
+    let _ = respond(stream, "409 Conflict", message.to_string().as_bytes());
+}
+
 impl Lease {
     pub(crate) fn reserve() -> io::Result<(Self, TcpListener)> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
@@ -103,14 +134,21 @@ impl Lease {
             && run.quarantine.is_none()
             && run.session.as_ref() == Some(&self.binding)
     }
-    pub(crate) fn bind(&mut self, listener: TcpListener, binding: String, root: PathBuf) {
-        self.start(listener, binding, root, true);
+    pub(crate) fn bind(&mut self, listener: TcpListener, binding: String, root: PathBuf, run: u64) {
+        self.start(listener, binding, root, true, run);
     }
     #[cfg(test)]
     pub(super) fn lab(&mut self, listener: TcpListener, binding: String, root: PathBuf) {
-        self.start(listener, binding, root, false);
+        self.start(listener, binding, root, false, 0);
     }
-    fn start(&mut self, listener: TcpListener, binding: String, root: PathBuf, production: bool) {
+    fn start(
+        &mut self,
+        listener: TcpListener,
+        binding: String,
+        root: PathBuf,
+        production: bool,
+        run: u64,
+    ) {
         self.binding = binding;
         let token = self.credential.split_once('.').unwrap().1.to_owned();
         let permit = self.permit.clone();
@@ -134,8 +172,9 @@ impl Lease {
                     let _ = respond(stream, "403 Forbidden", b"");
                     continue;
                 };
-                if !permit.active() || Instant::now() >= until {
-                    break;
+                if let Some(reason) = stop_reason(&permit, until, Instant::now(), true) {
+                    reject(stream, run, reason, until);
+                    continue;
                 }
                 let started = Instant::now();
                 let check = || {
@@ -144,24 +183,44 @@ impl Lease {
                         "guest requires qualification",
                     )
                 };
+                let job = Permit(permit.0.clone(), Some(until - CHECKPOINT));
+                let mut queued_out = false;
                 let result = check()
-                    .and_then(|_| host::run(&root, &permit, &body))
+                    .and_then(|_| {
+                        host::run(&root, &job, &body, || {
+                            queued_out = until.saturating_duration_since(Instant::now()) < JOB;
+                            require(!queued_out && job.active(), "VM admission closed")
+                        })
+                    })
                     .and_then(|data| check().map(|_| data));
-                if !permit.active() || Instant::now() >= until {
-                    break;
-                }
-                match result {
-                    Ok(data) => {
-                        eprintln!("VM QA returned in {}s", started.elapsed().as_secs());
-                        let _ = respond(stream, "200 OK", &data);
-                    }
-                    Err(error) => {
-                        eprintln!("VM QA unavailable ({error})");
-                        let _ = respond(stream, "503 Unavailable", b"");
-                    }
-                }
+                finish(stream, run, &permit, until, queued_out, started, result);
             }
         });
+    }
+}
+
+fn finish(
+    stream: TcpStream,
+    run: u64,
+    permit: &Permit,
+    until: Instant,
+    queued_out: bool,
+    started: Instant,
+    result: io::Result<Vec<u8>>,
+) {
+    if let Some(reason) = stop_reason(permit, until, Instant::now(), queued_out) {
+        reject(stream, run, reason, until);
+        return;
+    }
+    match result {
+        Ok(data) => {
+            eprintln!("VM QA returned in {}s", started.elapsed().as_secs());
+            let _ = respond(stream, "200 OK", &data);
+        }
+        Err(error) => {
+            eprintln!("VM QA unavailable ({error})");
+            let _ = respond(stream, "503 Unavailable", b"");
+        }
     }
 }
 
@@ -231,5 +290,90 @@ mod tests {
         let permit = lease.permit.clone();
         drop(lease);
         assert!(!permit.active());
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    #[test]
+    fn near_deadline_request_stops_before_host_and_replays_safely() {
+        let root = tempfile::tempdir().unwrap();
+        let body = root.path().join("body");
+        fs::write(&body, b"\0\0\0\x01st").unwrap();
+        let (mut lease, listener) = Lease::reserve().unwrap();
+        lease.until = Instant::now() + Duration::from_secs(170);
+        lease.start(
+            listener,
+            "private-session".into(),
+            root.path().into(),
+            false,
+            289,
+        );
+        for _ in 0..2 {
+            let msg = request(lease.credential(), &body).unwrap_err().to_string();
+            assert!(
+                msg.contains("vm_budget") && msg.contains("289") && msg.contains("checkpoint"),
+                "{msg}"
+            );
+            assert!(!msg.contains(lease.credential()) && !msg.contains("private-session"));
+            assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
+    fn expired_or_revoked_job_cannot_return_evidence() {
+        for expired in [true, false] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (stream, _) = listener.accept().unwrap();
+            let permit = Permit::new();
+            let now = Instant::now();
+            let until = if expired {
+                now
+            } else {
+                permit.0.store(false, Ordering::Release);
+                now + JOB
+            };
+            let job = Permit(permit.0.clone(), Some(until - CHECKPOINT));
+            assert!(!job.active());
+            finish(
+                stream,
+                289,
+                &permit,
+                until,
+                false,
+                now,
+                Ok(b"private-result".to_vec()),
+            );
+            let mut reply = String::new();
+            client.read_to_string(&mut reply).unwrap();
+            assert!(reply.starts_with("HTTP/1.1 409"));
+            assert!(reply.contains(if expired { "vm_expired" } else { "vm_revoked" }));
+            assert!(!reply.contains("private-result"));
+        }
+    }
+
+    #[test]
+    fn late_success_is_discarded_and_revocation_is_distinct() {
+        let now = Instant::now();
+        let permit = Permit::new();
+        assert_eq!(stop_reason(&permit, now, now, false), Some("vm_expired"));
+        assert_eq!(stop_reason(&permit, now + JOB, now, true), None);
+        assert_eq!(
+            stop_reason(&permit, now + CHECKPOINT, now, false),
+            Some("vm_checkpoint")
+        );
+        assert_eq!(
+            stop_reason(&permit, now + JOB - Duration::from_secs(1), now, true),
+            Some("vm_budget")
+        );
+        permit.0.store(false, Ordering::Release);
+        assert_eq!(
+            stop_reason(&permit, now + JOB, now, false),
+            Some("vm_revoked")
+        );
+        assert!(Permit::new().active());
     }
 }

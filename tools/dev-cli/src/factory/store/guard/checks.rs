@@ -573,6 +573,35 @@ pub(super) fn transition(
                 && after.graph == before.graph && after.revision == before.revision,
                 "invalid revision carry guard")?;
         }
+        if let Some(a) = &r.recheck {
+            if let Some(c) = &a.correction {
+                let mut expected = before.clone();
+                let paths = &mut expected
+                    .tasks
+                    .get_mut(&a.task)
+                    .ok_or("missing corrected task")?
+                    .spec
+                    .paths;
+                require(
+                    before.graph.as_ref() == Some(&c.previous_graph)
+                        && old.confirm_blocked(r.issue, &a.task, a.run).is_ok()
+                        && old.runs[&a.run].parent == Some(a.published_run)
+                        && paths.remove(reconcile::correction::OLD)
+                        && paths.insert(reconcile::correction::NEW.into()),
+                    "unexpected scope change",
+                )?;
+                if let Some(base) = observed_base {
+                    expected.head = r.candidate.clone();
+                    expected.graph = after.graph.clone();
+                    require(
+                        base == &r.base && after.graph.is_some() && after == &expected,
+                        "invalid scope receipt",
+                    )?;
+                } else {
+                    require(!old.consumed(&c.owner_decision), "owner decision consumed")?;
+                }
+            }
+        }
         let mut expected = old.reconciliations.clone();
         let prior = expected.insert(
             r.id.clone(),
@@ -607,7 +636,20 @@ pub(super) fn transition(
                         let blocked = matches!(t.status, Status::Blocked(_))
                             && t.last == Some(a.run)
                             && t.spec.kind == Kind::Code;
-                        t.status = Status::Satisfied(a.run);
+                        if a.submitted.is_some() {
+                            require(
+                                old.runs.get(&a.run).is_some_and(|v| v.parent == Some(a.publisher()))
+                                    && old.runs.get(&a.publisher()).is_some_and(|v| {
+                                        v.issue == r.issue && v.key == a.task
+                                            && v.revision == before.revision
+                                            && v.phase == RunPhase::Stopped("Submitted".into())
+                                    })
+                                    && a.tested_tree == r.tree,
+                                "wrong submitted owner or tested tree",
+                            )?;
+                        }
+                        t.last = Some(a.publisher());
+                        t.status = Status::Satisfied(a.publisher());
                         blocked
                             && before.pr.is_none()
                             && prior.is_none()

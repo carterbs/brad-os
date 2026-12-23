@@ -393,8 +393,21 @@ impl Snapshot {
         self.issues
             .values()
             .any(|i| i.decision == decision || i.previous_decisions.contains(decision))
-            || self.reconciliations.values().any(|claim|claim.request.revision_carry.as_ref()
-                .is_some_and(|carry|carry.owner_decision==decision))
+            || self.reconciliations.values().any(|claim| {
+                claim
+                    .request
+                    .recheck
+                    .as_ref()
+                    .and_then(|a| a.correction.as_ref())
+                    .is_some_and(|c| c.owner_decision == decision)
+            })
+            || self.reconciliations.values().any(|claim| {
+                claim
+                    .request
+                    .revision_carry
+                    .as_ref()
+                    .is_some_and(|carry| carry.owner_decision == decision)
+            })
     }
     fn get(&mut self, id: u64) -> Result<&mut Issue, String> {
         self.issues
@@ -517,7 +530,7 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
     } = &input.command
     {
         require(input.at == state.now, "host cannot advance clock")?;
-        reconcile::transition(&mut s, input, request, observed_base.clone())?;
+        reconcile::transition(&mut s, p, input, request, observed_base.clone())?;
         let events = std::mem::take(&mut s.events);
         return Ok(Transition { state: s, events });
     }
