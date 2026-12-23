@@ -270,8 +270,8 @@ fn case_passes(case: TlcCase, status: &ExitStatus, log: &str) -> bool {
     if matches!(case.name, "SilentRedo" | "UnsafeScope" | "StalePromotion") {
         status.code() == Some(12) && worker_recovery::counterexample(case.name, log)
     } else if case.name == "StrandedMcpRecovery" {
-        log.contains("Invariant Consistent is violated")
-            && !status.success()
+        status.code() == Some(12)
+            && log.contains("Invariant Consistent is violated")
             && log.contains("not_found")
             && log.contains("retry_once")
     } else if case.name == "UnsafeMcpRecovery" {
@@ -693,6 +693,18 @@ mod tests {
             &expected,
             "Temporal properties were violated."
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stranded_mcp_recovery_requires_the_expected_tlc_exit_code() {
+        use std::os::unix::process::ExitStatusExt;
+        let case = tlc_case!("StrandedMcpRecovery", 0);
+        let log = "Invariant Consistent is violated.\nnot_found\nretry_once";
+
+        assert!(case_passes(case, &ExitStatus::from_raw(12 << 8), log));
+        assert!(!case_passes(case, &ExitStatus::from_raw(42 << 8), log));
+        assert!(!case_passes(case, &ExitStatus::from_raw(15), log));
     }
 
     #[test]
