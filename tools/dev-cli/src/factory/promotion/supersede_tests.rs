@@ -5,20 +5,45 @@ use serde_json::{json, Value};
 
 #[test]
 fn dependency_closed_supersession_survives_interrupted_publish() {
-    scenario(true, false);
+    scenario(Scenario::Conflict);
 }
 
 #[test]
 fn clean_release_delta_needs_no_worker() {
-    scenario(false, false);
+    scenario(Scenario::Clean);
 }
 
 #[test]
 fn later_disjoint_edit_to_a_resolution_file_stays_out_of_frozen_product() {
-    scenario(true, true);
+    scenario(Scenario::LaterEdit);
 }
 
-fn scenario(conflict: bool, advance: bool) {
+#[test]
+fn existing_tooling_merge_is_verified_and_retained_on_retry() {
+    scenario(Scenario::Synced);
+}
+
+#[test]
+fn protected_project_refresh_uses_only_the_original_verified_submission() {
+    scenario(Scenario::Refreshed);
+}
+
+enum Scenario {
+    Clean,
+    Conflict,
+    LaterEdit,
+    Synced,
+    Refreshed,
+}
+
+fn scenario(case: Scenario) {
+    let conflict = !matches!(case, Scenario::Clean);
+    let advance = matches!(
+        case,
+        Scenario::LaterEdit | Scenario::Synced | Scenario::Refreshed
+    );
+    let sync = matches!(case, Scenario::Synced | Scenario::Refreshed);
+    let refresh = matches!(case, Scenario::Refreshed);
     let f = fixture().unwrap();
     let root = &f.root;
     let run = |args: &[&str]| git(root, args).unwrap();
@@ -88,7 +113,12 @@ fn scenario(conflict: bool, advance: bool) {
     };
 
     fs::create_dir_all(root.join("ios/BradOS")).unwrap();
-    let app = "ios/BradOS/App.swift";
+    let app = if refresh {
+        fs::create_dir_all(root.join("ios/BradOS/BradOS.xcodeproj")).unwrap();
+        "ios/BradOS/BradOS.xcodeproj/project.pbxproj"
+    } else {
+        "ios/BradOS/App.swift"
+    };
     let other = "ios/BradOS/Watch.swift";
     run(&["checkout", "-qb", "release"]);
     commit(root, other, "keep", "release-only").unwrap();
@@ -127,6 +157,14 @@ fn scenario(conflict: bool, advance: bool) {
     fs::create_dir_all(root.join("tools")).unwrap();
     commit(root, "tools/helper", "protected", "tooling").unwrap();
     run(&["push", "origin", "main"]);
+    let published = if sync {
+        run(&["checkout", "-q", "release"]);
+        run(&["merge", "--no-ff", "-m", "sync protected tooling", "main"]);
+        run(&["push", "origin", &format!("HEAD:{branch}")]);
+        remote()
+    } else {
+        previous.clone()
+    };
     run(&["checkout", "-q", "integration"]);
     run(&["merge", "--no-ff", "-m", "protected sync", "main"]);
     let base = commit(root, "tools/helper", "unrelated", "later tooling").unwrap();
@@ -154,6 +192,7 @@ fn scenario(conflict: bool, advance: bool) {
     } else {
         "combined"
     };
+    fs::create_dir_all(root.join(app).parent().unwrap()).unwrap();
     let (head, through) = merge(2, product, original);
     let mut item = issue(2);
     item.phase = Phase::Merged(through.clone());
@@ -161,13 +200,25 @@ fn scenario(conflict: bool, advance: bool) {
     item.head = head.clone();
     snapshot.issues.insert(2, item);
     run(&["checkout", "-qb", "worker"]);
-    commit(root, other, "keep", "carry").unwrap();
-    let worker = commit(root, app, resolved, "resolve").unwrap();
+    fs::write(root.join(other), "keep").unwrap();
+    run(&["add", other]);
+    let submitted = commit(root, app, resolved, "resolve").unwrap();
     run(&["checkout", "-q", "integration"]);
-    let merge_base = if advance {
+    let merge_base = if refresh {
+        commit(root, app, "later", "overlapping project").unwrap()
+    } else if advance {
         commit(root, app, "new\nmiddle\nlater", "later product").unwrap()
     } else {
         through.clone()
+    };
+    let worker = if refresh {
+        run(&["checkout", "-q", "worker"]);
+        assert!(git(root, &["merge", "--no-ff", "-m", "refresh", "integration"]).is_err());
+        let result = commit(root, app, "combined\nmiddle\nlater", "regenerate").unwrap();
+        run(&["checkout", "-q", "integration"]);
+        result
+    } else {
+        submitted.clone()
     };
     run(&["merge", "--no-ff", "-m", "worker repair", "worker"]);
     let repair = run(&["rev-parse", "HEAD"]);
@@ -178,6 +229,9 @@ fn scenario(conflict: bool, advance: bool) {
     fix.head = worker.clone();
     fix.intent.outcome = format!("Reconcile {previous} and {through}");
     fix.digest = hash(&fix.intent);
+    if refresh {
+        worker_receipts(&mut snapshot, &mut fix, &through, &submitted, &worker, root);
+    }
     snapshot.issues.insert(3, fix);
     persist(&snapshot);
     let provider = |_: String| {
@@ -266,10 +320,56 @@ fn scenario(conflict: bool, advance: bool) {
             fs::remove_file(archive.join(name)).unwrap();
         }
     }
+    if refresh {
+        for id in [1, 3] {
+            let mut bad = snapshot.clone();
+            bad.proofs.get_mut(&id).unwrap().tree = Some("a".repeat(40));
+            persist(&bad);
+            assert!(check(&request).is_err());
+        }
+        let corruptions: [fn(&mut Snapshot); 5] = [
+            |s| s.runs.get_mut(&2).unwrap().issue = 2,
+            |s| {
+                s.runs.remove(&1);
+            },
+            |s| {
+                s.assigned_sources.remove(&2);
+            },
+            |s| {
+                s.proofs.remove(&3);
+            },
+            |s| s.runs.get_mut(&2).unwrap().parent = Some(3),
+        ];
+        for corrupt in corruptions {
+            let mut wrong = snapshot.clone();
+            corrupt(&mut wrong);
+            persist(&wrong);
+            assert!(check(&request).is_err());
+        }
+        persist(&snapshot);
+    }
     let plan = check(&request).unwrap();
+    if sync {
+        // Exact parents alone cannot authorize a hand-edited tree.
+        let forged = run(&[
+            "commit-tree",
+            &format!("{previous}^{{tree}}"),
+            "-p",
+            &previous,
+            "-p",
+            "main",
+            "-m",
+            "unexpected tree",
+        ]);
+        run(&["push", "origin", &format!("+{forged}:{branch}")]);
+        assert!(check(&request).is_err());
+        assert_eq!(load(), state);
+        run(&["push", "origin", &format!("+{published}:{branch}")]);
+    }
     assert_eq!(plan["published"], false);
     let new = plan["head"].as_str().unwrap();
-    assert_eq!(remote(), previous);
+    assert_eq!(remote(), published);
+    assert_eq!(run(&["rev-parse", &format!("{new}^1")]), published);
     assert_eq!(run(&["show", &format!("{new}:{other}")]), "keep");
     assert_eq!(
         run(&["show", &format!("{new}:{app}")]),
@@ -421,4 +521,60 @@ fn scenario(conflict: bool, advance: bool) {
     assert!(batch::with_provider(&config, true, provider)
         .unwrap_err()
         .contains("supersession"));
+}
+
+fn worker_receipts(
+    s: &mut Snapshot,
+    issue: &mut crate::factory::Issue,
+    base: &str,
+    first: &str,
+    final_head: &str,
+    root: &Path,
+) {
+    use crate::factory::{Run, RunPhase, Status, Task, TaskProof};
+    let spec = fixtures::spec();
+    for (id, head, tip) in [(1, base, first), (2, first, first), (3, first, final_head)] {
+        s.assigned_sources.insert(id, head.to_owned());
+        s.runs.insert(
+            id,
+            Run {
+                waited: 0,
+                quarantine: None,
+                issue: 3,
+                key: spec.key.clone(),
+                runner: "local".into(),
+                slot: 0,
+                parent: (id > 1).then_some(id - 1),
+                session: None,
+                model: spec.model.clone(),
+                resources: Default::default(),
+                phase: RunPhase::Stopped(if id == 2 { "blocked" } else { "Submitted" }.into()),
+                assigned: 1,
+                started: Some(1),
+                stopped: Some(2),
+                revision: issue.revision,
+                deps: Default::default(),
+            },
+        );
+        if id != 2 {
+            s.proofs.insert(
+                id,
+                TaskProof {
+                    head: head.to_owned(),
+                    tree: Some(git(root, &["rev-parse", &format!("{tip}^{{tree}}")]).unwrap()),
+                    observations: Default::default(),
+                },
+            );
+        }
+    }
+    issue.tasks.insert(
+        spec.key.clone(),
+        Task {
+            spec,
+            status: Status::Satisfied(3),
+            last: Some(3),
+            retries: 0,
+            repairs: 1,
+        },
+    );
 }
