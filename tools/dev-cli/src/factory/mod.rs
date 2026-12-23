@@ -217,6 +217,8 @@ pub use usage::*;
 mod integration;
 pub mod reconcile;
 mod recovery;
+mod projection;
+pub use projection::ProjectConflict;
 mod retirement;
 pub use retirement::OwnerRetirement;
 pub use recovery::Recovery;
@@ -304,6 +306,7 @@ pub enum Command {
         issue: u64,
         reason: String,
     },
+    ProjectConflict(ProjectConflict),
     RetireUnbound(OwnerRetirement),
     RecoverTask {
         issue: u64,
@@ -525,6 +528,7 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
         | SetTaskModel { .. }
         | Revise { .. }
         | Hold { .. }
+        | ProjectConflict(_)
         | RetireUnbound(_)
         | RecoverTask { .. }
         | Resolve { .. }
@@ -611,6 +615,7 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
                 .push(format!("issue {issue} dependencies verified"));
         }
         Tick | Recover => {}
+        ProjectConflict(a) => a.assign(&mut s, p)?,
         RetireUnbound(request) => request.retire(&mut s)?,
         CancelObserved { issue, unsent } => {
             s.pending.retain(|key, _| !unsent.contains(key));
@@ -796,6 +801,11 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
     s.advance()?;
     if s.recovering.is_empty() {
         s.refill(p)?;
+    }
+    if let ProjectConflict(a) = &input.command {
+        require(matches!(s.issues[&a.issue].tasks[&a.key].status,Status::Assigned(n)
+            if !state.runs.contains_key(&n) && s.runs[&n].parent==Some(a.run)),
+            "no fresh conflict worker available")?;
     }
     reconcile::fence(state, &s)?;
     let idle = s.claims().is_empty()

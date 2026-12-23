@@ -69,6 +69,14 @@ On startup, schema version 1 upgrades to version 2 inside the SQLite transaction
 
 The [two-task smoke test](factory-smoke.md) sets up a fresh SQLite database, runs real jobs and verifies recovery without a live provider.
 
+## Conflict with a copied protected snapshot
+
+Use the trusted scheduler's `apply` entry point only for an existing scope-blocked PR whose sole legacy Code writer incorporated an earlier protected tree without recording the integration parent. Verify the exact open PR, task and issue refs, integration protection, owner authorization and current service version first. Fetch the three remote-tracking refs in a trusted checkout. Inspect the whole issue tip against the proposed first-parent integration snapshot with rename detection disabled. Reject any difference outside the task paths.
+
+Submit a versioned Dot envelope from that checkout with `ProjectConflict` and the exact `issue`, task `key`, satisfied Code `run`, `revision`, `pr` string, issue `head`, current protected `base` and copied `snapshot` commit. An unavailable slot, changed refs, non-conflict, unverified scope or hold leaves the issue blocked. Check the resulting assignment and provider binding before considering any further action. A replay uses the identical envelope.
+
+The worker must verify both behaviors and return a tested proposal on its unique task ref. Only the launch's recorded host command selects a historical comparison point. The reconciler reconstructs the comparison from the bundle, checks the full delta against current assigned integration and keeps the original parent order, PR, QA, downstream validation and protected checks. Never substitute a continuation run or pass a snapshot in worker feedback as authorization.
+
 ## Held issue reconciliation
 
 Use only for an owner-authorized conflict resolution on an existing BradOS issue. The dedicated Unix host executable targets `carterbs/brad-os` and `integration`. Restrict the binary, database, trusted PATH, decision records and Git access to the authenticated host. Keep the executor and request outside worker control. An evidence digest binds bytes and cannot authenticate a decision. Never expose the command through generic operator JSON or MCP. Run matching scheduler and store versions throughout the operation.
