@@ -4,7 +4,7 @@ use super::*;
 
 pub(in crate::factory) const KEY: &str = "hosted-baseline";
 
-pub(super) fn eligible(s: &Snapshot, i: &Issue, r: &Run, x: &Resolution) -> bool {
+pub(in crate::factory) fn eligible(s: &Snapshot, i: &Issue, r: &Run, x: &Resolution) -> bool {
     let Some(n) = r.deps.get(KEY) else {
         return false;
     };
@@ -26,13 +26,25 @@ pub(super) fn eligible(s: &Snapshot, i: &Issue, r: &Run, x: &Resolution) -> bool
         return false;
     };
     i.tasks.len() == 4
-        && service::tooling_checks(i, r)
+        && service::tooling_requirements(i, r)
         && x.tip == i.head
         && x.prior.is_none()
         && x.verification_method.is_some()
         && r.deps.len() == 1
         && i.tasks[&r.key].spec.deps == BTreeSet::from([KEY.into()])
-        && service::conflict::ancestor(s, r, parent)
+        && (if i.pr.is_some() {
+            previous.issue == r.issue
+                && previous.key == r.key
+                && previous.revision == r.revision
+                && previous.stopped.is_some()
+                && previous.quarantine.is_none()
+                && !s.attention.contains(&parent)
+                && !s.recovering.contains(&parent)
+                && previous.phase == RunPhase::Stopped("Submitted".into())
+                && x.intermediate.is_none()
+        } else {
+            service::conflict::ancestor(s, r, parent)
+        })
         && previous.deps == r.deps
         && previous.session.is_some()
         && previous.started.is_some()
@@ -57,6 +69,50 @@ pub(super) fn eligible(s: &Snapshot, i: &Issue, r: &Run, x: &Resolution) -> bool
         && gate.status == Status::Waiting
 }
 
+// Published Code was launched on its parent. Only the downstream review
+// and integration saw its submitted head. Preserve no candidate approval.
+pub(in crate::factory) fn published_history(
+    tx: &rusqlite::Connection,
+    s: &Snapshot,
+    x: &ProjectConflict,
+) -> Result<(), String> {
+    let i = &s.issues[&x.issue];
+    for (key, t) in &i.tasks {
+        if key == &x.key {
+            continue;
+        }
+        let Status::Satisfied(n) = t.status else {
+            return Err("unsatisfied prerequisite".into());
+        };
+        let r = s.runs.get(&n).ok_or("unknown historical run")?;
+        require(
+            t.last == Some(n)
+                && r.issue == x.issue
+                && r.revision == x.revision
+                && &r.key == key
+                && r.phase == RunPhase::Stopped("Submitted".into())
+                && r.stopped.is_some()
+                && (key == KEY || r.deps.get(&x.key) == Some(&x.run)),
+            "unverified downstream history",
+        )?;
+        let head = if matches!(t.spec.kind, Kind::Review | Kind::Check) {
+            let head: String = tx
+                .query_row(
+                    "SELECT head FROM service_reports WHERE run=? AND length(trim(report))>0",
+                    [n],
+                    |row| row.get(0),
+                )
+                .map_err(|_| "missing baseline or independent review")?;
+            require(key == KEY || head == x.head, "wrong review head")?;
+            head
+        } else {
+            x.head.clone()
+        };
+        store::service::retry_launch(tx, s, n, &head)?;
+    }
+    Ok(())
+}
+
 // Check the persistent provider bindings and report inside the same immediate
 // transaction as the claim or confirmation. Feedback alone is not a grant.
 pub(in crate::factory) fn provenance(
@@ -79,6 +135,11 @@ pub(in crate::factory) fn provenance(
         )
         .map_err(|_| "missing historical report")?;
     require(nonempty(&report), "empty historical report")?;
+    if let Some(pr) = &req.pr {
+        store::service::retry_launch(tx, s, n, &head)?;
+        store::service::retry_launch(tx, s, a.run, &req.head)?;
+        return published_origin(tx, a.run, run, &a.target, pr);
+    }
     for (id, h) in [(n, &head), (parent, &req.head), (a.run, &req.head)] {
         store::service::retry_launch(tx, s, id, h)?;
     }
@@ -112,6 +173,17 @@ pub(in crate::factory) fn preflight(
     let r = state.runs.get(&run)?;
     let i = state.issues.get(&r.issue)?;
     let stopped = r.parent?;
+    if let Some(pr) = &i.pr {
+        if !eligible(state, i, r, x)
+            || i.tasks[&r.key].last != Some(run)
+            || state.paused.contains(&r.issue)
+            || state.attention.contains(&run)
+        {
+            return None;
+        }
+        service::conflict::unpublished(r.issue, run, &mut fetch)?;
+        return github::published_baseline_refs(r.issue, stopped, pr, &i.tasks[&r.key], x, fetch);
+    }
     let retained = state.runs.get(&stopped)?.parent?;
     if !eligible(state, i, r, x)
         || !service::conflict::ancestor(state, r, retained)
@@ -126,4 +198,33 @@ pub(in crate::factory) fn preflight(
         service::conflict::unpublished(r.issue, id, &mut fetch)?;
     }
     github::baseline_refs(r.issue, &i.tasks[&r.key], x, &mut fetch)
+}
+
+// Check the actual dispatch cause both before the worker receives a prompt
+// and when its retired binding is presented with a publication receipt.
+pub(in crate::factory) fn published_origin(
+    tx: &rusqlite::Connection,
+    id: u64,
+    worker: &Run,
+    target: &Resolution,
+    pr: &str,
+) -> Result<(), String> {
+    let body: String = tx
+        .query_row(
+            "SELECT i.observed FROM inbox i JOIN outbox o ON o.cause=i.seq
+ WHERE i.source='host-projection' AND o.launch=? AND o.sent=1
+ AND substr(i.response,1,6)='{\"Ok\":'",
+            [id.to_string()],
+            |row| row.get(0),
+        )
+        .map_err(|_| "missing published projection")?;
+    let envelope: Envelope =
+        serde_json::from_str(&body).map_err(|_| "invalid published projection")?;
+    require(
+        envelope.actor == Actor::Dot
+            && matches!(envelope.command,Command::ProjectConflict(x)
+ if x.issue==worker.issue && x.revision==worker.revision && x.key==worker.key
+ && Some(x.run)==worker.parent && x.head==target.tip && x.base==target.base && x.pr==pr),
+        "unverified published projection",
+    )
 }

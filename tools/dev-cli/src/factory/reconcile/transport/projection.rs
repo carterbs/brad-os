@@ -10,6 +10,11 @@ pub(in crate::factory) fn projection_preflight(
 }
 
 fn preflight(dir: &Path, x: &ProjectConflict, paths: &BTreeSet<String>) -> Result<(), String> {
+    check_refs(dir,x)?;
+    projected_tree(dir, x, paths).map(|_| ())
+}
+
+fn check_refs(dir: &Path,x: &ProjectConflict) -> Result<(),String> {
     for (name, sha) in [
         ("integration".to_string(), &x.base),
         (format!("factory/issue-{}", x.issue), &x.head),
@@ -21,7 +26,20 @@ fn preflight(dir: &Path, x: &ProjectConflict, paths: &BTreeSet<String>) -> Resul
             "refresh exact protected and candidate refs",
         )?;
     }
-    projected_tree(dir, x, paths).map(|_| ())
+    Ok(())
+}
+
+pub(in crate::factory) fn published_preflight(
+    dir: &Path, x: &ProjectConflict, paths: &BTreeSet<String>,
+) -> Result<String, String> {
+    check_refs(dir,x)?;
+    require(exact_merge_base(dir,&x.head,&x.base)? == x.snapshot, "changed common ancestor")?;
+    check_paths(dir,&x.snapshot,&x.head,paths)?;
+    let tree = conflicts(dir,&x.head,&x.base,None,paths)?;
+    check_paths(dir,&x.base,&tree,paths)?;
+    let parent = run(git(dir).args(["show","-s","--format=%P",&x.head]))?;
+    require(valid_hex(parent.trim(),40),"expected one published parent")?;
+    Ok(parent.trim().to_owned())
 }
 
 pub(super) fn projected_tree(
@@ -215,7 +233,7 @@ fn copied_base_requires_exact_refs_history_and_both_scope_checks() {
     let check = |req: &Request, proof: Option<&ProjectConflict>| {
         g(&["bundle", "create", "full.bundle", "proposal"]);
         let dest = tempfile::tempdir().unwrap();
-        prepare_with(proof, dest.path(), req, &repo.join("full.bundle"), &paths)
+        prepare_with(proof, None, dest.path(), req, &repo.join("full.bundle"), &paths)
     };
     check(&r, Some(&x)).unwrap();
     assert!(check(&r, None).is_err());

@@ -1588,6 +1588,47 @@ fn revision_carry_journal_requires_retained_lineage_and_preserves_fresh_qa() {
     let after=db.snapshot().unwrap();
     assert!(after.pending.values().any(|e|matches!(e,Effect::Launch{head,resume:None,..} if head==&req.candidate)));
     assert!(after.pending.values().all(|e|!matches!(e,Effect::Launch{head,..} if head==&"1".repeat(40))));
+    // The recheck publisher may report fresh QA without editing any source.
+    let mut live = after.clone();
+    live.project = "brados-live".into();
+    let writer = live.issues[&1].tasks["contract-revision"].last.unwrap();
+    let sha = "7".repeat(40);
+    let diff = serde_json::json!({"sha":sha,"files":[],"commit":{"tree":{"sha":req.tree},
+        "message":format!("QA-Tree: {}\nQA-Tests: passed\nQA-Review: reviewed\nQA-UI: passed",req.tree)}});
+    let publish = |s:&Snapshot,d:&serde_json::Value|github::test_publication(s,&policy,d,writer,&sha);
+    assert_eq!(publish(&live,&diff),Some(Receipt::Published(sha.clone())));
+    let mut bad=diff.clone();
+    bad["commit"]["tree"]["sha"]=serde_json::json!("8".repeat(40));
+    assert!(matches!(publish(&live,&bad),Some(Receipt::Failed(_))));
+    let x=Resolution{tip:sha.clone(),prior:Some(writer),base:"9".repeat(40),intermediate:None,
+        verification_method:Some("verify fresh".into())};
+    let refs=|tip:&str,tree:&str,extra:bool|github::carry_refs(&req,&x,writer+1,true,|path|{
+        use serde_json::json;
+        if path.ends_with("/integration") {return Some(json!({"ref":"refs/heads/integration","object":{"type":"commit","sha":x.base}}));}
+        if path.ends_with("/issue-1") {return Some(json!({"ref":"refs/heads/factory/issue-1","object":{"type":"commit","sha":x.tip}}));}
+        if path.contains("matching-refs") {return Some(if extra {json!([{}])}else{json!([])});}
+        if path.contains("git/commits/") {return Some(json!({"sha":sha,"tree":{"sha":tree},
+            "message":diff["commit"]["message"],"parents":[{"sha":req.candidate}]}));}
+        Some(json!({"ref":format!("refs/heads/factory/task-1-{writer}"),"object":{"type":"commit","sha":tip}}))
+    });
+    assert_eq!(refs(&sha,&req.tree,false),Some(()));
+    assert_eq!(refs(&req.head,&req.tree,false),None);
+    assert_eq!(refs(&sha,&req.head,false),None);
+    assert_eq!(refs(&sha,&req.tree,true),None);
+    live.reconciliations.get_mut(&req.id).unwrap().observed_base=None;
+    assert!(matches!(publish(&live,&diff),Some(Receipt::Failed(_))));
+    start(&mut db,writer);
+    send(&mut db,Actor::Provider,Command::Observe{run:writer,report:Report::Submitted});
+    for result in [Receipt::Verified{candidate:Some(sha.clone())},Receipt::Failed(carried::DENIED.into())] {
+        let (key,_)=db.claim().unwrap().unwrap();
+        let version=db.snapshot().unwrap().version;
+        db.apply(&Envelope{source:"factory-service".into(),id:format!("receipt-{version}"),actor:Actor::Provider,
+            expected:Some(version),at:0,schema:1,command:Command::Receipt{key,result}}).unwrap();
+    }
+    let stopped=db.snapshot().unwrap().issues[&1].tasks["contract-revision"].last.unwrap();
+    start(&mut db,stopped);
+    send(&mut db,Actor::Provider,Command::Observe{run:stopped,report:Report::Blocked("no source diff".into())});
+    exercise_carried_proposal(&mut db,&req,writer,sha,"9".repeat(40));
     db.verify_replay().unwrap();
 }
 
@@ -1746,30 +1787,7 @@ fn baseline_recheck_requires_retired_bindings_foreman_and_unpublished_attempts()
         .unwrap();
     };
     let path_name = "tools/dev-cli/examples/verify_factory.rs";
-    let mut graph = plan();
-    graph.tasks[0].paths = BTreeSet::from([path_name.into()]);
-    graph.tasks[0].deps.insert(baseline::KEY.into());
-    graph.tasks.push(Spec {
-        key: baseline::KEY.into(),
-        kind: Kind::Check,
-        paths: BTreeSet::new(),
-        ..spec()
-    });
-    graph.tasks.push(Spec {
-        key: "review".into(),
-        kind: Kind::Review,
-        paths: BTreeSet::new(),
-        deps: BTreeSet::from(["a".into()]),
-        review: Some("a".into()),
-        ..spec()
-    });
-    graph.tasks.push(Spec {
-        key: "integration".into(),
-        kind: Kind::Integration,
-        paths: BTreeSet::new(),
-        deps: BTreeSet::from(["a".into(), "review".into()]),
-        ..spec()
-    });
+    let graph = tooling_plan(path_name);
     apply(
         &mut db,
         Actor::Provider,
@@ -1939,3 +1957,38 @@ fn baseline_recheck_requires_retired_bindings_foreman_and_unpublished_attempts()
     assert_eq!(next.issues[&1].tasks["integration"].status, Status::Waiting);
     db.verify_replay().unwrap();
 }
+
+#[path = "carried_tests.rs"]
+mod carried_tests;
+use carried_tests::exercise_carried_proposal;
+
+fn tooling_plan(path_name: &str) -> Plan {
+    let mut graph = plan();
+    graph.tasks[0].paths = BTreeSet::from([path_name.into()]);
+    graph.tasks[0].deps.insert(baseline::KEY.into());
+    graph.tasks.push(Spec {
+        key: baseline::KEY.into(),
+        kind: Kind::Check,
+        paths: BTreeSet::new(),
+        ..spec()
+    });
+    graph.tasks.push(Spec {
+        key: "review".into(),
+        kind: Kind::Review,
+        paths: BTreeSet::new(),
+        deps: BTreeSet::from(["a".into()]),
+        review: Some("a".into()),
+        ..spec()
+    });
+    graph.tasks.push(Spec {
+        key: "integration".into(),
+        kind: Kind::Integration,
+        paths: BTreeSet::new(),
+        deps: BTreeSet::from(["a".into(), "review".into()]),
+        ..spec()
+    });
+    graph
+}
+
+#[path = "published_tests.rs"]
+mod published_tests;

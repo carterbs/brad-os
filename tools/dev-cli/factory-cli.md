@@ -25,8 +25,9 @@ echo '{"source":"local","id":"p","actor":"Dot","expected":0,"at":1,"schema":1,"c
 - Only `init` creates a project. Both initialization and backup require a fresh filename.
 - `apply` reads one [Envelope](src/factory/mod.rs) and returns the committed transition. Retry with identical content and the original source and ID. Use UTC seconds and the current snapshot version for writes.
 - While the service is active, use `factory-service enqueue DB POLICY.json < envelope.json` to preserve mailbox order. The service must have initialized the mailbox. A successful enqueue acknowledges durable receipt. Verify the applied result separately.
+- During a rolling upgrade, `factory-scheduler refresh-gate DB POLICY.json SENT_GATE_KEY` polls GitHub for one outstanding integration gate. A stale dirty PR requires an independent in-scope Git conflict on the current commits, rechecked refs and protection. The command queues only a confirmed conflict proposal in the service mailbox and prints its ID. Verify consumption and the assigned run separately. Leave inconclusive results pending.
 - `events` takes an exclusive cursor and a page size up to 1000.
-- For offline administration, `recover` takes recorded UTC seconds and schedules reconciliation. This CLI never dispatches effects or contacts providers. The local service invokes recovery itself. Reconcile external operations since a restored backup before starting the service.
+- For offline administration, `recover` takes recorded UTC seconds and schedules reconciliation. Recovery never dispatches effects or contacts providers. The local service invokes recovery itself. Reconcile external operations since a restored backup before starting the service.
 - `backup` includes committed WAL data and verifies replay against the copy. Discard a failed export. Keep an independent backup and test restoration in isolation before activating a service.
 
 ## Implementation decisions
@@ -213,3 +214,43 @@ Only use this extension for one stopped intermediate proposal followed directly 
 Guide the latest verification run with the same conflict protocol, issue tip, publisher and intermediate history. Set the new target base to current integration. Append a `continuation` object inside `intermediate` with numeric `proposal` and `verification` run IDs, the original assigned `base` and the retained `tree` SHA. Describe the approved local verification tools and retained evidence in `verification_method`. Do not include options. Check the request readback and actual worker binding.
 
 Only the new assignment can publish on its unique task ref. Preserve both histories and revalidate the changed tree. Earlier reports cannot satisfy the new proposal, the independent checks or protected integration. The host rejects a prior publication, changed ancestry, conflicting reports and any second continuation.
+
+### Recover a rejected evidence-only revision carry
+
+Use this path only when a confirmed literal revision carry was followed by a
+submitted QA commit with the identical tree and a single parent equal to the
+recorded issue head. Verify that the task and issue branches and open PR still
+name that commit. Verify the successful Check, subsequent rejected Publish and
+the immediately blocked successor with no task ref. Preserve both assignments
+and evidence. Do not publish another empty commit.
+
+When integration has a real Revision conflict, use the stopped-task conflict
+proposal guide on that successor. Set `tip` to the submitted QA commit, `base`
+to protected integration and `prior` to its submitted run. Include a
+`verification_method` explaining the previously tested tree, required fresh
+merged-tree checks and the pinned local verification/tla2tools.jar under the
+host bin directory. Omit options and retry_once. Check the request receipt
+before further action.
+
+The worker can edit only the Revision literal. The host reconstructs the merge
+from both parents, checks the inherited path set against the confirmed carry,
+and requires the new proposal's QA and validation log. A lost send must be
+confirmed by exact readback. Never resend a pending publication. Keep the
+existing PR and wait for protected checks on its new head.
+
+### Published tooling PR with a historical hosted baseline
+
+For the independent-scope gate failure on an existing PR, use the trusted
+`ProjectConflict` procedure above with source `host-projection`. This case
+requires exactly one tooling writer depending on a read-only `hosted-baseline`,
+a submitted independent Review and a submitted Integration. Verify the recorded
+baseline report and measurement rules, the protected current base, open PR,
+issue and task heads and the complete issue-side diff. Use the unique actual
+merge base as `snapshot`. A copied tree is ineligible here.
+
+The host checks the published parent against the original launch and checks
+the downstream bindings before assigning a new worker. The issue and PR stay
+in place. The worker must resolve only approved conflicts and verify the
+complete combined tree. The original timing sample stays historical.
+Recheck the new independent review, protected CI and matched hosted timings
+on the updated PR. A proposal or a local timing is insufficient.

@@ -34,6 +34,7 @@ pub fn stopped_after_redo(state: &Snapshot, run: u64) -> bool {
         .is_some_and(|r| continuation::already_redone(state, r))
 }
 mod assignment;
+mod pinned;
 mod handoff;
 mod merge;
 mod observe;
@@ -189,9 +190,11 @@ fn native_requirement(line: &str) -> bool {
         .any(|w| lower.contains(w))
 }
 pub(super) fn tooling_checks(i: &Issue, r: &Run) -> bool {
+    i.pr.is_none() && tooling_requirements(i, r)
+}
+pub(super) fn tooling_requirements(i: &Issue, r: &Run) -> bool {
     let spec = &i.tasks[&r.key].spec;
     tooling(spec)
-        && i.pr.is_none()
         && ![&i.intent.outcome, &i.intent.constraints]
             .into_iter()
             .chain(&i.intent.criteria)
@@ -206,7 +209,7 @@ pub(super) fn tooling_checks(i: &Issue, r: &Run) -> bool {
 fn route_tools(prompt: &mut Value) {
     prompt.as_object_mut().unwrap().remove("mac_qa");
     prompt["allowed_paths"] = prompt["task"]["paths"].clone();
-    prompt["local_tools"]=json!(format!("Use {}/bin/verification as V. Before testing create private writable temp and Codex directories in the job. Set TMPDIR and CODEX_HOME to their absolute paths, JAVA_TOOL_OPTIONS=-Djava.io.tmpdir=$TMPDIR and put /opt/homebrew/opt/openjdk@21/bin on PATH. For verify_factory use $V/tla2tools.jar after checking the expected SHA256 in the source. For pinned Codex and Kani use $V/npm/node_modules/.bin and $V/bin first on PATH. For Kani only, make a private copy of $V/home and set HOME to that copy and RUSTUP_HOME, CARGO_HOME and KANI_HOME to its .rustup, .cargo and .kani subdirectories. Check versions against the assigned workflow. No registry install needed. If TLC is missing before editing or publishing, return blocked with reason DOT: MISSING_TOOL TLC unpublished.",identity::ROOT));
+    prompt["local_tools"]=json!(format!("For Kani only, use {}/bin/verification as V, put $V/bin first on PATH, make a private copy of $V/home and set HOME to that copy and RUSTUP_HOME, CARGO_HOME and KANI_HOME to its .rustup, .cargo and .kani subdirectories. Check versions against the assigned workflow. If TLC is missing before editing or publishing, return blocked with reason DOT: MISSING_TOOL TLC unpublished.",identity::ROOT));
     prompt["verification"]=json!("Build tooling only. Run all approved tooling checks, preserve baseline evidence, npm run validate, normal hooks and protected CI. Record QA-Tree, QA-Tests, QA-Review and QA-UI with an explanation of why no UI is affected. Do not launch the app or request screenshots. If any approved requirement needs native QA, stop and report it.");
 }
 
@@ -707,6 +710,19 @@ impl Service {
             .then(|| backlog::base(&state, attempt.parent))
             .flatten();
         let proposal = legacy.then(|| conflict::target(&state, attempt)).flatten();
+        if let Some(x) = proposal.as_ref() {
+            if self.db.check_carried(&state, run, x).is_err() {
+                return self.report(run, Report::Blocked("Cannot verify carried QA journal".into()));
+            }
+            if let Some(original) = reconcile::carried::receipt(&state, attempt, x) {
+                let deadline = Instant::now() + Duration::from_secs(45);
+                if github::carry_refs(original, x, attempt.parent.unwrap(), true, |path| {
+                    github::get(path, deadline)
+                }).is_none() {
+                    return self.report(run, Report::Blocked("Cannot verify carried QA refs".into()));
+                }
+            }
+        }
         if let Some(x) = proposal.as_ref().filter(|x| x.intermediate.is_some()) {
             let deadline = Instant::now() + Duration::from_secs(45);
             if self.db.check_intermediate(&state, run, x).is_err()
@@ -721,7 +737,12 @@ impl Service {
                 );
             }
         }
+        let mut published_tooling = false;
         if let Some(x) = proposal.as_ref().filter(|_| !attempt.deps.is_empty()) {
+            if let Some(pr) = state.issues[&issue].pr.as_ref() {
+                self.db.check_published_projection(run, attempt, x, pr)?;
+                published_tooling = true;
+            }
             let deadline = Instant::now() + Duration::from_secs(45);
             if reconcile::baseline::preflight(&state, run, x, |path| github::get(path, deadline))
                 .is_none()
@@ -854,7 +875,8 @@ impl Service {
         let tools_only = profile == Some("code")
             && state.project == "brados-live"
             && !refresh
-            && tooling_checks(&state.issues[&issue], attempt)
+            && (tooling_checks(&state.issues[&issue], attempt)
+                || published_tooling)
             && !state.recheck_parent(attempt.parent)
             && !refill::required(&state, attempt.parent);
         let check_vm = native_check(&spec, profile, refresh);
@@ -998,6 +1020,14 @@ impl Service {
                 instructions.push_str(result::INSTRUCTIONS);
             }
         }
+        // Refresh and recovery can replace the entire packet. Add verified
+        // references only after those transformations, before launch hashing.
+        pinned::attach(
+            &mut prompt,
+            profile.is_some() && state.project == "brados-live",
+            if refresh { Kind::Check } else { spec.kind },
+            pinned::installed,
+        );
         let text = prompt.to_string();
         let tag = self.db.prepare_launch(&state, run, key, &text)?;
         let result = self.socket.as_mut().ok_or("disconnected")?.launch(

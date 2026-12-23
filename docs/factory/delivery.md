@@ -112,7 +112,7 @@ factory-promotion supersede --config "$config" --pr "$pr" --batch "$batch" \
 
 The preview verifies the original manifest and each added protected product merge, including the required checks on its exact PR head. The existing PR keeps its branch name. The new product comes from the specified prefix plus the release fixes. The controller keeps protected main tooling and excludes later integration work.
 
-A conflict returns the paths and source revisions without a publishable plan. Have the factory reconcile the entire release delta in one protected integration PR. The approved repair outcome must name the full previous release head and through commit. A worker may edit the conflicts and must carry all other files exactly as merged. Repeat the preview with `--resolution "$repair_merge"` after protection confirms the repair. The repair provides provenance for existing criteria.
+A conflict returns the paths and source revisions without a publishable plan. Have the factory reconcile the entire release delta in one protected integration PR. The approved repair outcome must name the full previous release head and through commit. A worker may edit the conflicts and must carry all other files exactly as merged. Repeat the preview with `--resolution "$repair_merge"` after protection confirms the repair. The repair provides provenance for existing criteria. If integration advanced after the worker branched, the controller verifies the protected merge and exact PR checks, then compares the worker’s original inputs with the frozen source. A later independent edit stays on integration. Ambiguous ancestry, changed inputs or a mismatched merge keep the hold in place.
 
 Review the returned base, head, tree, issues and manifest before repeating the exact command with `--publish "$plan"`. Retry the same request on an uncertain response. Only a matching staged receipt and remote PR can confirm the replacement. If protected main advanced, inspect the reconciled head and authorize a fresh plan before syncing tooling. A later verified `repair` keeps the expanded membership and binds it to a fresh manifest. Keep prior evidence in its original directory. The operation stops before candidate checks, independent QA, approval, merge or distribution. These gates apply anew to the replacement. The normal queue threshold stays unchanged.
 
@@ -139,3 +139,14 @@ The event envelope carries a stable ID, project, sequence, type, entity revision
 | Idle or new proposal | Dot may consolidate for a later conversation. Never auto-create issues. |
 
 If direct access fails, retain pending events. A local Luna session can be asked to query the Mac using a factory skill once MCP access is verified. That fallback alone cannot wake Dot. Do not introduce periodic model polling by default.
+
+### QA after a verified revision carry
+
+A submitted worker can satisfy a confirmed revision carry with a single-parent
+evidence commit on the exact carried tree. Both remote refs and all QA trailers
+must match. If an earlier executor rejected that publication after Check, keep
+the journal intact. A foreman-guided conflict proposal can retain that tip as
+its first parent and protected integration as its second. The original verified
+paths remain read-only. Only the Revision literal may differ from the automatic
+merge, and the new tree requires fresh verification. See the
+[recovery procedure](../../tools/dev-cli/factory-cli.md#recover-a-rejected-evidence-only-revision-carry).

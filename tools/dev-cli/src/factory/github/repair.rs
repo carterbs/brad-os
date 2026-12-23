@@ -25,18 +25,23 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
         }
         let files = commit["files"].as_array()?;
         let denied = || {
-            Some(Receipt::Failed("Unapproved diff or insufficient QA repair evidence. Preserve refs and request scope review.".into()))
+            Some(Receipt::Failed(
+                crate::factory::reconcile::carried::DENIED.into(),
+            ))
         };
         // Check and Publish already require the single assigned parent. Only
         // an unchanged, confirmed recheck tree can carry a QA-only commit.
-        if files.is_empty() && state.recheck_parent(r.parent) {
+        if files.is_empty() {
             let meta = &commit["commit"];
-            let matches = state.reconciliations.values().any(|c| {
-                c.observed_base.is_some()
-                    && c.request.issue == r.issue
-                    && c.request.candidate == issue.head
-                    && meta["tree"]["sha"] == c.request.tree
-                    && c.request.recheck.as_ref().is_some_and(|a| a.task == r.key)
+            let matches = state.recheck_receipt(r.parent).is_some_and(|receipt| {
+                receipt.issue == r.issue
+                    && receipt.candidate == issue.head
+                    && meta["tree"]["sha"] == receipt.tree
+                    && (receipt.recheck.as_ref().is_some_and(|a| a.task == r.key)
+                        || receipt
+                            .revision_carry
+                            .as_ref()
+                            .is_some_and(|a| a.task == r.key))
             });
             if matches
                 && qa_record(meta).is_some()
@@ -295,4 +300,36 @@ mod tests {
         normal["sha"] = json!(sha('f'));
         assert_eq!(observe(&s, &p, &normal, &t), None);
     }
+}
+
+// Verify the historical task as well as the issue. Never use a PR's cached
+// base as authority for a new assignment.
+pub(in crate::factory) fn carry_refs(
+    original: &crate::factory::reconcile::Request,
+    x: &crate::factory::reconcile::Resolution,
+    stopped: u64,
+    launching: bool,
+    mut fetch: impl FnMut(&str) -> Option<Value>,
+) -> Option<()> {
+    let id = original.issue;
+    crate::factory::service::conflict::unpublished(id, stopped, &mut fetch)?;
+    let mut api = Api {
+        repo: BRADOS,
+        base: INTEGRATION,
+        fetch: &mut fetch,
+    };
+    if launching
+        && (api.tip(&format!("factory/issue-{id}"))? != x.tip || api.tip(INTEGRATION)? != x.base)
+    {
+        return None;
+    }
+    let prior = x.prior?;
+    let commit = api.read(&format!("git/commits/{}", x.tip))?;
+    qa_record(&commit)?;
+    (commit["sha"] == x.tip
+        && commit["tree"]["sha"] == original.tree
+        && commit["parents"].as_array()?.len() == 1
+        && commit["parents"][0]["sha"] == original.candidate
+        && api.tip(&format!("factory/task-{id}-{prior}"))? == x.tip)
+        .then_some(())
 }

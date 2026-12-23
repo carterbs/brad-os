@@ -47,6 +47,10 @@ impl Store {
     pub fn next_actions(&self, s: &Snapshot) -> Vec<NextAction> {
         s.next_actions(&self.policy)
     }
+    pub(super) fn check_carried(&self, s:&Snapshot, run:u64, x:&reconcile::Resolution) -> Result<(),String> {
+        reconcile::carried::authenticate(&self.conn,s,run,x,false)
+    }
+
     pub(super) fn check_intermediate(
         &self,
         state: &Snapshot,
@@ -387,6 +391,7 @@ impl Store {
                 if let Some(chain) = &a.target.intermediate {
                     chain.authenticate(&tx, &old, a.run, &a.target, true)?;
                 }
+                reconcile::carried::authenticate(&tx, &old, a.run, &a.target, true)?;
                 reconcile::baseline::provenance(&tx, &old, request, a)?;
             }
             if let Some(a) = request.adoption.as_ref().filter(|a| a.submitted.is_some()) {
@@ -510,7 +515,15 @@ impl Store {
             if let Command::ProjectConflict(a) = &input.command {
                 let clear: bool = tx.query_row("SELECT NOT EXISTS(SELECT 1 FROM service_ingress WHERE consumed=0)", [], |r| r.get(0)).map_err(error)?;
                 require(clear, "pending mailbox")?;
-                reconcile::projection_preflight(a, &old.issues[&a.issue].tasks[&a.key].spec.paths)?;
+                let issue = &old.issues[&a.issue];
+                let paths = &issue.tasks[&a.key].spec.paths;
+                if old.runs[&a.run].deps.is_empty() {
+                    reconcile::projection_preflight(a, paths)?;
+                } else {
+                    let parent = reconcile::published_preflight(Path::new("."), a, paths)?;
+                    service::retry_launch(&tx, &old, a.run, &parent)?;
+                    reconcile::baseline::published_history(&tx,&old,a)?;
+                }
             }
             if let Command::RetireUnbound(a) = &input.command {
                 // Serialized with bind, ingress and dispatch under BEGIN IMMEDIATE.
@@ -608,6 +621,10 @@ impl Store {
 
     // Only the privileged command that actually caused this launch may
     // select a historical comparison point. Never infer one from worker text.
+    pub(super) fn check_published_projection(&self, run: u64, worker: &Run, target: &reconcile::Resolution, pr: &str) -> Result<(), String> {
+        reconcile::baseline::published_origin(&self.conn, run, worker, target, pr)
+    }
+
     pub(super) fn projection(&self, run: u64, worker: &Run) -> Result<Option<ProjectConflict>, String> {
         let body: String = self.conn.query_row(
             "SELECT i.observed FROM inbox i JOIN outbox o ON o.cause=i.seq

@@ -19,10 +19,14 @@ struct WorkoutView: View {
                     .environmentObject(workoutManager)
             }
         }
-        .onAppear { workoutManager.reconcileRestTimer() }
+        .onAppear {
+            workoutManager.reconcileRestTimer()
+            workoutManager.reconcileWorkoutElapsedState()
+        }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
             workoutManager.reconcileRestTimer()
+            workoutManager.reconcileWorkoutElapsedState()
             workoutManager.requestRestTimerSnapshot()
         }
     }
@@ -90,6 +94,8 @@ struct ExerciseTab: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
+
+                WatchWorkoutElapsedReadout()
 
                 // Current exercise
                 if let exercise = currentExercise {
@@ -236,9 +242,12 @@ struct RestTimerOverlayWatch: View {
                 }
                 .frame(width: 60, height: 60)
 
-                Text("Rest")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    Text("Rest")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    WatchWorkoutElapsedReadout(title: "TOTAL", onRestOverlay: true)
+                }
             }
         }
     }
@@ -311,6 +320,8 @@ struct BasicWorkoutView: View {
                 .font(.headline)
                 .foregroundStyle(.secondary)
 
+            WatchWorkoutElapsedReadout()
+
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Image(systemName: "heart.fill")
                     .font(.title3)
@@ -362,6 +373,32 @@ struct BasicWorkoutView: View {
             }
         }
         .padding()
+    }
+}
+
+private struct WatchWorkoutElapsedReadout: View {
+    @EnvironmentObject private var workoutManager: WorkoutManager
+
+    var title = "ELAPSED"
+    var onRestOverlay = false
+
+    var body: some View {
+        if let elapsedTime = workoutManager.formattedWorkoutElapsedTime {
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(.caption2)
+                    .foregroundStyle(onRestOverlay ? Color.white.opacity(0.7) : Color.secondary)
+                Text(elapsedTime)
+                    .font(.system(.caption, design: .rounded))
+                    .fontWeight(.semibold)
+                    .monospacedDigit()
+                    .foregroundStyle(onRestOverlay ? Color.white : Color.primary)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityIdentifier("watch.workoutElapsed")
+            .accessibilityLabel("Workout elapsed time")
+            .accessibilityValue(elapsedTime)
+        }
     }
 }
 
