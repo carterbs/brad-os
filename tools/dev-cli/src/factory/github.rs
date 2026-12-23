@@ -35,9 +35,9 @@ pub(super) fn supported_checks(checks: &BTreeSet<String>) -> bool {
     !checks.is_empty() && checks.iter().all(|name| CHECKS.contains(&name.as_str()))
 }
 
-fn baseline(p: &Value, branch: &str) -> bool {
+fn baseline(p: &Value) -> bool {
     let required = &p["required_status_checks"];
-    (required["strict"] == true || (branch == INTEGRATION && required["strict"] == false))
+    required["strict"].is_boolean()
         && p["enforce_admins"]["enabled"] == true
         && p["allow_force_pushes"]["enabled"] == false
         && p["allow_deletions"]["enabled"] == false
@@ -65,7 +65,8 @@ pub(super) fn fixture_protection(path: &str) -> Option<Value> {
 
 pub(super) fn integration_ready(policy: &Policy) -> bool {
     let deadline = Instant::now() + Duration::from_secs(15);
-    supported_checks(&policy.checks) && protection::pair(|path| get(path, deadline)).is_some()
+    supported_checks(&policy.checks)
+        && protection::integration(|path| get(path, deadline)).is_some()
 }
 
 /// A poll has one wall-clock budget across all requests. API failures, missing
@@ -620,7 +621,7 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
             if self.base != INTEGRATION {
                 return None;
             }
-            protection::pair(&mut self.fetch)?.0
+            protection::integration(&mut self.fetch)?
         } else {
             self.read(&format!("branches/{branch}/protection"))?
         };
@@ -739,7 +740,7 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
                         || owner.spec.contract.is_some()
                         || state.paused.contains(&issue)
                         || !state.recovering.is_empty()
-                        || protection::pair(&mut self.fetch).is_none()
+                        || protection::integration(&mut self.fetch).is_none()
                         || !confirm(head, &base, &owner.spec.paths)
                     {
                         return None;
@@ -1046,7 +1047,7 @@ pub(super) fn reconciliation_refs(
         base: INTEGRATION,
         fetch,
     };
-    let protection = protection::pair(&mut api.fetch)?.0;
+    let protection = protection::integration(&mut api.fetch)?;
     let required = &protection["required_status_checks"];
     let contexts = required["checks"]
         .as_array()?
@@ -1876,6 +1877,61 @@ mod integration_delivery {
     }
 
     #[test]
+    fn integration_checks_do_not_inherit_main_freshness() {
+        for strict in [false, true] {
+            let mut api = Api {
+                repo: BRADOS,
+                base: INTEGRATION,
+                fetch: |path: &str| {
+                    let mut v = fixture(path, INTEGRATION, false)?;
+                    if path.ends_with("/main/protection") {
+                        v["required_status_checks"]["strict"] = json!(false);
+                    } else if path.ends_with("/integration/protection") {
+                        v["required_status_checks"]["strict"] = json!(strict);
+                    }
+                    Some(v)
+                },
+            };
+            let checks = CHECKS.map(str::to_owned).into();
+            assert!(api.checks(&sha('b'), &checks, None).unwrap().is_ok());
+            assert_eq!(
+                api.checks(&sha('b'), &checks, Some(&sha('d')))
+                    .unwrap()
+                    .is_err(),
+                strict
+            );
+        }
+    }
+
+    #[test]
+    fn relaxed_freshness_still_requires_both_protected_branches() {
+        for branch in ["main", INTEGRATION] {
+            for (field, bad) in [
+                ("/required_status_checks/strict", json!("false")),
+                ("/required_status_checks/strict", json!(null)),
+                ("/required_status_checks/checks", json!([])),
+                ("/required_status_checks/checks/0/app_id", json!(42)),
+                ("/enforce_admins/enabled", json!(false)),
+                ("/required_approving_review_count", json!(0)),
+            ] {
+                let result = protection::integration(|path| {
+                    let mut v = fixture_protection(path)?;
+                    if path.ends_with("/protection") {
+                        v["required_status_checks"]["strict"] = json!(false);
+                    }
+                    if path.contains(&format!("/branches/{branch}/")) {
+                        if let Some(value) = v.pointer_mut(field) {
+                            *value = bad.clone();
+                        }
+                    }
+                    Some(v)
+                });
+                assert!(result.is_none(), "{branch} {field}");
+            }
+        }
+    }
+
+    #[test]
     fn tracked_review_requires_verified_protected_merge_and_same_or_later_head() {
         for mode in [
             "exact",
@@ -1995,7 +2051,7 @@ mod integration_delivery {
         let original = sha('a');
         for (mode, ok) in [("clean", true), ("rewrite", false), ("strict", false)] {
             let mut f = |path: &str| advanced(path, mode);
-            let required = protection::pair(&mut f).unwrap().0;
+            let required = protection::integration(&mut f).unwrap();
             let mut api = Api {
                 repo: BRADOS,
                 base: INTEGRATION,
@@ -2822,7 +2878,7 @@ pub(super) fn conflict_target(
     let base = if let Some(old) = &retry {
         let protection = api.read("branches/integration/protection")?;
         if old.tip != tip
-            || !baseline(&protection, INTEGRATION)
+            || !baseline(&protection)
             || !api.proposal_base(&protection["required_status_checks"], &old.base, &current)
         {
             return None;
@@ -2935,7 +2991,7 @@ pub(super) fn intermediate_preflight(
     intermediate_refs(&mut api, r.issue, &i.head, x)?;
     super::service::conflict::unpublished(r.issue, run, &mut api.fetch)?;
     if api.tip(&format!("factory/issue-{}", r.issue))? != x.tip
-        || !baseline(&api.read("branches/integration/protection")?, INTEGRATION)
+        || !baseline(&api.read("branches/integration/protection")?)
     {
         return None;
     }

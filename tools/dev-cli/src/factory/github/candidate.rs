@@ -115,7 +115,7 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
         if self.repo != BRADOS || self.base != INTEGRATION || base == i.head {
             return Some(false);
         }
-        let (protection, _) = protection::pair(&mut self.fetch)?;
+        let protection = protection::integration(&mut self.fetch)?;
         let tip = self.tip(INTEGRATION)?;
         if base != tip
             && (protection["required_status_checks"]["strict"] != false

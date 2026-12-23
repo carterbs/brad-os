@@ -407,18 +407,18 @@ fn protected_observation() {
         )
     };
     let prior = "f".repeat(40);
-    assert!(verify(true, false, false, "integration", &prior, "ahead").is_some());
-    for result in ["missing", "diverged", "behind"] {
-        assert!(verify(true, false, false, "integration", &prior, result).is_none());
+    for strict in [true, false] {
+        assert!(verify(strict, false, false, "integration", &prior, "ahead").is_some());
+        for result in ["missing", "diverged", "behind"] {
+            assert!(verify(strict, false, false, "integration", &prior, result).is_none());
+        }
+        assert!(verify(strict, false, false, "main", &prior, "ahead").is_none());
+        let check = |dup, wrong, name: &str| verify(strict, dup, wrong, name, &r.base, "missing");
+        assert!(check(false, false, "main").is_none());
+        assert!(check(false, false, "integration").is_some());
+        assert!(check(true, false, "integration").is_none());
+        assert!(check(false, true, "integration").is_none());
     }
-    assert!(verify(true, false, false, "main", &prior, "ahead").is_none());
-    let check =
-        |strict, dup, wrong, name: &str| verify(strict, dup, wrong, name, &r.base, "missing");
-    assert!(check(true, false, false, "main").is_none());
-    assert!(check(true, false, false, "integration").is_some());
-    assert!(check(false, false, false, "integration").is_none());
-    assert!(check(true, true, false, "integration").is_none());
-    assert!(check(true, false, true, "integration").is_none());
 }
 
 #[test]
