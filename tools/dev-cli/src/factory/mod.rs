@@ -192,6 +192,8 @@ pub use usage::*;
 mod integration;
 pub mod reconcile;
 mod recovery;
+mod retirement;
+pub use retirement::OwnerRetirement;
 pub use recovery::Recovery;
 #[cfg(test)]
 mod model;
@@ -265,6 +267,7 @@ pub enum Command {
         issue: u64,
         reason: String,
     },
+    RetireUnbound(OwnerRetirement),
     RecoverTask {
         issue: u64,
         key: String,
@@ -483,6 +486,7 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
         | SetTaskModel { .. }
         | Revise { .. }
         | Hold { .. }
+        | RetireUnbound(_)
         | RecoverTask { .. }
         | Resolve { .. }
         | Cancel(_)
@@ -542,6 +546,7 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
     let mut release = None;
     match input.command.clone() {
         Tick | Recover => {}
+        RetireUnbound(request) => request.retire(&mut s)?,
         CancelObserved { issue, unsent } => {
             s.pending.retain(|key, _| !unsent.contains(key));
             s.control(p, Cancel(issue))?;

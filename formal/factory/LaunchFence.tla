@@ -21,10 +21,17 @@ Observe(quiet) == /\ bound /\ claim
 Restart == /\ ~restarted /\ restarted' = TRUE
            /\ reads' = IF claim THEN 0 ELSE reads
            /\ UNCHANGED <<stage,sent,bound,claim>>
-Next == Prepare \/ Arm \/ Send \/ Seal \/ Receipt \/ Observe(TRUE) \/ Observe(FALSE) \/ Restart \/ UNCHANGED vars
+OwnerConfirmsInactive == /\ stage = "legacy" /\ claim /\ ~bound
+                         /\ stage' = "ownerAbandoned" /\ claim' = FALSE
+                         /\ UNCHANGED <<sent,bound,reads,restarted>>
+LegacyBind == /\ stage = "legacy" /\ claim /\ ~bound
+              /\ sent' = 1 /\ bound' = TRUE
+              /\ UNCHANGED <<stage,reads,claim,restarted>>
+Next == LegacyBind \/ OwnerConfirmsInactive \/ Prepare \/ Arm \/ Send \/ Seal \/ Receipt \/ Observe(TRUE) \/ Observe(FALSE) \/ Restart \/ UNCHANGED vars
 UnsafeNext == Next \/ (/\ ~bound /\ stage # "sealed" /\ claim' = FALSE
                        /\ UNCHANGED <<stage,sent,bound,reads,restarted>>)
 Safety == /\ sent <= 1 /\ (bound => sent = 1)
           /\ (stage = "sealed" => sent = 0)
-          /\ (~claim => stage = "sealed" \/ (bound /\ reads = 2))
+          /\ (stage = "ownerAbandoned" => ~bound /\ ~claim)
+          /\ (~claim => stage \in {"sealed","ownerAbandoned"} \/ (bound /\ reads = 2))
 =============================================================================

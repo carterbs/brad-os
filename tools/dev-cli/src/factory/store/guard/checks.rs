@@ -295,7 +295,13 @@ fn admissions(old: &Snapshot, new: &Snapshot, p: &Policy, input: &Envelope) -> R
             require(next == r, "altered terminal run")?;
         } else if next.stopped.is_some() {
             require(
-                matches!(&input.command,Command::Observe{run,report} if run==id&&!matches!(report,Report::Unknown|Report::Escalate|Report::Started{..})),
+                matches!(&input.command,Command::Observe{run,report} if run==id&&!matches!(report,Report::Unknown|Report::Escalate|Report::Started{..}))
+                    || matches!(&input.command,Command::RetireUnbound(a)
+                        if input.actor==Actor::Dot && input.expected==Some(old.version)
+                        && a.run==*id && a.issue==r.issue && a.key==r.key
+                        && a.slot==r.slot && a.revision==r.revision && nonempty(&a.inactive_confirmation)
+                        && r.phase==RunPhase::Escalated && r.session.is_none() && r.started.is_none()
+                        && r.quarantine.is_none() && next.phase==RunPhase::Stopped("owner-abandoned".into())),
                 "unconfirmed stop",
             )?;
         }
