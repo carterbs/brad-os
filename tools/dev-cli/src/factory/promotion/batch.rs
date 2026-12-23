@@ -2,6 +2,8 @@
 use super::{git::*, *};
 #[path = "repair.rs"]
 pub(super) mod repair;
+#[path = "supersede.rs"]
+pub(super) mod supersede;
 use crate::factory::{
     hash,
     release_qa::{Candidate, Evidence},
@@ -112,7 +114,7 @@ fn prepare(
     Ok(sha.trim().into())
 }
 
-fn preview(
+pub(super) fn preview(
     root: &Path,
     main: &str,
     frozen: &str,
@@ -123,8 +125,7 @@ fn preview(
         .iter()
         .position(|s| s == frozen)
         .ok_or("batch left integration")?;
-    let mut commits = range[..=end].to_vec();
-    commits.extend(repair::lineage(root, main, frozen, head)?);
+    let commits = supersede::history_with_tail(root, main, range, end, head)?;
     let changed_paths = paths(root, main, head)?;
     if changed_paths.is_empty() {
         return Err("empty promotion diff".into());
@@ -362,7 +363,9 @@ pub(super) fn with_provider<G: GitHubProvider>(
     let dir = cfg.directory.join(p.identity());
     fs::create_dir_all(&dir).map_err(|_| "cannot create batch directory")?;
     let mut github = provider(p.branch());
-    if state.sync_pr != 0 || state.issues.len() != count || state.repository != "carterbs/brad-os" {
+    let cutoff = supersede::cutoff(&dir, &state, count)?;
+    let count = state.issues.len();
+    if state.sync_pr != 0 || state.repository != "carterbs/brad-os" {
         return Err("invalid active batch".into());
     }
     if state.release.as_ref().is_some_and(|r| r.delivered) {
@@ -381,7 +384,7 @@ pub(super) fn with_provider<G: GitHubProvider>(
                 .take(count)
                 .map(|(id, _)| *id)
                 .collect::<Vec<_>>()
-            || eligible.get(count - 1).map(|v| &v.1) != Some(&p.sync_sha)
+            || eligible.get(count - 1).map(|v| &v.1) != Some(&cutoff)
             || p != preview(root, &main, &p.sync_sha, &p.integration_sha, &range)?
         {
             return Err("release membership drift".into());

@@ -1,5 +1,6 @@
 //! Host-only, held-issue publication. Claims and receipts are journaled with the snapshot.
 pub(super) mod baseline;
+pub(super) mod carried;
 pub(super) mod correction;
 pub(super) mod intermediate;
 pub use intermediate::Intermediate;
@@ -128,21 +129,21 @@ fn valid_hex(x: &str, n: usize) -> bool {
 }
 impl Snapshot {
     pub(super) fn recheck_parent(&self, parent: Option<u64>) -> bool {
+        self.recheck_receipt(parent).is_some()
+    }
+
+    pub(super) fn recheck_receipt(&self, parent: Option<u64>) -> Option<&Request> {
         // Blocked retries of the same reconciled tree must never resume a
         // dead broker or drop the worker evidence requirement. Walk only the
         // stopped, same-generation lineage back to a confirmed receipt.
         let mut next = parent;
         while let Some(id) = next {
-            let Some(run) = self.runs.get(&id) else {
-                return false;
-            };
-            let Some(issue) = self.issues.get(&run.issue) else {
-                return false;
-            };
+            let run = self.runs.get(&id)?;
+            let issue = self.issues.get(&run.issue)?;
             if run.stopped.is_none() || run.quarantine.is_some() || run.revision != issue.revision {
-                return false;
+                return None;
             }
-            if self.reconciliations.values().any(|c| {
+            if let Some(claim) = self.reconciliations.values().find(|c| {
                 c.observed_base.is_some()
                     && c.request.issue == run.issue
                     && c.request.candidate == issue.head
@@ -158,10 +159,10 @@ impl Snapshot {
                             .as_ref()
                             .is_some_and(|a| a.run == id && a.task == run.key)
             }) {
-                return true;
+                return Some(&claim.request);
             }
             if !matches!(&run.phase, RunPhase::Stopped(reason) if reason == "blocked") {
-                return false;
+                return None;
             }
             next = run.parent.filter(|p| {
                 *p < id
@@ -170,7 +171,7 @@ impl Snapshot {
                     })
             });
         }
-        false
+        None
     }
 }
 
@@ -343,7 +344,8 @@ impl Request {
                         None => a
                             .target
                             .prior
-                            .is_none_or(|n| service::conflict::ancestor(s, run, n)),
+                            .is_none_or(|n| service::conflict::ancestor(s, run, n)
+                                || carried::receipt(s, run, &a.target).is_some()),
                     },
                 "invalid conflict proposal",
             )?;
@@ -599,6 +601,11 @@ fn execute(db: &mut Store, r: &Request, remote: &mut impl Remote) -> Result<Clai
         )?;
     }
     let (tip, base) = remote.observe(r)?;
+    if let Some(a) = &r.resolution {
+        if carried::receipt(&s, &s.runs[&a.run], &a.target).is_some() {
+            require(!claimed || tip == r.candidate, "unconfirmed carried QA proposal; do not resend")?;
+        }
+    }
     if let Some(a) = &r.adoption {
         require(
             !claimed && tip == r.candidate && base == r.base && db.assigned_head(a.run)? == r.head,

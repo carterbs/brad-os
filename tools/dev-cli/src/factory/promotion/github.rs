@@ -360,7 +360,7 @@ impl GitHubProvider for LiveGitHub {
             pr_number: pr.number,
             head_sha: sha(&json!(head_sha))?,
             base_sha: sha(&json!(pr.base_sha))?,
-            mergeable: self.mergeable(pr.number)?,
+            mergeable: !pr.merged && self.mergeable(pr.number)?,
             checks,
             reviews: parse_review_rows(&self.read(&format!(
                 "repos/{REPOSITORY}/pulls/{}/reviews?per_page=100",

@@ -101,6 +101,21 @@ The preview fetches refs and creates local Git objects. It leaves the branch and
 
 After checking the preview and existing holds, repeat the command with `--publish "$plan"` using the returned plan digest. The service checks the old branch tip and verifies the new one on the same PR. Retry the identical request after uncertain publication. The controller reconciles the remote head against the saved receipt and manifest before considering newer tooling. If the retry returns a reconciled commit and a new plan, verify the updated preview before publishing that plan. The prior digest cannot authorize another push. The previous batch retains its evidence. The replacement needs fresh checks, integration tests, independent UI evidence and review. This command cannot merge main or start distribution.
 
+## Expanding a held batch
+
+Use this operation only when an approved dependency cannot be replayed on the existing product. Obtain the active batch identity and the ordered, comma-separated issue IDs from the private release and queue readouts. Include every approved issue from the original cutoff through the selected merge, in first-parent order.
+
+```sh
+factory-promotion supersede --config "$config" --pr "$pr" --batch "$batch" \
+  --through "$merge" --issues "$ids"
+```
+
+The preview verifies the original manifest and each added protected product merge, including the required checks on its exact PR head. The existing PR keeps its branch name. The new product comes from the specified prefix plus the release fixes. The controller keeps protected main tooling and excludes later integration work.
+
+A conflict returns the paths and source revisions without a publishable plan. Have the factory reconcile the entire release delta in one protected integration PR. The approved repair outcome must name the full previous release head and through commit. A worker may edit the conflicts and must carry all other files exactly as merged. Repeat the preview with `--resolution "$repair_merge"` after protection confirms the repair. The repair provides provenance for existing criteria.
+
+Review the returned base, head, tree, issues and manifest before repeating the exact command with `--publish "$plan"`. Retry the same request on an uncertain response. Only a matching staged receipt and remote PR can confirm the replacement. If protected main advanced, inspect the reconciled head and authorize a fresh plan before syncing tooling. A later verified `repair` keeps the expanded membership and binds it to a fresh manifest. Keep prior evidence in its original directory. The operation stops before candidate checks, independent QA, approval, merge or distribution. These gates apply anew to the replacement. The normal queue threshold stays unchanged.
+
 ## Dot and the local service
 
 The [local MCP server](../../factory/mcp/README.md) supports trusted stdio clients, cursor reads and resource subscriptions. Workers use [unattended instructions](../../factory/prompts/unattended.md). A terminal question explicitly addressed to Dot is stored separately from the public journal. A live approval wait keeps its claim and can only be answered through an authorized runtime client. A stopped blocked task can be resumed with foreman feedback. Reconcile current blockers on reconnect even if a notification was missed. The tunnel and remote wake-up path are pending.
@@ -124,3 +139,14 @@ The event envelope carries a stable ID, project, sequence, type, entity revision
 | Idle or new proposal | Dot may consolidate for a later conversation. Never auto-create issues. |
 
 If direct access fails, retain pending events. A local Luna session can be asked to query the Mac using a factory skill once MCP access is verified. That fallback alone cannot wake Dot. Do not introduce periodic model polling by default.
+
+### QA after a verified revision carry
+
+A submitted worker can satisfy a confirmed revision carry with a single-parent
+evidence commit on the exact carried tree. Both remote refs and all QA trailers
+must match. If an earlier executor rejected that publication after Check, keep
+the journal intact. A foreman-guided conflict proposal can retain that tip as
+its first parent and protected integration as its second. The original verified
+paths remain read-only. Only the Revision literal may differ from the automatic
+merge, and the new tree requires fresh verification. See the
+[recovery procedure](../../tools/dev-cli/factory-cli.md#recover-a-rejected-evidence-only-revision-carry).
