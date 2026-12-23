@@ -344,6 +344,11 @@ fn inspect(
 
 pub(super) const WORKER_QA: &str = "Worker QA v1";
 
+// This exact diagnostic is part of the durable recovery protocol.
+pub(super) fn intermediate_parent(sha: &str, actual: &str, parent: &str) -> String {
+    format!("Published {sha} on intermediate parent {actual}, expected {parent}. Preserve both refs. Reconcile the intervening history before publishing again.")
+}
+
 fn qa_record(commit: &Value) -> Option<()> {
     let tree = oid(&commit["tree"]["sha"])?;
     let message = commit["message"].as_str()?;
@@ -799,9 +804,7 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
                                     && !issue.tasks.values().any(|other| matches!(other.status,
                                         Status::Checking(n) | Status::Integrating(n) if n != *run)) =>
                                 {
-                                    Some(Receipt::Failed(format!(
-                                        "Published {sha} on intermediate parent {actual}, expected {parent}. Preserve both refs. Reconcile the intervening history before publishing again."
-                                    )))
+                                    Some(Receipt::Failed(intermediate_parent(&sha, actual, parent)))
                                 }
                                 _ => None,
                             };
@@ -993,7 +996,10 @@ pub(super) fn reconciliation_refs(
         if r.pr.is_some()
             || head != r.candidate
             || base != r.base
-            || api.tip(&format!("factory/task-{}-{}", r.issue, a.run))? != head
+            || api.tip(&format!("factory/task-{}-{}", r.issue, a.publisher()))? != head
+            || (a.submitted.is_some()
+                && !api.read(&format!("git/matching-refs/heads/factory/task-{}-{}", r.issue, a.run))?
+                    .as_array()?.is_empty())
         {
             return None;
         }
@@ -1003,8 +1009,11 @@ pub(super) fn reconciliation_refs(
         if commit["sha"] != head
             || commit["tree"]["sha"] != r.tree
             || api.parents(&head)?
-                != if r.adoption.is_some() {
-                    vec![r.head.as_str()]
+                != if let Some(a) = &r.adoption {
+                    if a.submitted.is_some() {
+                        qa_record(&commit)?;
+                    }
+                    vec![a.parent(r)]
                 } else {
                     vec![r.publication_parent(), r.base.as_str()]
                 }

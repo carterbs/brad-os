@@ -365,6 +365,11 @@ impl Store {
             return serde_json::from_str(&response).map_err(error)?;
         }
         let (tx, old) = guard::before(tx, &self.policy, Some(input))?;
+        if let Command::ReconcileIssueHead { request, .. } = &input.command {
+            if let Some(a) = request.adoption.as_ref().filter(|a| a.submitted.is_some()) {
+                a.check_launches(&tx, &old, request)?;
+            }
+        }
         if let Some((run, binding)) = retired {
             let session = old
                 .runs

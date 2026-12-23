@@ -607,7 +607,20 @@ pub(super) fn transition(
                         let blocked = matches!(t.status, Status::Blocked(_))
                             && t.last == Some(a.run)
                             && t.spec.kind == Kind::Code;
-                        t.status = Status::Satisfied(a.run);
+                        if a.submitted.is_some() {
+                            require(
+                                old.runs.get(&a.run).is_some_and(|v| v.parent == Some(a.publisher()))
+                                    && old.runs.get(&a.publisher()).is_some_and(|v| {
+                                        v.issue == r.issue && v.key == a.task
+                                            && v.revision == before.revision
+                                            && v.phase == RunPhase::Stopped("Submitted".into())
+                                    })
+                                    && a.tested_tree == r.tree,
+                                "wrong submitted owner or tested tree",
+                            )?;
+                        }
+                        t.last = Some(a.publisher());
+                        t.status = Status::Satisfied(a.publisher());
                         blocked
                             && before.pr.is_none()
                             && prior.is_none()
