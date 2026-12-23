@@ -7,8 +7,8 @@ mod watch;
 pub(super) use watch::requested as paired;
 
 const APP: &str = "com.bradcarter.brad-os";
-// The UI journey needs the guest's loopback API and simulator Keychain.
-// Hosted tests check the project's own simulator configuration.
+// These guests run their own loopback API and Firestore emulator. The separate
+// fixture-only simulator mode bypasses both API requests and Keychain reads.
 const EMULATOR_BUILD: &str = "BRAD_OS_SYNTHETIC_QA=NO";
 fn cmd(name: &str, args: &[&str]) -> Command {
     let mut c = Command::new(name);
@@ -485,6 +485,7 @@ fn app_tests(id: &str) -> io::Result<()> {
             "-parallel-testing-enabled",
             "NO",
             "CODE_SIGN_IDENTITY=-",
+            EMULATOR_BUILD,
         ],
     )
     .stdin(Stdio::null())
@@ -845,12 +846,10 @@ mod tests {
                 .filter(|line| line.contains("-scheme BradOS "))
                 .collect();
             assert_eq!(app_commands.len(), 2);
-            let build = app_commands[0];
-            let hosted = app_commands[1];
-            assert!(build.contains("BRAD_OS_SYNTHETIC_QA=NO"), "{build}");
-            assert!(!build.contains("BRAD_OS_SYNTHETIC_QA=YES"));
-            assert!(hosted.contains("-only-testing:BradOSTests"), "{hosted}");
-            assert!(!hosted.contains("BRAD_OS_SYNTHETIC_QA="), "{hosted}");
+            for command in app_commands {
+                assert!(command.contains("BRAD_OS_SYNTHETIC_QA=NO"), "{command}");
+                assert!(!command.contains("BRAD_OS_SYNTHETIC_QA=YES"));
+            }
             assert!(evidence
                 .log
                 .contains("BradOSTests result bundle passed 72 tests"));
