@@ -302,8 +302,9 @@ impl GitHubProvider for MockGitHub {
 
     fn promotion_pr(&mut self, number: u64) -> Result<PullRequest, String> {
         self.pr
-            .as_ref()
-            .filter(|pr| pr.number == number)
+            .iter()
+            .chain(&self.extra_prs)
+            .find(|pr| pr.number == number)
             .cloned()
             .ok_or("mock promotion PR is unavailable".into())
     }
@@ -698,6 +699,10 @@ pub fn run() -> Result<SimulationEvidence, String> {
         external_write_attempts: state.writes.clone(),
     })
 }
+
+#[cfg(test)]
+#[path = "repair_tests.rs"]
+mod repair_tests;
 
 #[cfg(test)]
 mod tests {

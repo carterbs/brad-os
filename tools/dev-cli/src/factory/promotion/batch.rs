@@ -1,5 +1,7 @@
 //! Keep immutable batch refs separate from the moving worker branch.
 use super::{git::*, *};
+#[path = "repair.rs"]
+pub(super) mod repair;
 use crate::factory::{
     hash,
     release_qa::{Candidate, Evidence},
@@ -122,9 +124,7 @@ fn preview(
         .position(|s| s == frozen)
         .ok_or("batch left integration")?;
     let mut commits = range[..=end].to_vec();
-    if head != frozen {
-        commits.push(head.into())
-    }
+    commits.extend(repair::lineage(root, main, frozen, head)?);
     let changed_paths = paths(root, main, head)?;
     if changed_paths.is_empty() {
         return Err("empty promotion diff".into());
@@ -144,10 +144,15 @@ fn preview(
 pub(super) fn check_refs(root: &Path, p: &Preview) -> Result<(), String> {
     let main = current_ref(root, "main")?;
     if main != p.main_sha
-        || !history(root, &main)?.contains(&p.sync_sha)
         || !is_ancestor(root, &main, &p.integration_sha)?
-        || (p.integration_sha != p.sync_sha
-            && commit_parents(root, &p.integration_sha)? != [p.sync_sha.as_str(), main.as_str()])
+        || *p
+            != preview(
+                root,
+                &main,
+                &p.sync_sha,
+                &p.integration_sha,
+                &history(root, &main)?,
+            )?
     {
         return Err("stale promotion base, frozen merge or parents".into());
     }
@@ -278,18 +283,16 @@ fn ship(
 }
 
 pub(super) fn run(path: &Path, execute: bool) -> Result<Value, String> {
-    with_provider(path, execute, |branch| {
-        let mut g = github::LiveGitHub::default();
-        g.branch = branch;
-        g
-    })
+    with_provider(path, execute, live_provider)
 }
 
-pub(super) fn with_provider<G: GitHubProvider>(
-    path: &Path,
-    execute: bool,
-    provider: impl FnOnce(String) -> G,
-) -> Result<Value, String> {
+pub(super) fn live_provider(branch: String) -> github::LiveGitHub {
+    let mut g = github::LiveGitHub::default();
+    g.branch = branch;
+    g
+}
+
+fn private_config(path: &Path) -> Result<Config, String> {
     let mut cfg: Config = read(path)?;
     cfg.root = cfg.root.canonicalize().map_err(|_| "missing checkout")?;
     cfg.directory = cfg
@@ -319,6 +322,16 @@ pub(super) fn with_provider<G: GitHubProvider>(
             return Err("batch directory must be private".into());
         }
     }
+    Ok(cfg)
+}
+
+pub(super) fn with_provider<G: GitHubProvider>(
+    path: &Path,
+    execute: bool,
+    provider: impl FnOnce(String) -> G,
+) -> Result<Value, String> {
+    let cfg = private_config(path)?;
+    let root = &cfg.root;
     let policy: Policy = read(&cfg.policy)?;
     let snapshot = Store::release_snapshot(&cfg.database, &policy)?;
     let count = policy.release_count as usize;
