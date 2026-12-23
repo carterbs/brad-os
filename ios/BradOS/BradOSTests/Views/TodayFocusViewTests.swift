@@ -50,10 +50,21 @@ struct TodayFocusViewTests {
 
         #expect(selection.selectedDayIndex == 3)
         #expect(view.fullDayNames[selection.selectedDayIndex] == "Thursday")
-        #expect(selection.todayDayIndex == 6)
-        #expect(view.fullDayNames[selection.todayDayIndex] == "Sunday")
-        #expect(selection.isToday(6))
-        #expect(!selection.isToday(3))
+        #expect(view.fullDayNames[view.todayDayIndex] == "Sunday")
+        #expect(view.isToday(6))
+        #expect(!view.isToday(selection.selectedDayIndex))
+
+        let refreshed = TodayFocusView(
+            plan: focusWeekdayMealPlan(),
+            changedSlots: [],
+            now: try focusFixedDate("2026-03-09T04:00:00Z"),
+            calendar: calendar,
+            locale: locale
+        )
+        #expect(selection.selectedDayIndex == 3)
+        #expect(refreshed.isToday(0))
+        #expect(!refreshed.isToday(6))
+        #expect(!refreshed.isToday(selection.selectedDayIndex))
     }
 }
 

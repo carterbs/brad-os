@@ -126,6 +126,9 @@ struct TodayFocusView: View {
                     )
                 }
             }
+            .onChange(of: dateContext.dayIndex) { _, todayDayIndex in
+                selection.refreshToday(dayIndex: todayDayIndex)
+            }
         }
     }
 
@@ -213,6 +216,10 @@ struct TodayFocusSelectionState {
     mutating func applyWidgetSelection(dayIndex: Int, todayDayIndex: Int) {
         self.todayDayIndex = Self.validDayIndex(todayDayIndex) ?? self.todayDayIndex
         selectedDayIndex = Self.validDayIndex(dayIndex) ?? self.todayDayIndex
+    }
+
+    mutating func refreshToday(dayIndex: Int) {
+        todayDayIndex = Self.validDayIndex(dayIndex) ?? todayDayIndex
     }
 
     func isToday(_ dayIndex: Int) -> Bool {
