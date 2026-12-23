@@ -7,18 +7,8 @@ permissions:
 jobs:
   build:
     runs-on: macos-latest
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - variant: baseline
-            jobs: 3
-            flags: ''
-          - variant: candidate
-            jobs: 4
-            flags: ARCHS=arm64 COMPILER_INDEX_STORE_ENABLE=NO GCC_GENERATE_DEBUGGING_SYMBOLS=NO SWIFT_ENABLE_EXPLICIT_MODULES=NO CLANG_ENABLE_EXPLICIT_MODULES=NO
-    name: ${{ matrix.variant }}
+    timeout-minutes: 50
+    name: Two fresh stock builds and an unchanged rebuild
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
       HOMEBREW_NO_AUTO_UPDATE: '1'
@@ -49,14 +39,40 @@ jobs:
           id=$(xcrun simctl create Factory com.apple.CoreSimulator.SimDeviceType.iPhone-17 com.apple.CoreSimulator.SimRuntime.iOS-26-5)
           echo "DEVICE_ID=$id" >> "$GITHUB_ENV"
           xcrun simctl bootstatus "$id" -b
-      - name: Time full clean scheme
+      - name: First stock build
         shell: bash
         run: |
           test ! -e dd
-          /usr/bin/time -p xcodebuild -project ios/BradOS/BradOS.xcodeproj -scheme BradOS -destination "platform=iOS Simulator,id=$DEVICE_ID" -derivedDataPath dd -clonedSourcePackagesDirPath SourcePackages -disableAutomaticPackageResolution -skipPackageUpdates -jobs ${{ matrix.jobs }} CODE_SIGN_IDENTITY=- ${{ matrix.flags }} -showBuildTimingSummary build 2>&1 | tee result.log | tail -100
-      - name: Check both signed apps and install the phone app
+          /usr/bin/time -p xcodebuild -project ios/BradOS/BradOS.xcodeproj -scheme BradOS -destination "platform=iOS Simulator,id=$DEVICE_ID" -derivedDataPath dd -clonedSourcePackagesDirPath SourcePackages -disableAutomaticPackageResolution -skipPackageUpdates -jobs 3 CODE_SIGN_IDENTITY=- -showBuildTimingSummary build 2>&1 | tee first.log | tail -100
+      - name: Verify both signatures and install first build
         run: |
           codesign --verify --deep "dd/Build/Products/Debug-iphonesimulator/Brad OS.app"
           codesign --verify --deep "dd/Build/Products/Debug-watchsimulator/Brad OS Watch.app"
           xcrun simctl install "$DEVICE_ID" "dd/Build/Products/Debug-iphonesimulator/Brad OS.app"
-          grep '^real ' result.log >> "$GITHUB_STEP_SUMMARY"
+          echo 'first' >> "$GITHUB_STEP_SUMMARY"
+          grep '^real ' first.log >> "$GITHUB_STEP_SUMMARY"
+      - name: Second stock build with fresh DerivedData
+        shell: bash
+        run: |
+          mv dd first-build
+          test ! -e dd
+          /usr/bin/time -p xcodebuild -project ios/BradOS/BradOS.xcodeproj -scheme BradOS -destination "platform=iOS Simulator,id=$DEVICE_ID" -derivedDataPath dd -clonedSourcePackagesDirPath SourcePackages -disableAutomaticPackageResolution -skipPackageUpdates -jobs 3 CODE_SIGN_IDENTITY=- -showBuildTimingSummary build 2>&1 | tee second.log | tail -100
+      - name: Verify both signatures and install second build
+        run: |
+          codesign --verify --deep "dd/Build/Products/Debug-iphonesimulator/Brad OS.app"
+          codesign --verify --deep "dd/Build/Products/Debug-watchsimulator/Brad OS Watch.app"
+          xcrun simctl install "$DEVICE_ID" "dd/Build/Products/Debug-iphonesimulator/Brad OS.app"
+          echo 'second' >> "$GITHUB_STEP_SUMMARY"
+          grep '^real ' second.log >> "$GITHUB_STEP_SUMMARY"
+      - name: Unchanged stock rebuild retaining DerivedData
+        shell: bash
+        run: |
+          test -e dd/Build
+          /usr/bin/time -p xcodebuild -project ios/BradOS/BradOS.xcodeproj -scheme BradOS -destination "platform=iOS Simulator,id=$DEVICE_ID" -derivedDataPath dd -clonedSourcePackagesDirPath SourcePackages -disableAutomaticPackageResolution -skipPackageUpdates -jobs 3 CODE_SIGN_IDENTITY=- -showBuildTimingSummary build 2>&1 | tee warm.log | tail -100
+      - name: Verify both signatures and install warm build
+        run: |
+          codesign --verify --deep "dd/Build/Products/Debug-iphonesimulator/Brad OS.app"
+          codesign --verify --deep "dd/Build/Products/Debug-watchsimulator/Brad OS Watch.app"
+          xcrun simctl install "$DEVICE_ID" "dd/Build/Products/Debug-iphonesimulator/Brad OS.app"
+          echo 'warm' >> "$GITHUB_STEP_SUMMARY"
+          grep '^real ' warm.log >> "$GITHUB_STEP_SUMMARY"
