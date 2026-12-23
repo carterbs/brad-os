@@ -24,6 +24,8 @@ fn protocol_alphabet_matches_specification() {
     let declarations = [
         inventory!(Actor, Reconciler, Dot, Provider, Worker),
         inventory!(Kind, Planning, Code, Check, Review, Integration),
+        inventory!(OutputKind, Change, Evidence, Artifact, Integration),
+        inventory!(Destination, Verified, Integration),
         inventory!(Role, Foreman, Planner, Worker, Inspector, Integrator),
         inventory!(Model, Luna, Sol, Astra),
         inventory!(
@@ -45,6 +47,8 @@ fn protocol_alphabet_matches_specification() {
         inventory!(
             Command,
             ReconcileIssueHead,
+            ResumeStopped,
+            BindInputs,
             Tick,
             Recover,
             Restart,
@@ -70,7 +74,8 @@ fn protocol_alphabet_matches_specification() {
             Release
         ),
         inventory!(
-            Report, Started, Unknown, Escalate, Submitted, Transient, Blocked, Cancelled, Plan
+            Report, Started, Unknown, Escalate, Submitted, Proven, Continue, Finding, Transient,
+            Blocked, Cancelled, Plan
         ),
         inventory!(Effect, Launch, Observe, Cancel, Check, Publish, Pr, Gate, Merge, Release),
         inventory!(

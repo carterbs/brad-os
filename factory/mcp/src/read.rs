@@ -1,5 +1,7 @@
 //! Explicit projections keep provider identities, raw receipts and diagnostics local.
-use dev_cli::factory::{meter, store::Store, Phase, RunPhase, Snapshot, Status};
+use dev_cli::factory::{
+    meter, store::Store, Action, NextAction, Phase, RunPhase, Snapshot, Status,
+};
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
 
@@ -31,6 +33,25 @@ fn parse<T: DeserializeOwned>(args: Value) -> Result<T, String> {
         return Err("expected object arguments".into());
     }
     serde_json::from_value(args).map_err(|_| "invalid arguments".into())
+}
+
+// Only identifiers and scheduler decisions belong here. In particular a
+// waiting consumer must never reveal a producer's proof or artifact format.
+fn issue_actions(steps: Vec<NextAction>, issue: u64, foreman: bool) -> Vec<Value> {
+    let public = |edge: &dev_cli::factory::ExternalInput| json!({"issue":edge.issue,"revision":edge.revision,"task":edge.task});
+    steps
+        .into_iter()
+        .filter(|step| step.issue == issue)
+        .map(|step| {
+            let action = match &step.action {
+                Action::WaitForInput(edge) if !foreman => json!({"WaitForInput":public(edge)}),
+                Action::Replan(edge) if !foreman => json!({"Replan":public(edge)}),
+                action => json!(action),
+            };
+            json!({"issue":issue,"revision":step.revision,"task":step.task,
+            "generation":step.generation,"action":action})
+        })
+        .collect()
 }
 
 fn summary(state: &Snapshot, id: u64) -> Value {
@@ -160,12 +181,21 @@ fn blockers(state: &Snapshot, incident: bool, db: &Store, foreman: bool) -> Valu
                 if let Ok(Some(key)) = db.launch_key(*run) {
                     if matches!(db.binding(&key), Ok(None)) {
                         row["ownership"] = json!("Unbound");
-                        row["launch_stage"]=json!(db.launch_stage(state,*run).unwrap_or("Unavailable"));
+                        row["launch_stage"] =
+                            json!(db.launch_stage(state, *run).unwrap_or("Unavailable"));
                         row["revision"] = json!(r.revision);
                         row["slot"] = json!(r.slot);
                         row["operation"] = json!(key);
                         row["source_head"] = json!(db.assigned_head(*run).ok());
-                        row["question"]=json!("Slot reserved. Sent launch has no authenticated turn binding. Require two matching provider reads of the original client ID and assignment, or sealed proof that turn/start was never sent. Unverified launches lack a matching send record. Never relaunch on timeout. Review publication after two terminal reads with no active tools.");
+                        let host_pr = state.assigned_sources.contains_key(run)
+                            && state.issues[&r.issue].tasks.get(&r.key).is_some_and(|t| {
+                                t.spec.kind == dev_cli::factory::Kind::Integration
+                            });
+                        row["question"] = if host_pr {
+                            json!("Slot reserved for host delivery. Check the exact issue PR, source head and base. Only a sealed unsent operation may retry. Never repeat a write on timeout.")
+                        } else {
+                            json!("Slot reserved. Sent launch has no authenticated turn binding. Require two matching provider reads of the original client ID and assignment, or sealed proof that turn/start was never sent. Unverified launches lack a matching send record. Never relaunch on timeout. Review publication after two terminal reads with no active tools.")
+                        };
                     }
                 }
             }
@@ -279,6 +309,10 @@ pub fn scoped(db: &Store, name: &str, args: Value, foreman: bool) -> Result<Valu
             }
             detail["tasks"] = tasks;
             detail["routing"] = json!(i.routing);
+            // Filter before serialization. The protocol also enforces its
+            // normal frame limit on the complete issue response.
+            detail["next_actions"] =
+                Value::Array(issue_actions(db.next_actions(&state), issue, foreman));
             if foreman {
                 detail["artifacts"] = if i.intent.artifact.is_some() && i.phase == Phase::Verified {
                     let artifacts = db
@@ -447,6 +481,45 @@ mod tests {
         }
     }
     #[test]
+    fn waiting_input_exposes_only_the_requested_issue_and_public_identity() {
+        use dev_cli::factory::{ExternalInput, OutputKind};
+        let edge = ExternalInput {
+            issue: 3,
+            revision: 2,
+            task: "result".into(),
+            output: OutputKind::Artifact,
+        };
+        let row = NextAction {
+            issue: 1,
+            revision: 4,
+            task: Some("work".into()),
+            generation: None,
+            action: Action::WaitForInput(edge.clone()),
+        };
+        let other = NextAction {
+            issue: 2,
+            task: Some("private".into()),
+            ..row.clone()
+        };
+        let public = issue_actions(vec![row.clone(), other], 1, false);
+        assert_eq!(
+            public,
+            vec![
+                json!({"issue":1,"revision":4,"task":"work","generation":null,
+            "action":{"WaitForInput":{"issue":3,"revision":2,"task":"result"}}})
+            ]
+        );
+        assert_eq!(issue_actions(vec![row.clone()], 1, true), vec![json!(row)]);
+        let stale = NextAction {
+            action: Action::Replan(edge),
+            ..row
+        };
+        assert!(!json!(issue_actions(vec![stale], 1, false))
+            .to_string()
+            .contains("Artifact"));
+    }
+
+    #[test]
     fn issue_views_hide_session_and_blocker_diagnostics() {
         let mut db = db();
         let intent = Intent {
@@ -516,6 +589,14 @@ mod tests {
             read(&db, "get_blockers", json!({})).unwrap()["blockers"][0]["kind"],
             "Unknown"
         );
+        let current = read(&db, "get_issue", json!({"issue":1})).unwrap();
+        assert_eq!(
+            current["next_actions"],
+            json!([{
+                "issue":1,"revision":0,"task":"plan","generation":1,"action":"Reconcile"
+            }])
+        );
+        assert!(!current.to_string().contains("private-session"));
         send(
             &mut db,
             Actor::Provider,

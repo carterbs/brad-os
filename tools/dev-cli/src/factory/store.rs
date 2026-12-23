@@ -44,6 +44,9 @@ pub struct Store {
 }
 
 impl Store {
+    pub fn next_actions(&self, s: &Snapshot) -> Vec<NextAction> {
+        s.next_actions(&self.policy)
+    }
     pub(super) fn check_intermediate(
         &self,
         state: &Snapshot,
@@ -414,7 +417,7 @@ impl Store {
         }
         if let Command::Observe {
             run,
-            report: Report::Submitted,
+            report: Report::Submitted | Report::Proven(_),
         } = input.command
         {
             if old
@@ -422,14 +425,29 @@ impl Store {
                 .get(&run)
                 .is_some_and(|r| old.issues[&r.issue].intent.artifact.is_some())
             {
-                let recorded: bool = tx
+                let row: Option<String> = tx
                     .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM artifact_records WHERE run=?)",
+                        "SELECT record FROM artifact_records WHERE run=?",
                         [run],
-                        |row| row.get(0),
+                        |r| r.get(0),
                     )
+                    .optional()
                     .map_err(error)?;
-                require(recorded, "artifact missing before submission")?;
+                let row = row.ok_or("artifact missing before submission")?;
+                if let Command::Observe {
+                    report: Report::Proven(proof),
+                    ..
+                } = &input.command
+                {
+                    let meta: serde_json::Value = serde_json::from_str(&row).map_err(error)?;
+                    let r = &old.runs[&run];
+                    let i = &old.issues[&r.issue];
+                    let digest = meta["sha256"].as_str().ok_or("missing digest")?;
+                    require(
+                        *proof == TaskProof::for_artifact(&i.head, &i.tasks[&r.key].spec, digest),
+                        "artifact digest does not match capture",
+                    )?;
+                }
             }
         }
         let mut observed = input.clone();

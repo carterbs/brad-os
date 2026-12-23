@@ -722,6 +722,9 @@ fn select(
     }
     let mut choices = vec![];
     for (&id, i) in &s.issues {
+        // Historical handoffs are understood only on their original graphs.
+        if i.tasks.values().any(|t|t.spec.contract.is_some()){continue;}
+
         if i.phase != Phase::Active
             || i.intent.artifact.is_some()
             || i.pr.is_some()

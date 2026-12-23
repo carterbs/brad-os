@@ -11,7 +11,7 @@ use std::{
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const USAGE: &str = "factory-scheduler OP DB POLICY.json [ARGS]
-  metrics [EXECUTOR_LOG] | backlog | freeze-qa | verify-qa MANIFEST EVIDENCE LOG | init | apply (one trusted JSON envelope on stdin) | snapshot | incident
+  metrics [EXECUTOR_LOG] | backlog | next-actions | freeze-qa | verify-qa MANIFEST EVIDENCE LOG | init | apply (one trusted JSON envelope on stdin) | snapshot | incident
   events AFTER LIMIT | recover UTC_SECONDS | backup NEW_DB | export-task-routing NEW_DB | verify-replay";
 
 fn create(path: &Path) -> Result<()> {
@@ -109,6 +109,7 @@ fn main() -> Result<()> {
                 output(frozen)
             }
         }
+        ("next-actions", []) => output(store.snapshot()?.next_actions(&policy)),
         ("snapshot", []) => output(store.snapshot()?),
         ("incident", []) => output(store.incident()?),
         ("apply", []) => {

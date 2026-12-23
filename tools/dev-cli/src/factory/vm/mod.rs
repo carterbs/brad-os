@@ -430,13 +430,18 @@ mod tests {
 }
 
 #[cfg(test)]
-mod integration {
+pub(in crate::factory) mod integration {
     use super::*;
     use std::{net::TcpStream, os::unix::fs::PermissionsExt};
-    #[test]
-    fn client_and_broker() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+
+    pub(in crate::factory) fn synthetic_lease(root: &Path, binding: String) -> Lease {
+        synthetic_guest(root);
+        let (mut lease, socket) = Lease::reserve().unwrap();
+        lease.lab(socket, binding, root.to_owned());
+        lease
+    }
+
+    fn synthetic_guest(root: &Path) -> PathBuf {
         let tart = root.join("tart.app/Contents/MacOS/tart");
         fs::create_dir_all(tart.parent().unwrap()).unwrap();
         fs::write(
@@ -447,20 +452,30 @@ case "$1:$3" in
 run:*) exec /bin/sleep 30 ;;
 exec:*/factory-vm)
   archive=$(find . -name source.tar.gz -print -quit)
-  if test -e expect-core; then
+  if test -e failed-journey; then
+    echo '{"passed":false,"log":"journey result Err(UI tests: exit status: 65)","images":["iVBORw0KGgo="]}'
+  elif test -e expect-core; then
     for f in .nvmrc scripts/check-node-version.js scripts/factory-worker-test; do
       tar tf "$archive" | grep -Fxq "$f" || exit 1
     done
     echo '{"passed":false,"log":"journey result Err(UI tests: exit status: 65)","images":["iVBORw0KGgo="],"core":"✔ Test run with 476 tests in 64 suites passed after 0.429 seconds."}'
   else
     if tar tf "$archive" | grep -Fxq .nvmrc; then exit 2; fi
-    echo '{"passed":true,"log":"guest","images":["iVBORw0KGgo="]}'
+    echo '{"passed":true,"log":"guest","images":["iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="]}'
   fi ;;
 esac
 "#,
         )
         .unwrap();
         fs::set_permissions(&tart, fs::Permissions::from_mode(0o700)).unwrap();
+        tart
+    }
+
+    #[test]
+    fn client_and_broker() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let tart = synthetic_guest(&root);
         let (mut lease, socket) = Lease::reserve().unwrap();
         let addr = socket.local_addr().unwrap();
         lease.lab(socket, "session".into(), root.clone());

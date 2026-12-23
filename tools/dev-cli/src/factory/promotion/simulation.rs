@@ -479,6 +479,7 @@ fn policy() -> Policy {
         paths: BTreeSet::new(),
         resources: BTreeSet::new(),
         planner: Spec {
+            contract: None,
             key: "planner".into(),
             kind: Kind::Planning,
             objective: "plan".into(),

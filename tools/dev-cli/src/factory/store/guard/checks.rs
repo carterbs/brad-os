@@ -291,6 +291,19 @@ fn admissions(old: &Snapshot, new: &Snapshot, p: &Policy, input: &Envelope) -> R
                 && r.model == next.model,
             "mutated assignment",
         )?;
+        require(
+            old.assigned_sources.get(id) == new.assigned_sources.get(id)
+                && old.consumed_inputs.get(id) == new.consumed_inputs.get(id),
+            "mutated assignment inputs",
+        )?;
+        if old.proofs.get(id) != new.proofs.get(id) {
+            require(
+                old.proofs.get(id).is_none()
+                    && matches!(&input.command,Command::Observe{run,report:Report::Proven(proof)}
+                if run==id && new.checked_proof(*id)==Some(proof)),
+                "unverified proof mutation",
+            )?;
+        }
         if r.stopped.is_some() {
             require(next == r, "altered terminal run")?;
         } else if next.stopped.is_some() {
@@ -318,6 +331,27 @@ fn admissions(old: &Snapshot, new: &Snapshot, p: &Policy, input: &Envelope) -> R
                 && r.phase == RunPhase::Launching,
             "invalid admission generation",
         )?;
+        let issue = &new.issues[&r.issue];
+        if let Some(contract) = &issue.tasks[&r.key].spec.contract {
+            let inputs = new
+                .consumed_inputs
+                .get(id)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let pinned = r.parent.and_then(|n| old.consumed_inputs.get(&n));
+            require(
+                new.assigned_sources.get(id) == Some(&issue.head)
+                    && !new.needs_source(r.issue)
+                    && inputs.iter().map(|v| &v.input).eq(&contract.inputs)
+                    && match pinned {
+                        Some(prior) => prior.as_slice() == inputs,
+                        None => inputs
+                            .iter()
+                            .all(|v| new.delivered_input(r.issue, &v.input).as_ref() == Some(v)),
+                    },
+                "unverified assignment inputs",
+            )?;
+        }
         if let Some((limit, pools)) = &new.capacity {
             require(
                 live.len() <= *limit as usize && r.slot < *limit,
@@ -498,6 +532,16 @@ fn delivery(old: &Snapshot, new: &Snapshot, p: &Policy, input: &Envelope) -> Res
                                         }))
                             }),
                         "unverified reconciliation",
+                    )?;
+                } else if previous.head != i.head
+                    && matches!(&input.command, Command::BindInputs { .. })
+                {
+                    require(
+                        matches!(&input.command, Command::BindInputs{issue,revision,head,base,merges}
+                        if input.actor==Actor::Provider && issue==id && *revision==previous.revision
+                        && previous.head==*head && i.head==*base && github::valid_sha(base)
+                        && old.ready_to_bind(*id).as_ref()==Some(merges) && new.bound_revision.get(id)==Some(revision)),
+                        "unverified dependency head",
                     )?;
                 } else if previous.head != i.head {
                     let Command::Receipt {

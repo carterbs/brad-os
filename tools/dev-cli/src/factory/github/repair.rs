@@ -14,7 +14,9 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
         let issue = &state.issues[&r.issue];
         let paths = &issue.tasks[&r.key].spec.paths;
         let plain = || Some(Receipt::Published(sha.to_owned()));
-        if self.repo != BRADOS || state.project != "brados-live" {
+        if issue.tasks[&r.key].spec.contract.is_none()
+            && (self.repo != BRADOS || state.project != "brados-live")
+        {
             return plain();
         }
         let commit = self.read(&format!("commits/{sha}?per_page=100"))?;
@@ -51,13 +53,17 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
         if files.is_empty() || files.len() >= 100 {
             return denied();
         }
-        let planned = |name: &str| paths.iter().any(|p| Path::new(name).starts_with(p));
+        let planned = |name: &str| {
+            candidate::valid_path(name) && paths.iter().any(|p| Path::new(name).starts_with(p))
+        };
         let mut extra = BTreeSet::new();
         let mut lines = 0u64;
         let mut anchored = false;
         for file in files {
             let name = file["filename"].as_str()?;
-            if file["status"] == "renamed" && !planned(file["previous_filename"].as_str()?) {
+            if (file["status"] == "renamed" || file.get("previous_filename").is_some())
+                && !planned(file["previous_filename"].as_str()?)
+            {
                 return denied();
             }
             if planned(name) {
