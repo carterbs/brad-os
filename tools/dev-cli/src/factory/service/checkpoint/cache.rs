@@ -343,7 +343,14 @@ mod tests {
             .unwrap();
         let job = temp.path().canonicalize().unwrap();
         let exe = job.join("probe");
-        fs::copy("/bin/sleep", &exe).unwrap();
+        // Keep the writable executable descriptor out of the parallel test
+        // runner. A concurrent fork can inherit it until exec, causing ETXTBSY.
+        assert!(Process::new("/bin/cp")
+            .arg("/bin/sleep")
+            .arg(&exe)
+            .status()
+            .unwrap()
+            .success());
         use std::os::unix::process::CommandExt;
         let mut child = Process::new(&exe).arg0("sleep").arg("20").spawn().unwrap();
         let active = busy(&job);
