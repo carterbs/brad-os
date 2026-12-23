@@ -95,7 +95,11 @@ impl Snapshot {
         let (Ok(p), Ok(live)) = (self.effective_policy(policy), self.occupied()) else {
             return false;
         };
-        live.fit(id, spec, &p, p.limit).is_ok()
+        !self
+            .issues
+            .get(&id)
+            .is_some_and(service::decisions::pending)
+            && live.fit(id, spec, &p, p.limit).is_ok()
     }
 
     /// Diagnose a skipped ready task using the same admission checks as refill.
@@ -153,7 +157,11 @@ impl Snapshot {
                 }
                 if let Status::Ready { since, seq } = task.status {
                     ready.push((
-                        rank(issue.priority, since, self.now, p.aging),
+                        if self.strict_priority {
+                            u64::from(issue.priority)
+                        } else {
+                            rank(issue.priority, since, self.now, p.aging)
+                        },
                         seq,
                         id,
                         key.clone(),
@@ -579,13 +587,21 @@ mod tests {
     }
 
     #[test]
-    fn aged_task_wins_ties_over_urgent_work() {
+    fn legacy_replay_retains_original_reservations() {
+        priority_order(false);
+    }
+    #[test]
+    fn urgent_work_always_precedes_old_lower_priority_work() {
+        priority_order(true);
+    }
+    fn priority_order(strict: bool) {
         let (mut s, p) = queue(6);
         assert_eq!(
             s.wait_reason(&p, 6, "plan"),
             Some("global capacity exhausted")
         );
         assert_eq!(s.wait_reason(&p, 1, "plan"), None);
+        s.strict_priority = strict;
         s.issues.get_mut(&6).unwrap().priority = 3;
         for i in 7..10 {
             let mut urgent = agree(i);
@@ -599,6 +615,11 @@ mod tests {
         }
         assert_eq!(s.runs[&6].issue, 7);
         assert_eq!(s.runs[&7].issue, 8);
+        if strict {
+            assert_eq!(s.runs[&8].issue, 9);
+            assert_eq!(s.runs[&8].waited, 0);
+            return;
+        }
         assert_eq!(s.runs[&8].issue, 6);
         assert_eq!(s.runs[&8].waited, 180);
     }

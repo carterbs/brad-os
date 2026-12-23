@@ -6,6 +6,7 @@ pub mod backlog_report;
 pub mod codex;
 pub mod github;
 pub mod meter;
+pub mod promotion;
 pub mod runtime;
 pub mod service;
 pub mod wake;
@@ -23,9 +24,15 @@ pub mod release_qa;
 pub use delivery::*;
 #[cfg(test)]
 mod fixtures;
+#[cfg(test)]
+mod simulation;
 pub mod store;
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
+    /// Persist the scheduler semantics at a journaled restart boundary.
+    /// Historical events must replay using the old aging rule.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strict_priority: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub qa_repairs: BTreeMap<u64, QaRepair>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -382,10 +389,25 @@ impl Snapshot {
         self.ordinal = self.ordinal.saturating_add(1);
         self.pending.insert(key, e);
     }
-    fn consumed(&self, decision: &str) -> bool {
+    pub fn consumed(&self, decision: &str) -> bool {
         self.issues
             .values()
             .any(|i| i.decision == decision || i.previous_decisions.contains(decision))
+            || self.reconciliations.values().any(|claim| {
+                claim
+                    .request
+                    .recheck
+                    .as_ref()
+                    .and_then(|a| a.correction.as_ref())
+                    .is_some_and(|c| c.owner_decision == decision)
+            })
+            || self.reconciliations.values().any(|claim| {
+                claim
+                    .request
+                    .revision_carry
+                    .as_ref()
+                    .is_some_and(|carry| carry.owner_decision == decision)
+            })
     }
     fn get(&mut self, id: u64) -> Result<&mut Issue, String> {
         self.issues
@@ -493,6 +515,12 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
     }
     let mut s = state.clone();
     s.project = p.project.clone();
+    if matches!(input.command, Restart { .. } | Recover)
+        && input.source == "runtime"
+        && input.id.starts_with("priority-recover/")
+    {
+        s.strict_priority = true;
+    }
     s.version = s.version.checked_add(1).ok_or("version overflow")?;
     s.ordinal = 0;
     s.now = s.now.max(input.at);
@@ -502,7 +530,7 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
     } = &input.command
     {
         require(input.at == state.now, "host cannot advance clock")?;
-        reconcile::transition(&mut s, input, request, observed_base.clone())?;
+        reconcile::transition(&mut s, p, input, request, observed_base.clone())?;
         let events = std::mem::take(&mut s.events);
         return Ok(Transition { state: s, events });
     }
@@ -650,7 +678,23 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
             action,
         } => {
             let control = s.recovery_command(issue, &key, run, &action)?;
-            s.control(p, control)?;
+            if matches!(action, Recovery::RetryOnce { .. }) {
+                // Keep both budgets intact. A second transient blocks immediately.
+                let Command::Resolve { reason, .. } = control else {
+                    return Err("invalid retry".into());
+                };
+                s.get(issue)?
+                    .tasks
+                    .get_mut(&key)
+                    .ok_or("missing retry task")?
+                    .status = Status::Waiting;
+                s.feedback.insert(run, reason);
+                s.events.push(format!(
+                    "issue {issue} authorized one retry after run {run}"
+                ));
+            } else {
+                s.control(p, control)?;
+            }
             if let Recovery::Revise { proposal, .. } = action {
                 s.links.insert(proposal, issue);
             }

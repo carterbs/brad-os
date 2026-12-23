@@ -104,6 +104,8 @@ A proposal cannot launch work. Only a verified Dot agreement can create an issue
 - A pending Merge effect records the expected PR, head and base. Wait for it before merging. To authorize the service for a new deployment, append `--protected-merge` to every run command, including the first. This allows one `gh pr merge --merge --match-head-commit` request per newly claimed merge, following a fresh gate check. GitHub binds the head. Strict branch protection must enforce freshness against the base because the CLI cannot atomically pin both. The repository ruleset template alone does not expose the classic protection endpoint this adapter requires. Reconcile uncertain writes before any retry. The poller checks the recorded merge commit and inclusion on the base. It cannot certify arbitrary rewritten history.
 - Release history, macOS QA, signing, TestFlight distribution and notification delivery require separate executors. See the [host contract](factory-cli.md#host-contract).
 
+Integration-to-main promotion and its internal TestFlight delivery are a separate, explicitly invoked trusted-Mac workflow. The scheduler service does not perform those writes. Follow the [promotion runbook](../../docs/factory/delivery.md#on-demand-integration-promotion) after verifying the main-to-integration sync PR.
+
 ## Costs and recovery
 
 Usage groups runs and Codex turns by task, issue and PR. The service subtracts the previous cumulative thread reading to measure each resumed turn. Missing observations, missing baselines and invalid counters can leave totals unknown. An API-equivalent estimate never establishes the provider charge. Without a rate card, estimates remain null.
@@ -219,3 +221,9 @@ Back up SQLite and prior executables privately, drain the executor, install bina
 The read-only refresh runs in a private clone. Never grant a shared seed fetch or write. Reconcile the original turn and exact outstanding approval with the operator. After an authorized cancellation wait for the scheduler to confirm the stopped run, check both remote tips and all PR history, then use the exact stopped-task resolution. Unknown ownership remains held. The host recomputes the merge before publishing.
 
 The live manifest and its deployment-specific restrictions remain pinned. The executor supplies versioned local role updates at assignment time, and refresh turns receive the delivery and private clone instructions. The recovery connector exposes the latest five records per journal through live_get_blockers for clients with an older tool catalog. Use live_list_failures with independent cursors for full history.
+
+### Pending GitHub checks
+
+For a sent Check, live recovery exposes one `CheckPoll` row in `live_get_blockers` after three failed reads (immediately for a response size limit). Read-only probes wait 30 seconds, 90 seconds, then ten minutes between attempts, including across restarts. Identical isolated probes update the last observation without repeating the event. Changes and recovery remain in `live_list_failures`. An alarm never releases a claim or authorizes a write.
+
+A 404 is ambiguous. Source absence requires visibility of the exact issue head and empty matching-ref reads for the missing task refs. Hold and compare retained work with protected integration. Never recreate a ref or infer an issue merge. For authentication or access failures verify the existing repository-scoped GitHub App read profile separately from the code profile used to push. Deploy the recovery MCP reader before the executor so it understands the new health fault names. Keep a compatible reader during rollback.

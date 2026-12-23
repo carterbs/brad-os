@@ -12,3 +12,11 @@ struct CyclingSyncResponse: Codable, Sendable {
     let skipped: Int
     let message: String
 }
+
+struct CyclingSyncStatus: Codable, Sendable, Equatable {
+    let lastAttemptAt: String?
+    let lastOutcome: String?
+    let lastError: String?
+    let lastSuccessfulImportAt: String?
+    let historyState: String
+}

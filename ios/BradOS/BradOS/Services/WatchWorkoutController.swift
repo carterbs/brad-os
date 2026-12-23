@@ -30,6 +30,7 @@ class WatchWorkoutController: NSObject, ObservableObject {
     // MARK: - Private Properties
 
     private var wcSession: WCSession?
+    private var restTimerSnapshotProvider: (() -> RestTimerSnapshot)?
 
     // MARK: - Initialization
 
@@ -133,7 +134,26 @@ class WatchWorkoutController: NSObject, ObservableObject {
     func sendWorkoutContext(from workout: Workout) {
         guard let session = wcSession, session.isReachable else { return }
 
-        let context = WatchWorkoutContext()
+        let context = WatchWorkoutContext(
+            workoutId: workout.id,
+            dayName: workout.planDayName ?? "Workout",
+            exercises: (workout.exercises ?? []).map { exercise in
+                WatchExerciseInfo(
+                    exerciseId: exercise.exerciseId,
+                    name: exercise.exerciseName,
+                    totalSets: exercise.totalSets,
+                    completedSets: exercise.completedSets,
+                    sets: exercise.sets.map { set in
+                        WatchSetInfo(
+                            setId: set.id,
+                            targetReps: set.targetReps,
+                            targetWeight: set.targetWeight,
+                            status: set.status.rawValue
+                        )
+                    }
+                )
+            }
+        )
 
         do {
             let data = try JSONEncoder().encode(context)
@@ -158,6 +178,34 @@ class WatchWorkoutController: NSObject, ObservableObject {
             })
         } catch {
             DebugLogger.error("Failed to encode exercise update: \(error)", attributes: ["source": "WatchWorkoutController"])
+        }
+    }
+
+    func setRestTimerSnapshotProvider(_ provider: @escaping () -> RestTimerSnapshot) {
+        restTimerSnapshotProvider = provider
+    }
+
+    /// Publish and queue the authoritative latest timer state for activation and reconnection recovery.
+    func sendRestTimerSnapshot(_ snapshot: RestTimerSnapshot) {
+        guard let session = wcSession else { return }
+
+        do {
+            let data = try JSONEncoder().encode(snapshot)
+            let message: [String: Any] = [WCMessageKey.restTimerEvent: data]
+            try session.updateApplicationContext(message)
+            if session.isReachable {
+                session.sendMessage(message, replyHandler: nil, errorHandler: { error in
+                    DebugLogger.error(
+                        "Failed to send rest timer snapshot: \(error)",
+                        attributes: ["source": "WatchWorkoutController"]
+                    )
+                })
+            }
+        } catch {
+            DebugLogger.error(
+                "Failed to publish rest timer snapshot: \(error)",
+                attributes: ["source": "WatchWorkoutController"]
+            )
         }
     }
 
@@ -199,25 +247,9 @@ class WatchWorkoutController: NSObject, ObservableObject {
         ]
     }
 
-    /// Send rest timer event to Watch
-    func sendRestTimerEvent(
-        action: String,
-        targetSeconds: Int? = nil,
-        exerciseName: String? = nil
-    ) {
-        guard let session = wcSession, session.isReachable else { return }
-
-        let event = WatchRestTimerEvent()
-
-        do {
-            let data = try JSONEncoder().encode(event)
-            let message: [String: Any] = [WCMessageKey.restTimerEvent: data]
-            session.sendMessage(message, replyHandler: nil, errorHandler: { error in
-                DebugLogger.error("Failed to send rest timer event: \(error)", attributes: ["source": "WatchWorkoutController"])
-            })
-        } catch {
-            DebugLogger.error("Failed to encode rest timer: \(error)", attributes: ["source": "WatchWorkoutController"])
-        }
+    private func syncRestTimerSnapshot() {
+        guard let snapshot = restTimerSnapshotProvider?() else { return }
+        sendRestTimerSnapshot(snapshot)
     }
 }
 
@@ -238,6 +270,7 @@ extension WatchWorkoutController: WCSessionDelegate {
 
             self.isWatchReachable = session.isReachable
             self.isWatchPairedButUnreachable = session.isPaired && !session.isReachable
+            self.syncRestTimerSnapshot()
 
             DebugLogger.info("WCSession activated:", attributes: ["source": "WatchWorkoutController"])
             DebugLogger.info("  - Paired: \(session.isPaired)")
@@ -260,6 +293,7 @@ extension WatchWorkoutController: WCSessionDelegate {
         Task { @MainActor in
             self.isWatchReachable = session.isReachable
             self.isWatchPairedButUnreachable = session.isPaired && !session.isReachable
+            self.syncRestTimerSnapshot()
             #if DEBUG
             let reachable = session.isReachable
             DebugLogger.info("Watch reachability changed: \(reachable)", attributes: ["source": "WatchWorkoutController"])
@@ -280,6 +314,16 @@ extension WatchWorkoutController: WCSessionDelegate {
         replyHandler: @escaping ([String: Any]) -> Void
     ) {
         Task { @MainActor in
+            if message["restTimerSyncRequest"] as? Bool == true {
+                guard let snapshot = self.restTimerSnapshotProvider?(),
+                      let data = try? JSONEncoder().encode(snapshot) else {
+                    replyHandler(["received": false])
+                    return
+                }
+                try? session.updateApplicationContext([WCMessageKey.restTimerEvent: data])
+                replyHandler([WCMessageKey.restTimerEvent: data])
+                return
+            }
             handleIncomingMessage(message)
             replyHandler(["received": true])
         }
@@ -287,6 +331,10 @@ extension WatchWorkoutController: WCSessionDelegate {
 
     @MainActor
     private func handleIncomingMessage(_ message: [String: Any]) {
+        if message["restTimerSyncRequest"] as? Bool == true {
+            syncRestTimerSnapshot()
+        }
+
         // Handle heart rate updates
         if let heartRate = message["heartRate"] as? Double {
             currentHeartRate = heartRate

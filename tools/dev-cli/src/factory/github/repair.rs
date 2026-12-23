@@ -25,6 +25,28 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
         let denied = || {
             Some(Receipt::Failed("Unapproved diff or insufficient QA repair evidence. Preserve refs and request scope review.".into()))
         };
+        // Check and Publish already require the single assigned parent. Only
+        // an unchanged, confirmed recheck tree can carry a QA-only commit.
+        if files.is_empty() && state.recheck_parent(r.parent) {
+            let meta = &commit["commit"];
+            let matches = state.reconciliations.values().any(|c| {
+                c.observed_base.is_some()
+                    && c.request.issue == r.issue
+                    && c.request.candidate == issue.head
+                    && meta["tree"]["sha"] == c.request.tree
+                    && c.request.recheck.as_ref().is_some_and(|a| a.task == r.key)
+            });
+            if matches
+                && qa_record(meta).is_some()
+                && self
+                    .tip(&format!("factory/task-{}-{run}", r.issue))?
+                    .as_str()
+                    == sha
+                && self.tip(&format!("factory/issue-{}", r.issue))?.as_str() == sha
+            {
+                return plain();
+            }
+        }
         // A full page might hide further files. Never infer scope from a prefix.
         if files.is_empty() || files.len() >= 100 {
             return denied();
@@ -180,7 +202,6 @@ mod tests {
             "ios/BradOS/BradOS/Views/Auth.swift",
             "ios/BradOS/BradOS/Views/.X.swift",
             "ios/BradOS/BradOS/Views2/Bad.swift",
-            "ios/BradOS/BradOS/Views/Second.swift",
             "factory/file.swift",
             VIEW,
         ] {
@@ -188,6 +209,13 @@ mod tests {
             bad.paths.insert(path.into());
             assert!(!s.allows_repair(&p, 2, &bad), "{path}");
         }
+        let mut pair = repair.clone();
+        pair.paths
+            .insert("ios/BradOS/BradOS/Views/Second.swift".into());
+        assert!(s.allows_repair(&p, 2, &pair));
+        pair.paths
+            .insert("ios/BradOS/BradOS/Views/Third.swift".into());
+        assert!(!s.allows_repair(&p, 2, &pair));
         assert!(!s.allows_repair(&policy(), 2, &repair));
         repair.paths.remove(MODEL);
         assert!(s.allows_repair(&p, 2, &repair));

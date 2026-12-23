@@ -121,6 +121,22 @@ mod tests {
         };
         assert!(eligible(&s, &item));
         assert!(starved(&s));
+        let mut partial = s.clone();
+        partial.capacity = Some((5, Default::default()));
+        for n in 3..=7 {
+            let mut r = s.runs[&2].clone();
+            r.slot = (n - 3) as u32;
+            r.phase = if n == 4 {
+                RunPhase::Escalated
+            } else {
+                RunPhase::Running
+            };
+            r.stopped = None;
+            partial.runs.insert(n, r);
+            assert_eq!(starved(&partial), n < 7);
+        }
+        partial.capacity = Some((0, Default::default()));
+        assert!(!starved(&partial));
         s.paused.insert(1);
         assert!(!eligible(&s, &item));
         assert!(!starved(&s));
@@ -210,7 +226,10 @@ struct RetainedRepair {
 }
 
 pub(super) fn starved(s: &Snapshot) -> bool {
-    !s.runs.values().any(|r| r.stopped.is_none())
+    // A reserved slot still consumes capacity. One occupied slot must
+    // not suppress the stall signal for the rest of the pool.
+    let limit = s.capacity.as_ref().map_or(1, |(limit, _)| *limit as usize);
+    s.runs.values().filter(|r| r.stopped.is_none()).count() < limit
         && !s.issues.iter().any(|(id, i)| {
             !s.paused.contains(id)
                 && i.tasks
@@ -238,6 +257,7 @@ fn eligible(s: &Snapshot, item: &Item) -> bool {
         && i.head == item.head
         && i.pr.is_none()
         && i.intent.artifact.is_none()
+        && !decisions::pending(i)
         && !s.paused.contains(&item.issue)
         && s.confirm_blocked(item.issue, &r.key, item.run).is_ok()
         && i.tasks[&r.key].spec.kind == Kind::Code
@@ -262,7 +282,7 @@ fn valid_path(path: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"/-._".contains(&b))
 }
 
-const PREFIX: &str = "Private Code recovery on ";
+pub(super) const PREFIX: &str = "Private Code recovery on ";
 pub(in crate::factory) fn base(s: &Snapshot, parent: Option<u64>) -> Option<&str> {
     let value = s
         .feedback
@@ -341,15 +361,23 @@ impl Service {
             .join("private/automatic-recovery")
             .is_file()
         {
+            let mut reader = None;
+            reports::restore(&self.db, s, &mut self.report_cursor, |thread| {
+                if reader.is_none() {
+                    reader = Socket::connect_host().ok();
+                }
+                reader.as_mut()?.read(thread).ok()
+            });
             if !vm::qualified(&Path::new(identity::ROOT).join("private/vm")) {
                 if self.health.due("vm-qualification", at) {
                     self.health
                         .fail("vm-qualification", Fault::Unconfirmed, at)?;
                 }
-                return Ok(());
+                // A failed simulator qualification blocks native work only.
+                return refill::refill(&self.policy, &mut self.db, s, at, false);
             }
             self.health.clear("vm-qualification", at)?;
-            return refill::refill(&self.policy, &mut self.db, s, at);
+            return refill::refill(&self.policy, &mut self.db, s, at, true);
         }
         let path = Path::new(identity::ROOT).join("private/recovery-batch.json");
         enqueue(&mut self.db, s, at, &path, |issue, head| {
@@ -446,6 +474,7 @@ fn repair(
         || !reason.contains("factory-vm")
         || !reason.contains("refused connections")
         || i.phase != Phase::Active
+        || decisions::pending(i)
         || s.paused.contains(&id)
         || t.spec.kind != Kind::Code
         || t.repairs != 1
@@ -475,9 +504,9 @@ fn repair(
          Verify its HEAD matches the assigned head. Preserve it and reapply only the scoped repair \
          in a fresh private clone. Reproduce CI with the workflow emulator configuration. \
          Use only the new local_vm and fresh evidence. Retain the existing PR and use the exact \
-         assigned issue head as sole parent. If the base moved, also run guest QA against the exact \
-         clean integration merge before publication. Never publish a merge commit.",
-        saved.path,saved.tree
+         assigned issue head as sole parent. Integration advancing alone requires no repeat QA. \
+         Never publish a merge commit.",
+        saved.path, saved.tree
     );
     Some(Envelope {
         at: s.now,

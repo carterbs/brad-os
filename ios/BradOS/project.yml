@@ -146,6 +146,7 @@ targets:
       - path: BradOSWatch
         excludes:
           - "*.entitlements"
+      - path: BradOSCore/Sources/BradOSCore/Services/RestTimerState.swift
     buildToolPlugins:
       - plugin: SwiftLintBuildToolPlugin
         package: SwiftLintPlugins

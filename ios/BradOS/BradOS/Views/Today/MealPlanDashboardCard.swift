@@ -8,13 +8,14 @@ struct MealDayContent: View {
     let meals: [MealPlanEntry]
     var changedSlots: Set<String> = []
     var prepAheadMealIds: Set<String> = []
+    var onMealTap: ((MealPlanEntry) -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space3) {
             Text(dayName)
                 .font(.headline)
                 .fontWeight(.bold)
-                .foregroundColor(Theme.mealPlan)
+                .foregroundColor(Theme.textPrimary)
 
             ForEach(sortedMeals) { entry in
                 mealRow(entry: entry)
@@ -35,6 +36,24 @@ struct MealDayContent: View {
     private func mealRow(entry: MealPlanEntry) -> some View {
         let isChanged = changedSlots.contains(entry.id)
 
+        if let onMealTap, entry.mealId != nil {
+            Button {
+                onMealTap(entry)
+            } label: {
+                mealRowContent(entry: entry, isChanged: isChanged, canPreviewRecipe: true)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Preview ingredients for \(entry.mealName ?? entry.displayLabel)")
+        } else {
+            mealRowContent(entry: entry, isChanged: isChanged, canPreviewRecipe: false)
+        }
+    }
+
+    private func mealRowContent(
+        entry: MealPlanEntry,
+        isChanged: Bool,
+        canPreviewRecipe: Bool
+    ) -> some View {
         HStack(spacing: Theme.Spacing.space3) {
             Image(systemName: mealTypeIcon(entry.mealType))
                 .font(.body)
@@ -52,6 +71,12 @@ struct MealDayContent: View {
             }
 
             Spacer()
+
+            if canPreviewRecipe {
+                Text("Ingredients")
+                    .font(.caption2.weight(.medium))
+                    .foregroundColor(Theme.interactivePrimary)
+            }
 
             if let mealId = entry.mealId, prepAheadMealIds.contains(mealId) {
                 Text("prep")
@@ -100,13 +125,20 @@ struct MealPlanDashboardCard: View {
     var body: some View {
         Button(action: onTap) {
             cardContent
+                .contentShape(Rectangle())
         }
         .buttonStyle(PlainButtonStyle())
-        .onLongPressGesture {
-            let impact = UIImpactFeedbackGenerator(style: .medium)
-            impact.impactOccurred()
-            onLongPress?()
+        .accessibilityIdentifier("today.mealPlanCard")
+        .accessibilityHint("Opens the meal plan. Touch and hold to refresh it.")
+        .accessibilityAction(named: Text("Refresh meal plan")) {
+            refreshMealPlan()
         }
+        .highPriorityGesture(
+            LongPressGesture(minimumDuration: 0.5)
+                .onEnded { _ in
+                    refreshMealPlan()
+                }
+        )
     }
 
     @ViewBuilder
@@ -190,7 +222,7 @@ struct MealPlanDashboardCard: View {
                     Text(entry.mealName ?? "\u{2014}")
                         .font(.subheadline)
                         .foregroundColor(Theme.textPrimary)
-                        .lineLimit(1)
+                        .lineLimit(2)
 
                     Spacer()
 
@@ -204,6 +236,12 @@ struct MealPlanDashboardCard: View {
 
     private var todayDayName: String {
         dateContext.weekdayName
+    }
+
+    private func refreshMealPlan() {
+        let impact = UIImpactFeedbackGenerator(style: .medium)
+        impact.impactOccurred()
+        onLongPress?()
     }
 }
 
@@ -222,7 +260,7 @@ struct MealPlanDashboardCard: View {
     )
     .padding()
     .background(AuroraBackground().ignoresSafeArea())
-    .preferredColorScheme(.dark)
+    .preferredColorScheme(.light)
 }
 
 #Preview("Empty") {
@@ -233,7 +271,7 @@ struct MealPlanDashboardCard: View {
     )
     .padding()
     .background(AuroraBackground().ignoresSafeArea())
-    .preferredColorScheme(.dark)
+    .preferredColorScheme(.light)
 }
 
 #Preview("Loading") {
@@ -244,5 +282,5 @@ struct MealPlanDashboardCard: View {
     )
     .padding()
     .background(AuroraBackground().ignoresSafeArea())
-    .preferredColorScheme(.dark)
+    .preferredColorScheme(.light)
 }

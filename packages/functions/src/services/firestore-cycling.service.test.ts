@@ -7,7 +7,14 @@ vi.mock('node:crypto', () => ({
 }));
 
 const firestoreMocks = createUserScopedFirestoreMocks();
-const { mockDb, mockUsersCollection, mockUserDoc, mockCollection, mockDocRef, mockQueryChain } = firestoreMocks;
+const {
+  mockDb,
+  mockUsersCollection,
+  mockUserDoc,
+  mockCollection,
+  mockDocRef,
+  mockQueryChain,
+} = firestoreMocks;
 const mockGet = mockQueryChain.get;
 const mockSet = mockDocRef.set as ReturnType<typeof vi.fn>;
 const mockUserDocSet = mockUserDoc.set as ReturnType<typeof vi.fn>;
@@ -35,6 +42,7 @@ import {
   deleteCyclingActivity,
   saveActivityStreams,
   getActivityStreams,
+  replaceCyclingActivityFromStrava,
   getCurrentFTP,
   getFTPHistory,
   createFTPEntry,
@@ -42,6 +50,9 @@ import {
   setWeightGoal,
   getStravaTokens,
   setStravaTokens,
+  getStravaSyncStatus,
+  recordStravaSyncCompletion,
+  getStravaSyncErrorMessage,
   deleteStravaTokens,
   setAthleteToUserMapping,
   getUserIdByAthleteId,
@@ -87,6 +98,34 @@ const sampleStravaTokens = {
   athleteId: 99999,
 };
 
+function installSyncStatusTransaction(): {
+  getStoredStatus: () => Record<string, unknown> | null;
+  transactionSet: ReturnType<typeof vi.fn>;
+} {
+  let storedStatus: Record<string, unknown> | null = null;
+  const transaction = {
+    get: vi.fn(async () => ({
+      exists: storedStatus !== null,
+      data: (): Record<string, unknown> | undefined =>
+        storedStatus ?? undefined,
+    })),
+    set: vi.fn((_reference: unknown, data: Record<string, unknown>) => {
+      storedStatus = { ...(storedStatus ?? {}), ...data };
+      return transaction;
+    }),
+  };
+  Object.assign(mockDb, {
+    runTransaction: vi.fn(
+      async (operation: (value: typeof transaction) => Promise<unknown>) =>
+        operation(transaction)
+    ),
+  });
+  return {
+    getStoredStatus: (): Record<string, unknown> | null => storedStatus,
+    transactionSet: transaction.set,
+  };
+}
+
 // ---------- Tests ----------
 
 describe('Firestore Cycling Service', () => {
@@ -98,11 +137,11 @@ describe('Firestore Cycling Service', () => {
     mockQueryChain.orderBy.mockReturnValue(mockQueryChain);
     mockQueryChain.limit.mockReturnValue(mockQueryChain);
     mockQueryChain.where.mockReturnValue(mockQueryChain);
-      mockDocRef.get.mockReset();
-      mockDocRef.set.mockReset();
-      mockUserDocSet.mockReset();
-      mockDocRef.delete.mockReset();
-      mockDocRef.update.mockReset();
+    mockDocRef.get.mockReset();
+    mockDocRef.set.mockReset();
+    mockUserDocSet.mockReset();
+    mockDocRef.delete.mockReset();
+    mockDocRef.update.mockReset();
     mockSet.mockResolvedValue(undefined);
     mockDelete.mockResolvedValue(undefined);
     mockUpdate.mockResolvedValue(undefined);
@@ -115,8 +154,20 @@ describe('Firestore Cycling Service', () => {
       mockGet.mockResolvedValueOnce({
         empty: false,
         docs: [
-          { id: 'act-1', data: (): Record<string, unknown> => ({ ...sampleActivity, date: '2026-02-09' }) },
-          { id: 'act-2', data: (): Record<string, unknown> => ({ ...sampleActivity, date: '2026-02-08' }) },
+          {
+            id: 'act-1',
+            data: (): Record<string, unknown> => ({
+              ...sampleActivity,
+              date: '2026-02-09',
+            }),
+          },
+          {
+            id: 'act-2',
+            data: (): Record<string, unknown> => ({
+              ...sampleActivity,
+              date: '2026-02-08',
+            }),
+          },
         ],
       });
 
@@ -131,7 +182,9 @@ describe('Firestore Cycling Service', () => {
     it('applies limit when provided', async () => {
       mockGet.mockResolvedValueOnce({
         empty: false,
-        docs: [{ id: 'act-1', data: (): Record<string, unknown> => sampleActivity }],
+        docs: [
+          { id: 'act-1', data: (): Record<string, unknown> => sampleActivity },
+        ],
       });
 
       await getCyclingActivities('test-user', 5);
@@ -184,7 +237,9 @@ describe('Firestore Cycling Service', () => {
     it('returns activity by strava id', async () => {
       mockGet.mockResolvedValueOnce({
         empty: false,
-        docs: [{ id: 'act-1', data: (): Record<string, unknown> => sampleActivity }],
+        docs: [
+          { id: 'act-1', data: (): Record<string, unknown> => sampleActivity },
+        ],
       });
 
       const result = await getCyclingActivityByStravaId('test-user', 12345);
@@ -222,7 +277,7 @@ describe('Firestore Cycling Service', () => {
         expect.objectContaining({
           ef: 1.33,
           stravaId: 12345,
-        }),
+        })
       );
     });
   });
@@ -232,7 +287,10 @@ describe('Firestore Cycling Service', () => {
   describe('deleteCyclingActivity', () => {
     it('deletes activity and streams subdoc', async () => {
       // First get: activity doc exists
-      mockGet.mockResolvedValueOnce({ exists: true, data: (): Record<string, unknown> => sampleActivity });
+      mockGet.mockResolvedValueOnce({
+        exists: true,
+        data: (): Record<string, unknown> => sampleActivity,
+      });
       // Second get: streams subdoc exists
       mockGet.mockResolvedValueOnce({ exists: true });
 
@@ -345,8 +403,120 @@ describe('Firestore Cycling Service', () => {
           refreshToken: 'refresh-xyz',
           expiresAt: 1700000000,
           athleteId: 99999,
-        }),
+        })
       );
+    });
+
+    it('writes OAuth tokens to a document separate from durable sync status', async () => {
+      const statusStore = installSyncStatusTransaction();
+      await recordStravaSyncCompletion('test-user', {
+        completedAt: '2026-12-01T10:00:00.000Z',
+        outcome: 'success',
+        imported: true,
+        historyState: 'available',
+      });
+
+      await setStravaTokens('test-user', sampleStravaTokens);
+
+      expect(mockCollection.doc).toHaveBeenCalledWith('stravaSyncStatus');
+      expect(mockCollection.doc).toHaveBeenCalledWith('strava');
+      expect(statusStore.getStoredStatus()).toMatchObject({
+        lastSuccessfulImportAt: '2026-12-01T10:00:00.000Z',
+      });
+      expect(mockSet).toHaveBeenCalledWith(
+        expect.objectContaining({ accessToken: 'access-abc' })
+      );
+      expect(mockSet.mock.calls[0]?.[0]).not.toHaveProperty('lastAttemptAt');
+    });
+  });
+
+  describe('Strava sync status', () => {
+    it('keeps failed attempts while retaining the previous import time and clears the error after retry', async () => {
+      const statusStore = installSyncStatusTransaction();
+      const sensitiveValue = 'fixture-sensitive-upstream-value';
+
+      await recordStravaSyncCompletion('test-user', {
+        completedAt: '2026-12-01T10:00:00.000Z',
+        outcome: 'success',
+        imported: true,
+        historyState: 'available',
+      });
+      await recordStravaSyncCompletion('test-user', {
+        completedAt: '2026-12-02T10:00:00.000Z',
+        outcome: 'failure',
+        errorCode: 'failed',
+      });
+
+      expect(statusStore.getStoredStatus()).toMatchObject({
+        lastAttemptAt: '2026-12-02T10:00:00.000Z',
+        lastOutcome: 'failure',
+        lastSuccessfulImportAt: '2026-12-01T10:00:00.000Z',
+      });
+      expect(JSON.stringify(statusStore.getStoredStatus())).not.toContain(
+        sensitiveValue
+      );
+
+      await recordStravaSyncCompletion('test-user', {
+        completedAt: '2026-12-03T10:00:00.000Z',
+        outcome: 'success',
+        imported: true,
+        historyState: 'available',
+      });
+      mockDocRef.get.mockResolvedValue({
+        exists: true,
+        data: (): Record<string, unknown> =>
+          statusStore.getStoredStatus() ?? {},
+      });
+
+      const status = await getStravaSyncStatus('test-user');
+
+      expect(status).toEqual({
+        lastAttemptAt: '2026-12-03T10:00:00.000Z',
+        lastOutcome: 'success',
+        lastError: null,
+        lastSuccessfulImportAt: '2026-12-03T10:00:00.000Z',
+        historyState: 'available',
+      });
+      expect(getStravaSyncErrorMessage('failed')).toBe(
+        'Strava sync failed. Please try again.'
+      );
+    });
+
+    it('keeps the newest completion when an older overlapping attempt finishes later', async () => {
+      const statusStore = installSyncStatusTransaction();
+
+      await recordStravaSyncCompletion('test-user', {
+        completedAt: '2026-12-03T10:00:00.000Z',
+        outcome: 'success',
+        imported: true,
+        historyState: 'available',
+      });
+      await recordStravaSyncCompletion('test-user', {
+        completedAt: '2026-12-02T10:00:00.000Z',
+        outcome: 'failure',
+        errorCode: 'failed',
+      });
+
+      expect(statusStore.getStoredStatus()).toMatchObject({
+        lastAttemptAt: '2026-12-03T10:00:00.000Z',
+        lastOutcome: 'success',
+        lastErrorCode: null,
+        lastSuccessfulImportAt: '2026-12-03T10:00:00.000Z',
+      });
+    });
+
+    it('represents missing sync history explicitly before any attempt', async () => {
+      mockDocRef.get.mockResolvedValue({ exists: false });
+
+      const status = await getStravaSyncStatus('test-user');
+
+      expect(status).toEqual({
+        lastAttemptAt: null,
+        lastOutcome: null,
+        lastError: null,
+        lastSuccessfulImportAt: null,
+        historyState: 'unknown',
+      });
     });
   });
 
@@ -373,6 +543,51 @@ describe('Firestore Cycling Service', () => {
   });
 
   describe('repository-backed stream and update helpers', () => {
+    it('routes in-place Strava replacement through the cycling repository', async () => {
+      const repository = {
+        findAllByUser: vi.fn(),
+        findById: vi.fn(),
+        findByStravaId: vi.fn(),
+        create: vi.fn(),
+        delete: vi.fn(),
+        saveStreams: vi.fn(),
+        getStreams: vi.fn(),
+        update: vi.fn(),
+        replaceFromStrava: vi.fn().mockResolvedValue(true),
+      };
+      const repoSpy = vi
+        .spyOn(repositories, 'getCyclingActivityRepository')
+        .mockReturnValue(
+          repository as unknown as ReturnType<
+            typeof repositories.getCyclingActivityRepository
+          >
+        );
+      const activity = { ...sampleActivity, avgPower: 205 };
+      const streams = {
+        activityId: 'act-1',
+        stravaActivityId: 12345,
+        watts: [200, 205],
+        time: [0, 1],
+        sampleCount: 2,
+      };
+
+      const replaced = await replaceCyclingActivityFromStrava(
+        'test-user',
+        'act-1',
+        activity,
+        streams
+      );
+
+      expect(replaced).toBe(true);
+      expect(repository.replaceFromStrava).toHaveBeenCalledWith(
+        'test-user',
+        'act-1',
+        activity,
+        streams
+      );
+      repoSpy.mockRestore();
+    });
+
     it('should save and read activity streams via repository', async () => {
       const repository = {
         findAllByUser: vi.fn(),
@@ -395,7 +610,9 @@ describe('Firestore Cycling Service', () => {
       const repoSpy = vi
         .spyOn(repositories, 'getCyclingActivityRepository')
         .mockReturnValue(
-          repository as unknown as ReturnType<typeof repositories.getCyclingActivityRepository>
+          repository as unknown as ReturnType<
+            typeof repositories.getCyclingActivityRepository
+          >
         );
 
       await saveActivityStreams('test-user', 'act-1', {
@@ -407,13 +624,17 @@ describe('Firestore Cycling Service', () => {
       });
       const streams = await getActivityStreams('test-user', 'act-1');
 
-      expect(repository.saveStreams).toHaveBeenCalledWith('test-user', 'act-1', {
-        activityId: 'act-1',
-        stravaActivityId: 12345,
-        watts: [100, 120],
-        heartrate: [130, 132],
-        sampleCount: 2,
-      });
+      expect(repository.saveStreams).toHaveBeenCalledWith(
+        'test-user',
+        'act-1',
+        {
+          activityId: 'act-1',
+          stravaActivityId: 12345,
+          watts: [100, 120],
+          heartrate: [130, 132],
+          sampleCount: 2,
+        }
+      );
       expect(streams?.activityId).toBe('act-1');
       expect(repository.getStreams).toHaveBeenCalledWith('test-user', 'act-1');
       repoSpy.mockRestore();
@@ -428,17 +649,26 @@ describe('Firestore Cycling Service', () => {
         delete: vi.fn(),
         saveStreams: vi.fn(),
         getStreams: vi.fn(),
-        update: vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false),
+        update: vi
+          .fn()
+          .mockResolvedValueOnce(true)
+          .mockResolvedValueOnce(false),
       };
 
       const repoSpy = vi
         .spyOn(repositories, 'getCyclingActivityRepository')
         .mockReturnValue(
-          repository as unknown as ReturnType<typeof repositories.getCyclingActivityRepository>
+          repository as unknown as ReturnType<
+            typeof repositories.getCyclingActivityRepository
+          >
         );
 
-      const first = await updateCyclingActivity('test-user', 'act-1', { ef: 1.31 });
-      const second = await updateCyclingActivity('test-user', 'act-2', { ef: 1.22 });
+      const first = await updateCyclingActivity('test-user', 'act-1', {
+        ef: 1.31,
+      });
+      const second = await updateCyclingActivity('test-user', 'act-2', {
+        ef: 1.22,
+      });
 
       expect(first).toBe(true);
       expect(second).toBe(false);
@@ -482,8 +712,20 @@ describe('Firestore Cycling Service', () => {
       const result = await getFTPHistory('test-user');
 
       expect(result).toEqual([
-        { id: 'ftp-a', userId: 'test-user', value: 280, date: '2026-02-10', source: 'test' },
-        { id: 'ftp-b', userId: 'test-user', value: 270, date: '2026-01-20', source: 'manual' },
+        {
+          id: 'ftp-a',
+          userId: 'test-user',
+          value: 280,
+          date: '2026-02-10',
+          source: 'test',
+        },
+        {
+          id: 'ftp-b',
+          userId: 'test-user',
+          value: 270,
+          date: '2026-01-20',
+          source: 'manual',
+        },
       ]);
     });
 
@@ -539,7 +781,10 @@ describe('Firestore Cycling Service', () => {
     it('returns null for athlete mapping when doc is missing or empty', async () => {
       mockGet
         .mockResolvedValueOnce({ exists: false })
-        .mockResolvedValueOnce({ exists: true, data: (): undefined => undefined });
+        .mockResolvedValueOnce({
+          exists: true,
+          data: (): undefined => undefined,
+        });
 
       const missing = await getUserIdByAthleteId(1);
       const empty = await getUserIdByAthleteId(2);
@@ -565,7 +810,7 @@ describe('Firestore Cycling Service', () => {
         expect.objectContaining({
           activityId: 'act-2',
           value: 53.2,
-        }),
+        })
       );
     });
 
@@ -634,7 +879,10 @@ describe('Firestore Cycling Service', () => {
     it('handles null cycling profile and merges updates when setting profile', async () => {
       mockGet
         .mockResolvedValueOnce({ exists: false })
-        .mockResolvedValueOnce({ exists: true, data: (): undefined => undefined });
+        .mockResolvedValueOnce({
+          exists: true,
+          data: (): undefined => undefined,
+        });
 
       const missing = await getCyclingProfile('test-user');
       const empty = await getCyclingProfile('test-user');
@@ -647,7 +895,7 @@ describe('Firestore Cycling Service', () => {
       expect(empty).toBeNull();
       expect(mockSet).toHaveBeenCalledWith(
         { userId: 'test-user', weightKg: 75, maxHR: 188 },
-        { merge: true },
+        { merge: true }
       );
       expect(saved).toEqual({ userId: 'test-user', weightKg: 75, maxHR: 188 });
     });

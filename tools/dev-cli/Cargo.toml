@@ -36,6 +36,10 @@ name = "brad-qa-stop"
 path = "src/bin/qa-stop.rs"
 
 [[bin]]
+name = "factory-promotion"
+path = "src/bin/factory-promotion.rs"
+
+[[bin]]
 name = "brad-deploy-cloud-run"
 path = "src/bin/deploy-cloud-run.rs"
 
@@ -54,6 +58,7 @@ ctrlc = { version = "3.4.4", features = ["termination"] }
 crc32fast = "1"
 serde_json = "1"
 tempfile = "3"
+time = { version = "0.3", features = ["parsing"] }
 regex = "1"
 rusqlite = { version="0.32", features=["bundled"] }
 sha2 = "0.10"

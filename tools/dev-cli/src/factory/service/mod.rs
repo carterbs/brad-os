@@ -17,11 +17,27 @@ pub mod health;
 pub(in crate::factory) mod identity;
 use health::{Fault, Monitor};
 pub(super) mod backlog;
+mod checkpoint;
+pub(in crate::factory) mod conflict;
+pub(in crate::factory) mod continuation;
+pub(in crate::factory) mod decisions;
+mod grants;
+pub use decisions::{decision_kind, recovery_route, SCOPE as CONFLICT_SCOPE};
+
+/// A new stop after a rebuild deserves attention even if the cause has changed.
+pub fn stopped_after_redo(state: &Snapshot, run: u64) -> bool {
+    state
+        .runs
+        .get(&run)
+        .is_some_and(|r| continuation::already_redone(state, r))
+}
+mod handoff;
 mod merge;
 mod observe;
 mod planner;
 mod qa_route;
 pub(super) mod refill;
+mod reports;
 #[doc(hidden)]
 pub use refill::replay_refresh;
 
@@ -46,6 +62,8 @@ fn live_guidance(role: Role) -> &'static str {
 #[test]
 fn live_roles_and_refresh_keep_the_seed_read_only() {
     assert!(live_guidance(Role::Planner).contains("two exclusive"));
+    assert!(live_guidance(Role::Planner)
+        .contains("Do not create a Check to repeat routine Code verification"));
     assert!(live_guidance(Role::Worker).contains("QA-Tree"));
     assert!(live_guidance(Role::Inspector).contains("named concrete risk"));
     assert!(live_guidance(Role::Integrator).contains("No routine Integrator"));
@@ -53,7 +71,7 @@ fn live_roles_and_refresh_keep_the_seed_read_only() {
     let refresh = include_str!("../../../../../factory/prompts/refresh.md");
     assert!(refresh.contains("git clone --no-local --no-checkout"));
     assert!(refresh.contains("Never fetch or create worktrees in the seed"));
-    assert!(refresh.contains("DOT: BASE_REFRESH"));
+    assert!(refresh.contains("log_sha256"));
 }
 
 // A refresh and the subsequent Code run have different authority. Build the
@@ -67,7 +85,7 @@ fn refresh_assignment(source: &Value) -> Value {
             "kind": "Check",
             "paths": [],
             "objective": "Read-only integration refresh. Never publish or modify the seed.",
-            "evidence": "Validate the exact merged tree with scripts/factory-worker-test npm run validate. Return DOT: BASE_REFRESH per instructions or report the blocker. Do not run SwiftPM, Xcode or simulator checks here. A separate Code worker owns fresh VM QA."
+            "evidence": "Validate the exact merged tree with scripts/factory-worker-test npm run validate. Return the structured validated proof or report the blocker. Do not run SwiftPM, Xcode or simulator checks here. A separate Code worker owns fresh VM QA."
         }
     });
     for key in [
@@ -114,9 +132,103 @@ fn refresh_cannot_inherit_code_or_delivery_instructions() {
         }
         let body = check.to_string();
         assert!(!body.contains("old") && !body.contains("swift test"));
-        assert!(body.contains("npm run validate") && body.contains("DOT: BASE_REFRESH"));
+        assert!(body.contains("npm run validate") && body.contains("structured validated proof"));
         assert_eq!(original["task"]["evidence"], "swift test");
     }
+}
+
+// Only a narrow set of build and verification inputs is UI-independent.
+// Any explicit native acceptance step or mixed scope keeps the VM route.
+pub(super) fn tooling(spec: &Spec) -> bool {
+    spec.kind == Kind::Code
+        && spec.resources.is_empty()
+        && !spec.paths.is_empty()
+        && spec.paths.iter().all(|p| {
+            !p.contains("..")
+                && (p.starts_with("tools/dev-cli/examples/")
+                    || p.starts_with("tools/dev-cli/src/factory/")
+                    || p.starts_with("tools/dev-cli/tests/factory_") && p.ends_with(".rs")
+                    || p.starts_with("docs/factory/")
+                    || p.starts_with("formal/factory/")
+                    || matches!(
+                        p.as_str(),
+                        "scripts/run-integration-tests.sh"
+                            | "scripts/run-integration-tests.test.ts"
+                            | "tools/dev-cli/factory-mutations.md"
+                            | "tools/dev-cli/src/integration_tests_runner.rs"
+                    ))
+        })
+        && ![&spec.objective, &spec.evidence, &spec.rationale]
+            .into_iter()
+            .chain(&spec.criteria)
+            .any(|line| native_requirement(line))
+}
+fn native_requirement(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| matches!(word, "ios" | "ui" | "app"))
+        || [
+            "simulator",
+            "physical device",
+            "swift",
+            "xctest",
+            "mac_qa",
+            "screenshot",
+            "factory-vm",
+            "iphone",
+            "healthkit",
+            "xcode",
+        ]
+        .iter()
+        .any(|w| lower.contains(w))
+}
+pub(super) fn tooling_checks(i: &Issue, r: &Run) -> bool {
+    let spec = &i.tasks[&r.key].spec;
+    tooling(spec)
+        && i.pr.is_none()
+        && ![&i.intent.outcome, &i.intent.constraints]
+            .into_iter()
+            .chain(&i.intent.criteria)
+            .any(|line| native_requirement(line))
+        && spec.deps.iter().all(|k| {
+            i.tasks.get(k).is_some_and(|t| {
+                t.spec.kind == Kind::Check
+                    && matches!(t.status,Status::Satisfied(n) if r.deps.get(k)==Some(&n))
+            })
+        })
+}
+fn route_tools(prompt: &mut Value) {
+    prompt.as_object_mut().unwrap().remove("mac_qa");
+    prompt["allowed_paths"] = prompt["task"]["paths"].clone();
+    prompt["local_tools"]=json!(format!("Use {}/bin/verification as V. Before testing create private writable temp and Codex directories in the job. Set TMPDIR and CODEX_HOME to their absolute paths, JAVA_TOOL_OPTIONS=-Djava.io.tmpdir=$TMPDIR and put /opt/homebrew/opt/openjdk@21/bin on PATH. For verify_factory use $V/tla2tools.jar after checking the expected SHA256 in the source. For pinned Codex and Kani use $V/npm/node_modules/.bin and $V/bin first on PATH. For Kani only, make a private copy of $V/home and set HOME to that copy and RUSTUP_HOME, CARGO_HOME and KANI_HOME to its .rustup, .cargo and .kani subdirectories. Check versions against the assigned workflow. No registry install needed. If TLC is missing before editing or publishing, return blocked with reason DOT: MISSING_TOOL TLC unpublished.",identity::ROOT));
+    prompt["verification"]=json!("Build tooling only. Run all approved tooling checks, preserve baseline evidence, npm run validate, normal hooks and protected CI. Record QA-Tree, QA-Tests, QA-Review and QA-UI with an explanation of why no UI is affected. Do not launch the app or request screenshots. If any approved requirement needs native QA, stop and report it.");
+}
+
+// Only Check tasks asking for executable native verification borrow the
+// simulator broker. The read profile and the evidence schema stay unchanged.
+fn native_check(spec: &Spec, profile: Option<&str>, refresh: bool) -> bool {
+    !refresh
+        && profile == Some("read")
+        && spec.kind == Kind::Check
+        && [&spec.objective, &spec.evidence]
+            .into_iter()
+            .chain(&spec.criteria)
+            .any(|s| {
+                let text = s.to_ascii_lowercase();
+                [
+                    "simulator",
+                    "xcuitest",
+                    "xctest",
+                    "bradostests",
+                    "factory-vm",
+                    "locked-mac-qa",
+                    "swift test",
+                    "mac_qa",
+                ]
+                .iter()
+                .any(|k| text.contains(k))
+            })
 }
 
 // App Server can retain the previous shell environment on thread/resume.
@@ -127,6 +239,19 @@ fn worker_thread<'a>(
     reserved: bool,
     refresh: bool,
 ) -> Option<&'a str> {
+    if reserved {
+        prompt["watch_qa"] = json!(include_str!("../../../../../factory/prompts/watch.md"));
+        prompt["journey_preflight"] = json!(include_str!(
+            "../../../../../factory/prompts/journey-preflight.md"
+        ));
+    }
+    if reserved && prompt["task"]["kind"] == "Check" {
+        prompt["local_vm"] = json!(include_str!(
+            "../../../../../factory/prompts/native-check.md"
+        ));
+        prompt["allowed_paths"] = json!([]);
+        return None;
+    }
     if reserved {
         qa_route::apply(prompt);
         // The project-wide planner allowlist can include files the current
@@ -145,6 +270,63 @@ fn worker_thread<'a>(
 }
 
 #[test]
+fn only_assigned_native_checks_get_read_only_vm() {
+    let mut task = fixtures::spec();
+    task.kind = Kind::Check;
+    task.objective = "Inspect the implementation.".into();
+    task.evidence = "Source inspection only.".into();
+    task.criteria.clear();
+    assert!(!native_check(&task, Some("read"), false));
+    task.criteria
+        .insert("Confirm backgrounding on the simulator".into());
+    assert!(native_check(&task, Some("read"), false));
+    for role in [None, Some("code"), Some("integration")] {
+        assert!(!native_check(&task, role, false));
+    }
+    assert!(!native_check(&task, Some("read"), true));
+    for kind in [Kind::Planning, Kind::Code, Kind::Integration, Kind::Review] {
+        task.kind = kind;
+        assert!(!native_check(&task, Some("read"), false));
+    }
+    task.kind = Kind::Check;
+    task.criteria.clear();
+    task.evidence = "Run BradOSTests in isolation".into();
+    assert!(native_check(&task, Some("read"), false));
+    task.evidence.clear();
+    task.objective = "Run XCTest".into();
+    assert!(native_check(&task, Some("read"), false));
+}
+
+#[test]
+fn native_check_preserves_evidence_and_never_inherits_publication() {
+    let prior = Binding::new(7, "old".into(), "turn".into()).unwrap();
+    let mut p = json!({"allowed_paths":["ios"],"task":{"kind":"Check","paths":["ios/A.swift"],"evidence":"exercise relaunch"}});
+    let task = p["task"].clone();
+    assert_eq!(worker_thread(&mut p, Some(&prior), true, false), None);
+    assert_eq!(p["task"], task);
+    assert!(p["journey_preflight"]
+        .as_str()
+        .unwrap()
+        .contains("-typecheck"));
+    assert_eq!(p["allowed_paths"], json!([]));
+    for k in ["scope", "repair", "mac_qa"] {
+        assert!(p[k].is_null());
+    }
+    let vm = p["local_vm"].as_str().unwrap();
+    for text in [
+        "factory-vm",
+        "QA-Tree",
+        "--brados-core",
+        "BradOSTests",
+        "Never edit",
+        "evidence",
+    ] {
+        assert!(vm.contains(text), "{text}");
+    }
+    assert!(!vm.contains("Publish only"));
+}
+
+#[test]
 fn vm_repairs_never_reuse_a_dead_channel() {
     let old = Binding::new(1, "old".into(), "turn".into()).unwrap();
     let mut prompt = json!({"allowed_paths":["ios"], "task":{"paths":["ios/App.swift"]}});
@@ -154,7 +336,18 @@ fn vm_repairs_never_reuse_a_dead_channel() {
     );
     assert_eq!(worker_thread(&mut prompt, Some(&old), false, true), None);
     assert_eq!(prompt["allowed_paths"], json!(["ios"]));
+    assert!(prompt["journey_preflight"].is_null());
     assert_eq!(worker_thread(&mut prompt, None, true, false), None);
+    let quick = prompt["journey_preflight"].as_str().unwrap();
+    for rule in [
+        "optional",
+        "-typecheck",
+        "-module-cache-path",
+        "factory-vm",
+        "never counts as QA",
+    ] {
+        assert!(quick.contains(rule));
+    }
     assert_eq!(prompt["allowed_paths"], json!(["ios/App.swift"]));
     assert!(prompt["scope"].as_str().unwrap().contains("--no-renames"));
     assert!(prompt["repair"].is_null());
@@ -222,16 +415,38 @@ pub struct Service {
     socket: Option<Socket>,
     wake: bool,
     next_read: Instant,
+    report_cursor: u64,
     next_batch: Instant,
     health: Monitor,
     retry_protection: Instant,
     polls: BTreeMap<String, Instant>,
     merge_enabled: bool,
+    cache: checkpoint::cache::Reaper,
+    renewal: grants::Renewal,
     vm_leases: BTreeMap<u64, vm::Lease>,
-    _lock: File,
+    _lock: ExecutorLock,
 }
 
-pub(super) fn executor_lock(path: &Path) -> Result<File, String> {
+pub(super) struct ExecutorLock(File);
+impl Drop for ExecutorLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+#[test]
+fn completed_executor_unlocks_even_if_a_child_inherited_the_descriptor() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.db");
+    let lock = executor_lock(&path).unwrap();
+    let inherited = lock.0.try_clone().unwrap();
+    assert!(executor_lock(&path).is_err());
+    drop(lock);
+    assert!(executor_lock(&path).is_ok());
+    drop(inherited);
+}
+
+pub(super) fn executor_lock(path: &Path) -> Result<ExecutorLock, String> {
     // Separate from SQLite's POSIX locks. Release automatically on process death.
     let mut name = path.as_os_str().to_owned();
     name.push(".executor.lock");
@@ -244,7 +459,7 @@ pub(super) fn executor_lock(path: &Path) -> Result<File, String> {
         .map_err(|e| e.to_string())?;
     lock.try_lock()
         .map_err(|e| format!("cannot acquire factory executor lock: {e}"))?;
-    Ok(lock)
+    Ok(ExecutorLock(lock))
 }
 pub(super) fn service_pin(
     cwd: &str,
@@ -316,11 +531,14 @@ impl Service {
             socket: None,
             wake: true,
             next_read: Instant::now(),
+            report_cursor: 0,
             next_batch: Instant::now(),
             health: Monitor::open(&path)?,
             retry_protection: Instant::now(),
             polls: BTreeMap::new(),
             merge_enabled,
+            cache: Default::default(),
+            renewal: Default::default(),
             vm_leases: BTreeMap::new(),
             _lock: lock,
         };
@@ -410,9 +628,11 @@ impl Service {
         let preflight = spec.kind == Kind::Code
             && state.project == "brados-live"
             && refill::refresh(&state, attempt.parent);
-        let refresh =
-            preflight || (spec.kind == Kind::Integration && state.project == "brados-live");
-        if refresh && !preflight {
+        let review = state.project == "brados-live" && continuation::reviewing(&state, attempt);
+        let refresh = review
+            || preflight
+            || (spec.kind == Kind::Integration && state.project == "brados-live");
+        if refresh && !preflight && !review {
             let current = &state.issues[&issue];
             let deadline = Instant::now() + Duration::from_secs(45);
             if let Some(report) = merge::prepare(
@@ -423,10 +643,7 @@ impl Service {
                     && self.merge_enabled
                     && self.agents.endpoint == identity::ENDPOINT,
                 |p| github::get(p, deadline),
-                || {
-                    identity::check_profiles(Path::new(identity::ROOT))
-                        .and_then(|_| identity::provision("integration"))
-                },
+                || identity::provision("integration").map(|_| ()),
                 merge::execute,
             ) {
                 return self.report(run, report);
@@ -435,7 +652,26 @@ impl Service {
         let private = (spec.kind == Kind::Code && state.project == "brados-live")
             .then(|| backlog::base(&state, attempt.parent))
             .flatten();
-        let resume = if private.is_some() { None } else { resume };
+        let proposal = conflict::target(&state, attempt);
+        if let Some(x) = proposal.as_ref().filter(|_| !attempt.deps.is_empty()) {
+            let deadline = Instant::now() + Duration::from_secs(45);
+            if reconcile::baseline::preflight(&state, run, x, |path| github::get(path, deadline))
+                .is_none()
+            {
+                return self.report(
+                    run,
+                    Report::Blocked("Cannot verify historical baseline conflict assignment".into()),
+                );
+            }
+        }
+        let resume = if proposal.is_some()
+            || private.is_some()
+            || continuation::repairing(&state, attempt)
+        {
+            None
+        } else {
+            resume
+        };
         let prior = resume.as_deref().map(Binding::restore).transpose()?;
         if prior
             .as_ref()
@@ -500,7 +736,16 @@ impl Service {
         } else {
             codex::output_schema()
         };
-        let instructions = if refresh {
+        let schema = if review {
+            continuation::schema()
+        } else if refresh {
+            handoff::schema()
+        } else {
+            schema
+        };
+        let mut instructions = if review {
+            continuation::INSTRUCTIONS.to_owned()
+        } else if refresh {
             prompt["role"] = json!("Worker");
             format!(
                 "{}\n\n{}",
@@ -520,10 +765,10 @@ impl Service {
         };
         let profile = if artifact.is_none() && self.agents.endpoint == identity::ENDPOINT {
             let role = identity::profile(if refresh { Kind::Check } else { spec.kind });
-            if let Err(error) = identity::check_profiles(Path::new(identity::ROOT))
-                .and_then(|_| identity::provision(role))
-            {
-                return self.report(run, Report::Blocked(error));
+            match identity::provision(role) {
+                Ok(expires) if role == "code" => self.renewal.record(expires),
+                Ok(_) => (),
+                Err(error) => return self.report(run, Report::Blocked(error)),
             }
             Some(role)
         } else {
@@ -532,37 +777,51 @@ impl Service {
         // Only a privileged operator can enable the local kit. No assignment
         // fields or repository files select the host, VM or capability.
         let vm_root = Path::new(identity::ROOT).join("private/vm");
-        let reserved = if profile == Some("code")
-            && spec.kind == Kind::Code
-            && vm_root.join("enabled").is_file()
-        {
-            if !vm::qualified(&vm_root) {
-                return self.report(
-                    run,
-                    Report::Blocked(
-                        "VM pool changed. Run the offline qualification journey before worker QA."
-                            .into(),
-                    ),
-                );
+        let tools_only = profile == Some("code")
+            && state.project == "brados-live"
+            && !refresh
+            && tooling_checks(&state.issues[&issue], attempt)
+            && !state.recheck_parent(attempt.parent)
+            && !refill::required(&state, attempt.parent);
+        let check_vm = native_check(&spec, profile, refresh);
+        let native =
+            check_vm || (profile == Some("code") && !tools_only && spec.kind == Kind::Code);
+        if profile.is_some() {
+            if let Err(reason) =
+                handoff::ready(&Path::new(identity::ROOT).join("bin"), tools_only, native)
+            {
+                eprintln!("worker preflight for {run}: {reason}");
+                return self.report(run, Report::Transient);
+            }
+        }
+        if tools_only {
+            route_tools(&mut prompt);
+        }
+        let reserved = if native {
+            if !vm_root.join("enabled").is_file() || !vm::qualified(&vm_root) {
+                eprintln!("worker preflight for {run}: waiting for qualified VM");
+                return self.report(run, Report::Transient);
             }
             match vm::Lease::reserve() {
                 Ok(pair) => {
-                    prompt["local_vm"] =
-                        json!(include_str!("../../../../../factory/prompts/local-vm.md"));
+                    if check_vm {
+                        instructions.push_str("\n\nFor this Check use the read-only local_vm instructions. Code repair and publication directions do not apply.");
+                    } else {
+                        prompt["local_vm"] =
+                            json!(include_str!("../../../../../factory/prompts/local-vm.md"));
+                    }
                     Some(pair)
                 }
                 Err(_) => {
-                    return self.report(
-                        run,
-                        Report::Blocked("cannot reserve local QA channel".into()),
-                    )
+                    eprintln!("worker preflight for {run}: VM broker unavailable");
+                    return self.report(run, Report::Transient);
                 }
             }
         } else {
             None
         };
         if let Some(base) = private {
-            if reserved.is_none() {
+            if reserved.is_none() && !tools_only {
                 return self.report(
                     run,
                     Report::Blocked("private recovery requires fresh VM".into()),
@@ -581,14 +840,80 @@ impl Service {
                 Report::Blocked("automatic recovery requires fresh VM".into()),
             );
         }
-        let resume_thread = worker_thread(&mut prompt, prior.as_ref(), reserved.is_some(), refresh);
-        if refresh {
+        let resume_thread = worker_thread(
+            &mut prompt,
+            prior.as_ref(),
+            reserved.is_some(),
+            refresh || tools_only,
+        );
+        if review {
+            let problem = self
+                .db
+                .question(
+                    continuation::original(&state, attempt).ok_or("missing stopped assignment")?,
+                )?
+                .unwrap_or_else(|| continuation::NO_DETAIL.into());
+            prompt = continuation::assignment(&state, attempt, &problem);
+            if profile.is_some() && matches!(spec.kind, Kind::Code | Kind::Check) {
+                checkpoint::assess(
+                    &Path::new(identity::ROOT).join("private"),
+                    Path::new("/private/tmp"),
+                    &state,
+                    run,
+                    &mut prompt,
+                    |n| self.db.assigned_head(n).ok(),
+                );
+            }
+        } else if refresh {
             prompt = refresh_assignment(&prompt);
         } else if state.recheck_parent(attempt.parent) {
             if let Err(reason) = recheck_prompt(&mut prompt, reserved.is_some(), prior.is_some()) {
                 return self.report(run, Report::Blocked(reason));
             }
         }
+        if let Some(x) = proposal {
+            if review || refresh || spec.kind != Kind::Code || (!tools_only && reserved.is_none()) {
+                return self.report(
+                    run,
+                    Report::Blocked("Conflict resolution requires an isolated Code worker".into()),
+                );
+            }
+            conflict::configure(&state, attempt, &mut prompt, &x, |n| {
+                self.db.question(n).ok().flatten()
+            });
+            instructions.push_str("\n\n");
+            instructions.push_str(include_str!("../../../../../factory/prompts/conflict.md"));
+        }
+        if state.project == "brados-live"
+            && (review || matches!(spec.kind, Kind::Code | Kind::Check | Kind::Review))
+        {
+            reports::attach(&state, attempt, &mut prompt, |n| {
+                self.db.report_for(n).ok()?.map(|(h, v, _)| (h, v))
+            });
+        }
+        if profile.is_some()
+            && state.project == "brados-live"
+            && !refresh
+            && matches!(spec.kind, Kind::Code | Kind::Check)
+        {
+            match checkpoint::attach(
+                &Path::new(identity::ROOT).join("private"),
+                Path::new("/private/tmp"),
+                &state,
+                run,
+                &mut prompt,
+                |n| self.db.assigned_head(n).ok(),
+            ) {
+                Ok(()) => instructions.push_str(checkpoint::INSTRUCTIONS),
+                Err(e) => eprintln!(
+                    "worker {run} using private mktemp without checkpoint registration ({:?})",
+                    e.kind()
+                ),
+            }
+        }
+        instructions.push_str(decisions::GUIDANCE);
+        let text = prompt.to_string();
+        let tag = self.db.prepare_launch(&state, run, key, &text)?;
         let result = self.socket.as_mut().ok_or("disconnected")?.launch(
             profile,
             reserved.as_ref().map(|(lease, _)| lease.credential()),
@@ -597,9 +922,13 @@ impl Service {
             &spec.effort,
             &self.cwd,
             &instructions,
-            &prompt.to_string(),
+            &text,
             schema,
             resume_thread,
+            |thread| {
+                self.db.arm_launch(key, &tag, thread)?;
+                Ok(tag)
+            },
         );
         let (thread, turn) = match result {
             Ok(ids) => ids,
@@ -627,7 +956,7 @@ impl Service {
             if attempt.phase == RunPhase::Running && attempt.quarantine.is_none() {
                 if let Some(session) = &attempt.session {
                     if Binding::restore(session)? == binding {
-                        lease.bind(socket, session.clone(), vm_root);
+                        lease.bind(socket, session.clone(), vm_root, run);
                         self.vm_leases.insert(run, lease);
                     }
                 }
@@ -730,6 +1059,12 @@ impl Service {
     }
 
     fn poll_github(&mut self) -> Result<(), String> {
+        self.poll_using(github::poll)
+    }
+    fn poll_using(
+        &mut self,
+        poll: impl Fn(&str, &str, &Policy, &Snapshot, &Effect) -> Result<Option<Receipt>, String>,
+    ) -> Result<(), String> {
         let state = self.db.snapshot()?;
         self.polls.retain(|k, _| state.pending.contains_key(k));
         // Service the oldest due poll first. A slow remote cannot consume
@@ -754,6 +1089,9 @@ impl Service {
             // A concurrent publication can advance the head between the
             // terminal read, inbox commit and this check, including on restart.
             if let Effect::Check { run, parent } = &effect {
+                if !self.health.check_due(&format!("poll/{key}"), now()?) {
+                    continue;
+                }
                 let r = &state.runs[run];
                 let task = &state.issues[&r.issue].tasks[&r.key];
                 if matches!(task.spec.kind, Kind::Check | Kind::Review)
@@ -768,7 +1106,7 @@ impl Service {
                     continue;
                 }
             }
-            let receipt = github::poll(
+            let receipt = poll(
                 &self.agents.repo,
                 &self.agents.base,
                 &self.policy,
@@ -788,9 +1126,10 @@ impl Service {
                     v
                 }
                 Err(e) => {
-                    let fault = match e.as_str() {
-                        github::GH_LIMIT => Fault::GithubLimit,
-                        github::GH_TIMEOUT => Fault::GithubTimeout,
+                    let fault = match &effect {
+                        Effect::Check { .. } => Fault::github(&e),
+                        _ if e == github::GH_LIMIT => Fault::GithubLimit,
+                        _ if e == github::GH_TIMEOUT => Fault::GithubTimeout,
                         _ => Fault::Github,
                     };
                     self.health.fail(&format!("poll/{key}"), fault, now()?)?;
@@ -817,10 +1156,12 @@ impl Service {
     }
     fn cycle(&mut self) -> Result<(), String> {
         self.drain()?;
-        let state = self.db.snapshot()?;
+        let mut state = self.db.snapshot()?;
         if Instant::now() >= self.next_batch {
             self.next_batch = Instant::now() + Duration::from_secs(30);
             self.recover_private(&state, now()?)?;
+            // Refill can reserve another attempt. Recheck before releasing leases or caches.
+            state = self.db.snapshot()?;
         }
         self.vm_leases.retain(|id, lease| {
             state.runs.get(id).is_some_and(|run| {
@@ -829,6 +1170,12 @@ impl Service {
                     && !state.recovering.contains(id)
             })
         });
+        // The executor lock spans this pass and every dispatch/recovery.
+        // A stopped VM lease has been dropped before touching any outputs.
+        if self.agents.endpoint == identity::ENDPOINT && state.project == "brados-live" {
+            self.cache.tick(&state, &self.vm_leases);
+            self.renew_code(&state, now()?, identity::provision);
+        }
         let at = now()?;
         for (&id, run) in &state.runs {
             if run.phase == RunPhase::Unknown
@@ -994,6 +1341,21 @@ pub(super) mod tests {
         run: u64,
         read_back: bool,
     ) {
+        let call = if read_back {
+            json!({"name":"live_get_request","arguments":{"request_id":format!("fixture-recovery-{run}")}})
+        } else {
+            json!({"name":"live_resolve_stopped_task","arguments":{
+                "request_id":format!("fixture-recovery-{run}"),"expected_version":version,"issue":1,"task":"a","run":run,
+                "rationale":"fixed","options":["Use local data","Try an empty fixture"]}})
+        };
+        let receipt = call_mcp(root, call);
+        assert_eq!(
+            receipt["status"],
+            if read_back { "applied" } else { "queued" }
+        );
+    }
+
+    fn call_mcp(root: &Path, call: Value) -> Value {
         use std::{
             io::Write,
             process::{Command as Process, Stdio},
@@ -1025,13 +1387,6 @@ pub(super) mod tests {
             .spawn()
             .unwrap();
         let mut stdin = child.stdin.take().unwrap();
-        let call = if read_back {
-            json!({"name":"live_get_request","arguments":{"request_id":format!("fixture-recovery-{run}")}})
-        } else {
-            json!({"name":"live_resolve_stopped_task","arguments":{
-                "request_id":format!("fixture-recovery-{run}"),"expected_version":version,"issue":1,"task":"a","run":run,
-                "rationale":"fixed","options":["Use local data","Try an empty fixture"]}})
-        };
         for message in [
             json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}}),
             json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
@@ -1053,12 +1408,130 @@ pub(super) mod tests {
         assert_eq!(frame["result"]["isError"], false, "{frame}");
         let receipt: Value =
             serde_json::from_str(frame["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(
-            receipt["status"],
-            if read_back { "applied" } else { "queued" }
-        );
+        receipt
     }
 
+    #[test]
+    fn check_alarm_is_local_and_recoverable() {
+        check_alarm(false)
+    }
+    #[test]
+    #[ignore = "requires FACTORY_MCP_BIN, offline fixture"]
+    fn check_alarm_stdio() {
+        check_alarm(true)
+    }
+    fn check_alarm(mcp: bool) {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("factory.db");
+        drop(Store::open(&path, policy()).unwrap());
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../factory/agents.toml");
+        let mut host = Service::open(
+            &path,
+            policy(),
+            fixture_agents(&manifest),
+            tmp.path(),
+            None,
+            false,
+        )
+        .unwrap();
+        for id in [1, 2] {
+            let mut input = agree(id);
+            input.at = now().unwrap();
+            host.db.apply(&input).unwrap();
+            for report in [Report::Plan(fixtures::plan()), Report::Submitted] {
+                let (_, Effect::Launch { run, .. }) = host.db.service_claim().unwrap().unwrap()
+                else {
+                    panic!()
+                };
+                host.report(run, report).unwrap();
+            }
+            assert!(matches!(
+                host.db.service_claim().unwrap(),
+                Some((_, Effect::Check { .. }))
+            ));
+        }
+        let s = host.db.snapshot().unwrap();
+        let key = s
+            .pending
+            .iter()
+            .find(|(_, e)| matches!(e, Effect::Check { run: 2, .. }))
+            .unwrap()
+            .0
+            .clone();
+        let scope = format!("poll/{key}");
+        host.poll_using(|_, _, _, _, _| Err(github::GH_MISSING.into()))
+            .unwrap();
+        host.polls.clear();
+        host.poll_using(|_, _, _, _, e| {
+            assert!(matches!(e, Effect::Check { run: 4, .. }));
+            Ok(Some(Receipt::Verified {
+                candidate: Some("b".repeat(40)),
+            }))
+        })
+        .unwrap();
+        assert!(matches!(
+            host.db.snapshot().unwrap().issues[&2].tasks["a"].status,
+            Status::Integrating(4)
+        ));
+        let at = now().unwrap() - 1200;
+        for n in 1..=5 {
+            host.health
+                .fail(&scope, Fault::GithubSourceMissing, at + n)
+                .unwrap();
+        }
+        host.health = Monitor::open(&path).unwrap();
+        assert!(!host.health.check_due(&scope, at + 604));
+        assert!(host.health.check_due(&scope, at + 605));
+        let history = health::inspect(&path, None, 10).unwrap();
+        assert_eq!(history["records"].as_array().unwrap().len(), 3);
+        let blockers = || {
+            call_mcp(
+                tmp.path(),
+                json!({"name":"live_get_blockers","arguments":{}}),
+            )["blockers"]
+                .clone()
+        };
+        if mcp {
+            let rows = blockers();
+            assert_eq!(rows.as_array().unwrap().len(), 1, "{rows}");
+            assert_eq!(rows[0]["operation"], key);
+            assert_eq!(rows[0]["ref"], "refs/heads/factory/task-1-2");
+            assert_eq!(rows[0]["fault"], "GithubSourceMissing");
+            for (error, expected) in [
+                (github::GH_AUTH, "GithubAuthentication"),
+                (github::GH_DENIED, "GithubForbidden"),
+                (github::GH_HIDDEN, "GithubNotFoundOrHidden"),
+                (github::GH_RATE, "GithubRateLimited"),
+                (github::GH_DOWN, "GithubUnavailable"),
+                (github::GH_TIMEOUT, "GithubTimeout"),
+                (github::GH_LIMIT, "GithubLimit"),
+                ("opaque", "GithubUnknown"),
+            ] {
+                host.health
+                    .fail(&scope, Fault::github(error), at + 6)
+                    .unwrap();
+                let row = &blockers()[0];
+                assert_eq!(row["fault"], expected);
+                assert!(row["action"].is_string());
+            }
+        }
+        host.poll_using(|_, _, _, _, _| {
+            Ok(Some(Receipt::Verified {
+                candidate: Some("c".repeat(40)),
+            }))
+        })
+        .unwrap();
+        assert!(!host.db.snapshot().unwrap().pending.contains_key(&key));
+        assert_eq!(
+            health::inspect(&path, None, 1).unwrap()["records"][0]["kind"],
+            "Recovered"
+        );
+        host.health.fail(&scope, Fault::GithubLimit, at).unwrap();
+        if mcp {
+            assert_eq!(blockers(), json!([]));
+        }
+        host.db.verify_replay().unwrap();
+    }
     fn recovery_roundtrip(mcp: bool) {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("factory.db");

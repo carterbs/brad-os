@@ -6,9 +6,17 @@ The worker owns repairs and repeat verification. An Inspector is optional for an
 
 ## Five workers and two local Macs
 
+When a restart drops a conflict worker’s simulator connection, the host must confirm the stopped turn has lost its lease and no task ref exists. It may then grant one fresh attempt on the same confirmed issue and integration tips. This can add at most one run to the usual three attempts. No old credentials or QA results transfer.
+
+If integration advances before a conflict proposal is published, the implementor can append a single line of observations to the stop reason. Only the next attempt for that same task, revision, issue tip and prior publication receives those observations. They have no authority over the assignment and cannot satisfy a check.
+
+The foreman can include an optional `verification_method` of up to 2048 bytes in a conflict proposal. The host binds it to the resolution and carries it across integration advances for the same issue, task and tip. The implementor must still supply fresh evidence for every required scenario on the combined tree.
+
 The private executor supports five concurrent assignments. Only a native QA request occupies one of two exclusive slots. Other work proceeds while both slots are busy. A request waits up to 20 minutes for a clean slot. There is no global simulator claim for new plans. Existing claims and blocked candidates retain their original rules.
 
-When the assignment includes local_vm, stage your changes and run the following from the worktree. Supply a standalone Swift XCTestCase outside the staged tree. Use XCUIApplication(bundleIdentifier: "com.bradcarter.brad-os"), activate the installed app and check an actual interaction. Capture named XCTAttachment screenshots with lifetime .keepAlways. Follow the launch environment in the assignment when relaunching.
+The implementor owns routine testing, UI verification and repair. An explicitly assigned native Check can use the same disposable guest with read-only GitHub access and a fresh lease. It runs on the clean assigned tree, reports independent observations and cannot publish. Planning, artifact, assessment and refresh assignments receive no guest lease.
+
+For a Code assignment with local_vm, stage your changes and run the following from the worktree. Supply a standalone Swift XCTestCase outside the staged tree. Use XCUIApplication(bundleIdentifier: "com.bradcarter.brad-os"), activate the installed app and check an actual interaction. Capture named XCTAttachment screenshots with lifetime .keepAlways. Follow the launch environment in the assignment when relaunching.
 
 ```sh
 /Users/bradcarter/.local/share/brados-factory/live/bin/factory-vm Journey.swift proof-1

@@ -7,15 +7,18 @@ vars == <<phase, tip, head, invalidated, actor, guards, moved, mode>>
 \* Current version and intent, quiescent owner, PR identity, protection, ordered parents, fixed integration pin and ref.
 \* A divergent tip additionally requires the blocked attempt chain, exact
 \* published ref and identical scoped merges of both inputs onto integration.
+\* RevisionCarry additionally requires prior verified same-intent graph and
+\* an exact owner-approved two-conflict mechanical resolution. It preserves
+\* the stopped Code task and requires new worker QA after confirmation.
 OldTip == IF mode = "Ordinary" THEN "Old" ELSE "Published"
-Init == /\ mode \in {"Ordinary","Verified","Unverified"}
+Init == /\ mode \in {"Ordinary","Verified","Unverified","VerifiedCarry","UnverifiedCarry"}
         /\ phase = "Held" /\ tip = OldTip /\ head = "Old"
         /\ invalidated = FALSE /\ moved = FALSE
         /\ actor \in Actor /\ guards \in [1..6 -> BOOLEAN]
 Next ==
     \/ /\ phase = "Held" /\ tip = OldTip /\ ~moved
        /\ actor = "Reconciler" /\ (\A k \in 1..6 : guards[k])
-       /\ (~CheckRetained \/ mode # "Unverified")
+       /\ (~CheckRetained \/ mode \notin {"Unverified","UnverifiedCarry"})
        /\ phase' = "Claimed" /\ UNCHANGED <<tip,head,invalidated,actor,guards,moved,mode>>
     \/ /\ phase = "Claimed" /\ tip = OldTip /\ tip' = "Other"
        /\ UNCHANGED <<phase,head,invalidated,actor,guards,moved,mode>>
@@ -30,5 +33,5 @@ Safety == /\ ((head = "Both") <=> (phase = "Confirmed"))
           /\ ((phase = "Confirmed") => (tip = "Both" /\ invalidated))
           /\ ((tip = "Other") => head = "Old")
           /\ ((phase # "Held") => (actor = "Reconciler" /\ FALSE \notin {guards[k]:k \in 1..6}))
-          /\ (mode = "Unverified" => phase = "Held")
+          /\ (mode \in {"Unverified","UnverifiedCarry"} => phase = "Held")
 ====================================================================

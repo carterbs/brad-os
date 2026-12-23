@@ -9,6 +9,58 @@ use dev_cli::{
 use sha2::{Digest, Sha256};
 use std::{env, fs, process::Command};
 
+// Factory QA reserves the private database two ports above its API.
+// Both the API and the tests that seed Firestore directly must use that lease.
+fn targets(s: &qa_start::state::QaState, id: &str) -> Result<[(String, String); 5], &'static str> {
+    if !id.starts_with("factory-batch-") || s.session_id.as_deref() != Some(id) {
+        return Err("wrong QA session");
+    }
+    let port = s.api_port.filter(|v| *v > 0).ok_or("missing API port")?;
+    let host = format!(
+        "127.0.0.1:{}",
+        port.checked_add(2).ok_or("invalid QA port")?
+    );
+    let project = s
+        .project_id
+        .clone()
+        .filter(|p| !p.is_empty())
+        .ok_or("missing project")?;
+    Ok([
+        (
+            "BRAD_IT_API_URL".into(),
+            format!("http://127.0.0.1:{port}/api/dev"),
+        ),
+        ("BRAD_IT_FIRESTORE_HOST".into(), host.clone()),
+        ("FIRESTORE_EMULATOR_HOST".into(), host),
+        ("BRAD_IT_EMULATOR_PROJECT".into(), project.clone()),
+        ("GOOGLE_CLOUD_PROJECT".into(), project),
+    ])
+}
+
+#[test]
+fn exact_session_routes_direct_fixture_writes_to_its_own_database() {
+    let id = "factory-batch-a";
+    let mut s = qa_start::state::QaState {
+        api_port: Some(18280),
+        session_id: Some(id.into()),
+        project_id: Some("test".into()),
+        ..Default::default()
+    };
+    let values: std::collections::HashMap<_, _> = targets(&s, id).unwrap().into_iter().collect();
+    assert_eq!(values["FIRESTORE_EMULATOR_HOST"], "127.0.0.1:18282");
+    assert_eq!(
+        values["BRAD_IT_FIRESTORE_HOST"],
+        values["FIRESTORE_EMULATOR_HOST"]
+    );
+    assert_eq!(values["GOOGLE_CLOUD_PROJECT"], "test");
+    assert!(targets(&s, "factory-batch-b").is_err());
+    s.api_port = Some(65535);
+    assert!(targets(&s, id).is_err());
+    s.api_port = Some(18280);
+    s.project_id = None;
+    assert!(targets(&s, id).is_err());
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
     let [manifest, log, receipt] = args.as_slice() else {
@@ -49,13 +101,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .join(&session)
                 .join("state.env"),
         )?;
-        let port = state.api_port.ok_or("missing API port")?;
         let status = Command::new("scripts/factory-worker-test")
             .args(["npm", "run", "test:integration"])
-            .env(
-                "BRAD_IT_API_URL",
-                format!("http://127.0.0.1:{port}/api/dev"),
-            )
+            .envs(targets(&state, &session)?)
             .stdout(output.try_clone()?)
             .stderr(output)
             .status()?;

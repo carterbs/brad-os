@@ -12,10 +12,18 @@ struct BradOSApp: App {
     @StateObject private var healthKitManager = HealthKitManager()
     @StateObject private var healthKitSyncService: HealthKitSyncService
     @StateObject private var watchWorkoutController = WatchWorkoutController()
+    @StateObject private var workoutStateManager: WorkoutStateManager
+    @StateObject private var restTimerManager: RestTimerManager
 
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        let workoutState = WorkoutStateManager()
+        _workoutStateManager = StateObject(wrappedValue: workoutState)
+        _restTimerManager = StateObject(
+            wrappedValue: ServiceFactory.makeRestTimerManager(stateManager: workoutState)
+        )
+
         let isTestHost = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
         let isSyntheticQA = SyntheticQAConfiguration.isEnabled
         if !isTestHost && !isSyntheticQA {
@@ -60,9 +68,21 @@ struct BradOSApp: App {
                 .environmentObject(healthKitManager)
                 .environmentObject(healthKitSyncService)
                 .environmentObject(watchWorkoutController)
+                .environmentObject(workoutStateManager)
+                .environmentObject(restTimerManager)
                 .environment(\.apiClient, APIClient.shared)
                 .preferredColorScheme(.light)
                 .onAppear {
+                    RestTimerManager.configureNotificationHandling()
+                    let watchController = watchWorkoutController
+                    restTimerManager.onSnapshotChange = { [weak watchController] snapshot in
+                        watchController?.sendRestTimerSnapshot(snapshot)
+                    }
+                    watchWorkoutController.setRestTimerSnapshotProvider {
+                        restTimerManager.latestSnapshot
+                    }
+                    watchWorkoutController.sendRestTimerSnapshot(restTimerManager.latestSnapshot)
+                    restTimerManager.handleForeground()
                     if !isSkippingSystemPrompts {
                         RestTimerManager.requestNotificationPermission()
                     }
@@ -101,9 +121,9 @@ struct BradOSApp: App {
         guard url.scheme == "brados" else { return }
         switch url.host {
         case "mealplan":
-            appState.selectedTab = .meals
+            appState.openMealPlan(from: url)
         case "stretch":
-            appState.isShowingStretch = true
+            appState.openStretch()
         default:
             break
         }
@@ -121,6 +141,8 @@ struct BradOSApp: App {
     private func handleScenePhaseChange(from newPhase: ScenePhase) {
         switch newPhase {
         case .active:
+            restTimerManager.handleForeground()
+            watchWorkoutController.sendRestTimerSnapshot(restTimerManager.latestSnapshot)
             // App came to foreground - sync if needed
             if !SyntheticQAConfiguration.isEnabled {
                 Task {
@@ -148,6 +170,7 @@ class AppState: ObservableObject {
     @Published var isShowingStretch: Bool = false
     @Published var isShowingMeditation: Bool = false
     @Published var isShowingMealPlan: Bool = false
+    @Published private(set) var mealPlanWidgetRouteDelivery: MealPlanWidgetRouteDelivery?
 
     /// Selected workout ID for navigation to workout detail
     @Published var selectedWorkoutId: String?
@@ -180,6 +203,57 @@ class AppState: ObservableObject {
         selectedWorkoutId = workoutId
         isShowingLiftingContext = true
     }
+
+    /// Routes every widget delivery, including an identical repeat tap, to the
+    /// Meals tab. Undated or invalid links intentionally carry a nil route so
+    /// the meal view falls back to its normal current-day selection.
+    func openMealPlan(from url: URL) {
+        clearContextNavigation()
+        selectedTab = .meals
+        let now = Date()
+        let todayDayIndex = MealPlanDateContext(
+            instant: now,
+            calendar: .current,
+            locale: .current
+        ).dayIndex
+        mealPlanWidgetRouteDelivery = MealPlanWidgetRouteDelivery(
+            route: MealPlanWidgetRoute(url: url),
+            todayDayIndex: todayDayIndex
+        )
+    }
+
+    func openStretch() {
+        clearContextNavigation()
+        isShowingStretch = true
+    }
+
+    var rootDestination: AppRootDestination {
+        if isShowingStretch { return .stretch }
+        if isShowingMeditation { return .meditation }
+        if isShowingMealPlan { return .mealPlan }
+        if isShowingLiftingContext { return .lifting }
+        return .mainTabs
+    }
+
+    private func clearContextNavigation() {
+        isShowingLiftingContext = false
+        isShowingStretch = false
+        isShowingMeditation = false
+        isShowingMealPlan = false
+    }
+
+    func consumeMealPlanWidgetRouteDelivery(id: UUID) {
+        guard mealPlanWidgetRouteDelivery?.id == id else { return }
+        mealPlanWidgetRouteDelivery = nil
+    }
+}
+
+enum AppRootDestination: Equatable {
+    case stretch
+    case meditation
+    case mealPlan
+    case lifting
+    case mainTabs
 }
 
 enum MainTab: Hashable {

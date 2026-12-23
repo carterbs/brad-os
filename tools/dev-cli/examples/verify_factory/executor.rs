@@ -57,7 +57,7 @@ pub fn repair(path: &Path) -> Result<(), Box<dyn Error>> {
         }
         seen.insert((src, tests, regression, evidence));
     }
-    if seen.len() != 48 {
+    if seen.len() != 64 {
         return Err("incomplete repair vectors".into());
     }
     Ok(())

@@ -96,8 +96,8 @@ enum ServiceFactory {
         GuidedMeditationService.shared
     }
 
-    static func makeRestTimerManager() -> RestTimerManager {
-        RestTimerManager()
+    static func makeRestTimerManager(stateManager: WorkoutStateManager) -> RestTimerManager {
+        RestTimerManager(stateManager: stateManager)
     }
 
     static func makeStretchSessionManager() -> StretchSessionManager {

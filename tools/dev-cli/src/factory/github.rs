@@ -23,6 +23,7 @@ pub(super) const CHECKS: [&str; 5] = [
 ];
 
 pub(super) mod cutover;
+mod history;
 mod repair;
 pub(super) mod verified;
 
@@ -30,9 +31,9 @@ pub(super) fn supported_checks(checks: &BTreeSet<String>) -> bool {
     !checks.is_empty() && checks.iter().all(|name| CHECKS.contains(&name.as_str()))
 }
 
-fn baseline(p: &Value) -> bool {
+fn baseline(p: &Value, branch: &str) -> bool {
     let required = &p["required_status_checks"];
-    required["strict"] == true
+    (required["strict"] == true || (branch == INTEGRATION && required["strict"] == false))
         && p["enforce_admins"]["enabled"] == true
         && p["allow_force_pushes"]["enabled"] == false
         && p["allow_deletions"]["enabled"] == false
@@ -46,6 +47,7 @@ fn baseline(p: &Value) -> bool {
         })
 }
 pub(super) mod protection;
+pub mod inclusion;
 #[cfg(test)]
 mod protection_fixture;
 #[cfg(test)]
@@ -72,22 +74,92 @@ pub fn poll(
     effect: &Effect,
 ) -> Result<Option<Receipt>, String> {
     let deadline = Instant::now() + Duration::from_secs(45);
-    let mut fault = None;
-    let receipt = inspect(repo, base, policy, state, effect, |path| match checked_get(
-        path, deadline,
-    ) {
-        Ok(v) => Some(v),
-        Err(e) => {
-            fault = Some(e);
-            None
-        }
-    })?;
-    match (receipt, fault) {
-        (None, Some(e)) => Err(e.into()),
-        (value, _) => Ok(value),
-    }
+    poll_with(repo, base, policy, state, effect, |path| {
+        checked_get(path, deadline)
+    })
 }
 
+fn poll_with(
+    repo: &str,
+    base: &str,
+    policy: &Policy,
+    state: &Snapshot,
+    effect: &Effect,
+    mut get: impl FnMut(&str) -> Result<Value, &'static str>,
+) -> Result<Option<Receipt>, String> {
+    let Effect::Check { run, parent } = effect else {
+        let mut failure = None;
+        let receipt = inspect(repo, base, policy, state, effect, |path| {
+            get(path).map_err(|e| failure = Some(e)).ok()
+        })?;
+        return match (receipt, failure) {
+            (None, Some(e)) => Err(e.into()),
+            (value, _) => Ok(value),
+        };
+    };
+    let mut fault = None;
+    let mut missing = Vec::new();
+    let mut source_seen = false;
+    let receipt = inspect(repo, base, policy, state, effect, |path| {
+        // Only an ambiguous task-ref miss may enter the existing predecessor
+        // lookup. Never accept fallback evidence after an auth or transport error.
+        if fault.is_some() {
+            return None;
+        }
+        match get(path) {
+            Ok(v) => {
+                source_seen |= path.contains("/git/ref/heads/factory/task-");
+                Some(v)
+            }
+            Err(GH_HIDDEN) if path.contains("/git/ref/heads/factory/task-") => {
+                missing.push(path.to_owned());
+                None
+            }
+            Err(e) => {
+                fault = Some(e);
+                None
+            }
+        }
+    })?;
+    if let Some(e) = fault {
+        return Err(e.into());
+    }
+    if receipt.is_none() && !source_seen && !missing.is_empty() {
+        // A 404 alone cannot distinguish an unpublished ref from denied access.
+        // Require positive visibility of the exact issue head and an explicit
+        // empty matching-ref result for every failed source lookup.
+        let issue = state.runs[run].issue;
+        let name = format!("factory/issue-{issue}");
+        let control = get(&format!("repos/{repo}/git/ref/heads/{name}"))?;
+        if control["ref"] != format!("refs/heads/{name}")
+            || control["object"]["type"] != "commit"
+            || control["object"]["sha"] != *parent
+            || !valid_sha(parent)
+        {
+            return Err(GH_HIDDEN.into());
+        }
+        for path in missing {
+            if !get(&path.replace("/git/ref/", "/git/matching-refs/"))?
+                .as_array()
+                .is_some_and(Vec::is_empty)
+            {
+                return Err(GH_HIDDEN.into());
+            }
+        }
+        return Err(GH_MISSING.into());
+    }
+    if receipt.is_none() && state.pending.values().any(|e| e == effect) {
+        return Err("inconclusive GitHub check".into());
+    }
+    Ok(receipt)
+}
+
+pub(super) const GH_AUTH: &str = "GitHub authentication rejected";
+pub(super) const GH_DENIED: &str = "GitHub forbidden";
+pub(super) const GH_HIDDEN: &str = "GitHub not found or inaccessible";
+pub(super) const GH_MISSING: &str = "GitHub source ref absent";
+pub(super) const GH_RATE: &str = "GitHub rate limited";
+pub(super) const GH_DOWN: &str = "GitHub unavailable";
 pub(super) fn get(path: &str, deadline: Instant) -> Option<Value> {
     checked_get(path, deadline).ok()
 }
@@ -99,7 +171,15 @@ fn checked_get(path: &str, deadline: Instant) -> Result<Value, &'static str> {
     }
     const MAX: u64 = 4 * 1024 * 1024;
     let mut child = Command::new("gh")
-        .args(["api", "--hostname", "github.com", "--method", "GET", path])
+        .args([
+            "api",
+            "--hostname",
+            "github.com",
+            "--method",
+            "GET",
+            path,
+            "--include",
+        ])
         .env("GH_PROMPT_DISABLED", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -131,10 +211,44 @@ fn checked_get(path: &str, deadline: Instant) -> Result<Value, &'static str> {
     let bytes = rx
         .recv_timeout(deadline.saturating_duration_since(Instant::now()))
         .map_err(|_| GH_TIMEOUT)??;
-    if !result {
+    decode(result, &bytes)
+}
+
+fn decode(success: bool, bytes: &[u8]) -> Result<Value, &'static str> {
+    let mut body = bytes;
+    if bytes.starts_with(b"HTTP/") {
+        let end = bytes
+            .windows(4)
+            .position(|v| v == b"\r\n\r\n")
+            .ok_or("invalid GitHub headers")?;
+        let headers = std::str::from_utf8(&bytes[..end]).map_err(|_| "invalid GitHub headers")?;
+        let status = headers
+            .split_whitespace()
+            .nth(1)
+            .and_then(|v| v.parse::<u16>().ok());
+        let limited = headers.lines().any(|l| {
+            l.split_once(':').is_some_and(|(k, v)| {
+                k.eq_ignore_ascii_case("retry-after")
+                    || (k.eq_ignore_ascii_case("x-ratelimit-remaining") && v.trim() == "0")
+            })
+        });
+        body = &bytes[end + 4..];
+        match status {
+            Some(200..=299) => (),
+            Some(401) => return Err(GH_AUTH),
+            Some(429) => return Err(GH_RATE),
+            Some(403) if limited => return Err(GH_RATE),
+            Some(403) => return Err(GH_DENIED),
+            Some(404) => return Err(GH_HIDDEN),
+            Some(408) => return Err(GH_TIMEOUT),
+            Some(500..=599) => return Err(GH_DOWN),
+            _ => return Err("unexpected GitHub status"),
+        }
+    }
+    if !success {
         return Err("GitHub request failed");
     }
-    serde_json::from_slice(&bytes).map_err(|_| "invalid GitHub response")
+    serde_json::from_slice(body).map_err(|_| "invalid GitHub response")
 }
 
 fn valid_component(s: &str) -> bool {
@@ -231,6 +345,11 @@ fn inspect(
 
 pub(super) const WORKER_QA: &str = "Worker QA v1";
 
+// This exact diagnostic is part of the durable recovery protocol.
+pub(super) fn intermediate_parent(sha: &str, actual: &str, parent: &str) -> String {
+    format!("Published {sha} on intermediate parent {actual}, expected {parent}. Preserve both refs. Reconcile the intervening history before publishing again.")
+}
+
 fn qa_record(commit: &Value) -> Option<()> {
     let tree = oid(&commit["tree"]["sha"])?;
     let message = commit["message"].as_str()?;
@@ -257,7 +376,12 @@ pub(super) fn current_base(head: &str, fetch: impl FnMut(&str) -> Option<Value>)
     let tip = api.tip(INTEGRATION)?;
     match api.relation(&tip, head)? {
         "ahead" => Some(true),
-        "diverged" => Some(false),
+        // GitHub determines actual conflicts on the PR. A branch that
+        // diverged from a newer tip needs no synthetic merge commit.
+        "diverged" => {
+            let protection = api.read("branches/integration/protection")?;
+            Some(!protection["required_status_checks"]["strict"].as_bool()?)
+        }
         _ => None,
     }
 }
@@ -280,7 +404,7 @@ pub(super) fn pr_needed(
     let list = api.read(&format!(
         "pulls?state=all&head=carterbs%3Afactory%2Fissue-{issue}&per_page=2"
     ))?;
-    match list.as_array()?.as_slice() {
+    match api.current_rows(issue, head, list)?.as_slice() {
         [] if known.is_none() => Some(true),
         [row] => {
             let id = row["number"].as_u64()?.to_string();
@@ -291,6 +415,65 @@ pub(super) fn pr_needed(
             (pr["state"] == "open" && pr["merged"] == false).then_some(false)
         }
         _ => None,
+    }
+}
+
+// A recovery reader cannot authorize a write. Re-read the original
+// task ref and registered issue/PR before allowing any continuation.
+pub(super) fn resume_base(
+    id: u64,
+    i: &super::Issue,
+    prior: u64,
+    mut fetch: impl FnMut(&str) -> Option<Value>,
+) -> Option<String> {
+    if recovery_refs(id, i, prior, false, &mut fetch) {
+        Some(i.head.clone())
+    } else if i.pr.is_none() {
+        private_base(id, &i.head, fetch)
+    } else {
+        None
+    }
+}
+
+pub(super) fn recovery_refs(
+    id: u64,
+    i: &super::Issue,
+    prior: u64,
+    published: bool,
+    mut fetch: impl FnMut(&str) -> Option<Value>,
+) -> bool {
+    let branch = format!("factory/task-{id}-{prior}");
+    let Some(refs) = fetch(&format!("repos/{BRADOS}/git/matching-refs/heads/{branch}")) else {
+        return false;
+    };
+    let Some(rows) = refs.as_array() else {
+        return false;
+    };
+    let matches = rows
+        .iter()
+        .filter(|row| row["ref"] == format!("refs/heads/{branch}"))
+        .collect::<Vec<_>>();
+    if published {
+        let [row] = matches.as_slice() else {
+            return false;
+        };
+        let Some(sha) = oid(&row["object"]["sha"]) else {
+            return false;
+        };
+        let mut api = Api {
+            repo: BRADOS,
+            base: INTEGRATION,
+            fetch: &mut fetch,
+        };
+        row["object"]["type"] == "commit"
+            && api.parents(sha) == Some(vec![i.head.clone()])
+            && api
+                .read(&format!("git/commits/{sha}"))
+                .is_some_and(|v| v["sha"] == sha && qa_record(&v).is_some())
+            && pr_needed(id, sha, i.pr.as_deref(), fetch) == Some(i.pr.is_none())
+    } else {
+        rows.is_empty()
+            && pr_needed(id, &i.head, i.pr.as_deref(), &mut fetch) == Some(i.pr.is_none())
     }
 }
 
@@ -346,6 +529,12 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
     fn contains(&mut self, tip: &str, commit: &str) -> bool {
         matches!(self.relation(commit, tip), Some("ahead" | "identical"))
     }
+    // A resolved proposal retains the exact second parent that the worker
+    // tested. Only the protected base may move forward. The PR gate still
+    // checks the resulting issue tip, mergeability and each required check.
+    fn proposal_base(&mut self, required: &Value, assigned: &str, current: &str) -> bool {
+        assigned == current || (required["strict"] == false && self.contains(current, assigned))
+    }
     fn pr(&mut self, issue: u64, head: &str, known: Option<&str>) -> Option<Value> {
         let branch = format!("factory/issue-{issue}");
         let number = if let Some(id) = known {
@@ -355,7 +544,8 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
             let list = self.read(&format!(
                 "pulls?state=all&head={owner}%3Afactory%2Fissue-{issue}&per_page=2"
             ))?;
-            let [row] = list.as_array()?.as_slice() else {
+            let rows = self.current_rows(issue, head, list)?;
+            let [row] = rows.as_slice() else {
                 return None;
             };
             row["number"].as_u64()?
@@ -372,10 +562,15 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
             .then_some(pr)
     }
 
-    // Only classic, strict protection with an explicit GitHub App for each
+    // Only classic protection with an explicit GitHub App for each
     // required check is supported. A similarly named untrusted check cannot
     // stand in for the protected context. Ambiguous pagination fails closed.
-    fn checks(&mut self, head: &str, policy: &Policy) -> Option<Result<BTreeSet<String>, String>> {
+    fn checks(
+        &mut self,
+        head: &str,
+        policy: &Policy,
+        diverged: Option<&str>,
+    ) -> Option<Result<BTreeSet<String>, String>> {
         let branch = self.base.replace('/', "%2F");
         let protection = if self.repo == BRADOS {
             if self.base != INTEGRATION {
@@ -386,8 +581,16 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
             self.read(&format!("branches/{branch}/protection"))?
         };
         let required = &protection["required_status_checks"];
-        if required["strict"] != true || protection["enforce_admins"]["enabled"] != true {
+        let strict = required["strict"].as_bool()?;
+        if (!strict && (self.repo != BRADOS || self.base != INTEGRATION))
+            || protection["enforce_admins"]["enabled"] != true
+        {
             return None;
+        }
+        if let Some(base) = diverged.filter(|_| strict) {
+            return Some(Err(format!(
+                "issue branch needs update against base {base}"
+            )));
         }
         let results = self.read(&format!(
             "commits/{head}/check-runs?filter=latest&per_page=100"
@@ -438,7 +641,7 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
         if pr["state"] == "closed" && pr["merged"] == false {
             return Some(Receipt::PrClosed);
         }
-        let base = oid(&pr["base"]["sha"])?;
+        let reported = oid(&pr["base"]["sha"])?;
         if pr["state"] != "open"
             || pr["draft"] != false
             || pr["merged"] != false
@@ -446,16 +649,44 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
         {
             return None;
         }
-        match self.relation(base, head)? {
-            "behind" | "diverged" if self.tip(self.base)? == base => {
+        // GitHub can report the base at the last PR comparison. Read the
+        // authoritative ref, prove any advance, and re-read it after checks.
+        let base = self.tip(self.base)?;
+        let integration = self.repo == BRADOS && self.base == INTEGRATION;
+        if reported != base && (!integration || !self.contains(&base, reported)) {
+            return None;
+        }
+        let diverged = match self.relation(&base, head)? {
+            "diverged" => Some(base.as_str()),
+            "ahead" => None,
+            "behind" => {
                 return Some(Receipt::Failed(format!(
                     "issue branch needs update against base {base}"
-                )));
+                )))
             }
-            "ahead" => {}
             _ => return None,
+        };
+        // GitHub cannot schedule pull_request checks on an unmergeable
+        // candidate. Report a confirmed conflict even if no checks exist.
+        if diverged.is_some() && integration {
+            if pr["mergeable_state"] == "dirty" && pr["mergeable"] == false {
+                // A stale GitHub comparison cannot identify the conflicted
+                // parents. Wait for an exact result before choosing a worker.
+                if reported != base {
+                    return None;
+                }
+                let history = self.read(&format!("compare/{base}...{head}"))?;
+                let reason = gate_conflict(policy, state, issue, i, &base, &history);
+                return (self.tip(self.base)? == base
+                    && self.tip(&format!("factory/issue-{issue}"))? == head)
+                    .then_some(Receipt::Failed(reason));
+            }
+            if pr["mergeable"] != true || super::service::recovery_route("clean_advance") != "gate"
+            {
+                return None;
+            }
         }
-        let checks = self.checks(head, policy)?;
+        let checks = self.checks(head, policy, diverged)?;
         if self.tip(self.base)? != base {
             return None;
         }
@@ -568,6 +799,15 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
                                 "ahead" | "diverged" => Some(Receipt::Failed(
                                     "stale task parent; rebuild on current issue head".into(),
                                 )),
+                                // Both writes are observable. A stopped writer whose parent
+                                // skipped journal history cannot be fixed by polling the
+                                // same task ref. Re-enter bounded repair without adopting it.
+                                "behind" if self.tip(&format!("factory/issue-{}", r.issue)).as_ref() == Some(&sha)
+                                    && !issue.tasks.values().any(|other| matches!(other.status,
+                                        Status::Checking(n) | Status::Integrating(n) if n != *run)) =>
+                                {
+                                    Some(Receipt::Failed(intermediate_parent(&sha, actual, parent)))
+                                }
                                 _ => None,
                             };
                         }
@@ -641,9 +881,15 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
                     return Some(Receipt::PrClosed);
                 }
                 if record["merged"] == false && record["state"] == "open" {
-                    let current = oid(&record["base"]["sha"])?;
-                    return (current != base && self.tip(self.base)? == current)
-                        .then_some(Receipt::BaseChanged);
+                    let reported = oid(&record["base"]["sha"])?;
+                    let current = self.tip(self.base)?;
+                    return (&current != base
+                        && (current == reported
+                            || (self.repo == BRADOS
+                                && self.base == INTEGRATION
+                                && self.contains(&current, reported)
+                                && self.contains(&current, base))))
+                    .then_some(Receipt::BaseChanged);
                 }
                 if record["merged"] != true || record["state"] != "closed" {
                     return None;
@@ -652,7 +898,12 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
                 let parents = self.parents(sha)?;
                 match parents.as_slice() {
                     [first] if first == base => {}
-                    [first, second] if first == base && second == head => {}
+                    [first, second]
+                        if second == head
+                            && (first == base
+                                || (self.repo == BRADOS
+                                    && self.base == INTEGRATION
+                                    && self.contains(first, base))) => {}
                     _ => return None,
                 }
                 let main = self.tip(self.base)?;
@@ -687,13 +938,24 @@ pub(super) fn reconciliation_refs(
     {
         return None;
     }
+    if let Some(a) = &r.resolution {
+        proposal_refs(r, a, &mut api)?;
+    }
     let head = api.tip(&format!("factory/issue-{}", r.issue))?;
     let base = api.tip(INTEGRATION)?;
+    if r.resolution.is_some() && !api.proposal_base(required, &r.base, &base) {
+        return None;
+    }
     let list = api.read(&format!(
         "pulls?state=all&head=carterbs%3Afactory%2Fissue-{}&per_page=2",
         r.issue
     ))?;
-    match (list.as_array()?.as_slice(), r.pr.as_deref()) {
+    let rows = if r.resolution.is_some() || r.pr.is_some() {
+        api.current_rows(r.issue, &head, list)?
+    } else {
+        list.as_array()?.clone()
+    };
+    match (rows.as_slice(), r.pr.as_deref()) {
         ([], None) => {}
         ([row], Some(id)) if row["number"].as_u64()?.to_string() == id => {
             let pr = api.pr(r.issue, &head, Some(id))?;
@@ -711,10 +973,10 @@ pub(super) fn reconciliation_refs(
         }
         _ => return None,
     }
-    if let Some(a) = &r.recheck {
-        // Require a positive empty response, not an ambiguous failed lookup.
+    if let Some(a) = &r.revision_carry {
         let branch = format!("factory/task-{}-{}", r.issue, a.run);
-        if api.tip(&format!("factory/task-{}-{}", r.issue, a.published_run))? != a.published
+        if r.pr.is_none()
+            || api.tip(&format!("factory/task-{}-{}", r.issue, a.published_run))? != a.published
             || !api
                 .read(&format!("git/matching-refs/heads/{branch}"))?
                 .as_array()?
@@ -724,11 +986,37 @@ pub(super) fn reconciliation_refs(
             return None;
         }
     }
+    if let Some(a) = &r.recheck {
+        // Require a positive empty response, not an ambiguous failed lookup.
+        let branch = format!("factory/task-{}-{}", r.issue, a.run);
+        if api.tip(&format!("factory/task-{}-{}", r.issue, a.published_run))? != a.published
+            || !api
+                .read(&format!("git/matching-refs/heads/{branch}"))?
+                .as_array()?
+                .is_empty()
+            || api.parents(&a.published)? != [a.parent(r)]
+        {
+            return None;
+        }
+        if let Some(c) = &a.correction {
+            let commit = api.read(&format!("git/commits/{}", a.published))?;
+            if commit["sha"] != a.published
+                || commit["tree"]["sha"] != c.published_tree
+                || base != r.base
+            {
+                return None;
+            }
+            qa_record(&commit)?;
+        }
+    }
     if let Some(a) = &r.adoption {
         if r.pr.is_some()
             || head != r.candidate
             || base != r.base
-            || api.tip(&format!("factory/task-{}-{}", r.issue, a.run))? != head
+            || api.tip(&format!("factory/task-{}-{}", r.issue, a.publisher()))? != head
+            || (a.submitted.is_some()
+                && !api.read(&format!("git/matching-refs/heads/factory/task-{}-{}", r.issue, a.run))?
+                    .as_array()?.is_empty())
         {
             return None;
         }
@@ -738,8 +1026,11 @@ pub(super) fn reconciliation_refs(
         if commit["sha"] != head
             || commit["tree"]["sha"] != r.tree
             || api.parents(&head)?
-                != if r.adoption.is_some() {
-                    vec![r.head.as_str()]
+                != if let Some(a) = &r.adoption {
+                    if a.submitted.is_some() {
+                        qa_record(&commit)?;
+                    }
+                    vec![a.parent(r)]
                 } else {
                     vec![r.publication_parent(), r.base.as_str()]
                 }
@@ -834,6 +1125,91 @@ pub(super) mod tests {
     }
     fn observe(s: &Snapshot, f: impl FnMut(&str) -> Option<Value>) -> Option<Receipt> {
         inspect("org/name", "main", &policy(), s, only(s), f).unwrap()
+    }
+    #[test]
+    fn check_faults_are_sanitized_and_absence_needs_independent_evidence() {
+        for (status, expected) in [
+            ("401", GH_AUTH),
+            ("403", GH_DENIED),
+            ("403\r\nX-RateLimit-Remaining: 0", GH_RATE),
+            ("404", GH_HIDDEN),
+            ("408", GH_TIMEOUT),
+            ("429", GH_RATE),
+            ("503", GH_DOWN),
+            ("302", "unexpected GitHub status"),
+        ] {
+            assert_eq!(
+                decode(
+                    false,
+                    format!("HTTP/2.0 {status}\r\n\r\nprivate").as_bytes()
+                ),
+                Err(expected)
+            );
+        }
+        assert_eq!(decode(true, b"HTTP/2.0 200 OK\r\n\r\n[]"), Ok(json!([])));
+        assert!(decode(false, b"private").is_err());
+        let s = check();
+        let poll = |control: Result<Value, &'static str>, matches: Result<Value, &'static str>| {
+            poll_with("org/name", "main", &policy(), &s, only(&s), |path| {
+                if path.contains("issue-") {
+                    control.clone()
+                } else if path.contains("matching-refs") {
+                    matches.clone()
+                } else {
+                    Err(GH_HIDDEN)
+                }
+            })
+        };
+        let visible = Ok(
+            json!({"ref":"refs/heads/factory/issue-1","object":{"type":"commit","sha":sha('a')}}),
+        );
+        assert_eq!(poll(visible.clone(), Ok(json!([]))), Err(GH_MISSING.into()));
+        assert_eq!(
+            poll(visible.clone(), Ok(json!([{}]))),
+            Err(GH_HIDDEN.into())
+        );
+        assert_eq!(poll(visible.clone(), Err(GH_DENIED)), Err(GH_DENIED.into()));
+        assert_eq!(poll(Ok(json!({})), Ok(json!([]))), Err(GH_HIDDEN.into()));
+        assert_eq!(poll(Err(GH_HIDDEN), Ok(json!([]))), Err(GH_HIDDEN.into()));
+        assert_eq!(
+            poll_with("org/name", "main", &policy(), &s, only(&s), |p| api(p)
+                .ok_or(GH_DOWN)),
+            Ok(Some(Receipt::Verified {
+                candidate: Some(sha('b'))
+            }))
+        );
+        let mut stale = s.clone();
+        stale.pending.clear();
+        assert_eq!(
+            poll_with(
+                "org/name",
+                "main",
+                &policy(),
+                &stale,
+                only(&s),
+                |_| panic!()
+            ),
+            Ok(None)
+        );
+    }
+    #[test]
+    fn published_on_intermediate_parent_cannot_poll_forever() {
+        let s = check();
+        let read = |path: &str, matching: bool| {
+            if path.ends_with(&format!("git/commits/{}", sha('b'))) {
+                Some(json!({"sha":sha('b'),"parents":[{"sha":sha('c')}]}))
+            } else if path.ends_with(&format!("compare/{}...{}", sha('c'), sha('a'))) {
+                Some(json!({"status":"behind","merge_base_commit":{"sha":sha('a')}}))
+            } else if !matching && path.contains("factory/issue-") {
+                None
+            } else {
+                api(path)
+            }
+        };
+        assert_eq!(observe(&s, |p| read(p, false)), None);
+        assert!(
+            matches!(observe(&s,|p|read(p,true)), Some(Receipt::Failed(message)) if message.contains("intermediate"))
+        );
     }
     #[test]
     fn historical_handoff_needs_real_tree_evidence_at_publication() {
@@ -1264,6 +1640,89 @@ mod integration_delivery {
         })
     }
 
+    // PR.base can lag the protected ref even when GitHub has recomputed
+    // mergeability. The issue and its five check results stay on b.
+    fn advanced(path: &str, mode: &str) -> Option<Value> {
+        let current = sha('d');
+        if path.ends_with("/git/ref/heads/integration") {
+            return Some(
+                json!({"ref":"refs/heads/integration","object":{"type":"commit","sha":current}}),
+            );
+        }
+        if path.ends_with(&format!("compare/{}...{}", sha('a'), current)) {
+            return Some(
+                json!({"status":if mode=="rewrite" {"diverged"}else{"ahead"},"merge_base_commit":{"sha":sha('a')}}),
+            );
+        }
+        if path.ends_with(&format!("compare/{current}...{}", sha('b'))) {
+            return Some(
+                json!({"status":"diverged","merge_base_commit":{"sha":sha('a')},
+            "files":[{"filename":"src/a.rs","status":"modified"}]}),
+            );
+        }
+        if mode == "dirty" && path.contains("check-runs?") {
+            return None;
+        }
+        let mut v = fixture(path, INTEGRATION, false)?;
+        if path.ends_with("branches/integration/protection") {
+            v["required_status_checks"]["strict"] = json!(mode == "strict");
+        } else if path.ends_with("pulls/7") {
+            if mode == "dirty" {
+                v["base"]["sha"] = json!(current);
+            }
+            v["mergeable"] = json!(mode != "dirty");
+            if matches!(mode, "blocked" | "dirty" | "unknown") {
+                v["mergeable_state"] = json!(mode);
+            }
+            if mode == "other" {
+                v["head"]["sha"] = json!(sha('d'));
+            }
+        } else if path.contains("check-runs?") && mode == "failed" {
+            v["check_runs"][1]["conclusion"] = json!("failure");
+        }
+        Some(v)
+    }
+
+    #[test]
+    fn resolution_accepts_only_protected_integration_descendants() {
+        let current = sha('d');
+        let original = sha('a');
+        for (mode, ok) in [("clean", true), ("rewrite", false), ("strict", false)] {
+            let mut f = |path: &str| advanced(path, mode);
+            let required = protection::pair(&mut f).unwrap().0;
+            let mut api = Api {
+                repo: BRADOS,
+                base: INTEGRATION,
+                fetch: f,
+            };
+            assert_eq!(
+                api.proposal_base(&required["required_status_checks"], &original, &current),
+                ok
+            );
+            assert!(api.proposal_base(&required["required_status_checks"], &original, &original));
+        }
+    }
+
+    #[test]
+    fn open_pr_without_refresh_only_when_protection_allows_it() {
+        assert_eq!(
+            current_base(&sha('b'), |p| advanced(p, "clean")),
+            Some(true)
+        );
+        assert_eq!(
+            current_base(&sha('b'), |p| advanced(p, "strict")),
+            Some(false)
+        );
+        assert_eq!(
+            current_base(&sha('b'), |p| if p.contains("protection") {
+                None
+            } else {
+                advanced(p, "clean")
+            }),
+            None
+        );
+    }
+
     #[test]
     fn divergent_integration_pr_and_merge_leave_main_and_testflight_untouched() {
         let p = Policy {
@@ -1324,7 +1783,183 @@ mod integration_delivery {
                     None
                 );
             }
+            if n == 3 {
+                let poll = |mode| {
+                    inspect(BRADOS, INTEGRATION, &p, &s, effect, |path| {
+                        advanced(path, mode)
+                    })
+                    .unwrap()
+                };
+                assert!(
+                    matches!(poll("clean"), Some(Receipt::Evidence {base, ..}) if base==sha('d'))
+                );
+                for mode in ["other", "unknown", "blocked", "rewrite"] {
+                    assert_eq!(poll(mode), None, "{mode}");
+                }
+                for mode in ["failed", "dirty", "strict"] {
+                    assert!(matches!(poll(mode), Some(Receipt::Failed(_))), "{mode}");
+                }
+                // Apply the actual dirty gate receipt through the reducer and
+                // exercise proposal launch on the former Code owner's lineage.
+                let mut live = s.clone();
+                live.strict_priority = true;
+                let dirty = inspect(BRADOS, INTEGRATION, &p, &live, effect, |path| {
+                    advanced(path, "dirty")
+                })
+                .unwrap()
+                .unwrap();
+                let assigned = provider(
+                    &live,
+                    Apply {
+                        key: key.clone(),
+                        result: dirty,
+                    },
+                )
+                .state;
+                let r = &assigned.runs[&3];
+                assert_eq!(r.parent, Some(2));
+                let proposal = service::conflict::target(&assigned, r)
+                    .expect("dirty gate must issue proposal");
+                assert_eq!(proposal.tip, sha('b'));
+                assert_eq!(proposal.base, sha('d'));
+                let mut prompt = json!({});
+                service::conflict::configure(&assigned, r, &mut prompt, &proposal, |_| None);
+                assert!(prompt["feedback"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Never push the issue branch"));
+                assert_eq!(prompt["allowed_paths"], json!(["src"]));
+                assert_eq!(assigned.issues[&1].head, sha('b'));
+                assert_eq!(assigned.issues[&1].pr.as_deref(), Some("7"));
+                assert!(matches!(
+                    assigned.pending.values().next(),
+                    Some(Effect::Launch { run: 3, .. })
+                ));
+                let denied = inspect(BRADOS, INTEGRATION, &p, &live, effect, |path| {
+                    let mut result = advanced(path, "dirty")?;
+                    if result["status"] == "diverged" {
+                        result["files"][0]["filename"] = json!("unapproved/change.rs");
+                    }
+                    Some(result)
+                })
+                .unwrap();
+                assert!(
+                    matches!(denied,Some(Receipt::Failed(ref msg)) if msg.starts_with("Conflict scope review required: "))
+                );
+                let held = provider(
+                    &live,
+                    Apply {
+                        key: key.clone(),
+                        result: denied.unwrap(),
+                    },
+                )
+                .state;
+                assert!(matches!(held.issues[&1].phase, Phase::Blocked(_)));
+                assert!(held.pending.is_empty());
+                assert_eq!(held.runs.len(), live.runs.len());
+                let mut multi = live.clone();
+                let tasks = &mut multi.issues.get_mut(&1).unwrap().tasks;
+                let mut check = tasks["a"].clone();
+                check.spec.kind = Kind::Check;
+                check.spec.key = "proof".into();
+                check.spec.deps.insert("a".into());
+                tasks.insert("proof".into(), check);
+                let multi_receipt = |snapshot: &Snapshot| {
+                    inspect(BRADOS, INTEGRATION, &p, snapshot, effect, |path| {
+                        advanced(path, "dirty")
+                    })
+                    .unwrap()
+                    .unwrap()
+                };
+                assert!(
+                    matches!(multi_receipt(&multi),Receipt::Failed(reason) if reason.starts_with("Conflict proposal v1"))
+                );
+                let other = multi
+                    .issues
+                    .get_mut(&1)
+                    .unwrap()
+                    .tasks
+                    .get_mut("proof")
+                    .unwrap();
+                other.spec.deps.clear();
+                assert!(
+                    matches!(multi_receipt(&multi),Receipt::Failed(reason) if reason.starts_with(service::decisions::SCOPE))
+                );
+                multi
+                    .issues
+                    .get_mut(&1)
+                    .unwrap()
+                    .tasks
+                    .get_mut("proof")
+                    .unwrap()
+                    .spec
+                    .kind = Kind::Code;
+                assert!(
+                    matches!(multi_receipt(&multi),Receipt::Failed(reason) if reason.starts_with(service::decisions::SCOPE))
+                );
+                let mut exhausted = live.clone();
+                exhausted
+                    .issues
+                    .get_mut(&1)
+                    .unwrap()
+                    .tasks
+                    .get_mut("a")
+                    .unwrap()
+                    .repairs = p.repair_limit;
+                assert!(
+                    matches!(multi_receipt(&exhausted),Receipt::Failed(reason) if reason.starts_with(service::decisions::SCOPE) && reason.contains("repair budget"))
+                );
+                let stale = inspect(BRADOS, INTEGRATION, &p, &live, effect, |path| {
+                    let mut result = advanced(path, "dirty")?;
+                    if path.ends_with("pulls/7") {
+                        result["base"]["sha"] = json!(sha('a'));
+                    }
+                    Some(result)
+                })
+                .unwrap();
+                assert_eq!(stale, None);
+                let moved = provider(
+                    &s,
+                    Apply {
+                        key: key.clone(),
+                        result: poll("clean").unwrap(),
+                    },
+                )
+                .state;
+                let op = moved.pending.values().next().unwrap();
+                assert!(
+                    revalidate(BRADOS, INTEGRATION, &p, &moved, op, |path| advanced(
+                        path, "clean"
+                    ))
+                    .is_ok()
+                );
+                for mode in ["failed", "dirty", "blocked", "rewrite", "other"] {
+                    assert!(
+                        revalidate(BRADOS, INTEGRATION, &p, &moved, op, |path| advanced(
+                            path, mode
+                        ))
+                        .is_err()
+                    );
+                }
+            }
             if n == 4 {
+                for mode in ["clean", "rewrite"] {
+                    let receipt = inspect(BRADOS, INTEGRATION, &p, &s, effect, |path| {
+                        if path.contains("/compare/") {
+                            return advanced(path, mode);
+                        }
+                        let mut v = fixture(path, INTEGRATION, true)?;
+                        if path.contains("git/commits/") {
+                            v["parents"][0]["sha"] = json!(sha('d'));
+                        }
+                        Some(v)
+                    })
+                    .unwrap();
+                    assert_eq!(
+                        receipt,
+                        (mode == "clean").then(|| Receipt::Merged(sha('c')))
+                    );
+                }
                 revalidate(BRADOS, INTEGRATION, &p, &s, effect, |path| {
                     fixture(path, INTEGRATION, false)
                 })
@@ -1504,7 +2139,9 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
             && r.revision == i.revision
             && i.head == parent
             && i.tasks[&r.key].spec.kind == Kind::Code
-            && i.tasks[&r.key].spec.deps.is_empty()
+            && (i.tasks[&r.key].spec.deps.is_empty()
+                || (super::service::backlog::base(s, r.parent).is_some()
+                    && super::service::tooling_checks(i, r)))
             && i.tasks
                 .values()
                 .filter(|t| t.spec.kind == Kind::Code)
@@ -1599,4 +2236,521 @@ pub(super) fn repair_ready(
                 "git/matching-refs/heads/factory/task-{issue}-{run}"
             ))
             .is_some_and(|v| v.as_array().is_some_and(Vec::is_empty))
+}
+
+// Reconciliation independently requires every path in the resulting
+// delta and every conflict to belong to one approved, dependency-free
+// Code task. Verify the observable issue-side delta before spending a VM.
+fn conflict_scope<'a>(
+    i: &'a super::Issue,
+    history: &Value,
+) -> Result<&'a super::Task, &'static str> {
+    let mut writers = i.tasks.values().filter(|t| t.spec.kind == Kind::Code);
+    let owner = writers.next().ok_or("no approved implementation owner")?;
+    if writers.next().is_some() || !owner.spec.deps.is_empty() || owner.spec.paths.is_empty() {
+        return Err("the repair requires a single implementation owner with independent scope");
+    }
+    conflict_files(owner, history)
+}
+
+pub(super) fn baseline_refs(
+    id: u64,
+    owner: &super::Task,
+    x: &super::reconcile::Resolution,
+    mut fetch: impl FnMut(&str) -> Option<Value>,
+) -> Option<()> {
+    let mut api = Api {
+        repo: BRADOS,
+        base: INTEGRATION,
+        fetch: &mut fetch,
+    };
+    if api.tip(INTEGRATION)? != x.base {
+        return None;
+    }
+    let history = api.read(&format!("compare/{}...{}", x.base, x.tip))?;
+    conflict_files(owner, &history).ok()?;
+    if !pr_needed(id, &x.tip, None, &mut api.fetch)? || api.tip(INTEGRATION)? != x.base {
+        return None;
+    }
+    Some(())
+}
+
+fn conflict_files<'a>(
+    owner: &'a super::Task,
+    history: &Value,
+) -> Result<&'a super::Task, &'static str> {
+    let files = history["files"]
+        .as_array()
+        .ok_or("missing issue file comparison")?;
+    if history["status"] != "diverged"
+        || oid(&history["merge_base_commit"]["sha"]).is_none()
+        || files.is_empty()
+        || files.len() >= 300
+    {
+        return Err("incomplete comparison or changed history");
+    }
+    let allowed = |path: &str| {
+        !path.contains(['\\', ':'])
+            && !path.chars().any(char::is_control)
+            && path.split('/').all(|v| {
+                !v.is_empty() && !matches!(v, "." | "..") && !v.eq_ignore_ascii_case(".git")
+            })
+            && owner
+                .spec
+                .paths
+                .iter()
+                .any(|p| std::path::Path::new(path).starts_with(p))
+    };
+    for f in files {
+        if !f["filename"].as_str().is_some_and(allowed)
+            || ((f["status"] == "renamed" || f.get("previous_filename").is_some())
+                && !f["previous_filename"].as_str().is_some_and(allowed))
+        {
+            return Err("issue changes extend beyond the implementation task's approved paths");
+        }
+    }
+    Ok(owner)
+}
+
+fn gate_conflict(
+    policy: &Policy,
+    s: &Snapshot,
+    id: u64,
+    i: &super::Issue,
+    base: &str,
+    history: &Value,
+) -> String {
+    let hold = |why: &str| {
+        format!(
+            "{}issue {id} against integration {base}. {why}",
+            super::service::decisions::SCOPE
+        )
+    };
+    let owner = match conflict_scope(i, history) {
+        Ok(t) => t,
+        Err(e) => return hold(e),
+    };
+    if owner.repairs >= policy.repair_limit {
+        return hold("the implementation task has exhausted its repair budget");
+    }
+    // Gate failure invalidates the selected task and all descendants.
+    // Reconciliation cannot publish with unrelated satisfied nodes left.
+    let mut affected = BTreeSet::from([&owner.spec.key]);
+    loop {
+        let before = affected.len();
+        for (key, t) in &i.tasks {
+            if t.spec.deps.iter().any(|dep| affected.contains(dep)) {
+                affected.insert(key);
+            }
+        }
+        if before == affected.len() {
+            break;
+        }
+    }
+    if super::service::recovery_route("conflict") != "worker"
+        || !s.strict_priority
+        || i.intent.artifact.is_some()
+        || affected.len() != i.tasks.len()
+        || !matches!(owner.status,Status::Satisfied(n) if owner.last==Some(n)
+            && s.runs.get(&n).is_some_and(|r|r.key==owner.spec.key && r.issue==id && r.revision==i.revision
+                && r.stopped.is_some() && r.quarantine.is_none() && !s.attention.contains(&n) && !s.recovering.contains(&n)))
+    {
+        return hold("no current, settled implementation task owns the full repair");
+    }
+    super::service::conflict::feedback(&super::reconcile::Resolution {
+        tip: i.head.clone(),
+        base: base.into(),
+        prior: None,
+        verification_method: None,
+    })
+}
+
+// A tip ahead of the journal must be one stopped ancestor's single child.
+pub(super) fn conflict_target(
+    s: &Snapshot,
+    id: u64,
+    i: &super::Issue,
+    r: &super::Run,
+    mut fetch: impl FnMut(&str) -> Option<Value>,
+) -> Option<super::reconcile::Resolution> {
+    let mut api = Api {
+        repo: BRADOS,
+        base: INTEGRATION,
+        fetch: &mut fetch,
+    };
+    let tip = api.tip(&format!("factory/issue-{id}"))?;
+    let current = api.tip(INTEGRATION)?;
+    // An interrupted proposal already has authorized parents. Keep them,
+    // including for pre-PR proposals, only while protection allows it.
+    let retry = super::service::conflict::interrupted(s, i, r);
+    let base = if let Some(old) = &retry {
+        let protection = api.read("branches/integration/protection")?;
+        if old.tip != tip
+            || !baseline(&protection, INTEGRATION)
+            || !api.proposal_base(&protection["required_status_checks"], &old.base, &current)
+        {
+            return None;
+        }
+        old.base.clone()
+    } else {
+        current.clone()
+    };
+    let history = api.read(&format!("compare/{base}...{tip}"))?;
+    conflict_scope(i, &history).ok()?;
+    if let Some(number) = i.pr.as_deref() {
+        let pr = api.pr(id, &tip, Some(number))?;
+        if pr["state"] != "open"
+            || pr["draft"] != false
+            || pr["merged"] != false
+            || pr["base"]["sha"] != current
+            || pr["mergeable"] != false
+            || pr["mergeable_state"] != "dirty"
+        {
+            return None;
+        }
+    } else if retry.is_none() {
+        return None;
+    }
+    let prior = if tip == i.head {
+        None
+    } else {
+        if api.parents(&tip)? != [i.head.as_str()] {
+            return None;
+        }
+        let refs = api.read(&format!("git/matching-refs/heads/factory/task-{id}-"))?;
+        let prefix = format!("refs/heads/factory/task-{id}-");
+        let mut ids = refs
+            .as_array()?
+            .iter()
+            .filter(|row| row["object"]["sha"] == tip && row["object"]["type"] == "commit")
+            .filter_map(|row| {
+                row["ref"]
+                    .as_str()?
+                    .strip_prefix(&prefix)?
+                    .parse::<u64>()
+                    .ok()
+            })
+            .filter(|n| super::service::conflict::ancestor(s, r, *n));
+        let n = ids.next()?;
+        if ids.next().is_some()
+            || super::service::conflict::assessed(s, r).is_some_and(|writer| writer != n)
+        {
+            return None;
+        }
+        Some(n)
+    };
+    if api.tip(INTEGRATION)? != current
+        || retry.as_ref().is_some_and(|old| old.prior != prior)
+        || pr_needed(id, &tip, i.pr.as_deref(), fetch)? != i.pr.is_none()
+    {
+        return None;
+    }
+    Some(super::reconcile::Resolution {
+        tip,
+        base,
+        prior,
+        verification_method: retry.and_then(|old| old.verification_method),
+    })
+}
+
+fn proposal_refs(
+    r: &super::reconcile::Request,
+    a: &super::reconcile::Proposal,
+    api: &mut Api<'_, impl FnMut(&str) -> Option<Value>>,
+) -> Option<()> {
+    if let Some(n) = a.target.prior {
+        if api.tip(&format!("factory/task-{}-{n}", r.issue))? != a.target.tip
+            || api.parents(&a.target.tip)? != [r.head.as_str()]
+        {
+            return None;
+        }
+    }
+    if api.tip(&format!("factory/task-{}-{}", r.issue, a.run))? != r.candidate
+        || api.parents(&r.candidate)? != [a.target.tip.as_str(), r.base.as_str()]
+    {
+        return None;
+    }
+    let commit = api.read(&format!("git/commits/{}", r.candidate))?;
+    if commit["sha"] != r.candidate || commit["tree"]["sha"] != r.tree {
+        return None;
+    }
+    qa_record(&commit)?;
+    let mut logs = commit["message"]
+        .as_str()?
+        .lines()
+        .filter_map(|s| s.strip_prefix("QA-Log: "));
+    if logs.next() != Some(a.log.as_str()) || logs.next().is_some() {
+        return None;
+    }
+    let mut notes = commit["message"]
+        .as_str()?
+        .lines()
+        .filter_map(|s| s.strip_prefix("QA-Resolution: "));
+    let note = notes.next()?.trim();
+    (note.len() >= 24 && notes.next().is_none()).then_some(())
+}
+
+#[test]
+fn proposal_pins_the_reported_branch_tree_and_both_tests() {
+    use crate::factory::{fixtures::*, reconcile::*, *};
+    use serde_json::json;
+    let mut s = self::tests::check();
+    let id = s.runs[&2].issue;
+    let head = "a".repeat(40);
+    let base = "b".repeat(40);
+    let candidate = "c".repeat(40);
+    let tree = "d".repeat(40);
+    let original = "e".repeat(40);
+    let log = "f".repeat(64);
+    let old = s.runs.get_mut(&2).unwrap();
+    old.phase = RunPhase::Stopped("blocked".into());
+    let mut worker = old.clone();
+    s.issues.get_mut(&id).unwrap().pr = Some("7".into());
+    worker.parent = Some(2);
+    for bad in [
+        "",
+        "same",
+        "outside",
+        "rename",
+        "clean",
+        "draft",
+        "no-pr",
+        "stale-base",
+        "stale-tip",
+        "unowned",
+        "unknown",
+        "wrong-tip",
+        "missing",
+        "parent",
+        "tree",
+        "qa",
+        "log",
+        "notes",
+        "dup",
+        "old",
+    ] {
+        let ahead = bad != "same";
+        s.issues.get_mut(&id).unwrap().head = if ahead {
+            original.clone()
+        } else {
+            head.clone()
+        };
+        let row = |branch: &str, sha: &str| json!({"ref":format!("refs/heads/{branch}"),"object":{"type":"commit","sha":sha}});
+        let read = |path: &str| -> Option<Value> {
+            if bad == "unknown" {
+                return None;
+            }
+            if path.contains("/compare/") {
+                return Some(
+                    json!({"status":"diverged","merge_base_commit":{"sha":original},"files":[{"filename":if bad=="outside"{"unsafe/foo"}else{"src/model.rs"},"status":if bad=="rename"{"renamed"}else{"modified"}}]}),
+                );
+            }
+            if path.contains("/matching-refs/") {
+                let r = row(&format!("factory/task-{id}-2"), &head);
+                return Some(match bad {
+                    "unowned" => json!([]),
+                    "dup" => json!([r, r]),
+                    _ => json!([r]),
+                });
+            }
+            if let Some((_, branch)) = path.split_once("git/ref/heads/") {
+                let val = if branch == INTEGRATION {
+                    &base
+                } else if branch.ends_with("-3") {
+                    if bad == "wrong-tip" {
+                        &head
+                    } else {
+                        &candidate
+                    }
+                } else if branch.ends_with("-2") && bad == "old" {
+                    &original
+                } else {
+                    &head
+                };
+                return Some(row(branch, val));
+            }
+            if path.contains("/pulls?") {
+                return Some(if bad == "no-pr" {
+                    json!([])
+                } else {
+                    json!([{"number":7}])
+                });
+            }
+            if path.ends_with("/pulls/7") {
+                return Some(
+                    json!({"number":7,"state":"open","merged":false,"draft":bad=="draft",
+                    "mergeable":bad=="clean","mergeable_state":if bad=="clean"{"clean"}else{"dirty"},
+                    "head":{"sha":if bad=="stale-tip"{&original}else{&head},"ref":format!("factory/issue-{id}"),"repo":{"full_name":BRADOS}},
+                    "base":{"sha":if bad=="stale-base"{&original}else{&base},"ref":INTEGRATION,"repo":{"full_name":BRADOS}}}),
+                );
+            }
+            if path.ends_with(&format!("/git/commits/{head}")) {
+                return Some(json!({"sha":head,"parents":[{"sha":&original}]}));
+            }
+            if path.ends_with(&format!("/git/commits/{candidate}")) && bad != "missing" {
+                let mut message=format!("QA-Tree: {tree}\nQA-Tests: validate\nQA-Review: complete\nQA-UI: verified\nQA-Log: {log}\nQA-Resolution: both feature tests and existing behavior passed");
+                if bad == "qa" {
+                    message = message.replace("QA-Tests", "none")
+                }
+                if bad == "log" {
+                    message.push_str(&format!("\nQA-Log: {log}"))
+                }
+                if bad == "notes" {
+                    message.push_str("\nQA-Resolution: other")
+                }
+                return Some(
+                    json!({"sha":candidate,"tree":{"sha":if bad=="tree"{&base}else{&tree}},"parents":[{"sha":head},{"sha":if bad=="parent"{&head}else{&base}}],"message":message}),
+                );
+            }
+            None
+        };
+        let t = conflict_target(&s, id, &s.issues[&id], &worker, read);
+        if matches!(
+            bad,
+            "unknown"
+                | "unowned"
+                | "outside"
+                | "dup"
+                | "rename"
+                | "clean"
+                | "draft"
+                | "no-pr"
+                | "stale-base"
+                | "stale-tip"
+        ) {
+            assert!(t.is_none(), "{bad}");
+            continue;
+        }
+        let a = Proposal {
+            run: 3,
+            target: t.unwrap(),
+            log: log.clone(),
+        };
+        let r = Request {
+            revision_carry: None,
+            resolution: Some(a.clone()),
+            recheck: None,
+            adoption: None,
+            issue: id,
+            head: s.issues[&id].head.clone(),
+            candidate: candidate.clone(),
+            tree: tree.clone(),
+            base: base.clone(),
+            id: "abc".into(),
+            service_pin: log.clone(),
+            intent: hash(&intent()),
+            pr: None,
+            evidence: log.clone(),
+            version: 1,
+            project: "demo".into(),
+            delivery_ref: DELIVERY_REF.into(),
+        };
+        let mut api = Api {
+            repo: BRADOS,
+            base: INTEGRATION,
+            fetch: read,
+        };
+        assert_eq!(
+            proposal_refs(&r, &a, &mut api).is_some(),
+            matches!(bad, "" | "same"),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn resume_pinned_pre_pr_proposal_only_after_confirmed_interruption() {
+    use crate::factory::{reconcile::Resolution, service::conflict};
+    use serde_json::json;
+    let mut s = self::tests::check();
+    let mut worker = s.runs[&2].clone();
+    worker.parent = Some(2);
+    let id = worker.issue;
+    let tip = "a".repeat(40);
+    let base = "b".repeat(40);
+    let current = "c".repeat(40);
+    let target = Resolution {
+        tip: tip.clone(),
+        base: base.clone(),
+        prior: None,
+        verification_method: Some("Keep the tested widget journey".into()),
+    };
+    s.feedback.insert(2, conflict::feedback(&target));
+    for mode in [
+        "unchanged",
+        "advanced",
+        "strict",
+        "rewritten",
+        "held",
+        "new",
+        "unexpected-pr",
+        "changed-tip",
+    ] {
+        let current = if mode == "unchanged" { &base } else { &current };
+        let issue = s.issues.get_mut(&id).unwrap();
+        issue.head = tip.clone();
+        let task = issue.tasks.get_mut(&worker.key).unwrap();
+        task.status = Status::Blocked(
+            if mode == "held" {
+                "Intent conflict"
+            } else {
+                "Factory simulator lease lost before publication"
+            }
+            .into(),
+        );
+        worker.parent = (mode != "new").then_some(2);
+        let result = conflict_target(&s, id, &s.issues[&id], &worker, |path| {
+            if let Some((_, branch)) = path.split_once("git/ref/heads/") {
+                let sha = if branch == INTEGRATION || mode == "changed-tip" {
+                    current
+                } else {
+                    &tip
+                };
+                return Some(
+                    json!({"ref":format!("refs/heads/{branch}"),"object":{"type":"commit","sha":sha}}),
+                );
+            }
+            if path.ends_with("branches/integration/protection") {
+                let mut p = fixture_protection(path)?;
+                p["required_status_checks"]["strict"] = json!(mode == "strict");
+                return Some(p);
+            }
+            if path.ends_with(&format!("compare/{base}...{current}")) {
+                return Some(
+                    json!({"status":if mode=="rewritten"{"diverged"}else{"ahead"},"merge_base_commit":{"sha":base}}),
+                );
+            }
+            if path.ends_with(&format!("compare/{base}...{tip}")) {
+                return Some(
+                    json!({"status":"diverged","merge_base_commit":{"sha":"d".repeat(40)},"files":[{"filename":"src/widget.swift"}]}),
+                );
+            }
+            if path.contains("/pulls?") {
+                return Some(if mode == "unexpected-pr" {
+                    json!([{"number":7}])
+                } else {
+                    json!([])
+                });
+            }
+            None
+        });
+        assert_eq!(
+            result,
+            matches!(mode, "unchanged" | "advanced").then(|| target.clone()),
+            "{mode}"
+        );
+    }
+}
+
+#[cfg(test)]
+pub(super) fn test_publication(
+    state: &Snapshot,
+    policy: &Policy,
+    diff: &Value,
+    run: u64,
+    sha: &str,
+) -> Option<Receipt> {
+    Api{repo:BRADOS,base:INTEGRATION,fetch:|path:&str|match path.split_once("git/ref/heads/"){
+    Some((_,name))=>Some(serde_json::json!({"ref":format!("refs/heads/{name}"),"object":{"type":"commit","sha":sha}})),
+    None=>Some(diff.clone())}}.publication(policy,state,run,sha)
 }

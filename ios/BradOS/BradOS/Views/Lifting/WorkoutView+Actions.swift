@@ -6,6 +6,7 @@ import BradOSCore
 extension WorkoutView {
 
     func loadWorkout() async {
+        restTimer.reconcile(forWorkoutId: workoutId)
         isLoading = true
         error = nil
 
@@ -34,10 +35,8 @@ extension WorkoutView {
                     }
                 } else if workout.status == .completed || workout.status == .skipped {
                     // Workout is finished - clear any stale local state
-                    if storedState != nil {
-                        stateManager.clearState(for: workoutId)
-                        restTimer.dismiss()
-                    }
+                    dismissRestTimer()
+                    stateManager.clearState(for: workoutId)
                 }
             }
         } catch {
@@ -63,18 +62,6 @@ extension WorkoutView {
                 weight: edit.weight ?? set.targetWeight,
                 reps: Double(edit.reps ?? set.targetReps)
             )
-        }
-
-        // Restore timer if still valid
-        if let timerState = state.activeTimer {
-            let elapsed = Int(Date().timeIntervalSince(timerState.startedAt))
-            // Only restore if within 5 minutes of target
-            if elapsed < timerState.targetSeconds + 300 {
-                restTimer.restore(
-                    startedAt: timerState.startedAt,
-                    targetSeconds: timerState.targetSeconds
-                )
-            }
         }
     }
 
@@ -146,8 +133,8 @@ extension WorkoutView {
                 try? await watchWorkoutController.endWorkout()
             }
 
-            stateManager.clearState(for: workoutId)
             dismissRestTimer()
+            stateManager.clearState(for: workoutId)
             showingStretchPrompt = true
         } catch {
             DebugLogger.error("Failed to complete workout: \(error)", attributes: ["source": "WorkoutView"])
@@ -170,8 +157,8 @@ extension WorkoutView {
             // Cancel Watch workout
             watchWorkoutController.cancelWorkout()
 
-            stateManager.clearState(for: workoutId)
             dismissRestTimer()
+            stateManager.clearState(for: workoutId)
         } catch {
             DebugLogger.error("Failed to skip workout: \(error)", attributes: ["source": "WorkoutView"])
         }
@@ -203,7 +190,7 @@ extension WorkoutView {
             stateManager.removePendingEdit(setId: set.id)
 
             // Send update to Watch
-            watchWorkoutController.sendExerciseUpdate(WatchExerciseUpdate())
+            sendWatchExerciseUpdate(set, status: .completed)
         } catch {
             // Rollback on failure
             updateSetInWorkout(setId: set.id, status: .pending, actualWeight: nil, actualReps: nil)
@@ -217,6 +204,7 @@ extension WorkoutView {
 
         do {
             _ = try await apiClient.unlogSet(id: set.id)
+            sendWatchExerciseUpdate(set, status: .pending)
         } catch {
             // Rollback
             updateSetInWorkout(
@@ -236,6 +224,7 @@ extension WorkoutView {
 
         do {
             _ = try await apiClient.skipSet(id: set.id)
+            sendWatchExerciseUpdate(set, status: .skipped)
         } catch {
             // Rollback
             updateSetInWorkout(setId: set.id, status: .pending, actualWeight: nil, actualReps: nil)

@@ -3,9 +3,42 @@
 //! The host must initialize the service before starting its executors.
 use super::*;
 
+const RETRY_CONFLICT: &str = "retry launch head or binding mismatch";
+
+pub(in crate::factory) fn retry_launch(
+    conn: &Connection,
+    state: &Snapshot,
+    run: u64,
+    head: &str,
+) -> Result<(), String> {
+    // Preflight may finish before Started. An independently persisted
+    // provider binding contradicts a never-started snapshot.
+    let row:Option<(String,Option<String>)>=conn.query_row(
+        "SELECT o.effect,b.session FROM outbox o LEFT JOIN service_bindings b ON b.operation=o.key
+         WHERE o.sent=1 AND o.retired=1 AND o.launch=?",
+        [run.to_string()],|row|Ok((row.get(0)?,row.get(1)?))
+    ).optional().map_err(error)?;
+    let (effect, saved) = row.ok_or(RETRY_CONFLICT)?;
+    let attempt = state.runs.get(&run).ok_or(RETRY_CONFLICT)?;
+    let matches_session = match (saved.as_deref(), attempt.session.as_deref()) {
+        (None, None) => attempt.started.is_none(),
+        (Some(a), Some(b)) => codex::Binding::restore(a)
+            .is_ok_and(|binding| binding.run() == run && Ok(binding) == codex::Binding::restore(b)),
+        _ => false,
+    };
+    require(
+        matches_session
+            && matches!(serde_json::from_str(&effect).map_err(error)?,
+        Effect::Launch{run:id,head:h,..} if id==run && h==head),
+        RETRY_CONFLICT,
+    )
+}
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS artifact_stage(run INTEGER PRIMARY KEY, path TEXT NOT NULL, dev INTEGER NOT NULL, inode INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS artifact_records(run INTEGER PRIMARY KEY, record TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS service_reports(
+ run INTEGER PRIMARY KEY, head TEXT NOT NULL, report TEXT NOT NULL, recovered_after INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS service_questions(
     run INTEGER PRIMARY KEY, question TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS service_config(
@@ -20,6 +53,10 @@ CREATE TABLE IF NOT EXISTS service_ingress(
     rejection TEXT,
     UNIQUE(source,id));
 CREATE INDEX IF NOT EXISTS service_pending ON service_ingress(seq) WHERE consumed=0;
+CREATE TABLE IF NOT EXISTS service_launch(
+ operation TEXT PRIMARY KEY NOT NULL REFERENCES outbox(key),
+ tag TEXT NOT NULL UNIQUE, prompt TEXT NOT NULL, thread TEXT,
+ sealed INTEGER NOT NULL DEFAULT 0 CHECK(sealed=0 OR (sealed=1 AND thread IS NULL)));
 CREATE TABLE IF NOT EXISTS service_bindings(
     operation TEXT PRIMARY KEY NOT NULL REFERENCES outbox(key),
     session TEXT NOT NULL);
@@ -32,6 +69,50 @@ fn managed(effect: &Effect) -> bool {
 }
 
 impl Store {
+    pub(in crate::factory) fn save_report(
+        &self,
+        n: u64,
+        head: &str,
+        report: &str,
+        recovered: bool,
+    ) -> Result<(), String> {
+        require(
+            !report.trim().is_empty() && report.len() <= 4096 && self.assigned_head(n)? == head,
+            "invalid report binding",
+        )?;
+        let cutoff = if recovered {
+            self.snapshot()?
+                .runs
+                .keys()
+                .next_back()
+                .copied()
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        self.conn
+            .execute(
+                "INSERT INTO service_reports VALUES(?,?,?,?) ON CONFLICT(run) DO NOTHING",
+                params![n, head, report, cutoff],
+            )
+            .map_err(error)?;
+        let (h, v, _) = self.report_for(n)?.ok_or("missing report")?;
+        require(h == head && v == report, "conflicting report")
+    }
+    pub(in crate::factory) fn report_for(
+        &self,
+        n: u64,
+    ) -> Result<Option<(String, String, u64)>, String> {
+        self.conn
+            .query_row(
+                "SELECT head,report,recovered_after FROM service_reports WHERE run=?",
+                [n],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(error)
+    }
+
     /// Only a bounded worker question belongs here. Keep this text out of
     /// reducer inputs, events, snapshots and transport diagnostics.
     pub fn record_question(&mut self, run: u64, question: &str) -> Result<(), String> {
@@ -149,6 +230,10 @@ impl Store {
         tx.commit().map_err(error)
     }
 
+    pub fn check_retry_launch(&self, state: &Snapshot, run: u64, head: &str) -> Result<(), String> {
+        retry_launch(&self.conn, state, run, head)
+    }
+
     /// A successful return acknowledges durable receipt only. Authenticate
     /// the source and actor before handing an envelope to this method.
     pub fn enqueue(&mut self, input: &Envelope) -> Result<(), String> {
@@ -263,6 +348,20 @@ impl Store {
             let input: Envelope = serde_json::from_str(&body).map_err(error)?;
             let rejection = match self.apply(&input) {
                 Ok(_) => None,
+                // A late binding is a permanent refusal for this request.
+                // Keep the rejection in the mailbox, outside reducer replay.
+                Err(reason)
+                    if reason == RETRY_CONFLICT
+                        && matches!(
+                            input.command,
+                            Command::RecoverTask {
+                                action: Recovery::RetryOnce { .. },
+                                ..
+                            }
+                        ) =>
+                {
+                    Some(reason)
+                }
                 Err(reason) => {
                     // Store::apply journals domain rejections, including stale
                     // revisions. Clock jumps, quarantine and storage failures
@@ -323,11 +422,14 @@ impl Store {
             )
             .map_err(error)?;
         let allow = waiting && protected();
-        self.claim_matching(|e| managed(e) && (allow || !matches!(e, Effect::Launch { .. })))
+        self.claim_matching_with(
+            |e| managed(e) && (allow || !matches!(e, Effect::Launch { .. })),
+            Self::record_worker_claim,
+        )
     }
 
     /// Read the immutable assignment even after the launch has retired.
-    pub(in crate::factory) fn assigned_head(&self, run: u64) -> Result<String, String> {
+    pub fn assigned_head(&self, run: u64) -> Result<String, String> {
         let raw: String = self
             .conn
             .query_row(
@@ -360,6 +462,9 @@ impl Store {
             .execute(
                 "INSERT INTO service_bindings(operation,session)
             SELECT key,? FROM outbox WHERE key=? AND sent=1 AND launch IS NOT NULL
+            AND NOT EXISTS(SELECT 1 FROM service_launch l WHERE l.operation=outbox.key
+                AND (l.thread IS NULL OR l.thread IS NOT json_extract(?1,'$.thread')
+                     OR launch IS NOT CAST(json_extract(?1,'$.run') AS TEXT)))
             ON CONFLICT(operation) DO UPDATE SET session=excluded.session
             WHERE service_bindings.session=excluded.session",
                 params![session, key],
@@ -684,6 +789,12 @@ mod tests {
         assert!(db.binding(key).unwrap().is_none());
         assert!(db.bind(key, " ").is_err());
         db.bind(key, "thread/turn").unwrap();
+        let head = db.assigned_head(1).unwrap();
+        assert!(db.save_report(1, "wrong", "summary", true).is_err());
+        db.save_report(1, &head, "summary", true).unwrap();
+        db.save_report(1, &head, "summary", false).unwrap();
+        assert!(db.save_report(1, &head, "other", true).is_err());
+        assert_eq!(db.report_for(1).unwrap(), Some((head, "summary".into(), 1)));
         let cancel = Envelope {
             command: Command::Cancel(1),
             expected: Some(1),

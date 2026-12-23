@@ -31,7 +31,11 @@ pub fn queue(db: &Store, args: Value) -> Result<Value, String> {
             if !native(&q) {
                 continue;
             }
-            rows.push(json!({"issue":id,"revision":i.revision,"task":key,"run":run,"assigned_head":i.head,"paused":s.paused.contains(id),"kind":t.spec.kind,"objective":t.spec.objective,"checks":t.spec.evidence,"question":q}));
+            let assigned = db.assigned_head(run).ok();
+            let reportable = assigned.as_deref().is_some_and(|h| sha(h) && h == i.head)
+                && s.stopped_recovery(*id, key, run) == Some("guidance")
+                && db.incident()?.is_none();
+            rows.push(json!({"issue":id,"revision":i.revision,"task":key,"run":run,"assigned_head":assigned,"current_head":i.head,"reportable":reportable,"paused":s.paused.contains(id),"kind":t.spec.kind,"objective":t.spec.objective,"checks":t.spec.evidence,"question":q}));
         }
     }
     Ok(json!({"version":s.version,"project":s.project,"requests":rows}))
@@ -84,7 +88,7 @@ pub fn submit(db: &mut Store, name: &str, mut args: Value) -> Result<Value, Stri
             return Err("refresh factory status".into());
         }
         let i = s.issues.get(&issue).ok_or(INVALID)?;
-        if i.head != head {
+        if i.head != head || db.assigned_head(run).as_deref() != Ok(head.as_str()) {
             return Err("assigned head changed".into());
         }
         let probe = Recovery::Guide {

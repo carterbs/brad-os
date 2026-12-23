@@ -3,10 +3,12 @@
 use std::{
     error::Error,
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Output},
 };
 
+#[path = "verify_factory/admission.rs"]
+mod admission;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const SOURCE: &str = "tools/dev-cli/src/factory";
 
@@ -22,6 +24,15 @@ struct Mutation {
 }
 
 const MUTATIONS: &[Mutation] = &[
+    Mutation {
+        name: "strand a completed worker after a timer",
+        file: "service/observe.rs",
+        original: r#"Some("sleep") => {"#,
+        replacement: r#"Some("unrecognizedTimer") => {"#,
+        test: "factory::service::observe::tests::completed_timer_releases_escalated_writer_only_after_two_quiet_reads",
+        test_file: "service/observe.rs",
+        assertion: "assert_eq!(after.runs[&2].stopped.is_some(), !busy);",
+    },
     Mutation {
         name: "attempt to delete a running guest",
         file: "vm/host.rs",
@@ -162,16 +173,43 @@ fn copy_sources(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn stage_includes_all_factory_prompts() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    stage(temp.path())?;
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../factory/prompts");
+    let dest = temp.path().join("factory/prompts");
+    for prompt in fs::read_dir(source)? {
+        let prompt = prompt?;
+        if prompt.file_type()?.is_file() && prompt.path().extension().is_some_and(|e| e == "md") {
+            let staged = dest.join(prompt.file_name());
+            assert!(staged.is_file(), "missing prompt {staged:?}");
+            assert_eq!(fs::read(prompt.path())?, fs::read(staged)?);
+        }
+    }
+    Ok(())
+}
+
 fn stage(workspace: &Path) -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    fs::create_dir_all(workspace.join("factory/prompts"))?;
+    let prompts = Path::new("factory/prompts");
+    fs::create_dir_all(workspace.join(prompts))?;
+    // Mirror the prompt inputs compiled into the host. Never follow links.
+    for entry in fs::read_dir(root.join(prompts))? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() && entry.path().extension().is_some_and(|e| e == "md") {
+            fs::copy(
+                entry.path(),
+                workspace.join(prompts).join(entry.file_name()),
+            )?;
+        }
+    }
     fs::create_dir_all(workspace.join("tools/dev-cli/tests/fixtures"))?;
     for file in [
         "tools/dev-cli/tests/fixtures/KeychainJourney.swift",
-        "Cargo.toml", "Cargo.lock", "factory/agents.toml", "factory/prompts/artifact.md",
-        "factory/prompts/unattended.md", "factory/prompts/foreman.md", "factory/prompts/planner.md",
-        "factory/prompts/worker.md", "factory/prompts/inspector.md", "factory/prompts/integrator.md",
-        "factory/prompts/mac-qa.md", "factory/prompts/refresh.md", "factory/prompts/local-vm.md", "factory/prompts/delivery.md",
+        "Cargo.toml",
+        "Cargo.lock",
+        "factory/agents.toml",
     ] {
         fs::copy(root.join(file), workspace.join(file))?;
     }
@@ -195,23 +233,107 @@ fn stage(workspace: &Path) -> Result<()> {
     Ok(())
 }
 
-fn test(workspace: &Path, cases: &[Mutation]) -> Result<Output> {
-    Ok(Command::new(env!("CARGO"))
-        .current_dir(workspace)
+// Cargo fingerprints are not an isolation boundary between copies of the
+// same package. Never let a staged crate write into the invoking checkout.
+fn isolated_cargo(workspace: &Path, subcommand: &str) -> Command {
+    let mut cmd = Command::new(env!("CARGO"));
+    cmd.current_dir(workspace)
+        .env_remove("CARGO_TARGET_DIR")
+        .env_remove("CARGO_BUILD_BUILD_DIR")
+        // Keep dependency profiles compatible. Only local relinks omit symbols.
+        .args(["--config", "profile.test.package.dev-cli.debug=0"])
+        .args(["--config", "profile.dev.package.dev-cli.debug=0"])
+        .env("CARGO_INCREMENTAL", "1")
         .args([
-            "test",
+            subcommand,
             "--locked",
             "--offline",
             "-p",
             "dev-cli",
-            "--lib",
             "--target-dir",
         ])
-        .arg(workspace.join("target"))
+        .arg(workspace.join("target"));
+    cmd
+}
+
+// Copy ordinary files into a fresh directory. Never hard-link or follow
+// symlinks back into the original checkout.
+fn copy_artifact(from: &Path, to: &Path) -> Result<()> {
+    let kind = from.symlink_metadata()?.file_type();
+    if kind.is_dir() {
+        fs::create_dir(to)?;
+        for entry in fs::read_dir(from)? {
+            let entry = entry?;
+            copy_artifact(&entry.path(), &to.join(entry.file_name()))?;
+        }
+    } else if kind.is_file() {
+        fs::copy(from, to)?;
+        fs::File::open(to)?.set_modified(from.metadata()?.modified()?)?;
+    }
+    Ok(())
+}
+
+// Only Cargo's registry packages are eligible. In particular never copy
+// local package fingerprints, examples, incremental caches or test programs.
+fn seed_dependencies(source: &Path, workspace: &Path) -> Result<()> {
+    let lock =
+        fs::read_to_string(workspace.join("Cargo.lock"))?.parse::<toml_edit::DocumentMut>()?;
+    let mut registry = std::collections::BTreeSet::new();
+    let mut local = std::collections::BTreeSet::new();
+    for package in lock["package"]
+        .as_array_of_tables()
+        .ok_or("invalid lockfile")?
+    {
+        let names = if package
+            .get("source")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| s.starts_with("registry+"))
+        {
+            &mut registry
+        } else {
+            &mut local
+        };
+        let name = package["name"].as_str().ok_or("invalid package")?;
+        let crate_name = name.replace('-', "_");
+        names.extend([name.to_owned(), format!("lib{crate_name}"), crate_name]);
+    }
+    registry.retain(|name| !local.contains(name));
+    for dir in [".fingerprint", "build", "deps"] {
+        let path = source.join(dir);
+        if !path.try_exists()? || !path.symlink_metadata()?.is_dir() {
+            continue;
+        }
+        let dest = workspace.join("target/debug").join(dir);
+        fs::create_dir_all(&dest)?;
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            let file = entry.file_name();
+            let name = file.to_string_lossy();
+            // Cargo 1.100 groups outputs by package, then hash.
+            if dir == "build" && registry.contains(name.as_ref()) {
+                copy_artifact(&entry.path(), &dest.join(file))?;
+                continue;
+            }
+            let Some((package, suffix)) = name.rsplit_once('-') else {
+                continue;
+            };
+            let hash = suffix.split('.').next().unwrap_or_default();
+            if registry.contains(package)
+                && hash.len() == 16
+                && hash.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                copy_artifact(&entry.path(), &dest.join(file))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn test(workspace: &Path, cases: &[&Mutation]) -> Result<Output> {
+    Ok(isolated_cargo(workspace, "test")
+        .arg("--lib")
         .args(["--", "--exact", "--test-threads=1", "--format=pretty"])
         .args(cases.iter().map(|c| c.test))
-        .env("CARGO_PROFILE_TEST_DEBUG", "0")
-        .env("CARGO_INCREMENTAL", "1")
         .env("CARGO_TERM_COLOR", "never")
         .env("RUST_BACKTRACE", "0")
         .output()?)
@@ -225,11 +347,16 @@ fn unique(source: &str, needle: &str) -> Result<usize> {
     }
 }
 
-fn verify(workspace: &Path, mutation: Option<&Mutation>) -> Result<()> {
-    let cases = mutation.map_or(MUTATIONS, std::slice::from_ref);
+fn verify(workspace: &Path, cases: &[&Mutation], mutation: Option<&Mutation>) -> Result<()> {
     let output = test(workspace, cases)?;
     let stdout = String::from_utf8(output.stdout)?;
     let stderr = String::from_utf8(output.stderr)?;
+    if mutation.is_none() {
+        eprintln!(
+            "Baseline build: {} packages compiled",
+            stderr.matches("Compiling ").count()
+        );
+    }
     let passed = if let Some(m) = mutation {
         let path = format!("{SOURCE}/{}", m.test_file);
         let source = fs::read_to_string(workspace.join(&path))?;
@@ -273,22 +400,10 @@ fn main()->Result<(),Box<dyn std::error::Error>> {
     admission::verify(std::path::Path::new(&std::env::args_os().nth(1).unwrap()))
 }"#,
     )?;
-    let result = Command::new(env!("CARGO"))
-        .current_dir(workspace)
-        .args([
-            "run",
-            "--locked",
-            "--offline",
-            "-p",
-            "dev-cli",
-            "--example",
-            "probe",
-            "--target-dir",
-        ])
-        .arg(workspace.join("target"))
+    let result = isolated_cargo(workspace, "run")
+        .args(["--example", "probe"])
         .arg("--")
         .arg(dump)
-        .env("CARGO_PROFILE_DEV_DEBUG", "0")
         .output()?;
     let stderr = String::from_utf8(result.stderr)?;
     if mutated {
@@ -308,20 +423,66 @@ fn main()->Result<(),Box<dyn std::error::Error>> {
     Ok(())
 }
 
+// Shard zero owns the TLC differential and must receive its fresh dump.
+// All other jobs independently stage and test their own unmodified baseline.
+fn selection(args: Vec<std::ffi::OsString>) -> Result<(Vec<&'static Mutation>, Option<PathBuf>)> {
+    let (shard, dump) = match args.as_slice() {
+        [] => (None, None),
+        [file] if !file.to_string_lossy().starts_with('-') => (None, Some(PathBuf::from(file))),
+        [flag, id, file] if flag == "--shard" && id == "0" => (Some(0), Some(PathBuf::from(file))),
+        [flag, id] if flag == "--shard" => {
+            let n = id.to_str().ok_or("invalid shard")?.parse::<usize>()?;
+            if !(1..=4).contains(&n) {
+                return Err(
+                    "expected mutation shard 1 through 4 or shard 0 with an admission dump".into(),
+                );
+            }
+            (Some(n), None)
+        }
+        _ => return Err("expected [dump] or --shard N [dump for shard 0]".into()),
+    };
+    let mut index = 0;
+    let mut selected = vec![];
+    for mutation in MUTATIONS {
+        let group = if mutation.original.starts_with("runner.limit =") {
+            0
+        } else {
+            let n = 1 + index % 4;
+            index += 1;
+            n
+        };
+        if shard.is_none_or(|n| n == group) {
+            selected.push(mutation);
+        }
+    }
+    if selected.is_empty() {
+        return Err("empty mutation shard".into());
+    }
+    Ok((selected, dump))
+}
+
 fn main() -> Result<()> {
+    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    if let [mode, path] = args.as_slice() {
+        if mode == "--check-clean" {
+            return admission::verify(Path::new(path));
+        }
+    }
+    let (mutations, dump) = selection(args)?;
+    let dump = dump.map(fs::canonicalize).transpose()?;
     let temp = tempfile::tempdir()?;
     let workspace = temp.path();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     stage(workspace)?;
+    if std::env::var_os("FACTORY_SEED_DEPENDENCIES").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        seed_dependencies(&root.join("target/debug"), workspace)?;
+    }
     println!("Checking unmodified scheduler");
-    verify(workspace, None)?;
-    let dump = std::env::args_os()
-        .nth(1)
-        .map(fs::canonicalize)
-        .transpose()?;
+    verify(workspace, &mutations, None)?;
     if let Some(path) = &dump {
         differential(workspace, path, false)?;
     }
-    for m in MUTATIONS {
+    for m in mutations {
         println!("Injecting fault: {}", m.name);
         let source = workspace.join(SOURCE).join(m.file);
         let original = fs::read_to_string(&source)?;
@@ -330,14 +491,159 @@ fn main() -> Result<()> {
             return Err("mutation must target production code".into());
         }
         fs::write(&source, original.replacen(m.original, m.replacement, 1))?;
-        verify(workspace, Some(m))?;
+        verify(workspace, &[m], Some(m))?;
         if m.original.starts_with("runner.limit =") {
             if let Some(path) = &dump {
                 differential(workspace, path, true)?;
+                // Before restoring the mutant or tearing its workspace down,
+                // build a clean verifier in the original target. A leak from
+                // staged Cargo outputs must fail the same 1,152 decisions.
+                if !Command::new(env!("CARGO"))
+                    .current_dir(&root)
+                    .args([
+                        "run",
+                        "--locked",
+                        "--offline",
+                        "-p",
+                        "dev-cli",
+                        "--example",
+                        "factory_mutations",
+                        "--",
+                        "--check-clean",
+                    ])
+                    .arg(path)
+                    .status()?
+                    .success()
+                {
+                    return Err("mutated artifacts contaminated the clean admission check".into());
+                }
+                println!("Clean checkout still matches all admission decisions");
             }
         }
         fs::write(source, original)?;
         println!("Killed by {}", m.test);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{isolated_cargo, selection, MUTATIONS};
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn only_private_copies_of_registry_dependencies_enter_the_stage() -> super::Result<()> {
+        use std::fs;
+        let original = tempfile::tempdir()?;
+        let stage = tempfile::tempdir()?;
+        super::stage(stage.path())?;
+        let source = original.path();
+        let dependency = "deps/libregex-0123456789abcdef.rlib";
+        let fingerprint = ".fingerprint/regex-0123456789abcdef/lib-regex";
+        let excluded = [
+            "deps/libdev_cli-0123456789abcdef.rlib",
+            "deps/libregex-bad.rlib",
+            ".fingerprint/dev-cli-0123456789abcdef/dep-lib-dev_cli",
+            "build/dev-cli-0123456789abcdef/out/data",
+            "build/dev-cli/0123456789abcdef/out/data",
+            "deps/unknown",
+            "incremental/regex-0123456789abcdef",
+            "examples/probe",
+        ];
+        let grouped = "build/regex/0123456789abcdef/out/file";
+        for path in [dependency, fingerprint, grouped]
+            .into_iter()
+            .chain(excluded)
+        {
+            let file = source.join(path);
+            fs::create_dir_all(file.parent().unwrap())?;
+            fs::write(file, "original")?;
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(source, source.join("deps/libregex-1123456789abcdef.rlib"))?;
+        // A colliding registry entry must never allow a local workspace crate.
+        let lock = stage.path().join("Cargo.lock");
+        let contents = fs::read_to_string(&lock)?;
+        fs::write(
+            lock,
+            format!("{contents}\n[[package]]\nname = 'dev-cli'\nsource = 'registry+test'\n"),
+        )?;
+        super::seed_dependencies(source, stage.path())?;
+        let target = stage.path().join("target/debug");
+        for path in excluded
+            .into_iter()
+            .chain(["deps/libregex-1123456789abcdef.rlib"])
+        {
+            assert!(
+                target.join(path).symlink_metadata().is_err(),
+                "unexpected artifact {path}"
+            );
+        }
+        for path in [dependency, fingerprint, grouped] {
+            assert_eq!(fs::read(target.join(path))?, b"original");
+            fs::write(target.join(path), "changed")?;
+            assert_eq!(fs::read(source.join(path))?, b"original");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn every_production_fault_runs_exactly_once_across_ci() {
+        let mut all = BTreeSet::new();
+        let workflow = include_str!("../../../.github/workflows/ci.yml");
+        assert!(workflow.contains("shard: [0, 1, 2, 3, 4]"));
+        for shard in 0..=4 {
+            let mut args = vec!["--shard".to_string(), shard.to_string()];
+            if shard == 0 {
+                args.push("vectors.dump".into());
+            }
+            let (selected, dump) = selection(args.iter().map(Into::into).collect()).unwrap();
+            assert_eq!(dump.is_some(), shard == 0);
+            assert!((1..=4).contains(&selected.len()));
+            for item in selected {
+                assert_eq!(item.original.starts_with("runner.limit ="), shard == 0);
+                assert!(all.insert(item.name));
+            }
+        }
+        assert_eq!(all.len(), MUTATIONS.len());
+        assert_eq!(all.len(), 14);
+        assert_eq!(selection(vec![]).unwrap().0.len(), 14);
+        assert!(selection(vec!["vectors.dump".into()]).unwrap().1.is_some());
+    }
+
+    #[test]
+    fn invalid_or_incomplete_shard_cannot_succeed() {
+        for args in [
+            "--shard",
+            "--shard 0",
+            "--shard 5",
+            "--shard 2 dump",
+            "--shard invalid",
+            "--shard 0 dump extra",
+            "--unknown",
+        ] {
+            assert!(
+                selection(args.split_whitespace().map(Into::into).collect()).is_err(),
+                "{args}"
+            );
+        }
+    }
+    #[test]
+    fn test_and_differential_commands_ignore_the_parent_target() {
+        let stage = tempfile::tempdir().unwrap();
+        for action in ["test", "run"] {
+            let cmd = isolated_cargo(stage.path(), action);
+            let args = cmd.get_args().collect::<Vec<_>>();
+            assert_eq!(
+                args.last().unwrap(),
+                &stage.path().join("target").as_os_str()
+            );
+            assert_eq!(args[args.len() - 2], "--target-dir");
+            for name in ["CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"] {
+                assert!(cmd
+                    .get_envs()
+                    .any(|(key, value)| key == name && value.is_none()));
+            }
+        }
+    }
 }

@@ -1,4 +1,3 @@
-import WatchKit
 import WatchConnectivity
 import Foundation
 
@@ -22,28 +21,21 @@ extension WorkoutManager {
         }
     }
 
-    /// Handle rest timer event from iPhone
-    func handleRestTimerEvent(_ event: WatchRestTimerEvent) {
-        if event.action == "start", let target = event.targetSeconds {
-            restTimerActive = true
-            restTimerTarget = target
-            restTimerElapsed = 0
-            restExerciseName = event.exerciseName
+    /// Apply only newer iPhone snapshots. The persisted tombstone clears stale timers after reconnects.
+    func handleRestTimerSnapshot(_ snapshot: RestTimerSnapshot) {
+        let latest = RestTimerSnapshotReducer.apply(snapshot, to: restTimerSnapshot)
+        guard latest != restTimerSnapshot else {
+            restTimerNow = Date()
+            return
+        }
 
-            restTimer?.invalidate()
-
-            restTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-                Task { @MainActor in
-                    guard let self = self else { return }
-                    self.restTimerElapsed += 1
-
-                    if self.restTimerElapsed >= self.restTimerTarget {
-                        self.restTimerComplete()
-                    }
-                }
-            }
-        } else if event.action == "dismiss" {
-            dismissRestTimer()
+        restTimerSnapshot = latest
+        persistRestTimerSnapshot(latest)
+        restTimerNow = Date()
+        if latest.timer == nil {
+            stopRestTimerTicker()
+        } else {
+            startRestTimerTicker()
         }
     }
 
@@ -51,7 +43,7 @@ extension WorkoutManager {
     func requestSetLog(setId: String, exerciseId: String) {
         guard let session = wcSession, session.isReachable else { return }
 
-        let request = WatchSetLogRequest(setId: setId)
+        let request = WatchSetLogRequest(setId: setId, exerciseId: exerciseId)
 
         do {
             let data = try JSONEncoder().encode(request)
@@ -77,21 +69,55 @@ extension WorkoutManager {
         return max(0, context.exercises.count - 1)
     }
 
-    func restTimerComplete() {
-        restTimer?.invalidate()
-        restTimer = nil
-        restTimerActive = false
+    func reconcileRestTimer() {
+        guard let data = UserDefaults.standard.data(forKey: restTimerStorageKey),
+              let persisted = try? JSONDecoder().decode(RestTimerSnapshot.self, from: data) else {
+            restTimerNow = Date()
+            return
+        }
 
-        WKInterfaceDevice.current().play(.notification)
+        let latest = RestTimerSnapshotReducer.apply(persisted, to: restTimerSnapshot)
+        restTimerSnapshot = latest
+        restTimerNow = Date()
+        if latest.timer == nil {
+            stopRestTimerTicker()
+        } else {
+            startRestTimerTicker()
+        }
     }
 
-    func dismissRestTimer() {
+    func requestRestTimerSnapshot() {
+        guard let session = wcSession, session.isReachable else { return }
+        session.sendMessage(
+            ["restTimerSyncRequest": true],
+            replyHandler: { [weak self] reply in
+                guard let data = reply[WCMessageKey.restTimerEvent] as? Data,
+                      let snapshot = try? JSONDecoder().decode(RestTimerSnapshot.self, from: data) else { return }
+                Task { @MainActor in
+                    self?.handleRestTimerSnapshot(snapshot)
+                }
+            },
+            errorHandler: nil
+        )
+    }
+
+    private func persistRestTimerSnapshot(_ snapshot: RestTimerSnapshot) {
+        guard let data = try? JSONEncoder().encode(snapshot) else { return }
+        UserDefaults.standard.set(data, forKey: restTimerStorageKey)
+    }
+
+    private func startRestTimerTicker() {
+        restTimer?.invalidate()
+        restTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.restTimerNow = Date()
+            }
+        }
+    }
+
+    private func stopRestTimerTicker() {
         restTimer?.invalidate()
         restTimer = nil
-        restTimerActive = false
-        restTimerElapsed = 0
-        restTimerTarget = 0
-        restExerciseName = nil
     }
 }
 
