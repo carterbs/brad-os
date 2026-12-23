@@ -855,6 +855,7 @@ mod tests {
             tip: s.issues[&1].head.clone(),
             base: "c".repeat(40),
             prior: None,
+            intermediate: None,
             verification_method: Some("Check a second session".into()),
         };
         let e = Envelope {
@@ -892,6 +893,7 @@ mod tests {
         for next in [original.base.clone(), "d".repeat(40)] {
             let target = Resolution {
                 base: next.clone(),
+                intermediate: None,
                 verification_method: None,
                 ..original.clone()
             };

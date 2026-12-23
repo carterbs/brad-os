@@ -2361,6 +2361,7 @@ fn gate_conflict(
         tip: i.head.clone(),
         base: base.into(),
         prior: None,
+        intermediate: None,
         verification_method: None,
     })
 }
@@ -2449,8 +2450,53 @@ pub(super) fn conflict_target(
         tip,
         base,
         prior,
+        intermediate: None,
         verification_method: retry.and_then(|old| old.verification_method),
     })
+}
+
+fn intermediate_refs(
+    api: &mut Api<'_, impl FnMut(&str) -> Option<Value>>,
+    id: u64,
+    head: &str,
+    x: &super::reconcile::Resolution,
+) -> Option<()> {
+    let chain = x.intermediate.as_ref()?;
+    let publisher = x.prior?;
+    if api.tip(&format!("factory/task-{id}-{publisher}"))? != x.tip
+        || api.parents(&x.tip)? != [chain.parent.as_str()]
+        || api.parents(&chain.parent)? != [head, chain.integration.as_str()]
+        || api.relation(&chain.integration, &x.base)? != "ahead"
+    {
+        return None;
+    }
+    for n in chain.stopped {
+        super::service::conflict::unpublished(id, n, &mut api.fetch)?;
+    }
+    Some(())
+}
+
+pub(super) fn intermediate_preflight(
+    s: &super::Snapshot,
+    run: u64,
+    x: &super::reconcile::Resolution,
+    mut fetch: impl FnMut(&str) -> Option<Value>,
+) -> Option<()> {
+    let r = s.runs.get(&run)?;
+    let i = s.issues.get(&r.issue)?;
+    let mut api = Api {
+        repo: BRADOS,
+        base: INTEGRATION,
+        fetch: &mut fetch,
+    };
+    intermediate_refs(&mut api, r.issue, &i.head, x)?;
+    super::service::conflict::unpublished(r.issue, run, &mut api.fetch)?;
+    if api.tip(&format!("factory/issue-{}", r.issue))? != x.tip
+        || !baseline(&api.read("branches/integration/protection")?, INTEGRATION)
+    {
+        return None;
+    }
+    baseline_refs(r.issue, &i.tasks[&r.key], x, fetch)
 }
 
 fn proposal_refs(
@@ -2458,7 +2504,9 @@ fn proposal_refs(
     a: &super::reconcile::Proposal,
     api: &mut Api<'_, impl FnMut(&str) -> Option<Value>>,
 ) -> Option<()> {
-    if let Some(n) = a.target.prior {
+    if a.target.intermediate.is_some() {
+        intermediate_refs(api, r.issue, &r.head, &a.target)?;
+    } else if let Some(n) = a.target.prior {
         if api.tip(&format!("factory/task-{}-{n}", r.issue))? != a.target.tip
             || api.parents(&a.target.tip)? != [r.head.as_str()]
         {
@@ -2673,6 +2721,7 @@ fn resume_pinned_pre_pr_proposal_only_after_confirmed_interruption() {
         tip: tip.clone(),
         base: base.clone(),
         prior: None,
+        intermediate: None,
         verification_method: Some("Keep the tested widget journey".into()),
     };
     s.feedback.insert(2, conflict::feedback(&target));
