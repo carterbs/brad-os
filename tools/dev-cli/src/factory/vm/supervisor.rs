@@ -1,0 +1,416 @@
+//! One independently supervised host process owns the listeners and Tart jobs.
+//! The executor can disappear without handing a bearer secret to disk.
+use super::*;
+use crate::factory::{
+    codex::Binding, service::identity::ROOT, store::Store, Policy, RunPhase, Snapshot,
+};
+use std::{
+    collections::BTreeMap,
+    net::TcpListener,
+    os::unix::{
+        fs::MetadataExt,
+        net::{UnixListener, UnixStream},
+    },
+    thread,
+};
+
+pub(in crate::factory) fn pool() -> PathBuf {
+    Path::new(ROOT).join("private/vm")
+}
+
+const GRACE: Duration = Duration::from_secs(120);
+
+struct Slot {
+    lease: Lease,
+    listener: Option<TcpListener>,
+    since: Option<Instant>,
+}
+
+fn owner(s: &Snapshot, id: u64, prior: &str) -> Option<Option<String>> {
+    let r = s.runs.get(&id)?;
+    if r.stopped.is_some() || r.quarantine.is_some() || s.paused.contains(&r.issue) {
+        return None;
+    }
+    if r.phase == RunPhase::Launching
+        && r.session.is_none()
+        && prior.is_empty()
+        && !s.recovering.contains(&id)
+    {
+        return Some(None);
+    }
+    let session = r.session.as_ref()?;
+    if Binding::restore(session).ok()?.run() != id || (!prior.is_empty() && session != prior) {
+        return None;
+    }
+    match (&r.phase, s.recovering.contains(&id)) {
+        (RunPhase::Running, false) => Some(Some(session.clone())),
+        (RunPhase::Unknown, true) if !prior.is_empty() => Some(None),
+        _ => None,
+    }
+}
+
+impl Slot {
+    fn observe(&mut self, s: &Snapshot, root: &Path, id: u64, now: Instant) -> bool {
+        if self.lease.until <= now {
+            return false;
+        }
+        match owner(s, id, &self.lease.binding) {
+            None => false,
+            Some(None) => {
+                self.lease.suspend(true);
+                now.duration_since(*self.since.get_or_insert(now)) < GRACE
+            }
+            Some(Some(session)) => {
+                self.since = None;
+                if let Some(socket) = self.listener.take() {
+                    self.lease.bind(socket, session, root.to_owned(), id);
+                }
+                self.lease.suspend(false);
+                true
+            }
+        }
+    }
+}
+
+// Control socket is inside the operator-only pool. Status queries never return
+// a token, and a run cannot reserve again, even following a broker crash.
+fn control(
+    slots: &mut BTreeMap<u64, Slot>,
+    root: &Path,
+    s: &Snapshot,
+    id: u64,
+    create: bool,
+) -> io::Result<String> {
+    if create {
+        require(
+            !slots.contains_key(&id) && owner(s, id, "") == Some(None),
+            "not a fresh launch",
+        )?;
+        let (mut lease, listener) = Lease::reserve()?;
+        fs::create_dir(root.join("receipts").join(id.to_string()))?;
+        lease.durable = true;
+        let secret = lease.credential().to_owned();
+        slots.insert(
+            id,
+            Slot {
+                lease,
+                listener: Some(listener),
+                since: Some(Instant::now()),
+            },
+        );
+        Ok(secret)
+    } else {
+        let slot = slots.get(&id).ok_or(Error::other("no active broker"))?;
+        require(
+            !slot.lease.binding.is_empty() && slot.since.is_none(),
+            "unconfirmed owner",
+        )?;
+        Ok(hex(slot.lease.binding.as_bytes()))
+    }
+}
+
+fn exchange(root: &Path, id: u64, create: bool) -> io::Result<String> {
+    let mut conn = UnixStream::connect(root.join("qa.sock"))?;
+    conn.set_read_timeout(Some(Duration::from_secs(4)))?;
+    conn.set_write_timeout(Some(Duration::from_secs(2)))?;
+    conn.write_all(&[u8::from(create)])?;
+    conn.write_all(&id.to_be_bytes())?;
+    let mut answer = String::new();
+    conn.take(96).read_to_string(&mut answer)?;
+    require(!answer.is_empty(), "VM broker refused")?;
+    Ok(answer)
+}
+
+pub(in crate::factory) fn reserve(
+    root: &Path,
+    id: u64,
+) -> io::Result<(Lease, Option<TcpListener>)> {
+    if !root.join("receipts").try_exists()? {
+        return Lease::reserve().map(|(l, s)| (l, Some(s)));
+    }
+    let token = exchange(root, id, true)?;
+    require(
+        token.split_once('.').is_some_and(|(p, k)| {
+            p.parse::<u16>().is_ok_and(|n| n != 0)
+                && k.len() == 64
+                && k.bytes().all(|b| b.is_ascii_hexdigit())
+        }),
+        "invalid broker reply",
+    )?;
+    Ok((Lease::proxy(token, String::new()), None))
+}
+
+pub(in crate::factory) fn restore(root: &Path, s: &Snapshot, leases: &mut BTreeMap<u64, Lease>) {
+    for (&id, r) in &s.runs {
+        if r.phase != RunPhase::Running
+            || leases.contains_key(&id)
+            || !root.join("receipts").join(id.to_string()).is_dir()
+        {
+            continue;
+        }
+        if let Some(session) = &r.session {
+            if exchange(root, id, false).is_ok_and(|v| v == hex(session.as_bytes())) {
+                leases.insert(id, Lease::proxy(String::new(), session.clone()));
+            }
+        }
+    }
+}
+
+fn serve_one(
+    mut conn: UnixStream,
+    slots: &mut BTreeMap<u64, Slot>,
+    root: &Path,
+    s: &Snapshot,
+) -> io::Result<()> {
+    conn.set_read_timeout(Some(Duration::from_secs(1)))?;
+    conn.set_write_timeout(Some(Duration::from_secs(1)))?;
+    let mut frame = [0u8; 9];
+    conn.read_exact(&mut frame)?;
+    require(frame[0] <= 1, "bad operation")?;
+    let id = u64::from_be_bytes(frame[1..].try_into().unwrap());
+    conn.write_all(control(slots, root, s, id, frame[0] == 1)?.as_bytes())
+}
+
+pub fn serve() -> io::Result<()> {
+    let live = Path::new(ROOT);
+    let root = pool();
+    let policy: Policy = serde_json::from_reader(File::open(live.join("state/policy.json"))?)?;
+    require(policy.project == "brados-live", "wrong pool")?;
+    serve_at(
+        live,
+        &root,
+        || Store::release_snapshot(&live.join("state/project.db"), &policy).map_err(Error::other),
+        || true,
+    )
+}
+
+fn serve_at(
+    live: &Path,
+    root: &Path,
+    snapshot: impl Fn() -> io::Result<Snapshot>,
+    running: impl Fn() -> bool,
+) -> io::Result<()> {
+    for dir in [root.to_owned(), root.join("receipts")] {
+        let meta = dir.symlink_metadata()?;
+        require(
+            meta.is_dir() && meta.mode() & 0o077 == 0 && meta.uid() == live.metadata()?.uid(),
+            "private pool required",
+        )?;
+    }
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(root.join("broker.lock"))?;
+    lock.try_lock()?;
+    let path = root.join("qa.sock");
+    if path.try_exists()? {
+        fs::remove_file(&path)?;
+    }
+    let socket = UnixListener::bind(path)?;
+    socket.set_nonblocking(true)?;
+    let mut slots = BTreeMap::<u64, Slot>::new();
+    while running() {
+        let pending = match socket.accept() {
+            Ok((conn, _)) => Some(conn),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => None,
+            Err(e) => return Err(e),
+        };
+        if !slots.is_empty() || pending.is_some() {
+            let s = snapshot()?;
+            slots.retain(|&id, slot| slot.observe(&s, root, id, Instant::now()));
+            if let Some(conn) = pending {
+                if let Err(e) = serve_one(conn, &mut slots, root, &s) {
+                    eprintln!("QA broker refused control request: {:?}", e.kind());
+                }
+                continue;
+            }
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::factory::{decide, fixtures};
+    use std::{
+        net::TcpStream,
+        os::unix::fs::PermissionsExt,
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Mutex,
+        },
+    };
+
+    fn initial() -> Snapshot {
+        decide(
+            &Snapshot::default(),
+            &fixtures::agree(1),
+            &fixtures::policy(),
+        )
+        .unwrap()
+        .state
+    }
+    fn start(s: &mut Snapshot, turn: &str) {
+        let r = s.runs.get_mut(&1).unwrap();
+        r.phase = RunPhase::Running;
+        r.session = Some(
+            serde_json::to_string(&Binding::new(1, "thread".into(), turn.into()).unwrap()).unwrap(),
+        );
+        s.recovering.remove(&1);
+    }
+    #[test]
+    fn only_restart_within_original_deadline_can_suspend_a_bound_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut s = initial();
+        assert!(reserve(root, 1).unwrap().1.is_some());
+        fs::create_dir(root.join("receipts")).unwrap();
+        assert!(reserve(root, 1).is_err());
+        let now = Instant::now();
+        let mut slots = BTreeMap::new();
+        control(&mut slots, root, &s, 1, true).unwrap();
+        assert!(control(&mut slots, root, &s, 1, true).is_err());
+        let mut slot = slots.remove(&1).unwrap();
+        assert!(slot.observe(&s, root, 1, Instant::now()));
+        start(&mut s, "turn");
+        assert!(slot.observe(&s, root, 1, Instant::now()));
+        let binding = slot.lease.binding.clone();
+        assert_eq!(owner(&s, 1, &binding), Some(Some(binding.clone())));
+        s.paused.insert(1);
+        assert!(owner(&s, 1, &binding).is_none());
+        s.paused.clear();
+        s.runs.get_mut(&1).unwrap().phase = RunPhase::Unknown;
+        assert!(!slot.observe(&s, root, 1, now));
+        s.recovering.insert(1);
+        assert!(slot.observe(&s, root, 1, now));
+        assert!(!slot.observe(&s, root, 1, now + GRACE));
+        start(&mut s, "changed");
+        assert!(!slot.observe(&s, root, 1, now));
+        start(&mut s, "turn");
+        assert!(!slot.observe(&s, root, 1, slot.lease.until));
+        s.runs.get_mut(&1).unwrap().quarantine = Some("hold".into());
+        assert!(!slot.observe(&s, root, 1, now));
+        drop(slot);
+        assert!(control(&mut slots, root, &initial(), 1, true).is_err());
+    }
+
+    #[test]
+    fn executor_disconnect_and_recovery_keep_the_same_socket_without_reissuing_the_token() {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("receipts")).unwrap();
+        for d in [root.to_owned(), root.join("receipts")] {
+            fs::set_permissions(d, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        for f in qualification::INPUTS {
+            let path = root.join(f);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "fixture").unwrap();
+        }
+        integration::synthetic_guest(root);
+        fs::write(
+            root.join("qualified"),
+            qualification::version(root).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            root.join("supervised.json"),
+            serde_json::to_vec(&proof::tests::reply()).unwrap(),
+        )
+        .unwrap();
+        let running = AtomicBool::new(true);
+        let state = Mutex::new(initial());
+        thread::scope(|scope| {
+            let server = scope.spawn(|| {
+                serve_at(
+                    root,
+                    root,
+                    || Ok(state.lock().unwrap().clone()),
+                    || running.load(Ordering::Acquire),
+                )
+            });
+            struct Stop<'a>(&'a AtomicBool);
+            impl Drop for Stop<'_> {
+                fn drop(&mut self) {
+                    self.0.store(false, Ordering::Release);
+                }
+            }
+            let _stop = Stop(&running);
+            for _ in 0..200 {
+                if root.join("qa.sock").exists() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            let (proxy, socket) = reserve(root, 1).unwrap();
+            assert!(socket.is_none());
+            let port = proxy
+                .credential()
+                .split_once('.')
+                .unwrap()
+                .0
+                .parse::<u16>()
+                .unwrap();
+            start(&mut state.lock().unwrap(), "original");
+            let status = exchange(root, 1, false).unwrap();
+            assert_ne!(status, proxy.credential());
+            let mut active = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            active
+                .set_read_timeout(Some(Duration::from_secs(15)))
+                .unwrap();
+            let key = proxy.credential().split_once('.').unwrap().1;
+            let tree = "b".repeat(40);
+            write!(active,"POST /qa HTTP/1.1\r\nAuthorization: Bearer {key}\r\nContent-Length: 6\r\nX-Factory-Tree: {tree}\r\n\r\n\0\0\0\x01st").unwrap();
+            for _ in 0..500 {
+                if root.join("operations").exists() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert!(root.join("operations").exists());
+            drop(proxy);
+            {
+                let mut s = state.lock().unwrap();
+                s.runs.get_mut(&1).unwrap().phase = RunPhase::Unknown;
+                s.recovering.insert(1);
+            }
+            assert!(exchange(root, 1, false).is_err());
+            for _ in 0..1000 {
+                if root.join("guest-running").exists() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert!(root.join("guest-running").exists());
+            let latest = root.join("receipts/1/latest");
+            assert_eq!(fs::read_to_string(&latest).unwrap(), "pending");
+            start(&mut state.lock().unwrap(), "original");
+            let s = state.lock().unwrap().clone();
+            let mut leases = BTreeMap::new();
+            restore(root, &s, &mut leases);
+            assert!(leases[&1].current(&s.runs[&1]));
+            assert!(leases[&1].credential().is_empty());
+            assert_eq!(exchange(root, 1, false).unwrap(), status);
+
+            let mut response = String::new();
+            active.read_to_string(&mut response).unwrap();
+            assert!(response.starts_with("HTTP/1.1 200"));
+            assert_eq!(fs::read_to_string(latest).unwrap().len(), 64);
+            assert_eq!(
+                fs::read_to_string(root.join("operations"))
+                    .unwrap()
+                    .lines()
+                    .filter(|l| l.starts_with("clone "))
+                    .count(),
+                1
+            );
+            start(&mut state.lock().unwrap(), "new");
+            assert!(exchange(root, 1, false).is_err());
+            running.store(false, Ordering::Release);
+            server.join().unwrap().unwrap();
+        });
+    }
+}

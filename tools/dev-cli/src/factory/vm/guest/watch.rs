@@ -4,7 +4,7 @@ use super::*;
 const BUNDLE: &str = "com.bradcarter.brad-os.watchkitapp";
 const APP_PATH: &str = "dd/Build/Products/Debug-watchsimulator/Brad OS Watch.app";
 
-pub(super) fn requested(source: &str) -> bool {
+pub(in crate::factory::vm) fn requested(source: &str) -> bool {
     source.lines().any(|line| line == "// factory-vm: Watch")
 }
 
@@ -51,7 +51,7 @@ fn ready(log: &str, offset: usize, phone: &str) -> bool {
 pub(super) struct Pair {
     id: String,
     phone: String,
-    watch: String,
+    pub(super) watch: String,
 }
 
 impl Pair {

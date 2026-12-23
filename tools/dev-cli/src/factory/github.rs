@@ -25,7 +25,7 @@ pub(super) const CHECKS: [&str; 5] = [
 mod candidate;
 pub(super) mod cutover;
 mod history;
-mod stale;
+pub(in crate::factory) mod stale;
 pub use stale::refresh_gate;
 mod repair;
 pub(super) use repair::carry_refs;
@@ -78,9 +78,17 @@ pub fn poll(
     effect: &Effect,
 ) -> Result<Option<Receipt>, String> {
     let deadline = Instant::now() + Duration::from_secs(45);
-    poll_with(repo, base, policy, state, effect, |path| {
+    let result = poll_with(repo, base, policy, state, effect, |path| {
         checked_get(path, deadline)
-    })
+    })?;
+    if let (Effect::Check { run, parent }, Some(Receipt::Verified { candidate })) = (effect, &result) {
+        if !super::vm::proof::verified(state, *run, candidate.as_deref().unwrap_or(parent))? {
+            return Ok(Some(Receipt::Failed(
+                "missing or mismatched host VM evidence for exact tree".into(),
+            )));
+        }
+    }
+    Ok(result)
 }
 
 fn poll_with(

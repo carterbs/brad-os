@@ -4,6 +4,7 @@ use super::*;
 use std::thread::sleep;
 mod meals;
 mod watch;
+pub(super) use watch::requested as paired;
 
 const APP: &str = "com.bradcarter.brad-os";
 fn cmd(name: &str, args: &[&str]) -> Command {
@@ -246,7 +247,7 @@ fn services() -> io::Result<()> {
     }
     Err(Error::other("guest service readiness timeout"))
 }
-fn journey(share: &str) -> io::Result<()> {
+fn journey(share: &str, bundles: &mut Vec<proof::Bundle>) -> io::Result<()> {
     prepare(share).map_err(|e| Error::new(e.kind(), format!("prepare offline inputs: {e}")))?;
     // Only the opt-in archive includes the wrapper. Run it inside this
     // disposable guest, before starting any backend or simulator processes.
@@ -344,8 +345,35 @@ fn journey(share: &str) -> io::Result<()> {
     }
     if hosted_requested(&fs::read(format!("{share}/job/Journey.swift"))?) {
         app_tests(id)?;
+        bundles.push(bundle("hosted.xcresult", id)?);
     }
+    if let Some(pair) = pair {
+        bundles.push(bundle("watch.xcresult", &pair.watch)?);
+    }
+    bundles.push(bundle("journey.xcresult", id)?);
     Ok(())
+}
+fn bundle(name: &str, device: &str) -> io::Result<proof::Bundle> {
+    let summary = serde_json::from_slice(&output(&mut cmd(
+        "xcrun",
+        &[
+            "xcresulttool",
+            "get",
+            "test-results",
+            "summary",
+            "--path",
+            name,
+        ],
+    ))?)?;
+    require(
+        crate::factory::promotion::locked_mac::passes(&summary, device),
+        "invalid UI result bundle",
+    )?;
+    Ok(proof::Bundle {
+        name: name.to_owned(),
+        device: device.to_owned(),
+        summary,
+    })
 }
 fn install_phone(id: &str) -> io::Result<()> {
     logged(
@@ -579,7 +607,8 @@ fn run(share: &str, work: &str, writer: impl Write) -> io::Result<()> {
     )?;
     fs::create_dir(work)?;
     std::env::set_current_dir(work)?;
-    let result = journey(share);
+    let mut bundles = Vec::new();
+    let result = journey(share, &mut bundles);
     let mut images = Vec::new();
     if let Ok(first) = image(Path::new("initial.png")) {
         images.push(first);
@@ -659,6 +688,8 @@ fn run(share: &str, work: &str, writer: impl Write) -> io::Result<()> {
         ));
     }
     let evidence = Evidence {
+        bundles,
+        captures: counts,
         core: File::open("core.log").ok().map(tail).transpose()?,
         passed: result.is_ok() && counts[0] > 0 && (!paired || counts[1] > 0),
         log,
@@ -828,10 +859,12 @@ mod tests {
             fs::remove_file("ios/BradOS/BradOS/GoogleService-Info.plist").unwrap();
             // Prepare extracts the kit again, so use a persistent failure flag.
             fs::write("reject-core", "").unwrap();
-            assert!(journey(root.join("share").to_str().unwrap())
-                .unwrap_err()
-                .to_string()
-                .contains("BradOSCore tests failed"));
+            assert!(
+                journey(root.join("share").to_str().unwrap(), &mut Vec::new())
+                    .unwrap_err()
+                    .to_string()
+                    .contains("BradOSCore tests failed")
+            );
             assert!(evidence.log.contains("com.bradcarter.brad-os"));
             assert!(evidence.log.contains("-disableAutomaticPackageResolution"));
             assert!(evidence.log.contains("CODE_SIGN_IDENTITY=-"));
