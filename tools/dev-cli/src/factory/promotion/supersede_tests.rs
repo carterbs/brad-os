@@ -87,18 +87,30 @@ fn scenario(conflict: bool) {
     let other = "ios/BradOS/Watch.swift";
     run(&["checkout", "-qb", "release"]);
     commit(root, other, "keep", "release-only").unwrap();
+    // The release may have picked up newer main tooling between repairs.
+    let held_main = if !conflict {
+        run(&["checkout", "-q", "main"]);
+        fs::create_dir(root.join("tools")).unwrap();
+        let sync = commit(root, "tools/helper", "prior sync", "main tooling").unwrap();
+        run(&["checkout", "-q", "release"]);
+        run(&["merge", "--no-ff", "-m", "sync between repairs", "main"]);
+        sync
+    } else {
+        f.main_sha.clone()
+    };
     let previous = commit(root, app, "release", "second release-only").unwrap();
     run(&["push", "origin", &format!("HEAD:{branch}")]);
     let mut state = initial.clone();
     state.preview =
-        batch::preview(root, &f.main_sha, old, &previous, &initial.preview.commits).unwrap();
+        batch::preview(root, &held_main, old, &previous, &initial.preview.commits).unwrap();
+    state.promotion_pr.as_mut().unwrap().base_sha = held_main.clone();
     state.promotion_pr.as_mut().unwrap().head_sha = previous.clone();
     let prior = state.preview.identity();
     let archive = d.join(&prior);
     fs::create_dir(&archive).unwrap();
     let candidate = crate::factory::release_qa::Candidate::freeze(
         &snapshot,
-        &f.main_sha,
+        &held_main,
         &previous,
         state.preview.commits.clone(),
     )
@@ -107,7 +119,7 @@ fn scenario(conflict: bool) {
     fs::write(archive.join("qa-report.json"), "failed").unwrap();
     fs::write(&active, json!(state).to_string()).unwrap();
     run(&["checkout", "-q", "main"]);
-    fs::create_dir(root.join("tools")).unwrap();
+    fs::create_dir_all(root.join("tools")).unwrap();
     commit(root, "tools/helper", "protected", "tooling").unwrap();
     run(&["push", "origin", "main"]);
     run(&["checkout", "-q", "integration"]);

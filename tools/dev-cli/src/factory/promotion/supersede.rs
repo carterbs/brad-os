@@ -108,10 +108,9 @@ fn project(root: &Path, baseline: &str, source: &str) -> Result<String, String> 
     let files = changed(root, baseline, source)?;
     let mut args = vec!["restore", "--staged", "--source", source, "--"];
     args.extend(files.iter().map(String::as_str).filter(|p| product(p)));
-    if args.len() == 5 {
-        return Err(SCOPE.into());
+    if args.len() > 5 {
+        index(&args)?;
     }
-    index(&args)?;
     let tree = index(&["write-tree"])?.trim().to_owned();
     if !valid_sha(&tree)
         || changed(root, &tree, source)?.iter().any(|p| product(p))
@@ -377,13 +376,14 @@ pub(in crate::factory::promotion) fn run<G: GitHubProvider>(
             return Err(SCOPE.into());
         }
     }
-    let mut base = p.sync_sha.clone();
-    if let Some(first) = repair::lineage(root, &p.main_sha, &p.sync_sha, previous)?.first() {
-        if commit_parents(root, first)?.len() == 2 {
-            repair::tooling(root, &p.sync_sha, first)?;
-            base = first.clone();
+    // Verify every sync, including the initial cutover. Keep all validated
+    // tooling on both sides of the delta, even when syncs separate repairs.
+    for sha in repair::lineage(root, &p.main_sha, &p.sync_sha, previous)? {
+        if let [parent, _] = commit_parents(root, &sha)?.as_slice() {
+            repair::tooling(root, parent, &sha)?;
         }
     }
+    let base = project(root, previous, &p.sync_sha)?;
     let files = changed(root, &base, previous)?;
     let (auto, conflicts) = combine(root, &base, through, previous)?;
     if files.iter().any(|p| !p.starts_with("ios/BradOS/"))
