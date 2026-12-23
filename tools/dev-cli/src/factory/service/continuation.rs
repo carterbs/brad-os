@@ -315,6 +315,9 @@ pub(super) fn choose(
     }
     let mut candidates = Vec::new();
     for (&id, i) in &s.issues {
+        // Historical handoffs are understood only on their original graphs.
+        if i.tasks.values().any(|t|t.spec.contract.is_some()){continue;}
+
         if i.phase != Phase::Active
             || i.intent.artifact.is_some()
             || s.paused.contains(&id)

@@ -56,6 +56,32 @@ fn matched_turn(thread: &Value, tag: &str, prompt: &str) -> Option<String> {
 
 impl Service {
     fn reconcile_launch(&mut self, state: &Snapshot, run: u64) -> Result<bool, String> {
+        let attempt = &state.runs[&run];
+        let i = &state.issues[&attempt.issue];
+        if i.revision == attempt.revision
+            && i.tasks
+                .get(&attempt.key)
+                .is_some_and(|t| t.spec.contract.is_some() && t.spec.kind == Kind::Integration)
+        {
+            if let Some(e) = self.db.launch_evidence(state, run)? {
+                if e.thread.is_none() && self.db.seal_unsent(&e)? {
+                    self.report(run, Report::Transient)?;
+                    return Ok(true);
+                }
+            }
+            if self.host_delivery() {
+                let deadline = Instant::now() + Duration::from_secs(20);
+                if state.assigned_sources.get(&run) == Some(&i.head)
+                    && github::pr_needed(attempt.issue, &i.head, i.pr.as_deref(), |path| {
+                        github::get(path, deadline)
+                    }) == Some(false)
+                {
+                    self.report(run, Report::Submitted)?;
+                    return Ok(true);
+                }
+                return Ok(false);
+            }
+        }
         let Some(e) = self.db.launch_evidence(state, run)? else {
             return Ok(false);
         };
@@ -63,12 +89,25 @@ impl Service {
             if !self.db.seal_unsent(&e)? {
                 return Ok(false);
             }
+            // The bootstrap planner is read-only and has no accepted task
+            // contract yet. Return it to normal bounded retry after sealing.
+            let planner = i.revision == attempt.revision
+                && i.tasks
+                    .get(&attempt.key)
+                    .is_some_and(|t| t.spec.kind == Kind::Planning);
             self.report(
                 run,
-                Report::Blocked("Launch stopped before turn/start".into()),
+                if planner {
+                    Report::Transient
+                } else {
+                    Report::Blocked(ownership::UNSENT.into())
+                },
             )?;
             return Ok(true);
         };
+        if thread == Store::HOST_PR {
+            return Ok(false);
+        }
         let Some(client) = self.socket.as_mut() else {
             return Ok(false);
         };
@@ -320,9 +359,11 @@ impl Service {
                 Ok(text) if !draining && confirmed => {
                     let issue = &state.issues[&attempt.issue];
                     let kind = issue.tasks[&attempt.key].spec.kind;
-                    let review =
-                        state.project == "brados-live" && continuation::reviewing(&state, attempt);
-                    let refresh = !review
+                    let review = issue.tasks[&attempt.key].spec.contract.is_none()
+                        && state.project == "brados-live"
+                        && continuation::reviewing(&state, attempt);
+                    let refresh = issue.tasks[&attempt.key].spec.contract.is_none()
+                        && !review
                         && state.project == "brados-live"
                         && (kind == Kind::Integration
                             || (kind == Kind::Code && refill::refresh(&state, attempt.parent)));
@@ -342,10 +383,37 @@ impl Service {
                         })?
                     } else if kind == Kind::Planning {
                         planner::resolve(text, &self.agents, issue, &self.policy)
+                    } else if issue.tasks[&attempt.key].spec.contract.is_some()
+                        && issue.intent.artifact.is_none()
+                        && matches!(kind, Kind::Code | Kind::Check | Kind::Review)
+                    {
+                        let assigned = self.db.assigned_head(run)?;
+                        let answer =
+                            result::parse(text, &assigned, &issue.tasks[&attempt.key].spec);
+                        match answer {
+                            Report::Finding { ref task, .. }
+                                if !state.repair_targets(run).contains(task) =>
+                            {
+                                Report::Blocked("Invalid repair target".into())
+                            }
+                            other => other,
+                        }
                     } else if matches!(kind, Kind::Check | Kind::Review) {
                         let assigned = self.db.assigned_head(run)?;
                         let result = if issue.intent.artifact.is_some() && assigned == issue.head {
-                            self.artifact_report(run, text, &assigned)
+                            let result = self.artifact_report(run, text, &assigned);
+                            let spec = &issue.tasks[&attempt.key].spec;
+                            if result == Report::Submitted && spec.contract.is_some() {
+                                let answer: Value =
+                                    serde_json::from_str(text).map_err(|_| "invalid artifact")?;
+                                Report::Proven(TaskProof::for_artifact(
+                                    &assigned,
+                                    spec,
+                                    answer["sha256"].as_str().ok_or("missing digest")?,
+                                ))
+                            } else {
+                                result
+                            }
                         } else {
                             planner::evidence(text, &assigned).report(Ownership::Stopped)
                         };
@@ -364,7 +432,8 @@ impl Service {
                     } else {
                         codex::snapshot::answer(text).report(Ownership::Stopped)
                     };
-                    let mut outcome = if continuation::reviewing(&state, attempt)
+                    let mut outcome = if issue.tasks[&attempt.key].spec.contract.is_some()
+                        || continuation::reviewing(&state, attempt)
                         || conflict::target(&state, attempt).is_none()
                         || matches!(outcome, Report::Blocked(_))
                     {
@@ -386,7 +455,8 @@ impl Service {
                         if let Some(question) = proof.or_else(|| foreman_question(text)) {
                             if let Some(special) = decisions::report(&question) {
                                 outcome = special;
-                            } else if kind == Kind::Code
+                            } else if issue.tasks[&attempt.key].spec.contract.is_none()
+                                && kind == Kind::Code
                                 && !refresh
                                 && !tooling_checks(issue, attempt)
                                 && conflict::target(&state, attempt).is_some_and(|x| {
@@ -415,11 +485,17 @@ impl Service {
                 }
                 _ => Report::Unknown,
             };
-            let report = settle_result(
-                report,
-                confirmed,
-                state.issues[&attempt.issue].tasks[&attempt.key].spec.kind,
-            );
+            // A revision may have removed this task. The retired generation
+            // can establish quiescence but cannot submit or retry its work.
+            let report = if draining {
+                report
+            } else {
+                settle_result(
+                    report,
+                    confirmed,
+                    state.issues[&attempt.issue].tasks[&attempt.key].spec.kind,
+                )
+            };
             if report == Report::Unknown {
                 self.health.fail(&scope, Fault::Unconfirmed, now()?)?;
             } else {
@@ -444,8 +520,8 @@ impl Service {
 }
 
 // An unusable answer does not invalidate two matching terminal, quiet reads.
-// Only read-only roles can automatically repeat work. Writers may have
-// published before losing their response and need foreman reconciliation.
+// Read-only roles can repeat work after a confirmed stop. Writers need
+// independent ref checks before the host can resume their assignment.
 fn settle_result(report: Report, confirmed: bool, kind: Kind) -> Report {
     if !confirmed || report != Report::Unknown {
         return report;
@@ -858,6 +934,50 @@ mod tests {
     }
 
     #[test]
+    fn a_revised_graph_drains_old_ownership_without_looking_up_the_retired_task() {
+        let root = tempdir().unwrap();
+        let mut svc = host(root.path());
+        let (key, _) = svc.db.service_claim().unwrap().unwrap();
+        let planner = Binding::new(1, "planner".into(), "plan".into()).unwrap();
+        svc.db.bind(&key, &json!(planner).to_string()).unwrap();
+        svc.report(1, planner.started(Model::Sol)).unwrap();
+        svc.report(1, Report::Plan(fixtures::plan())).unwrap();
+        let (key, _) = svc.db.service_claim().unwrap().unwrap();
+        let b = binding(2);
+        svc.db.bind(&key, &json!(b).to_string()).unwrap();
+        svc.report(2, b.started(Model::Luna)).unwrap();
+        let mut plan = fixtures::plan();
+        plan.tasks[0].key = "replacement".into();
+        let before = svc.db.snapshot().unwrap();
+        svc.db
+            .apply(&Envelope {
+                at: before.now,
+                expected: Some(before.version),
+                command: Command::Revise { issue: 1, plan },
+                ..agree(3)
+            })
+            .unwrap();
+        assert_eq!(
+            svc.db.snapshot().unwrap().runs[&2].phase,
+            RunPhase::Draining
+        );
+        let terminal = json!({"id":"thread","status":{"type":"idle"},"turns":[{"id":"turn","status":"completed","itemsView":"full","completedAt":40,"error":null,"items":[{"type":"agentMessage","phase":"final_answer","text":"obsolete"}]}]});
+        let (socket, server) =
+            codex::socket::tests::terminal_reads(vec![terminal.clone(), terminal]);
+        svc.socket = Some(socket);
+        svc.observe().unwrap();
+        server.join().unwrap();
+        let after = svc.db.snapshot().unwrap();
+        assert!(after.runs[&2].stopped.is_some());
+        assert_eq!(
+            after.issues[&1].tasks["replacement"].status,
+            Status::Assigned(3)
+        );
+        assert_eq!(after.claims().len(), 1);
+        svc.db.verify_replay().unwrap();
+    }
+
+    #[test]
     fn early_rejection_retries_only_the_read_before_revoking_a_new_vm_channel() {
         for recover in [true, false] {
             let dir = tempdir().unwrap();
@@ -1018,6 +1138,10 @@ mod tests {
             let after = service.db.snapshot().unwrap();
             assert_eq!(after.claims().len(), usize::from(armed));
             if !armed {
+                let Status::Backoff(until) = after.issues[&1].tasks["plan"].status else {
+                    panic!("unsent planner stranded")
+                };
+                assert!(after.needs_tick(&policy(), until));
                 assert!(service.db.arm_launch(&key, &tag, "thread").is_err());
                 assert!(service
                     .db

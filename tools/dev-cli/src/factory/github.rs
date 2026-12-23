@@ -22,6 +22,7 @@ pub(super) const CHECKS: [&str; 5] = [
     "Credential-free Firestore integration",
 ];
 
+mod candidate;
 pub(super) mod cutover;
 mod history;
 mod repair;
@@ -100,6 +101,8 @@ fn poll_with(
     let mut fault = None;
     let mut missing = Vec::new();
     let mut source_seen = false;
+    let mut issue_seen = false;
+    let mut issue_missing = false;
     let receipt = inspect(repo, base, policy, state, effect, |path| {
         // Only an ambiguous task-ref miss may enter the existing predecessor
         // lookup. Never accept fallback evidence after an auth or transport error.
@@ -109,10 +112,17 @@ fn poll_with(
         match get(path) {
             Ok(v) => {
                 source_seen |= path.contains("/git/ref/heads/factory/task-");
+                issue_seen |= path.contains("/git/ref/heads/factory/issue-");
                 Some(v)
             }
             Err(GH_HIDDEN) if path.contains("/git/ref/heads/factory/task-") => {
                 missing.push(path.to_owned());
+                None
+            }
+            Err(GH_HIDDEN)
+                if source_seen && !issue_seen && path.contains("/git/ref/heads/factory/issue-") =>
+            {
+                issue_missing = true;
                 None
             }
             Err(e) => {
@@ -124,7 +134,14 @@ fn poll_with(
     if let Some(e) = fault {
         return Err(e.into());
     }
-    if receipt.is_none() && !source_seen && !missing.is_empty() {
+    if receipt.is_none() && (issue_missing || (!source_seen && !missing.is_empty())) {
+        let r = &state.runs[run];
+        if state.issues[&r.issue].tasks[&r.key].spec.contract.is_some() {
+            return candidate::missing(repo, base, state, *run, parent, issue_missing, get);
+        }
+        if issue_missing {
+            return Err(GH_HIDDEN.into());
+        }
         // A 404 alone cannot distinguish an unpublished ref from denied access.
         // Require positive visibility of the exact issue head and an explicit
         // empty matching-ref result for every failed source lookup.
@@ -166,6 +183,10 @@ pub(super) fn get(path: &str, deadline: Instant) -> Option<Value> {
 pub(super) const GH_TIMEOUT: &str = "GitHub read timeout";
 pub(super) const GH_LIMIT: &str = "GitHub response exceeds 4 MiB";
 fn checked_get(path: &str, deadline: Instant) -> Result<Value, &'static str> {
+    #[cfg(test)]
+    if super::service::batch::enabled() {
+        return super::service::batch::fetch(path);
+    }
     if Instant::now() >= deadline {
         return Err(GH_TIMEOUT);
     }
@@ -696,18 +717,17 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
             _ => return None,
         };
         let mut verified_tasks = BTreeMap::new();
-        let mut acceptance = BTreeSet::new();
         for (k, t) in &i.tasks {
             let Status::Satisfied(run) = t.status else {
                 return None;
             };
-            let r = state.runs.get(&run)?;
-            if r.revision != i.revision || r.issue != issue || r.key != *k || r.stopped.is_none() {
-                return None;
-            }
-            acceptance.extend(t.spec.criteria.iter().cloned());
             verified_tasks.insert(k.clone(), run);
         }
+        let Some(acceptance) = state.accepted_criteria(issue) else {
+            return Some(Receipt::Failed(
+                "incomplete or obsolete task evidence".into(),
+            ));
+        };
         Some(Receipt::Evidence {
             base: base.into(),
             checks,
@@ -732,6 +752,17 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
                 // without ever accepting the obsolete result.
                 if parent != &issue.head {
                     return Some(Receipt::Failed("obsolete check parent".into()));
+                }
+                if task.spec.contract.is_some() && task.spec.kind != Kind::Integration {
+                    if state.writing(r.issue) {
+                        return None;
+                    }
+                    if task.spec.kind == Kind::Code {
+                        return self.candidate(policy, state, *run, parent, None);
+                    }
+                    if state.checked_proof(*run).is_none_or(|p| &p.head != parent) {
+                        return Some(Receipt::Failed(super::STALE_PROOF.into()));
+                    }
                 }
                 let candidate = match task.spec.kind {
                     Kind::Code => {
@@ -837,6 +868,9 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
                 let issue = state.issues.get(&r.issue)?;
                 if issue.tasks.get(&r.key)?.status != Status::Integrating(*run) {
                     return None;
+                }
+                if issue.tasks.get(&r.key)?.spec.contract.is_some() {
+                    return self.candidate(policy, state, *run, parent, Some(candidate));
                 }
                 let parents = self.parents(candidate)?;
                 let [actual] = parents.as_slice() else {
@@ -1063,7 +1097,7 @@ pub(super) mod tests {
         .unwrap()
         .state
     }
-    pub(super) fn check() -> Snapshot {
+    pub(in crate::factory) fn check() -> Snapshot {
         let mut input = agree(1);
         if let crate::factory::Command::Agree { head, .. } = &mut input.command {
             *head = sha('a')
@@ -1125,6 +1159,115 @@ pub(super) mod tests {
     }
     fn observe(s: &Snapshot, f: impl FnMut(&str) -> Option<Value>) -> Option<Receipt> {
         inspect("org/name", "main", &policy(), s, only(s), f).unwrap()
+    }
+
+    pub(super) fn attach_proof(s: &mut Snapshot) {
+        let spec = &mut s
+            .issues
+            .get_mut(&1)
+            .unwrap()
+            .tasks
+            .get_mut("a")
+            .unwrap()
+            .spec;
+        spec.contract = Some(TaskContract {
+            inputs: BTreeSet::new(),
+            output: OutputKind::Change,
+            delivery: Destination::Integration,
+        });
+        s.assigned_sources.insert(2, sha('a'));
+        s.proofs.insert(
+            2,
+            TaskProof {
+                head: sha('a'),
+                tree: Some(sha('c')),
+                observations: BTreeMap::from([(
+                    "inclusive".into(),
+                    "Verified both endpoints".into(),
+                )]),
+            },
+        );
+    }
+
+    #[test]
+    fn contracted_candidate_requires_both_git_tree_and_native_proof() {
+        let mut s = check();
+        attach_proof(&mut s);
+        let candidate = |tree: char| {
+            move |path: &str| {
+                if path.ends_with(&format!("commits/{}?per_page=100", sha('b'))) {
+                    return Some(
+                        json!({"sha":sha('b'),"files":[{"filename":"src/app.rs","status":"modified"}]}),
+                    );
+                }
+                let mut value = api(path)?;
+                if path.contains("git/commits/") {
+                    value["tree"] = json!({"sha":sha(tree)});
+                }
+                Some(value)
+            }
+        };
+        assert!(matches!(
+            observe(&s, candidate('c')),
+            Some(Receipt::Verified { .. })
+        ));
+        assert!(matches!(
+            observe(&s, candidate('d')),
+            Some(Receipt::Failed(_))
+        ));
+        let mut native = s.clone();
+        native
+            .issues
+            .get_mut(&1)
+            .unwrap()
+            .tasks
+            .get_mut("a")
+            .unwrap()
+            .spec
+            .rationale = WORKER_QA.into();
+        assert!(matches!(
+            observe(&native, candidate('c')),
+            Some(Receipt::Failed(_))
+        ));
+        s.proofs.clear();
+        assert!(matches!(
+            observe(&s, candidate('c')),
+            Some(Receipt::Failed(_))
+        ));
+    }
+
+    #[test]
+    fn stale_reader_receipt_rechecks_instead_of_spinning() {
+        let mut s = check();
+        attach_proof(&mut s);
+        s.issues
+            .get_mut(&1)
+            .unwrap()
+            .tasks
+            .get_mut("a")
+            .unwrap()
+            .spec
+            .kind = Kind::Check;
+        s.proofs.get_mut(&2).unwrap().tree = None;
+        assert_eq!(
+            observe(&s, api),
+            Some(Receipt::Verified { candidate: None })
+        );
+        s.proofs.get_mut(&2).unwrap().head = sha('c');
+        s.assigned_sources.insert(2, sha('c'));
+        assert_eq!(observe(&s, api), Some(Receipt::Failed(STALE_PROOF.into())));
+    }
+
+    #[test]
+    fn gate_uses_observed_criteria_and_rejects_incomplete_receipts() {
+        let mut s = gate();
+        attach_proof(&mut s);
+        assert!(
+            matches!(observe(&s, api), Some(Receipt::Evidence{ acceptance, .. })
+            if acceptance == intent().criteria)
+        );
+        s.proofs.get_mut(&2).unwrap().observations.clear();
+        assert!(matches!(observe(&s, api), Some(Receipt::Failed(_))));
     }
     #[test]
     fn check_faults_are_sanitized_and_absence_needs_independent_evidence() {
@@ -2326,6 +2469,15 @@ fn gate_conflict(
             super::service::decisions::SCOPE
         )
     };
+    if i.tasks.values().all(|t| t.spec.contract.is_some()) {
+        if !candidate::approved_delta(i, history) {
+            return hold("unverified issue delta or changes outside approved scope");
+        }
+        return format!(
+            "Protected integration {base} conflicts with issue head {}. Preserve both behaviors, resolve in scope and verify the combined tree. Route a finding to the responsible writer if needed.",
+            i.head
+        );
+    }
     let owner = match conflict_scope(i, history) {
         Ok(t) => t,
         Err(e) => return hold(e),

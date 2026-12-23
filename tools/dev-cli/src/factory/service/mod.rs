@@ -17,6 +17,8 @@ pub mod health;
 pub(in crate::factory) mod identity;
 use health::{Fault, Monitor};
 pub(super) mod backlog;
+#[cfg(test)]
+pub(in crate::factory) mod batch;
 mod checkpoint;
 pub(in crate::factory) mod conflict;
 pub(in crate::factory) mod continuation;
@@ -31,13 +33,16 @@ pub fn stopped_after_redo(state: &Snapshot, run: u64) -> bool {
         .get(&run)
         .is_some_and(|r| continuation::already_redone(state, r))
 }
+mod assignment;
 mod handoff;
 mod merge;
 mod observe;
+pub(super) mod ownership;
 mod planner;
 mod qa_route;
 pub(super) mod refill;
 mod reports;
+mod result;
 #[doc(hidden)]
 pub use refill::replay_refresh;
 
@@ -399,7 +404,19 @@ fn recheck_needs_a_new_vm_channel_and_explicit_worker_qa() {
     }
 }
 
+fn clock() -> Instant {
+    #[cfg(test)]
+    if let Some((instant, _)) = batch::time() {
+        return instant;
+    }
+    Instant::now()
+}
+
 fn now() -> Result<u64, String> {
+    #[cfg(test)]
+    if let Some((_, time)) = batch::time() {
+        return Ok(time);
+    }
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -476,6 +493,22 @@ pub(super) fn service_pin(
     ))
 }
 impl Service {
+    fn host_delivery(&self) -> bool {
+        #[cfg(test)]
+        if batch::enabled() {
+            return true;
+        }
+        self.policy.project == "brados-live"
+            && self.agents.endpoint == identity::ENDPOINT
+            && self.agents.repo == github::BRADOS
+    }
+    fn provision_delivery() -> Result<(), String> {
+        #[cfg(test)]
+        if batch::enabled() {
+            return Ok(());
+        }
+        identity::provision("integration").map(|_| ())
+    }
     pub fn open(
         path: &Path,
         policy: Policy,
@@ -530,11 +563,11 @@ impl Service {
             meter: Meter::default(),
             socket: None,
             wake: true,
-            next_read: Instant::now(),
+            next_read: clock(),
             report_cursor: 0,
-            next_batch: Instant::now(),
+            next_batch: clock(),
             health: Monitor::open(&path)?,
-            retry_protection: Instant::now(),
+            retry_protection: clock(),
             polls: BTreeMap::new(),
             merge_enabled,
             cache: Default::default(),
@@ -625,13 +658,17 @@ impl Service {
         }
         // Keep the durable DAG node and launch claim, including legacy plans.
         // A fresh claim allows one PR request or a read-only refresh check.
-        let preflight = spec.kind == Kind::Code
+        let legacy = spec.contract.is_none();
+        let preflight = legacy
+            && spec.kind == Kind::Code
             && state.project == "brados-live"
             && refill::refresh(&state, attempt.parent);
-        let review = state.project == "brados-live" && continuation::reviewing(&state, attempt);
+        let review =
+            legacy && state.project == "brados-live" && continuation::reviewing(&state, attempt);
         let refresh = review
             || preflight
-            || (spec.kind == Kind::Integration && state.project == "brados-live");
+            || (spec.kind == Kind::Integration
+                && (state.project == "brados-live" || (!legacy && self.host_delivery())));
         if refresh && !preflight && !review {
             let current = &state.issues[&issue];
             let deadline = Instant::now() + Duration::from_secs(45);
@@ -639,20 +676,37 @@ impl Service {
                 issue,
                 &head,
                 current.pr.as_deref(),
-                current.head == head
-                    && self.merge_enabled
-                    && self.agents.endpoint == identity::ENDPOINT,
+                current.head == head && self.merge_enabled && self.host_delivery(),
                 |p| github::get(p, deadline),
-                || identity::provision("integration").map(|_| ()),
-                merge::execute,
-            ) {
+                Self::provision_delivery,
+                |cmd, args| {
+                    if !legacy {
+                        let tag = self.db.prepare_launch(&state, run, key, Store::HOST_PR)?;
+                        self.db.arm_launch(key, &tag, Store::HOST_PR)?;
+                    }
+                    merge::execute(cmd, args)
+                },
+            )
+            .report(legacy)
+            {
                 return self.report(run, report);
             }
+            if !legacy {
+                let Some((target, _)) = current
+                    .tasks
+                    .iter()
+                    .filter(|(_, t)| t.spec.kind == Kind::Code)
+                    .max_by_key(|(_, t)| t.last)
+                else {
+                    return self.report(run, Report::Blocked("No implementation owner".into()));
+                };
+                return self.report(run,Report::Finding{task:target.clone(),reason:"Protected base requires a current candidate. Incorporate integration and verify the combined result.".into()});
+            }
         }
-        let private = (spec.kind == Kind::Code && state.project == "brados-live")
+        let private = (legacy && spec.kind == Kind::Code && state.project == "brados-live")
             .then(|| backlog::base(&state, attempt.parent))
             .flatten();
-        let proposal = conflict::target(&state, attempt);
+        let proposal = legacy.then(|| conflict::target(&state, attempt)).flatten();
         if let Some(x) = proposal.as_ref().filter(|x| x.intermediate.is_some()) {
             let deadline = Instant::now() + Duration::from_secs(45);
             if self.db.check_intermediate(&state, run, x).is_err()
@@ -735,7 +789,13 @@ impl Service {
                 }
             }
         }
-        let schema = if role == Role::Planner {
+        let contracted = spec.contract.is_some()
+            && artifact.is_none()
+            && !refresh
+            && matches!(spec.kind, Kind::Code | Kind::Check | Kind::Review);
+        let schema = if contracted {
+            result::schema()
+        } else if role == Role::Planner {
             planner::schema()
         } else if matches!(spec.kind, Kind::Check | Kind::Review) {
             let mut schema = planner::evidence_schema();
@@ -845,7 +905,8 @@ impl Service {
             prompt["task"]["rationale"] = json!(github::WORKER_QA);
             prompt["recheck"]=json!("Follow the private recovery feedback for this new first publication. The refreshed head supersedes historical base references. Never overwrite an existing issue branch.");
         }
-        if !preflight
+        if legacy
+            && !preflight
             && spec.kind == Kind::Code
             && !refill::configure(&state, attempt.parent, &mut prompt, reserved.is_some())
         {
@@ -926,6 +987,17 @@ impl Service {
             }
         }
         instructions.push_str(decisions::GUIDANCE);
+        if role == Role::Planner {
+            instructions.push_str(planner::INSTRUCTIONS);
+        }
+        if !refresh {
+            result::assignment(&state, run, &mut prompt);
+            if contracted {
+                prompt["task"]["criteria"] = json!(spec.criteria);
+                assignment::prepare(&state, run, &mut prompt, &mut instructions);
+                instructions.push_str(result::INSTRUCTIONS);
+            }
+        }
         let text = prompt.to_string();
         let tag = self.db.prepare_launch(&state, run, key, &text)?;
         let result = self.socket.as_mut().ok_or("disconnected")?.launch(
@@ -990,7 +1062,7 @@ impl Service {
                 self.db.guarded_claim(|| false)?
             } else if self.agents.repo == github::BRADOS {
                 self.db.guarded_claim(|| {
-                    if Instant::now() < self.retry_protection {
+                    if clock() < self.retry_protection {
                         return false;
                     }
                     let ok = github::integration_ready(&self.policy);
@@ -999,7 +1071,7 @@ impl Service {
                         return true;
                     }
                     eprintln!("launch held: integration protection unverified");
-                    self.retry_protection = Instant::now() + Duration::from_secs(30);
+                    self.retry_protection = clock() + Duration::from_secs(30);
                     false
                 })?
             } else {
@@ -1041,6 +1113,12 @@ impl Service {
                         &self.policy,
                         &self.db.snapshot()?,
                         &effect,
+                        || {
+                            if self.agents.repo == github::BRADOS {
+                                self.db.arm_merge(&key, &effect)?;
+                            }
+                            Ok(())
+                        },
                     ) {
                         self.health
                             .fail(&format!("github/{key}"), Fault::Merge, now()?)?;
@@ -1089,10 +1167,7 @@ impl Service {
             if matches!(
                 effect,
                 Effect::Launch { .. } | Effect::Cancel { .. } | Effect::Observe { .. }
-            ) || self
-                .polls
-                .get(&key)
-                .is_some_and(|due| *due > Instant::now())
+            ) || self.polls.get(&key).is_some_and(|due| *due > clock())
             {
                 continue;
             }
@@ -1120,6 +1195,19 @@ impl Service {
                     continue;
                 }
             }
+            // An armed request can only be resolved through the remote.
+            // Sealing an unarmed claim prevents a late write by that key.
+            if self.merge_enabled
+                && self.agents.repo == github::BRADOS
+                && matches!(effect, Effect::Merge { .. })
+                && self.db.seal_unsent_merge(&key, &effect)?
+            {
+                self.submit(Command::Receipt {
+                    key,
+                    result: Receipt::Absent,
+                })?;
+                break;
+            }
             let receipt = poll(
                 &self.agents.repo,
                 &self.agents.base,
@@ -1133,7 +1221,7 @@ impl Service {
                 30
             };
             self.polls
-                .insert(key.clone(), Instant::now() + Duration::from_secs(wait));
+                .insert(key.clone(), clock() + Duration::from_secs(wait));
             let receipt = match receipt {
                 Ok(v) => {
                     self.health.clear(&format!("poll/{key}"), now()?)?;
@@ -1168,11 +1256,53 @@ impl Service {
         }
         result
     }
+    fn bind_inputs(&mut self, s: &Snapshot) -> Result<(), String> {
+        for (&issue, i) in &s.issues {
+            let Some(merges) = s.ready_to_bind(issue) else {
+                continue;
+            };
+            let deadline = Instant::now() + Duration::from_secs(15);
+            let label = format!("inputs/{issue}");
+            if !self.health.due(&label, now()?) {
+                continue;
+            }
+            let Some(base) = source::verify_source(
+                &self.agents.repo,
+                &self.agents.base,
+                &i.head,
+                &merges,
+                |path| github::get(path, deadline),
+            ) else {
+                self.health.fail(&label, Fault::Unconfirmed, now()?)?;
+                continue;
+            };
+            self.health.clear(&label, now()?)?;
+            self.submit(Command::BindInputs {
+                issue,
+                revision: i.revision,
+                head: i.head.clone(),
+                base,
+                merges,
+            })?;
+        }
+        Ok(())
+    }
+
     fn cycle(&mut self) -> Result<(), String> {
         self.drain()?;
         let mut state = self.db.snapshot()?;
-        if Instant::now() >= self.next_batch {
-            self.next_batch = Instant::now() + Duration::from_secs(30);
+        if clock() >= self.next_batch {
+            self.next_batch = clock() + Duration::from_secs(30);
+            self.bind_inputs(&state)?;
+            state = self.db.snapshot()?;
+            if self.host_delivery() && self.db.ingress_count()? == 0 {
+                let deadline = Instant::now() + Duration::from_secs(20);
+                if let Some(e) = ownership::recover(&state, &self.policy, now()?, |path| {
+                    github::get(path, deadline)
+                }) {
+                    self.db.enqueue(&e)?;
+                }
+            }
             self.recover_private(&state, now()?)?;
             // Refill can reserve another attempt. Recheck before releasing leases or caches.
             state = self.db.snapshot()?;
@@ -1204,12 +1334,7 @@ impl Service {
         if at.saturating_sub(state.now) > 3600 {
             runtime::recover(&mut self.db, at)?;
             self.wake = true;
-        } else if state
-            .issues
-            .values()
-            .flat_map(|i| i.tasks.values())
-            .any(|t| matches!(t.status,Status::Backoff(until) if until<=at))
-        {
+        } else if state.needs_tick(&self.policy, at) {
             self.submit(Command::Tick)?;
         }
         if self.socket.is_none() {
@@ -1237,9 +1362,9 @@ impl Service {
         }
         // Observe first. A failing notification stream or new launch cannot
         // repeatedly cut in front of reconciliation of existing claims.
-        if self.wake || Instant::now() >= self.next_read {
+        if self.wake || clock() >= self.next_read {
             self.wake = false;
-            self.next_read = Instant::now() + Duration::from_secs(10);
+            self.next_read = clock() + Duration::from_secs(10);
             self.observe()?;
         }
         if let Some(socket) = self.socket.as_mut() {

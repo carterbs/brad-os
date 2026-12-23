@@ -1,6 +1,6 @@
 # Verifying the factory service and Rust scheduler
 
-This is a test specification. The [Rust implementation](../../tools/dev-cli/src/factory) includes bounded exhaustive models, property tests and SQLite recovery tests. The models establish bounded safety results and a conditional progress check for adoption. The goal is to test the same [contract](scheduler.md) at three levels.
+This is a test specification. The [Rust implementation](../../tools/dev-cli/src/factory) includes bounded exhaustive models, property tests and SQLite recovery tests. The models establish bounded safety results and conditional progress checks for adoption and end-to-end delivery. The goal is to test the same [contract](scheduler.md) at three levels.
 
 ## Reproduce the TLC verification
 
@@ -113,7 +113,7 @@ The verification runner reads TLC exports, calls the production reducer and fail
 - [Delivery mapping and replay](../../formal/factory/delivery-refinement.md) compares both directions across 1,584 stable states and 2,968 observable edges. The provider supplies the authoritative conditional ref and merge guards.
 - [Admission](../../formal/factory/Admission.tla) specifies exact dispatch order for two waiting planners. The older issue has a larger ID. TLC enumerates both priorities, zero through three waiting intervals with strict priority, global and local limits zero through two and a shared-resource conflict flag. Each vector is replayed by holding capacity, agreeing to both issues and restoring capacity in Rust. This narrows the reservation choices permitted by Queue.
 - [RoleDispatch](../../formal/factory/RoleDispatch.tla) explores a task of each of five kinds, with an initial attempt and two retries. Each generation can be reserved, sent or stopped. Duplicate and stale sends and stops cannot change ownership. The [Rust comparison](../../tools/dev-cli/examples/verify_factory/roles.rs) checks the role on each launch, one live claim, retry parent IDs, stale stop handling and exhaustion. Planning maps to Planner, Code and Check to Worker, Review to Inspector and Integration to Integrator. Foreman never receives a task. The comparison covers role selection independently of the service's graph requirements and the provider's actual model availability.
-- [Kani](../../tools/dev-cli/factory-kani.md) checks production admission predicates directly. [Mutation tests](../../tools/dev-cli/factory-mutations.md) inject fourteen production defects, including an over-admission that must produce a TLC mismatch. [SQLite checks](../../tools/dev-cli/factory-invariants.md) quarantine unsafe proposals before they become visible. [Two real local jobs](../../tools/dev-cli/factory-smoke.md) exercise restart and artifact handoff.
+- [Kani](../../tools/dev-cli/factory-kani.md) checks production admission predicates directly. [Mutation tests](../../tools/dev-cli/factory-mutations.md) inject seventeen production defects, including an over-admission that must produce a TLC mismatch. [SQLite checks](../../tools/dev-cli/factory-invariants.md) quarantine unsafe proposals before they become visible. [Two real local jobs](../../tools/dev-cli/factory-smoke.md) exercise restart and artifact handoff.
 
 These results are bounded. They do not prove arbitrary Rust executions equivalent to the models, fairness, provider honesty or independence of every hidden field. A new scheduling feature must extend the relevant model, projection, generated inputs and negative controls together. Stuttering is allowed. Deadlock freedom is outside these checks.
 
@@ -183,13 +183,23 @@ must yield systemError and a failed turn, retain ownership and schedule a read.
 
 The [service tests](../../tools/dev-cli/tests/factory_service.rs) run the real
 `factory-service` binary and pinned App Server on loopback. They replace only
-the Responses endpoint with scripted events. One test checks a planner and two
-worker requests, their models and output schemas, task outcomes and usage.
-The other kills the service after both worker bindings commit. The App Server
-finishes both turns while the service is offline. Restart must recover the
-same assignments, record one satisfied and one blocked check, release both
-claims and verify replay. Missing token notifications leave totals unknown.
-Neither test exercises a live model, GitHub writes or OS-level process fencing.
+the Responses endpoint with scripted events. The four cases check planning,
+worker routing, effective instructions, evidence schemas, outcomes and replay.
+One kills the service after two worker bindings commit. The App Server finishes
+both turns offline. Restart recovers the same assignments and releases both
+claims. Missing token notifications leave totals unknown. A separate crash
+loses a binding and tests recovery from the exact provider input.
+
+The five-turn case records a worker checkpoint, kills the service during the
+continuation, then finishes the turn while the scheduler is offline. After
+restart the dependent check receives both verified endpoint observations.
+The issue reaches `Verified` without a PR, retries, repairs or foreman questions.
+These tests use no live model, GitHub writes or OS-level process fencing.
+
+CI also runs the synthetic simulator broker against an unattended batch and
+checks that expired, failed and stale guest journeys provide no acceptance
+credit. The guest result is simulated. Run these cases with
+`cargo test --locked -p dev-cli --lib factory::service::batch:: -- --ignored --test-threads=1`.
 
 The 2,880 modeled reads and 312 report observations exercise finite projections. They assume
 trusted responses and accurate stop evidence. They cannot prove arbitrary
@@ -313,8 +323,11 @@ continue. Watchdog deadlines are independent of worker run time. A completed
 executor pass updates the heartbeat at five-second intervals. At 120 seconds
 without a heartbeat the dashboard and MCP report a stall. At 300 seconds
 without a completed pass the live executor exits so launchd can reopen and
-reconcile the existing journal. Thirty minutes of pending work without a
-worker stopping raises a throughput warning. It never kills a worker.
+reconcile the existing journal. Thirty minutes without a newly accepted plan, source, task, PR, gate or delivery
+raises a throughput warning while work is pending. Separate claim, merge and
+input clocks expose stalled work even while peers advance. Verified results
+count as evidence delivery and clear the issue timer. They do not increment
+the protected merge count. A warning never kills a worker.
 
 ## Worker QA
 
@@ -363,6 +376,20 @@ Permanent outage, conflicting edits and decisions outside approved scope
 require separate escalation. Live acceptance still requires five observed
 protected merges without manual selection.
 
+## Unattended lifecycle acceptance
+
+Run the [batch](../../tools/dev-cli/src/factory/service/batch.rs) in an isolated checkout with Node 22, Git and loopback enabled.
+
+```sh
+scripts/factory-worker-test cargo test --locked -p dev-cli --lib factory::service::batch:: -- --include-ignored --nocapture
+```
+
+The service opens its real SQLite store. A scripted WebSocket peer answers worker turns. Git supplies disposable refs, commit trees, ancestry, conflicting changes and actual merges. GitHub responses, branch protection, hosted check results and the clock are fixtures. The native variant uses the client subprocess, lease and broker with a synthetic guest. The separate [real guest canary](worker-qa.md#guest-keychain-regression) checks actual simulator behavior.
+
+The test requires nine protected merge receipts and one verified evidence delivery, exact criterion coverage, a consumed cross-issue output, no duplicate turns or writes, no operator events and successful journal replay. One additional peer remains active. Faults include losing a launch reply across restart, losing PR and merge responses, CI failure, conflict, a base moving at write time and private continuation. The negative control withholds one merge receipt while passes continue. Nine issues must finish and the missing merge must raise its own alarm. A separate pinned App Server test exercises the actual gateway with scripted model responses.
+
+[LifecycleProgress](../../formal/factory/LifecycleProgress.tla) explores 608 distinct states from 1,138 generated states to depth 51. It checks one producer and a downstream verification task under fair service passes and eventual authoritative reads. The model bounds the crash, repair and base drift. MissedDependencyWake removes only the wake and must produce a temporal counterexample. This model and the service batch establish conditional progress under the modeled failures. Live throughput still requires observation on the deployed build.
+
 ## Executor progress and its limits
 
 ExecutorProgress checks a finite cohort of two approved independent items. One
@@ -374,7 +401,7 @@ for viable work. A fair clock cannot force either remote service to succeed.
 Orphan and Stale must fail with temporal counterexamples. The verifier checks
 the compare outcomes against the Rust selector using simulated GitHub replies.
 
-The service permits at most three automatic read-only preflights per task and
+For legacy plans the service permits at most three automatic read-only preflights per task and
 revision. A changed base requires fresh validation. Ownership changes,
 uncertain writes and holds remain fenced. The health journal tracks unmerged
 age for each active issue independently. Thirty minutes without a merge

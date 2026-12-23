@@ -1,7 +1,7 @@
 use super::*;
 
 impl Snapshot {
-    fn writing(&self, id: u64) -> bool {
+    pub(super) fn writing(&self, id: u64) -> bool {
         self.pending.values().any(|e| match e {
             Effect::Publish { run, .. } => self.runs[run].issue == id,
             Effect::Merge { issue, .. } | Effect::Pr { issue, .. } => *issue == id,
@@ -322,10 +322,21 @@ impl Snapshot {
             }
             (Check { run, parent }, Failed(_))
                 if self.issues[&self.runs[&run].issue].head != parent => {}
+            (Publish { run, .. }, Failed(_))
+                if self.issues[&self.runs[&run].issue].phase == Phase::Cancelling =>
+            {
+                self.events.push(format!(
+                    "run {run} publication rejected during cancellation"
+                ));
+            }
             (Check { run, .. } | Publish { run, .. }, Failed(reason)) => {
                 let r = &self.runs[&run];
                 let t = &self.issues[&r.issue].tasks[&r.key];
-                let target = t.spec.review.clone().unwrap_or_else(|| r.key.clone());
+                let target = if t.spec.contract.is_some() && reason == STALE_PROOF {
+                    r.key.clone()
+                } else {
+                    t.spec.review.clone().unwrap_or_else(|| r.key.clone())
+                };
                 self.repair(p, r.issue, target, reason)?;
             }
             (
@@ -370,6 +381,16 @@ impl Snapshot {
                     verified_tasks,
                 },
             ) => {
+                if self.issues[&issue]
+                    .tasks
+                    .values()
+                    .any(|t| t.spec.contract.is_some())
+                {
+                    require(
+                        self.accepted_criteria(issue).as_ref() == Some(&acceptance),
+                        "missing criterion receipts",
+                    )?;
+                }
                 let i = self.get(issue)?;
                 require(
                     i.head == head
@@ -403,7 +424,7 @@ impl Snapshot {
                 self.events
                     .push(format!("Dot: issue {issue} conflict scope decision"));
             }
-            (Gate { issue, .. }, Failed(reason)) => {
+            (Gate { issue, head }, Failed(reason)) => {
                 let i = self.get(issue)?;
                 let key = i
                     .tasks
@@ -412,6 +433,14 @@ impl Snapshot {
                     .max_by_key(|(_, t)| t.last)
                     .map(|(k, _)| k.clone())
                     .ok_or("missing repair target")?;
+                if let Status::Satisfied(run) = i.tasks[&key].status {
+                    if i.tasks[&key].spec.contract.is_some()
+                        && i.head == head
+                        && self.checked_proof(run).is_some()
+                    {
+                        self.gate_diagnoses.insert(run, head);
+                    }
+                }
                 self.repair(p, issue, key, reason)?;
             }
             (Merge { issue, .. }, Merged(sha)) => {
