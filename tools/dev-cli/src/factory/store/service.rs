@@ -5,7 +5,7 @@ use super::*;
 
 const RETRY_CONFLICT: &str = "retry launch head or binding mismatch";
 
-pub(super) fn retry_launch(
+pub(in crate::factory) fn retry_launch(
     conn: &Connection,
     state: &Snapshot,
     run: u64,
