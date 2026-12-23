@@ -171,9 +171,9 @@ fn reply(
     assert_eq!(prompt["intent"]["outcome"], fixtures::intent().outcome);
     let result = if schema["properties"]["tasks"].is_object() {
         assert!(guidance.contains("required `contract`") && guidance.contains("available_inputs"));
-        let job = &schema["properties"]["tasks"]["items"]["properties"];
-        assert_eq!(job["contract"]["required"], json!(["inputs"]));
-        assert_eq!(job["kind"]["enum"], json!(["Code", "Check", "Review"]));
+        let job_schema = &schema["properties"]["tasks"]["items"]["properties"];
+        assert_eq!(job_schema["contract"]["required"], json!(["inputs"]));
+        assert_eq!(job_schema["kind"]["enum"], json!(["Code", "Check", "Review"]));
         assert_eq!(prompt["available_inputs"], json!([]));
         assert_eq!(prompt["role"], "Planner");
         assert_eq!(prompt["run"], 1);
