@@ -26,7 +26,7 @@ fn git_observations_track_real_conflict_resolution_and_check_identity() {
         "src/feature7.txt"
     );
     remote.advance(Some(7));
-    assert!(github::protection::pair(|p| remote.fetch(p)).is_some());
+    assert!(github::protection::integration(|p| remote.fetch(p)).is_some());
     assert_eq!(
         github::current_base(&first, |p| remote.fetch(p)),
         Some(true)
@@ -421,7 +421,7 @@ impl Remote {
 
     pub(super) fn fetch(&self, path: &str) -> Option<Value> {
         if let Some(mut response) = github::fixture_protection(path) {
-            if path.ends_with("/integration/protection") {
+            if path.ends_with("/protection") {
                 response["required_status_checks"]["strict"] = json!(false);
             }
             return Some(response);

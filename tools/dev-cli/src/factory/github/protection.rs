@@ -8,7 +8,7 @@ fn branch(fetch: &mut impl FnMut(&str) -> Option<Value>, name: &str) -> Option<(
     let protection = fetch(&path)?;
     let required = &protection["required_status_checks"];
     let contexts = required["contexts"].as_array()?;
-    if !baseline(&protection, name)
+    if !baseline(&protection)
         || protection["url"] != url
         || protection["enforce_admins"]["url"] != format!("{url}/enforce_admins")
         || required["url"] != format!("{url}/required_status_checks")
@@ -43,9 +43,7 @@ fn branch(fetch: &mut impl FnMut(&str) -> Option<Value>, name: &str) -> Option<(
 
 // Only the independently reviewed one-approval policy is supported. Extra
 // exemptions, missing flags or even a matching downgrade require fresh review.
-pub(in crate::factory) fn pair(
-    mut fetch: impl FnMut(&str) -> Option<Value>,
-) -> Option<(Value, String)> {
+fn pair(mut fetch: impl FnMut(&str) -> Option<Value>) -> Option<(Value, Value, Value)> {
     let (integration, reviews) = branch(&mut fetch, INTEGRATION)?;
     let (main, main_reviews) = branch(&mut fetch, "main")?;
     if main_reviews != reviews
@@ -57,6 +55,20 @@ pub(in crate::factory) fn pair(
     {
         return None;
     }
-    let digest = super::super::hash(&(&main, &main_reviews, &integration, &reviews));
-    Some((integration, digest))
+    Some((main, integration, reviews))
+}
+
+// Ordinary delivery uses the freshness setting of its own target branch.
+pub(in crate::factory) fn integration(fetch: impl FnMut(&str) -> Option<Value>) -> Option<Value> {
+    let (_, integration, _) = pair(fetch)?;
+    Some(integration)
+}
+
+// Preserve the original cutover requirement and digest of both review policies.
+pub(in crate::factory) fn cutover_digest(
+    fetch: impl FnMut(&str) -> Option<Value>,
+) -> Option<String> {
+    let (main, integration, reviews) = pair(fetch)?;
+    (main["required_status_checks"]["strict"] == true)
+        .then(|| super::super::hash(&(&main, &reviews, &integration, &reviews)))
 }
