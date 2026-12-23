@@ -17,6 +17,9 @@ fn scenario(conflict: bool) {
     let f = fixture().unwrap();
     let root = &f.root;
     let run = |args: &[&str]| git(root, args).unwrap();
+    // Model the ignored dependency link present in a trusted checkout.
+    fs::create_dir(root.join("node_modules")).unwrap();
+    fs::write(root.join(".git/info/exclude"), "node_modules\n").unwrap();
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     #[cfg(unix)]
@@ -105,7 +108,7 @@ fn scenario(conflict: bool) {
     fs::write(&active, json!(state).to_string()).unwrap();
     run(&["checkout", "-q", "main"]);
     fs::create_dir(root.join("tools")).unwrap();
-    let main = commit(root, "tools/helper", "protected", "tooling").unwrap();
+    commit(root, "tools/helper", "protected", "tooling").unwrap();
     run(&["push", "origin", "main"]);
     run(&["checkout", "-q", "integration"]);
     run(&["merge", "--no-ff", "-m", "protected sync", "main"]);
@@ -150,7 +153,7 @@ fn scenario(conflict: bool) {
         let mut pr = state.promotion_pr.clone().unwrap();
         pr.head_sha = remote();
         if !conflict || pr.head_sha != previous {
-            pr.base_sha = main.clone();
+            pr.base_sha = run(&["rev-parse", "main"]);
         }
         g.pr = Some(pr.clone());
         for (id, base, head, merged) in
@@ -240,7 +243,7 @@ fn scenario(conflict: bool) {
         if conflict { "combined" } else { "release" }
     );
     assert_eq!(run(&["show", &format!("{new}:tools/helper")]), "protected");
-    let publish = format!("{request} --publish {}", plan["plan"].as_str().unwrap());
+    let mut publish = format!("{request} --publish {}", plan["plan"].as_str().unwrap());
     assert!(check(&format!("{request} --publish wrong")).is_err());
     if conflict {
         let calls = std::cell::Cell::new(0);
@@ -265,17 +268,36 @@ fn scenario(conflict: bool) {
         fs::write(&foreign, "old authorization").unwrap();
         assert!(check(&publish).is_err());
         fs::remove_file(foreign).unwrap();
+        run(&["checkout", "-q", "main"]);
+        let moved = commit(root, "tools/helper", "again", "advance after lost response").unwrap();
+        run(&["push", "origin", "main"]);
+        let retry = check(&publish).unwrap();
+        assert_eq!(retry["reconciled"], new);
+        assert_eq!(retry["published"], false);
+        assert_eq!(retry["base"], moved);
+        assert_ne!(retry["plan"], plan["plan"]);
+        assert_eq!(remote(), new);
+        publish = format!("{request} --publish {}", retry["plan"].as_str().unwrap());
     }
     assert_eq!(check(&publish).unwrap()["published"], true);
     assert!(check(&publish).is_err());
     let frozen = load();
     assert_eq!(frozen.issues, vec![1, 2]);
-    assert_eq!(frozen.preview.integration_sha, new);
-    assert_eq!(frozen.preview.main_sha, main);
+    assert_eq!(frozen.preview.integration_sha, remote());
+    assert_eq!(frozen.preview.main_sha, run(&["rev-parse", "main"]));
+    if conflict {
+        assert_eq!(run(&["rev-parse", &format!("{}^1", remote())]), new);
+        assert_eq!(
+            run(&["diff", "--name-only", new, &remote()]),
+            "tools/helper"
+        );
+    } else {
+        assert_eq!(remote(), new);
+    }
     assert!(
         frozen.candidate_qa.is_none() && frozen.dot_marker.is_none() && frozen.release.is_none()
     );
-    let fresh = d.join(frozen.preview.identity());
+    let mut fresh = d.join(frozen.preview.identity());
     for file in [
         "qa-report.json",
         "receipt.json",
@@ -293,6 +315,45 @@ fn scenario(conflict: bool) {
             .unwrap(),
         json!(state)
     );
+    if !conflict {
+        // A later exact repair must not fall back to the original threshold.
+        let (follow, merged) = merge(4, "ios/BradOS/Next.swift", "later fix");
+        run(&["push", "origin", "integration"]);
+        let mut item = issue(4);
+        item.pr = Some("26".into());
+        item.phase = Phase::Merged(merged.clone());
+        item.head = follow.clone();
+        item.intent.outcome = format!("Repair {new}");
+        item.digest = hash(&item.intent);
+        snapshot.issues.insert(4, item);
+        persist(&snapshot);
+        let repair_provider = |b| {
+            let mut g = provider(b);
+            g.extra_prs.push(PullRequest {
+                number: 26,
+                head_ref: "factory/issue-4".into(),
+                head_sha: follow.clone(),
+                base_sha: repair.clone(),
+                merge_sha: Some(merged.clone()),
+                ..g.extra_prs[0].clone()
+            });
+            g
+        };
+        let input = format!(
+            "repair --config {} --pr 23 --previous {new} --merge {merged}",
+            config.display()
+        );
+        let retry = |s: &str| batch::repair::run(&split(s), repair_provider);
+        let verified = retry(&input).unwrap();
+        let apply = format!("{input} --publish {}", verified["plan"].as_str().unwrap());
+        assert_eq!(retry(&apply).unwrap()["published"], true);
+        let repaired = load();
+        assert_eq!(repaired.issues, frozen.issues);
+        assert_eq!(repaired.preview.integration_sha, verified["head"]);
+        assert!(repaired.candidate_qa.is_none());
+        fresh = d.join(repaired.preview.identity());
+        assert!(fresh.join("supersession.json").is_file());
+    }
     for _ in 0..2 {
         let error = batch::with_provider(&config, true, provider).unwrap_err();
         assert!(

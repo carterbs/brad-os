@@ -6,7 +6,7 @@ use std::process::Command;
 const STALE: &str = "stale or incomplete supersession";
 const SCOPE: &str = "unverified product changes in supersession";
 const WORKER: &str = "hold for an exact protected worker resolution";
-const PROOF: &str = "supersession.json";
+pub(super) const PROOF: &str = "supersession.json";
 
 pub(super) fn history_with_tail(
     root: &Path,
@@ -15,24 +15,26 @@ pub(super) fn history_with_tail(
     end: usize,
     head: &str,
 ) -> Result<Vec<String>, String> {
-    let frozen = &range[end];
-    if head != frozen {
-        if let [previous, through] = commit_parents(root, head)?.as_slice() {
-            if let Some(i) = range
-                .iter()
-                .position(|sha| sha == through)
-                .filter(|i| *i > end)
-            {
-                let mut history = range[..=i].to_vec();
-                history.extend(repair::lineage(root, main, frozen, previous)?);
-                history.push(head.into());
-                return Ok(history);
-            }
-        }
-    }
-    let mut history = range[..=end].to_vec();
-    history.extend(repair::lineage(root, main, frozen, head)?);
+    let (tail, added) = repair::chain(root, main, &range[end], head, &range[end + 1..])?;
+    let mut history = range[..=end + added].to_vec();
+    history.extend(tail);
     Ok(history)
+}
+
+// Preserve the scope of a verified expansion across later narrow repairs.
+// Rebind all mutable identities, leaving the original receipt immutable.
+pub(super) fn carry(old_dir: &Path, dir: &Path, repair: &Value) -> Result<(), String> {
+    let original: Value = read(&old_dir.join(PROOF))?;
+    let mut scope = original["scope"].clone();
+    if original["plan"] != hash(&scope) || scope["head"] != repair["previous"] {
+        return Err(STALE.into());
+    }
+    scope["parent_plan"] = original["plan"].clone();
+    scope["repair_plan"] = repair["plan"].clone();
+    for field in ["base", "head", "tree", "batch", "manifest"] {
+        scope[field] = repair[field].clone();
+    }
+    repair::record(dir, PROOF, json!({"plan":hash(&scope),"scope":scope}))
 }
 
 // Only a durable plan bound to this exact manifest can change the threshold.
@@ -297,6 +299,14 @@ pub(in crate::factory::promotion) fn run<G: GitHubProvider>(
     fetch(root)?;
     git_text(root, &["fetch", "--no-tags", "origin", &reference])?;
     let main = current_ref(root, "main")?;
+    // Reconstruct the original replacement independently of later main
+    // movement. Any subsequent tooling sync needs its own plan.
+    let merge_base = |tip: &str| -> Result<String, String> {
+        Ok(git_text(root, &["merge-base", tip, &main])?
+            .trim()
+            .to_owned())
+    };
+    let anchor = merge_base(through)?;
     let range = history(root, &main)?;
     let policy: Policy = read(&cfg.policy)?;
     let n = policy.release_count as usize;
@@ -314,7 +324,7 @@ pub(in crate::factory::promotion) fn run<G: GitHubProvider>(
         })
         || !is_ancestor(root, &p.main_sha, previous)?
         || !is_ancestor(root, &p.main_sha, &main)?
-        || !is_ancestor(root, &main, through)?
+        || !is_ancestor(root, &p.main_sha, &anchor)?
         || *p
             != preview(
                 root,
@@ -330,7 +340,8 @@ pub(in crate::factory::promotion) fn run<G: GitHubProvider>(
     }
     check_reverts(root, &p.sync_sha, &current_ref(root, "integration")?)?;
     repair::tooling(root, &p.main_sha, &main)?;
-    let synced = merge_tree(root, &main, previous)?;
+    repair::tooling(root, &p.main_sha, &anchor)?;
+    let synced = merge_tree(root, &anchor, previous)?;
     repair::tooling(root, previous, &synced)?;
     let mut g = provider(branch.clone());
     let protection = g.protection("main")?;
@@ -387,7 +398,16 @@ pub(in crate::factory::promotion) fn run<G: GitHubProvider>(
         // GitHub can retain the original base on the untouched PR. Only
         // that exact old pair is a valid input. Readback of the new head
         // and every later CI gate must identify current protected main.
-        if current.head_sha != *previous || current.base_sha != p.main_sha {
+        if current.head_sha != *previous {
+            if !valid_sha(&current.head_sha) {
+                return Err(STALE.into());
+            }
+            expected.main_sha = if current.base_sha == main {
+                main.clone()
+            } else {
+                merge_base(&current.head_sha)?
+            };
+        } else if current.base_sha != p.main_sha {
             expected.main_sha = main.clone();
         }
         if current.number != number
@@ -449,47 +469,83 @@ pub(in crate::factory::promotion) fn run<G: GitHubProvider>(
         auto
     };
     let tree = project(root, &synced, &result)?;
-    let head = repair::commit(
+    let initial = repair::commit(
         root,
         &tree,
         &[previous, through],
         resolution.unwrap_or(through),
         "Reconcile verified product receipts with the frozen release",
     )?;
-    let next = preview(root, &main, &p.sync_sha, &head, &range)?;
-    check_refs(root, &next)?;
-    let candidate = Candidate::freeze(&snapshot, &main, &head, next.commits.clone())?;
-    if candidate.intents.len() != issues.len()
-        || old
-            .intents
-            .iter()
-            .any(|(id, intent)| candidate.intents.get(id) != Some(intent))
-    {
-        return Err(STALE.into());
-    }
-    let mut scope = json!({
-        "pr":number, "prior":prior, "previous":previous, "base":main, "through":through,
-        "issues":issues, "threshold":n, "criteria":criteria, "resolution":resolution,
-        "tree":tree, "head":head, "batch":next.identity(), "manifest":hash(&candidate),
-        "previous_manifest":hash(&old)
-    });
-    let plan = hash(&scope);
-    let proof = json!({"plan":plan,"scope":scope});
-    let dir = cfg.directory.join(next.identity());
-    let resumed = observed.head_sha == head;
-    if resumed {
-        if read::<Value>(&dir.join(PROOF))? != proof
-            || read::<Candidate>(&dir.join("candidate.json"))? != candidate
+    let describe = |base: &str, head: &str| -> Result<_, String> {
+        let next = preview(root, base, &p.sync_sha, head, &history(root, base)?)?;
+        let candidate = Candidate::freeze(&snapshot, base, head, next.commits.clone())?;
+        if candidate.intents.len() != issues.len()
+            || old
+                .intents
+                .iter()
+                .any(|(id, intent)| candidate.intents.get(id) != Some(intent))
         {
             return Err(STALE.into());
         }
-    } else if observed.head_sha != *previous {
-        return Err(STALE.into());
-    }
-    scope["plan"] = json!(plan);
+        let scope = json!({
+            "pr":number, "prior":prior, "previous":previous, "base":base, "through":through,
+            "issues":issues, "threshold":n, "criteria":criteria, "resolution":resolution,
+            "tree":repair::tree(root,head)?, "head":head, "batch":next.identity(),
+            "manifest":hash(&candidate), "previous_manifest":hash(&old)
+        });
+        let proof = json!({"plan":hash(&scope),"scope":scope});
+        Ok((next, candidate, proof))
+    };
+    // A lost response may leave the PR on a staged commit with the old
+    // protected base. Reconcile only an exact durable receipt and manifest.
+    let tip = &observed.head_sha;
+    let mut recovered = None;
+    let (parent, base) = if tip == previous {
+        (&initial, anchor)
+    } else {
+        let base = merge_base(tip)?;
+        if !is_ancestor(root, &initial, tip)? || !is_ancestor(root, &anchor, &base)? {
+            return Err(STALE.into());
+        }
+        repair::tooling(root, &initial, tip)?;
+        let (staged, prior_candidate, proof) = describe(&base, tip)?;
+        let prior_dir = cfg.directory.join(staged.identity());
+        if read::<Value>(&prior_dir.join(PROOF))? != proof
+            || read::<Candidate>(&prior_dir.join("candidate.json"))? != prior_candidate
+        {
+            return Err(STALE.into());
+        }
+        recovered = Some(proof["plan"].clone());
+        (tip, base)
+    };
+    let head = if base == main {
+        parent.clone()
+    } else {
+        repair::tooling(root, &base, &main)?;
+        let synced = merge_tree(root, &main, parent)?;
+        repair::tooling(root, parent, &synced)?;
+        repair::commit(
+            root,
+            &synced,
+            &[parent, &main],
+            resolution.unwrap_or(through),
+            "Sync protected tooling into the replacement batch",
+        )?
+    };
+    let (next, candidate, proof) = describe(&main, &head)?;
+    check_refs(root, &next)?;
+    let dir = cfg.directory.join(next.identity());
+    let mut scope = proof["scope"].clone();
+    scope["plan"] = proof["plan"].clone();
     scope["published"] = json!(false);
+    if recovered.is_some() {
+        scope["reconciled"] = json!(tip);
+    }
     let Some(key) = publish else { return Ok(scope) };
-    if key != &plan {
+    if proof["plan"] != *key {
+        if recovered.as_ref().is_some_and(|old| old == key) {
+            return Ok(scope);
+        }
         return Err(STALE.into());
     }
     fs::create_dir_all(&dir).map_err(|_| STALE)?;
@@ -502,12 +558,15 @@ pub(in crate::factory::promotion) fn run<G: GitHubProvider>(
     repair::record(&dir, "candidate.json", json!(candidate))?;
     repair::record(&dir, PROOF, proof)?;
     repair::guard(&cfg, &s, number, previous)?;
-    if !resumed {
+    if tip != &head {
+        if !is_ancestor(root, tip, &head)? {
+            return Err(STALE.into());
+        }
         run_git(
             root,
             &[
                 "push",
-                &format!("--force-with-lease={reference}:{previous}"),
+                &format!("--force-with-lease={reference}:{tip}"),
                 "origin",
                 &format!("{head}:{reference}"),
             ],
@@ -516,7 +575,7 @@ pub(in crate::factory::promotion) fn run<G: GitHubProvider>(
     let mut after = provider(branch);
     after.protection("main")?.validate()?;
     let verified = observe(&mut after)?;
-    if verified.head_sha != head {
+    if verified.head_sha != head || verified.base_sha != main {
         return Err(STALE.into());
     }
     fetch(root)?;
