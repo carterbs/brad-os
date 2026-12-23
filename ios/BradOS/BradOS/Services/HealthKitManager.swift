@@ -81,6 +81,12 @@ class HealthKitManager: ObservableObject {
         self.healthStore = healthStore
         self.observerExecutor = observerExecutor ?? healthStore
 
+        if SyntheticQAConfiguration.isEnabled {
+            hasCompletedAuthorizationRequest = false
+            setupStatus = .unavailable
+            return
+        }
+
         let defaults = UserDefaults.standard
         hasCompletedAuthorizationRequest = defaults.bool(forKey: Self.authorizationRequestedKey)
         if hasCompletedAuthorizationRequest {
@@ -97,6 +103,7 @@ class HealthKitManager: ObservableObject {
 
     /// Get cached baseline for sync (returns nil if not yet calculated)
     func getCachedBaseline() async -> RecoveryBaseline? {
+        guard !SyntheticQAConfiguration.isEnabled else { return nil }
         // If we have a recent cached baseline, return it
         if let cached = cachedBaseline {
             return cached
@@ -109,7 +116,8 @@ class HealthKitManager: ObservableObject {
 
     /// Check if HealthKit is available on this device
     var isHealthDataAvailable: Bool {
-        HKHealthStore.isHealthDataAvailable()
+        guard !SyntheticQAConfiguration.isEnabled else { return false }
+        return HKHealthStore.isHealthDataAvailable()
     }
 
     /// Request authorization to read health data
@@ -191,6 +199,7 @@ class HealthKitManager: ObservableObject {
 
     /// Stores a calculated baseline for short background wakes.
     func cacheBaseline(_ baseline: RecoveryBaseline) {
+        guard !SyntheticQAConfiguration.isEnabled else { return }
         cachedBaseline = baseline
         baselineLastUpdated = Date()
 
@@ -281,6 +290,7 @@ class HealthKitManager: ObservableObject {
     /// Fetch today's average HRV (all samples from last 24 hours, averaged).
     /// Falls back to the single most recent sample if no samples exist in the last 24 hours.
     func fetchLatestHRV() async throws -> Double? {
+        guard !SyntheticQAConfiguration.isEnabled else { throw HealthKitError.notAvailable }
         let hrvType = HKQuantityType(.heartRateVariabilitySDNN)
         let oneDayAgo = Calendar.current.date(byAdding: .hour, value: -24, to: Date()) ?? Date()
 
@@ -313,6 +323,7 @@ class HealthKitManager: ObservableObject {
 
     /// Fetch HRV history for baseline calculation
     func fetchHRVHistory(days: Int) async throws -> [HRVReading] {
+        guard !SyntheticQAConfiguration.isEnabled else { throw HealthKitError.notAvailable }
         let hrvType = HKQuantityType(.heartRateVariabilitySDNN)
         let startDate = Calendar.current.date(byAdding: .day, value: -days, to: Date()) ?? Date()
 
@@ -339,6 +350,7 @@ class HealthKitManager: ObservableObject {
 
     /// Fetch today's resting heart rate
     func fetchTodayRHR() async throws -> Double? {
+        guard !SyntheticQAConfiguration.isEnabled else { throw HealthKitError.notAvailable }
         let rhrType = HKQuantityType(.restingHeartRate)
         let startOfDay = Calendar.current.startOfDay(for: Date())
 
@@ -359,6 +371,7 @@ class HealthKitManager: ObservableObject {
 
     /// Fetch RHR history for baseline calculation
     func fetchRHRHistory(days: Int) async throws -> [RHRReading] {
+        guard !SyntheticQAConfiguration.isEnabled else { throw HealthKitError.notAvailable }
         let rhrType = HKQuantityType(.restingHeartRate)
         let startDate = Calendar.current.date(byAdding: .day, value: -days, to: Date()) ?? Date()
 
@@ -389,6 +402,7 @@ class HealthKitManager: ObservableObject {
 
     /// Fetch weight history for a given number of days
     func fetchWeightHistory(days: Int) async throws -> [WeightReading] {
+        guard !SyntheticQAConfiguration.isEnabled else { throw HealthKitError.notAvailable }
         let weightType = HKQuantityType(.bodyMass)
         let startDate = Calendar.current.date(byAdding: .day, value: -days, to: Date()) ?? Date()
 

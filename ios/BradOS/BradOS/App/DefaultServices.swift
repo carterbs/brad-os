@@ -19,17 +19,34 @@ enum DefaultAPIClient {
 @MainActor
 enum ViewModelFactory {
     private static let mealPlanRecipeCache = RecipeCacheService(apiClient: APIClient.shared)
+    private static let syntheticMealPlanCache = SyntheticMealPlanCacheService()
+    private static let syntheticUserDefaults = SyntheticQAUserDefaults()
 
     static func makeCalendarViewModel() -> CalendarViewModel {
         CalendarViewModel(apiClient: APIClient.shared)
     }
 
     static func makeDashboardViewModel() -> DashboardViewModel {
-        DashboardViewModel(apiClient: APIClient.shared)
+        if SyntheticQAConfiguration.isEnabled {
+            return DashboardViewModel(
+                apiClient: APIClient.shared,
+                cacheService: syntheticMealPlanCache,
+                userDefaults: syntheticUserDefaults
+            )
+        }
+        return DashboardViewModel(apiClient: APIClient.shared)
     }
 
     static func makeMealPlanViewModel() -> MealPlanViewModel {
         let apiClient = APIClient.shared
+        if SyntheticQAConfiguration.isEnabled {
+            return MealPlanViewModel(
+                apiClient: apiClient,
+                recipeCache: mealPlanRecipeCache,
+                cacheService: syntheticMealPlanCache,
+                userDefaults: syntheticUserDefaults
+            )
+        }
         return MealPlanViewModel(apiClient: apiClient, recipeCache: mealPlanRecipeCache)
     }
 
@@ -39,6 +56,33 @@ enum ViewModelFactory {
 
     static func makeExercisesViewModel() -> ExercisesViewModel {
         ExercisesViewModel(apiClient: APIClient.shared)
+    }
+}
+
+private struct SyntheticMealPlanCacheService: MealPlanCacheServiceProtocol {
+    func getCachedSession() -> MealPlanSession? { nil }
+    func cache(_: MealPlanSession) {}
+    func invalidate() {}
+    func isCached(sessionId _: String) -> Bool { false }
+}
+
+private final class SyntheticQAUserDefaults: UserDefaultsProtocol {
+    private var values: [String: Any] = [:]
+
+    func data(forKey defaultName: String) -> Data? {
+        values[defaultName] as? Data
+    }
+
+    func string(forKey defaultName: String) -> String? {
+        values[defaultName] as? String
+    }
+
+    func set(_ value: Any?, forKey defaultName: String) {
+        values[defaultName] = value
+    }
+
+    func removeObject(forKey defaultName: String) {
+        values.removeValue(forKey: defaultName)
     }
 }
 

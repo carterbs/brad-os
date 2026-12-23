@@ -25,7 +25,8 @@ struct BradOSApp: App {
         )
 
         let isTestHost = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-        if !isTestHost {
+        let isSyntheticQA = SyntheticQAConfiguration.isEnabled
+        if !isTestHost && !isSyntheticQA {
             // Configure App Check BEFORE FirebaseApp.configure()
             // Simulators use debug provider, physical devices use DeviceCheck
             #if targetEnvironment(simulator)
@@ -38,8 +39,10 @@ struct BradOSApp: App {
             FirebaseApp.configure()
         }
 
-        // Initialize debug telemetry (no-op in release builds)
-        DebugTelemetry.shared.setup()
+        // Synthetic QA stays offline and does not initialize telemetry exporters.
+        if !isSyntheticQA {
+            DebugTelemetry.shared.setup()
+        }
 
         // Initialize sync service with shared HealthKitManager
         let hkManager = HealthKitManager()
@@ -47,7 +50,7 @@ struct BradOSApp: App {
         _healthKitManager = StateObject(wrappedValue: hkManager)
         _healthKitSyncService = StateObject(wrappedValue: syncService)
 
-        if !isTestHost {
+        if !isTestHost && !isSyntheticQA {
             hkManager.registerBackgroundObservers {
                 await syncService.syncForBackground()
             }
@@ -83,8 +86,10 @@ struct BradOSApp: App {
                     if !isSkippingSystemPrompts {
                         RestTimerManager.requestNotificationPermission()
                     }
-                    Task {
-                        await ServiceFactory.meditationAPIService.uploadPendingSessions()
+                    if !SyntheticQAConfiguration.isEnabled {
+                        Task {
+                            await ServiceFactory.meditationAPIService.uploadPendingSessions()
+                        }
                     }
                 }
                 .onOpenURL { url in
@@ -95,7 +100,9 @@ struct BradOSApp: App {
                         for: MealPlanCacheService.cacheDidChangeNotification
                     )
                 ) { _ in
-                    WidgetCenter.shared.reloadAllTimelines()
+                    if !SyntheticQAConfiguration.isEnabled {
+                        WidgetCenter.shared.reloadAllTimelines()
+                    }
                 }
                 .onChange(of: scenePhase) { _, newPhase in
                     handleScenePhaseChange(from: newPhase)
@@ -137,11 +144,13 @@ struct BradOSApp: App {
             restTimerManager.handleForeground()
             watchWorkoutController.sendRestTimerSnapshot(restTimerManager.latestSnapshot)
             // App came to foreground - sync if needed
-            Task {
-                await ServiceFactory.meditationAPIService.uploadPendingSessions()
-            }
-            Task {
-                await healthKitSyncService.syncIfNeeded()
+            if !SyntheticQAConfiguration.isEnabled {
+                Task {
+                    await ServiceFactory.meditationAPIService.uploadPendingSessions()
+                }
+                Task {
+                    await healthKitSyncService.syncIfNeeded()
+                }
             }
         case .background:
             // Flush pending telemetry before backgrounding
@@ -167,7 +176,9 @@ class AppState: ObservableObject {
     @Published var selectedWorkoutId: String?
 
     init() {
-        let savedWorkoutId = WorkoutStateManager().loadState()?.workoutId
+        let savedWorkoutId = SyntheticQAConfiguration.isEnabled
+            ? nil
+            : WorkoutStateManager().loadState()?.workoutId
         selectedWorkoutId = savedWorkoutId
         isShowingLiftingContext = savedWorkoutId != nil
 
