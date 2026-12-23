@@ -92,7 +92,10 @@ impl Store {
         };
         self.conn
             .execute(
-                "INSERT INTO service_reports VALUES(?,?,?,?) ON CONFLICT(run) DO NOTHING",
+                "INSERT INTO service_reports SELECT ?,?,?,?
+                WHERE NOT EXISTS(SELECT 1 FROM project
+                    WHERE json_extract(snapshot,'$.runs.'||?1||'.phase.Stopped')='owner-abandoned')
+                ON CONFLICT(run) DO NOTHING",
                 params![n, head, report, cutoff],
             )
             .map_err(error)?;
@@ -244,7 +247,8 @@ impl Store {
         require(
             !matches!(
                 input.command,
-                Command::Restart { .. }
+                Command::RetireUnbound(_)
+                    | Command::Restart { .. }
                     | Command::CancelObserved { .. }
                     | Command::WithdrawMerge { .. }
             ),
@@ -462,6 +466,8 @@ impl Store {
             .execute(
                 "INSERT INTO service_bindings(operation,session)
             SELECT key,? FROM outbox WHERE key=? AND sent=1 AND launch IS NOT NULL
+            AND NOT EXISTS(SELECT 1 FROM project
+                WHERE json_extract(snapshot,'$.runs.'||outbox.launch||'.phase.Stopped')='owner-abandoned')
             AND NOT EXISTS(SELECT 1 FROM service_launch l WHERE l.operation=outbox.key
                 AND (l.thread IS NULL OR l.thread IS NOT json_extract(?1,'$.thread')
                      OR launch IS NOT CAST(json_extract(?1,'$.run') AS TEXT)))

@@ -489,6 +489,22 @@ impl Store {
         }
         let result = decide(&old, &observed, &self.policy);
         if result.is_ok() {
+            if let Command::RetireUnbound(a) = &input.command {
+                // Serialized with bind, ingress and dispatch under BEGIN IMMEDIATE.
+                let valid: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM outbox o WHERE key=? AND launch=?
+                     AND sent=1 AND retired=1 AND json_extract(effect,'$.Launch.head')=?
+                     AND json_extract(effect,'$.Launch.issue')=?
+                     AND json_extract(effect,'$.Launch.spec.key')=?
+                     AND NOT EXISTS(SELECT 1 FROM service_bindings WHERE operation=o.key)
+                     AND NOT EXISTS(SELECT 1 FROM service_launch WHERE operation=o.key)
+                     AND NOT EXISTS(SELECT 1 FROM service_reports WHERE run=CAST(o.launch AS INTEGER))
+                     AND NOT EXISTS(SELECT 1 FROM service_questions WHERE run=CAST(o.launch AS INTEGER))
+                     AND NOT EXISTS(SELECT 1 FROM service_ingress WHERE consumed=0))",
+                    params![a.operation,a.run.to_string(),a.head,a.issue,a.key], |r|r.get(0)
+                ).map_err(error)?;
+                require(valid, "requires exact legacy launch without binding or pending ingress")?;
+            }
             if let Command::RecoverTask {
                 run,
                 action: Recovery::RetryOnce { head, .. },

@@ -54,6 +54,7 @@ fn protocol_alphabet_matches_specification() {
             Amend,
             Revise,
             Hold,
+            RetireUnbound,
             RecoverTask,
             Resolve,
             Cancel,
