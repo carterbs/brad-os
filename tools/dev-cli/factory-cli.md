@@ -88,6 +88,15 @@ Use the same restricted host command and matching deployment tuple above. Keep d
 3. Use the request fields above with `pr` null, `head` the assigned parent, `candidate` the worker commit, `tree` its tree, and `base` the observed integration commit. Add `adoption` with the exact `task` string, numeric `run` and `tested_tree` from step 2. Include the usual evidence fields and a `review` object containing the identical `adoption`, numeric `version`, authenticated `reviewer` name, `approved` true and UTF-8 `test_log` string. Hash the decoded log bytes for `log_digest`, then hash the complete evidence file for the request. The operator must verify the attestation and test results. The program checks content, digests and Git identities. It cannot authenticate a name or establish test success from log text.
 4. Run the command and verify the receipt and journal replay. Identical requests return the stored receipt offline. The final GitHub read and SQLite commit are separate, so recheck refs before releasing the hold. Adoption does not update integration, certify a merge or authorize a PR. A later reconciliation needs a fresh version, ID, two-parent candidate and evidence under the ordinary procedure above. Preserve normal review, five checks and owner release controls.
 
+### Adopt a submitted private recovery after a blocked retry
+
+Use the same host-only adoption procedure, owner authorization, deployment pin, hold and drained mailbox as above. Upgrade all journal readers together before using the new receipt. Ordinary foreman guidance does not assign a new base. Do not route this case through another task resolution or a QA handoff.
+
+1. Verify replay and inspect the launch causes. A worker recovery on protected integration must have blocked, then a foreman-guided successor must have submitted a single-parent commit on that exact base. Its failed parent check must have launched the current blocked retry directly. All three launches need retired provider bindings on the original assignment. Stop on a different revision, ambiguous ownership, another publication or outstanding work.
+2. Confirm that the submitted task ref and issue ref both name the exact rejected candidate, the retry has no task ref, no PR exists and the protected integration tip still equals the private base. Bundle the complete history. Review the diff from that base against the literal assigned paths. Even a likely directory typo needs a scope decision. Never infer authorization from similar patches or feedback.
+3. Independently authenticate the original publisher's private VM receipts and full QA logs, including validation and all required journeys. Keep the original assigned head in `head`. Set `base` to the protected parent and use the submitted tree for both `tree` and `tested_tree`. Set `adoption.run` to the blocked retry and add `adoption.submitted` containing numeric `run` for the publisher, numeric `revision` and `sources` as an array of the original three-line `source.txt` strings. Include the identical adoption object in the approved review. Source strings bind the reviewed tree and digests. Their provenance still requires the trusted operator's review.
+4. Run the pinned reconciler once. Verify the receipt, replay and refs again before a separately authorized hold release. Only the submitted publisher receives Code credit. The blocked retry remains in history. Normal Integration, PR, CI and protected merge checks still apply. If any check fails, preserve both candidates and the hold.
+
 ### Reconcile a retained Code retry for fresh worker QA
 
 Use this host-only mode under the same authorized issue hold, drained mailbox, pinned deployment, review and evidence rules as above. It applies when a prior attempt published one child of the assigned head and a later blocked attempt on the same assignment retained its equivalent change privately. It leaves the task blocked. Use matching builds for every process that reads the journal before recording this request.
@@ -97,3 +106,82 @@ Use this host-only mode under the same authorized issue hold, drained mailbox, p
 3. Use the held reconciliation request with `head` set to the original scheduler assignment, `candidate` and `tree` set to the resolution, and `pr` null. Omit `adoption`. Add `recheck` with `task`, current numeric `run`, numeric `published_run`, and full Git IDs `published`, `retained` and `retained_tree`. Include the identical object as `review.recheck` in the signed-off review evidence with version, reviewer, approved flag and hashed log as above.
 4. The host conditionally advances only the existing issue ref from the published tip. An uncertain send stays fenced. The same request can confirm an observed resolution but cannot send again. Inspect the receipt, replay, current base and both histories before any separately authorized release of the hold. A changed base requires fresh assessment.
 5. Once released, use `live_resolve_stopped_task` for the exact blocked generation and check `live_get_request`. The successor keeps the parent link and receives a new thread with Worker QA v1. It must have a fresh local VM channel. Confirm an actual passing interaction journey, named screenshots, staged source identity and observations for the changed flow, failure case and nearby behavior. The reconciliation receipt supplies no QA credit.
+
+### Correct a duplicated app directory on a submitted recheck
+
+When the publisher meets the submitted recovery requirements above but integration has advanced, preserve both candidates. This exception only replaces `ios/BradOS/BradOS/BradOSTests/Views` with `ios/BradOS/BradOSTests/Views` on the blocked writer. Obtain explicit owner authorization for that exact substitution and authenticate the decision independently. Do not revise the issue or reuse the old QA results.
+
+Follow the retained recheck procedure with the original assignment as `head`. The private retry must have that exact parent and a matching durable CONTINUE handoff. The submitted parent must descend from the assignment and be an ancestor of current protected integration. Include `recheck.correction` in both request and review with the unique `owner_decision` reference, prior `previous_graph` digest, `published_parent`, `published_tree` and the original `submitted` object described above. Verify both diffs against the corrected scope and both clean merge trees against the reviewed resolution. Stop if the base moves. Only confirmation changes the graph. The held writer retains its blocked status, revision and lineage.
+
+After separate release and guidance, require new evidence on the combined tree. A QA-only commit requires the exact confirmed tree, QA trailers, the assigned single parent and matching current task and issue tips. Normal CI, review and merge protection remain mandatory.
+
+### Carry a retained implementation through a literal-only contract revision
+
+This exceptional host-only mode is for a previously verified, retained app implementation
+whose same-intent owner-reviewed graph was replaced with a single literal-only
+`contract-revision` Code task. It cannot be triggered through MCP or by a worker.
+The ordinary conflict policy remains unchanged. Authenticate the owner's separate
+approval of the exact PR, revision, both refs, candidate tree, and two mechanical
+conflicts: `formal/factory/Contract.tla` and the tracked
+`ios/BradOS/BradOS.xcodeproj/project.pbxproj`. If there is any other conflict,
+scope change, missing review or unresolved publication, leave the issue held.
+
+Use the normal held reconciliation request plus a `revision_carry` object:
+`task`, `run`, `published_run`, `published`, `previous_revision`,
+`previous_graph`, `verified`, `project_blob`, `owner_decision` and `conflicts`.
+The `verified` map binds each prior Code task to its accepted publication run,
+exact published head, and ordered lineage of every subsequent journal-confirmed
+publication or reconciliation (head and optional second parent). Invalidated
+Code authority is discarded unless a later accepted reconciliation carries
+that exact historical head, or another reviewed publication supersedes it.
+This map must match independently replay-derived values; every Git parent is
+verified in the private bundle. An ambiguous merge base or a special-file mode
+change rejects the carry. The
+`project_blob` binds the exact independently regenerated project content. The blocked runs must be
+members of the current stopped Code ancestry, current PR remains open, current
+ledger head must be the unrecorded publication's parent, and the published
+task and issue refs must agree. The prior scope comes from a complete verified
+journal replay, not from the supplied request, and only Code tasks recorded
+satisfied under the prior graph contribute paths. The prior head, graph and
+intent must match the approved retained work. Prepare the private candidate with
+the published issue commit first and current integration second, not a rebase.
+
+Resolve the specification conflict by preserving all current integration text
+except its derived Revision literal, after reviewing the exact contract inputs.
+Regenerate the tracked Xcode project from the auto-merged project.yml and source
+tree in a disposable checkout without production data or credentials. Preserve
+both parents' target/source memberships. Reject any manual project change
+unrelated to the mechanical generation. If generation emits an unattached
+random temporary identifier, verify that it references no other object and
+preserve the integration identifier; record the regeneration and comparison
+in checked evidence. The candidate may differ from Git's raw three-way result
+only in the exact two conflicted paths, and the full integration-relative path
+set must preserve the old implementation plus the literal.
+
+The evidence review repeats the exact `revision_carry` object and includes the
+trusted reviewer's checked logs. In addition to `npm run validate`, require
+the contract test, XcodeGen comparison and factory models/mutation checks.
+Native QA is deliberately not credited at the carry boundary: the new worker
+performs fresh exact-tree QA after recovery. Owner authority and the XcodeGen observations
+are verified outside the command by its trusted operator; the program validates
+bound bytes and identity, not the authority of a name or test-log assertions.
+Use the same host executable and one-shot conditional push. An unconfirmed send
+is fenced; never resend. The resulting receipt preserves the PR and keeps the
+Code task blocked. Once readback, replay and base freshness are verified, lift
+the hold separately and resolve the exact stopped task so a fresh worker
+assignment performs new exact-tree QA; the carry receipt is not itself QA,
+an approval, a protected merge or release authorization.
+
+### Foreman recovery of a divergent CI tooling branch
+
+Use this only for a single tooling writer with a completed, read-only `hosted-baseline` Check, a waiting independent Review and a waiting Integration task. The baseline is historical evidence only. Keep its original report, measurement rules and tested head. Never count it as candidate validation.
+
+Verify the last two stopped writers, their retired bindings and exact assignment, absence of their task refs, the unpublished local commit and its parent, and the protected integration and issue tips. Reproduce genuine in-scope conflicts privately. If a branch has one retired PR, require a closed, merged PR for this repository and integration whose merge SHA equals its head and is strictly behind both tips. Stop on ambiguous or conflicting ownership.
+
+Use one authenticated `live_resolve_stopped_task` request for the latest blocked Code run with a fresh version and unique request ID. Omit options and retry_once. The rationale is the literal line `Conflict proposal v1`, then a newline and compact JSON in this exact order.
+
+```json
+{"tip":"<current issue SHA>","base":"<protected integration SHA>","prior":null,"verification_method":"<retained commit and parent, private evidence location and checks to repeat>"}
+```
+
+Read back the request ID before further action. The service checks both refs, the assigned scope and all three task branch absences before starting an isolated worker. The worker must verify the retained change independently, resolve both histories, run the full assigned checks and publish only the unique task proposal. The host verifies both parents, exact tree, QA, log and scope and holds only this issue while applying the receipt. Never manually push the issue branch. Check for a new independent review after confirmation and hold release. Verify the new PR and all required hosted checks separately.

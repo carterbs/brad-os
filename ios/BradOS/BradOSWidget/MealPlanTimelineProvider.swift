@@ -6,6 +6,7 @@ struct MealPlanWidgetEntry: TimelineEntry {
     let dayName: String
     let meals: [MealPlanEntry]
     let isEmpty: Bool
+    let route: MealPlanWidgetRoute?
 }
 
 struct MealPlanTimelineProvider: TimelineProvider {
@@ -15,6 +16,7 @@ struct MealPlanTimelineProvider: TimelineProvider {
         let locale = Locale.current
         let dateContext = MealPlanDateContext(instant: now, calendar: calendar, locale: locale)
         let dayIndex = dateContext.dayIndex
+
         return MealPlanWidgetEntry(
             date: now,
             dayName: dateContext.weekdayName,
@@ -45,7 +47,8 @@ struct MealPlanTimelineProvider: TimelineProvider {
                     mealName: "Salmon with Rice"
                 ),
             ]),
-            isEmpty: false
+            isEmpty: false,
+            route: nil
         )
     }
 
@@ -61,12 +64,8 @@ struct MealPlanTimelineProvider: TimelineProvider {
         let now = Date()
         let calendar = Calendar.current
         let locale = Locale.current
-        completion(makeTimeline(
-            at: now,
-            calendar: calendar,
-            locale: locale,
-            session: MealPlanCacheService.shared.getCachedSession()
-        ))
+        let session = MealPlanCacheService.shared.getCachedSession()
+        completion(makeTimeline(at: now, calendar: calendar, locale: locale, session: session))
     }
 
     func makeEntry(
@@ -75,21 +74,18 @@ struct MealPlanTimelineProvider: TimelineProvider {
         locale: Locale,
         session: MealPlanSession?
     ) -> MealPlanWidgetEntry {
-        let dateContext = MealPlanDateContext(instant: now, calendar: calendar, locale: locale)
-        guard let session, session.isFinalized else {
-            return MealPlanWidgetEntry(
-                date: now,
-                dayName: dateContext.weekdayName,
-                meals: [],
-                isEmpty: true
-            )
-        }
-        let todayMeals = dateContext.visibleEntries(on: dateContext.dayIndex, from: session.plan)
-        return MealPlanWidgetEntry(date: now, dayName: dateContext.weekdayName, meals: todayMeals, isEmpty: false)
+        let snapshot = MealPlanWidgetSnapshot(session: session, at: now, calendar: calendar, locale: locale)
+        return MealPlanWidgetEntry(
+            date: snapshot.date,
+            dayName: snapshot.dayName,
+            meals: snapshot.meals,
+            isEmpty: snapshot.isEmpty,
+            route: snapshot.route
+        )
     }
 
-    func nextRefreshDate(after now: Date, calendar: Calendar, locale: Locale) -> Date? {
-        MealPlanDateContext(instant: now, calendar: calendar, locale: locale).nextStartOfDay
+    func nextRefreshDate(after now: Date, calendar: Calendar, locale _: Locale) -> Date? {
+        MealPlanWidgetRoute.nextLocalMidnight(after: now, calendar: calendar)
     }
 
     func makeTimeline(

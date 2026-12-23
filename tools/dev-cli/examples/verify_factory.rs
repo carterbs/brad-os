@@ -27,6 +27,8 @@ mod roles;
 mod service;
 #[path = "verify_factory/wake.rs"]
 mod wake;
+#[path = "verify_factory/worker_recovery.rs"]
+mod worker_recovery;
 
 use sha2::{Digest, Sha256};
 use std::{
@@ -90,11 +92,20 @@ const CASES: &[TlcCase] = &[
     tlc_refinement_case!("Attention", 40),
     tlc_refinement_case!("Wake", 46080),
     tlc_refinement_case!("Foreman", 128),
-    tlc_refinement_case!("TaskRecovery", 3072),
-    tlc_case!("Reconcile", 1552),
+    tlc_refinement_case!("TaskRecovery", 6144),
+    tlc_refinement_case!("McpRecovery", 14),
+    tlc_case!("UnsafeMcpRecovery", 0),
+    tlc_case!("StrandedMcpRecovery", 0),
+    tlc_refinement_case!("WorkerRecovery", 327),
+    tlc_case!("SilentRedo", 0),
+    tlc_case!("UnsafeScope", 0),
+    tlc_case!("StalePromotion", 0),
+    tlc_case!("Reconcile", 2584),
     tlc_case!("UnsafeRecheck", 0),
     tlc_case!("Adoption", 353),
     tlc_case!("Stranded", 0),
+    tlc_case!("LaunchFence", 18),
+    tlc_case!("UnsafeLaunchFence", 0),
     tlc_refinement_case!("FactoryService", 84),
     tlc_case!("UnsafeService", 0),
     tlc_case!("PromptRotation", 112),
@@ -233,6 +244,9 @@ fn spec_for(case: &str) -> &'static str {
         "Reconcile" | "UnsafeRecheck" => "Reconcile.tla",
         "Adoption" | "Stranded" => "Adoption.tla",
         "TaskRecovery" => "TaskRecovery.tla",
+        "McpRecovery" | "UnsafeMcpRecovery" | "StrandedMcpRecovery" => "McpRecovery.tla",
+        "WorkerRecovery" | "SilentRedo" | "UnsafeScope" | "StalePromotion" => "WorkerRecovery.tla",
+        "LaunchFence" | "UnsafeLaunchFence" => "LaunchFence.tla",
         "FactoryService" | "UnsafeService" => "FactoryService.tla",
         "PromptRotation" | "UnsafePromptRotation" => "PromptRotation.tla",
         "IssueGate" => "IssueGate.tla",
@@ -253,7 +267,19 @@ fn spec_for(case: &str) -> &'static str {
 }
 
 fn case_passes(case: TlcCase, status: &ExitStatus, log: &str) -> bool {
-    if case.name == "GuestRace" {
+    if matches!(case.name, "SilentRedo" | "UnsafeScope" | "StalePromotion") {
+        status.code() == Some(12) && worker_recovery::counterexample(case.name, log)
+    } else if case.name == "StrandedMcpRecovery" {
+        log.contains("Invariant Consistent is violated")
+            && !status.success()
+            && log.contains("not_found")
+            && log.contains("retry_once")
+    } else if case.name == "UnsafeMcpRecovery" {
+        status.code() == Some(12)
+            && log.contains("Invariant Safety is violated.")
+            && log.contains("State 5: <Fail")
+            && log.contains("\"backoff\"")
+    } else if case.name == "GuestRace" {
         status.code() == Some(12)
             && log.contains("Invariant Ordered is violated.")
             && log.contains("State 2: <Overtake")
@@ -318,7 +344,7 @@ fn case_passes(case: TlcCase, status: &ExitStatus, log: &str) -> bool {
             && log.contains("available = TRUE")
             && log.contains("matchedQuietReads = 0")
     } else if case.name == "LegacyStop" {
-        !status.success()
+        status.code() == Some(13)
             && log.contains("Temporal properties were violated")
             && log.contains("matchedQuietReads = 2")
     } else if case.name == "UnsafeRecheck" {
@@ -327,6 +353,12 @@ fn case_passes(case: TlcCase, status: &ExitStatus, log: &str) -> bool {
             && log.contains("State 2:")
             && log.contains("mode = \"Unverified\"")
             && log.contains("phase = \"Claimed\"")
+    } else if case.name == "UnsafeLaunchFence" {
+        status.code() == Some(12)
+            && log.contains("Invariant Safety is violated.")
+            && log.contains("State 2: <UnsafeNext")
+            && log.contains("claim = FALSE")
+            && log.contains("bound = FALSE")
     } else if case.name == "UnsafeService" {
         status.code() == Some(12)
             && log.contains("Invariant Safety is violated.")
@@ -389,6 +421,13 @@ fn prepare_case(case: TlcCase, root: &Path, temp: &Path) -> Result<TlcWorkspace,
         fs::copy(
             root.join("CodexSignals.tla"),
             directory.join("CodexSignals.tla"),
+        )
+        .map_err(|error| format!("{}: {error}", case.name))?;
+    }
+    if spec == "WorkerRecovery.tla" {
+        fs::copy(
+            root.join("TaskRecovery.tla"),
+            directory.join("TaskRecovery.tla"),
         )
         .map_err(|error| format!("{}: {error}", case.name))?;
     }
@@ -457,6 +496,35 @@ fn verify_case_output(
         "Wake" => wake::verify(&vectors)?,
         "Foreman" => foreman::verify(&vectors)?,
         "TaskRecovery" => recovery::verify(&vectors)?,
+        "McpRecovery" => {
+            // Compare TLC with a separately compiled real stdio server and
+            // disposable scheduler, including the executor claim boundary.
+            let result = Command::new(env!("CARGO"))
+                .current_dir(env!("CARGO_MANIFEST_DIR"))
+                .args([
+                    "test",
+                    "--locked",
+                    "-p",
+                    "factory-mcp",
+                    "--test",
+                    "stdio",
+                    "exhausted_code_retry_is_one_shot",
+                    "--",
+                    "--exact",
+                ])
+                .env("FACTORY_MCP_VECTORS", &vectors)
+                .output()?;
+            let stdout = String::from_utf8_lossy(&result.stdout);
+            if !result.status.success() || !stdout.contains("1 passed") {
+                return Err(format!(
+                    "MCP recovery mismatch: {stdout} {}",
+                    String::from_utf8_lossy(&result.stderr)
+                )
+                .into());
+            }
+            println!("All 14 MCP recovery projections match real stdio and scheduler claims");
+        }
+        "WorkerRecovery" => worker_recovery::verify(&vectors)?,
         "FactoryService" => service::verify(&vectors)?,
         "IssueGate" => issue_gate::verify(&vectors)?,
         "CodexRead" => codex::verify_reads(&vectors)?,
@@ -464,6 +532,17 @@ fn verify_case_output(
         _ => {}
     }
     Ok(())
+}
+
+fn admission_only(
+    output: Option<&Path>,
+    mode: Option<&std::ffi::OsStr>,
+) -> Result<bool, &'static str> {
+    match mode {
+        None => Ok(false),
+        Some(flag) if flag == "--admission-only" && output.is_some() => Ok(true),
+        _ => Err("expected JAR [DUMP [--admission-only]]"),
+    }
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -478,6 +557,30 @@ fn main() -> Result<(), Box<dyn Error>> {
     let jar = temp.path().join("tla2tools.jar");
     fs::write(&jar, bytes)?;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../formal/factory");
+    let admission_dump = env::args_os().nth(2).map(PathBuf::from);
+    let mode = env::args_os().nth(3);
+    if env::args_os().nth(4).is_some() {
+        return Err("unexpected model runner argument".into());
+    }
+    if admission_only(admission_dump.as_deref(), mode.as_deref())? {
+        // The mutation shard never consumes another job's unverified artifact.
+        // Run this one small model again with the same jar and Rust comparison.
+        let admission = CASES
+            .iter()
+            .find(|c| c.name == "Admission")
+            .ok_or("missing Admission case")?;
+        let output = run_case(*admission, &root, &jar, temp.path())?;
+        if !output.passed {
+            return Err(format!(
+                "unexpected Admission result: {} {}",
+                output.status, output.stderr
+            )
+            .into());
+        }
+        verify_case_output(&output, admission_dump.as_deref())?;
+        println!("Verified and exported {}", output.case.name);
+        return Ok(());
+    }
     let mut tasks = Vec::with_capacity(CASES.len() + 2);
     tasks.push(VerificationTask::QueueRefinement);
     tasks.extend(
@@ -511,7 +614,6 @@ fn main() -> Result<(), Box<dyn Error>> {
             .map(VerificationOutput::DeliveryRefinement)
             .map_err(|error| format!("Delivery refinement: {error}")),
     });
-    let admission_dump = env::args_os().nth(2).map(PathBuf::from);
     let mut failures = Vec::new();
     let mut case_outputs = std::iter::repeat_with(|| None)
         .take(CASES.len())
@@ -575,10 +677,38 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Barrier;
+    #[cfg(unix)]
+    #[test]
+    fn legacy_trace_must_end_with_the_expected_temporal_counterexample() {
+        use std::os::unix::process::ExitStatusExt;
+        let case = tlc_case!("LegacyStop", 0);
+        let log = "Temporal properties were violated.\nmatchedQuietReads = 2";
+        for status in [0, 42 << 8, 15, 12 << 8] {
+            assert!(!case_passes(case, &ExitStatus::from_raw(status), log));
+        }
+        let expected = ExitStatus::from_raw(13 << 8);
+        assert!(case_passes(case, &expected, log));
+        assert!(!case_passes(
+            case,
+            &expected,
+            "Temporal properties were violated."
+        ));
+    }
+
+    #[test]
+    fn only_an_explicit_admission_export_can_select_a_single_model() {
+        assert!(!admission_only(None, None).unwrap());
+        assert!(!admission_only(Some("vectors".as_ref()), None).unwrap());
+        assert!(
+            admission_only(Some("vectors".as_ref()), Some("--admission-only".as_ref())).unwrap()
+        );
+        assert!(admission_only(None, Some("--admission-only".as_ref())).is_err());
+        assert!(admission_only(Some("vectors".as_ref()), Some("--unknown".as_ref())).is_err());
+    }
 
     #[test]
     fn case_inventory_is_preserved() {
-        assert_eq!(CASES.len(), 59);
+        assert_eq!(CASES.len(), 68);
         let mut names = std::collections::HashSet::new();
         assert!(CASES.iter().all(|case| names.insert(case.name)));
     }
@@ -635,6 +765,8 @@ mod tests {
             "Wake",
             "Foreman",
             "TaskRecovery",
+            "McpRecovery",
+            "WorkerRecovery",
             "FactoryService",
             "IssueGate",
             "CodexRead",

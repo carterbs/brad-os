@@ -110,6 +110,70 @@ struct WorkoutStateManagerTests {
         #expect(manager.getTimerState() == nil)
     }
 
+    @Test("legacy timer state recovers an absolute deadline and stable identity")
+    func legacyTimerStateRecoversDeadline() {
+        let defaults = MockUserDefaults()
+        let legacy = #"{"workoutId":"workout-legacy","sets":{},"pendingEdits":{},"lastUpdated":"2026-12-19T15:00:00Z","activeTimer":{"startedAt":"2026-12-19T15:00:00Z","targetSeconds":75,"exerciseId":"exercise-legacy","setNumber":3}}"#
+        defaults.set(Data(legacy.utf8), forKey: "brad_os_workout_state")
+
+        let manager = WorkoutStateManager(userDefaults: defaults)
+        let recovered = manager.getTimerState()
+        let reloaded = manager.loadState()?.activeTimer
+
+        #expect(recovered?.deadline == recovered?.startedAt.addingTimeInterval(75))
+        #expect(recovered?.id != nil)
+        #expect(reloaded?.id == recovered?.id)
+        #expect(reloaded?.deadline == recovered?.deadline)
+    }
+
+    @Test("mismatched legacy and scoped workouts are not migrated")
+    func mismatchedWorkoutStateIsNotMigrated() {
+        let defaults = MockUserDefaults()
+        let manager = WorkoutStateManager(userDefaults: defaults)
+        manager.initializeForWorkout(workoutId: "current-workout")
+
+        let legacy = #"{"workoutId":"workout-a","sets":{},"pendingEdits":{},"lastUpdated":"2026-12-19T15:00:00Z","activeTimer":{"startedAt":"2026-12-19T15:00:00Z","targetSeconds":75,"exerciseId":"exercise-a","setNumber":3}}"#
+        defaults.set(Data(legacy.utf8), forKey: "brad_os_workout_state")
+        defaults.set(Data(legacy.utf8), forKey: "brad_os_workout_state.workout-b")
+
+        #expect(manager.loadState(for: "workout-b") == nil)
+        #expect(defaults.data(forKey: "brad_os_workout_state.workout-b") == nil)
+        #expect(defaults.data(forKey: "brad_os_workout_state.workout-a") == nil)
+        #expect(defaults.data(forKey: "brad_os_workout_state") != nil)
+
+        let recovered = manager.loadState(for: "workout-a")
+        #expect(recovered?.workoutId == "workout-a")
+        #expect(recovered?.activeTimer?.deadline == recovered?.activeTimer?.startedAt.addingTimeInterval(75))
+        #expect(recovered?.activeTimer?.id != nil)
+        #expect(defaults.data(forKey: "brad_os_workout_state.workout-a") != nil)
+        #expect(defaults.data(forKey: "brad_os_workout_state.workout-b") == nil)
+        #expect(defaults.data(forKey: "brad_os_workout_state") == nil)
+    }
+
+    @Test("timer state cannot be read or replaced from a different workout")
+    func timerStateIsWorkoutScoped() {
+        let manager = WorkoutStateManager(userDefaults: MockUserDefaults())
+        manager.initializeForWorkout(workoutId: "workout-1")
+        let timer = StoredTimerState(
+            startedAt: Date(timeIntervalSince1970: 10),
+            targetSeconds: 30,
+            exerciseId: "exercise-1",
+            setNumber: 1
+        )
+        manager.saveTimerState(timer)
+
+        let replacement = StoredTimerState(
+            startedAt: Date(timeIntervalSince1970: 20),
+            targetSeconds: 60,
+            exerciseId: "exercise-2",
+            setNumber: 2
+        )
+
+        #expect(manager.getTimerState(forWorkoutId: "workout-2") == nil)
+        #expect(manager.saveTimerState(replacement, forWorkoutId: "workout-2") == false)
+        #expect(manager.getTimerState()?.id == timer.id)
+    }
+
     @Test("state persists across manager instances")
     func statePersistsAcrossInstances() {
         let defaults = MockUserDefaults()

@@ -42,6 +42,21 @@ pub(super) fn attach(
     prompt: &mut Value,
     mut get: impl FnMut(u64) -> Option<(String, String)>,
 ) {
+    // Reviews often depend on Code, whose result is a commit, so there
+    // might be no Check report from which to infer the scope of this step.
+    let i = &s.issues[&r.issue];
+    if i.revision == r.revision && i.tasks[&r.key].spec.kind == Kind::Review {
+        let downstream = i
+            .tasks
+            .iter()
+            .filter(|(_, t)| t.spec.kind == Kind::Integration && t.spec.deps.contains(&r.key))
+            .map(|(key, t)| json!({"task":key,"evidence":t.spec.evidence}))
+            .collect::<Vec<_>>();
+        prompt["review_scope"] = json!({
+            "downstream":downstream,
+            "instructions":"Verify the named risk independently on this head. The listed downstream tasks cannot run until this review passes. Do not require their hosted evidence here or claim it passed. Preserve the approved outcome. Report model routing to the host separately from defects in the implementation. Never waive an explicit requirement about authorship or a required independent reviewer."
+        });
+    }
     let mut rows = vec![];
     for (k, n) in dependencies(s, r).take(16) {
         if let Some((head, report)) = get(n) {
@@ -138,6 +153,50 @@ pub(super) fn restore(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn review_sees_only_downstream_jobs_and_the_current_assignment() {
+        use crate::factory::fixtures::*;
+        let mut s = decide(&Snapshot::default(), &agree(1), &policy())
+            .unwrap()
+            .state;
+        let issue = s.issues.get_mut(&1).unwrap();
+        let review = issue.tasks.values_mut().next().unwrap();
+        review.spec.kind = Kind::Review;
+        let mut downstream = review.clone();
+        downstream.spec.kind = Kind::Integration;
+        downstream.spec.evidence = "Compare hosted runs".into();
+        issue.tasks.insert("unrelated".into(), downstream.clone());
+        let r = &s.runs[&1];
+        downstream.spec.deps.insert(r.key.clone());
+        issue.tasks.insert("integration".into(), downstream);
+        let mut prompt = json!({});
+        attach(&s, r, &mut prompt, |_| panic!());
+        assert_eq!(
+            prompt["review_scope"]["downstream"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            prompt["review_scope"]["downstream"][0]["task"],
+            "integration"
+        );
+        assert_eq!(
+            prompt["review_scope"]["downstream"][0]["evidence"],
+            "Compare hosted runs"
+        );
+        assert!(prompt["review_scope"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("model routing"));
+        let mut stale = r.clone();
+        stale.revision += 1;
+        let mut blank = json!({});
+        attach(&s, &stale, &mut blank, |_| panic!());
+        assert!(blank["review_scope"].is_null());
+    }
+
     #[test]
     fn recover_only_the_same_completed_answer() {
         let b = Binding::new(12, "thread".into(), "turn".into()).unwrap();

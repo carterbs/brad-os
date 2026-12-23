@@ -56,6 +56,63 @@ struct TodayDashboardPriorityTests {
     }
 }
 
+@Suite("Content view navigation")
+@MainActor
+struct ContentViewNavigationTests {
+    @Test("explicit stretch and meal plan contexts outrank a restored workout")
+    func explicitContextOutranksRestoredWorkout() {
+        let appState = AppState()
+        appState.isShowingLiftingContext = true
+
+        appState.isShowingStretch = true
+        #expect(appState.rootDestination == .stretch)
+
+        appState.isShowingStretch = false
+        appState.isShowingMealPlan = true
+        #expect(appState.rootDestination == .mealPlan)
+    }
+
+    @Test("meal widget links replace lifting navigation and repeat delivery")
+    func mealWidgetLinkReplacesLiftingNavigation() throws {
+        let appState = AppState()
+        appState.selectedWorkoutId = "draft-workout"
+        appState.isShowingLiftingContext = true
+        let url = try #require(URL(string: "brados://mealplan?date=2026-07-06&sessionId=widget-session"))
+
+        appState.openMealPlan(from: url)
+        let firstDelivery = try #require(appState.mealPlanWidgetRouteDelivery)
+
+        #expect(appState.rootDestination == .mainTabs)
+        #expect(appState.selectedTab == .meals)
+        #expect(!appState.isShowingLiftingContext)
+        #expect(appState.selectedWorkoutId == "draft-workout")
+        #expect(firstDelivery.route?.localDate == "2026-07-06")
+
+        appState.openMealPlan(from: url)
+        let repeatedDelivery = try #require(appState.mealPlanWidgetRouteDelivery)
+
+        #expect(repeatedDelivery.id != firstDelivery.id)
+        #expect(repeatedDelivery.route == firstDelivery.route)
+        #expect(appState.rootDestination == .mainTabs)
+        #expect(appState.selectedWorkoutId == "draft-workout")
+    }
+
+    @Test("unlinked launch restores lifting and stretch links retain the workout")
+    func unlinkedLaunchRestoresLiftingAndStretchKeepsWorkout() {
+        let appState = AppState()
+        appState.selectedWorkoutId = "draft-workout"
+        appState.isShowingLiftingContext = true
+
+        #expect(appState.rootDestination == .lifting)
+
+        appState.openStretch()
+
+        #expect(appState.rootDestination == .stretch)
+        #expect(!appState.isShowingLiftingContext)
+        #expect(appState.selectedWorkoutId == "draft-workout")
+    }
+}
+
 private func priorityWorkout(status: WorkoutStatus) -> Workout {
     Workout(
         id: "today-workout",

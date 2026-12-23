@@ -6,12 +6,15 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::{path::Path, time::Duration};
 
 mod artifacts;
+mod launch;
 pub use artifacts::artifact_visible;
 pub mod cutover;
 mod epochs;
 mod guard;
 pub mod service;
 mod subscriptions;
+mod throughput;
+pub use throughput::simulator_metrics;
 pub use guard::Incident;
 
 const SCHEMA: &str = "
@@ -237,6 +240,48 @@ impl Store {
         self.foreman_needs_attention(std::iter::empty())
     }
 
+    fn approval<'a>(
+        tx: &'a Connection,
+        state: &Snapshot,
+        (id, decision, key): (u64, &'a str, Option<&str>),
+    ) -> (wake::Approval, impl FnOnce() -> Result<bool, String> + 'a) {
+        let facts = wake::Approval {
+            adopted: state.issues.contains_key(&id),
+            consumed: state.consumed(decision),
+            proposal: key.map(|k| (state.proposals.contains_key(k), state.links.contains_key(k))),
+        };
+        let db = tx;
+        (facts, move || {
+            db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM service_ingress WHERE consumed=0
+                 AND json_extract(request,'$.command.Agree.decision')=?
+                 AND json_extract(request,'$.command.Agree.issue')=?)",
+                params![decision, id],
+                |r| r.get(0),
+            )
+            .map_err(error)
+        })
+    }
+
+    /// Project the same unclaimed decisions that can wake the foreman.
+    pub fn pending_decisions<'a>(
+        &self,
+        version: u64,
+        approvals: impl Iterator<Item = (u64, &'a str, Option<&'a str>)>,
+    ) -> Result<BTreeSet<String>, String> {
+        let tx = self.conn.unchecked_transaction().map_err(error)?;
+        let state = read(&tx)?;
+        require(state.version == version, "refresh issue list")?;
+        let mut pending = BTreeSet::new();
+        for item in approvals {
+            let (approval, queued) = Self::approval(&tx, &state, item);
+            if approval.pending(queued)? {
+                pending.insert(item.1.to_owned());
+            }
+        }
+        Ok(pending)
+    }
+
     /// Only the trusted launcher supplies (issue, decision, optional proposal).
     /// A durable handoff is already owned by the scheduler, even before adoption.
     pub fn foreman_needs_attention<'a>(
@@ -251,25 +296,7 @@ impl Store {
         } else {
             read(&tx)?
         };
-        let approvals = approvals.map(|(id, decision, key)| {
-            let facts = wake::Approval {
-                adopted: state.issues.contains_key(&id),
-                consumed: state.consumed(decision),
-                proposal: key
-                    .map(|k| (state.proposals.contains_key(k), state.links.contains_key(k))),
-            };
-            let db = &tx;
-            (facts, move || {
-                db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM service_ingress WHERE consumed=0
-                 AND json_extract(request,'$.command.Agree.decision')=?
-                 AND json_extract(request,'$.command.Agree.issue')=?)",
-                    params![decision, id],
-                    |r| r.get(0),
-                )
-                .map_err(error)
-            })
-        });
+        let approvals = approvals.map(|item| Self::approval(&tx, &state, item));
         let issues = state.issues.iter().map(|(id, issue)| {
             let tasks = issue.tasks.values().map(|task| {
                 let waiting =
@@ -338,6 +365,19 @@ impl Store {
             return serde_json::from_str(&response).map_err(error)?;
         }
         let (tx, old) = guard::before(tx, &self.policy, Some(input))?;
+        if let Command::ReconcileIssueHead { request, .. } = &input.command {
+            if let Some(a) = &request.resolution {
+                reconcile::baseline::provenance(&tx, &old, request, a)?;
+            }
+            if let Some(a) = request.adoption.as_ref().filter(|a| a.submitted.is_some()) {
+                a.check_launches(&tx, &old, request)?;
+            }
+            if let Some(a) = &request.recheck {
+                if let Some(c) = &a.correction {
+                    c.check_launches(&tx, &old, request, a)?;
+                }
+            }
+        }
         if let Some((run, binding)) = retired {
             let session = old
                 .runs
@@ -431,6 +471,16 @@ impl Store {
             _ => {}
         }
         let result = decide(&old, &observed, &self.policy);
+        if result.is_ok() {
+            if let Command::RecoverTask {
+                run,
+                action: Recovery::RetryOnce { head, .. },
+                ..
+            } = &input.command
+            {
+                service::retry_launch(&tx, &old, *run, head)?;
+            }
+        }
         let tx = match &result {
             Ok(change) => guard::after(tx, &self.policy, &old, &observed, change)?,
             Err(_) => tx,
@@ -531,6 +581,14 @@ impl Store {
         &mut self,
         accept: impl Fn(&Effect) -> bool,
     ) -> Result<Option<(String, Effect)>, String> {
+        self.claim_matching_with(accept, |_, _, _, _| Ok(()))
+    }
+
+    fn claim_matching_with(
+        &mut self,
+        accept: impl Fn(&Effect) -> bool,
+        record: impl FnOnce(&Connection, &Snapshot, &str, &Effect) -> Result<(), String>,
+    ) -> Result<Option<(String, Effect)>, String> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -554,9 +612,10 @@ impl Store {
             }
             selected
         };
-        if let Some((key, _)) = &selected {
+        if let Some((key, effect)) = &selected {
             tx.execute("UPDATE outbox SET sent=1 WHERE key=?", [key])
                 .map_err(error)?;
+            record(&tx, &state, key, effect)?;
         }
         tx.commit().map_err(error)?;
         Ok(selected)
@@ -609,6 +668,82 @@ impl Store {
     /// Verify a restored database or audit a reducer upgrade offline. No effects
     /// leave this read transaction. Include rejections in replay ordering.
     pub fn verify_replay(&self) -> Result<(), String> {
+        self.verify_replay_observing(|_,_,_| {})
+    }
+
+    /// Historical path authority comes only from an accepted Code publication
+    /// and an exact journal-confirmed carried lineage. An invalidated task
+    /// has no authority unless a later confirmed reconciliation carries its
+    /// original verified head, or a new verified publication supersedes it.
+    pub(super) fn retained_revision(
+        &self, id:u64, revision:u64,
+    ) -> Result<(super::Issue,BTreeMap<String,reconcile::VerifiedRevisionProof>),String> {
+        let mut prior=None;
+        let mut proofs:BTreeMap<String,reconcile::VerifiedRevisionProof>=BTreeMap::new();
+        let mut invalidated:BTreeSet<String>=BTreeSet::new();
+        self.verify_replay_observing(|old,new,input| {
+            let Some(issue)=new.issues.get(&id).filter(|i|i.revision==revision) else {return;};
+            if let Some(before)=old.issues.get(&id).filter(|i|i.revision==revision) {
+                if before.graph!=issue.graph || before.tasks.iter().any(|(k,t)|issue.tasks.get(k).is_none_or(|x|x.spec!=t.spec)) {
+                    proofs.clear();invalidated.clear();
+                }
+                for k in proofs.keys() {
+                    if before.tasks.get(k).is_some_and(|t|matches!(t.status,Status::Satisfied(_)))
+                        && !issue.tasks.get(k).is_some_and(|t|matches!(t.status,Status::Satisfied(_))) {
+                        invalidated.insert(k.clone());
+                    }
+                }
+                if before.head!=issue.head {
+                    match &input.command {
+                        Command::ReconcileIssueHead {request, observed_base:Some(base)}
+                            if request.issue==id && request.head==before.head && request.candidate==issue.head
+                                && !base.is_empty() => {
+                            for proof in proofs.values_mut() {
+                                let proof:&mut reconcile::VerifiedRevisionProof=proof;
+                                proof.lineage.push((issue.head.clone(),Some(request.base.clone())));
+                            }
+                            invalidated.clear();
+                        }
+                        Command::Receipt {key,result:Receipt::Published(head)}
+                            if head==&issue.head => {
+                            if let Some(Effect::Publish {run,parent,candidate})=old.pending.get(key) {
+                                if let Some(r)=old.runs.get(run).filter(|r|r.issue==id && r.revision==revision) {
+                                    if parent==&before.head && candidate==head
+                                        && issue.tasks.get(&r.key).is_some_and(|t|t.spec.kind==Kind::Code && t.status==Status::Satisfied(*run)) {
+                                        // Another independent Code publication may carry prior
+                                        // paths only when its reviewed scope is disjoint.
+                                        proofs.retain(|k,proof| {
+                                            if *k==r.key || invalidated.contains(k) {return false;}
+                                            let Some(t)=issue.tasks.get(k) else{return false;};
+                                            let current=&issue.tasks[&r.key];
+                                            let disjoint=t.spec.paths.iter().all(|p|current.spec.paths.iter().all(|q| {
+                                                let a=std::path::Path::new(p);let b=std::path::Path::new(q);
+                                                !a.starts_with(b) && !b.starts_with(a)
+                                            }));
+                                            if disjoint {
+                                                let proof:&mut reconcile::VerifiedRevisionProof=proof;
+                                                proof.lineage.push((head.clone(),None));
+                                            }
+                                            disjoint
+                                        });
+                                        invalidated.retain(|k|proofs.contains_key(k));
+                                        proofs.insert(r.key.clone(),reconcile::VerifiedRevisionProof{run:*run,head:head.clone(),lineage:vec![]});
+                                        invalidated.remove(&r.key);
+                                    } else {proofs.clear();invalidated.clear();}
+                                } else {proofs.clear();invalidated.clear();}
+                            } else {proofs.clear();invalidated.clear();}
+                        }
+                        _=>{proofs.clear();invalidated.clear();}
+                    }
+                }
+            }
+            prior=Some(issue.clone());
+        })?;
+        proofs.retain(|k,_|!invalidated.contains(k));
+        prior.map(|i|(i,proofs)).ok_or_else(||"retained revision unavailable".into())
+    }
+
+    fn verify_replay_observing(&self, mut observe: impl FnMut(&Snapshot,&Snapshot,&Envelope)) -> Result<(),String> {
         let tx = self.conn.unchecked_transaction().map_err(error)?;
         require(!guard::quarantined(&tx)?, "dispatch quarantined")?;
         let mut state = Snapshot::default();
@@ -650,6 +785,7 @@ impl Store {
                 return Err(format!("replay mismatch at input {seq}"));
             }
             if let Ok(change) = actual {
+                observe(&state,&change.state,&input);
                 state = change.state;
             }
             history.after(seq, &mut state)?;

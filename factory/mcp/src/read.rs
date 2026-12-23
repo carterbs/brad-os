@@ -43,7 +43,50 @@ fn summary(state: &Snapshot, id: u64) -> Value {
         "revision":i.revision,"head":i.head,"pr":i.pr,"paused":state.paused.contains(&id)})
 }
 
-fn blockers(state: &Snapshot, incident: bool) -> Value {
+#[cfg(test)]
+#[test]
+fn privileged_questions_keep_decisions_separate_from_provider_errors() {
+    for (q, expected) in [
+        ("PREREQUISITE: importer", "Prerequisite"),
+        (
+            "Assessment requires review: INTENT_CONFLICT: choose",
+            "IntentConflict",
+        ),
+        ("Provider safety flag: stopped", "ProviderSafety"),
+        ("Some other failure", "Provider"),
+    ] {
+        let mut row = json!({"category":"Provider"});
+        attach_question(&mut row, q);
+        assert_eq!(row["question"], q);
+        assert_eq!(row["category"], expected);
+        assert_eq!(
+            row["decision"]["owner"] == "foreman",
+            matches!(expected, "Prerequisite" | "IntentConflict")
+        );
+    }
+}
+
+/// Only registered foreman readers can see the worker's full question.
+pub(super) fn attach_question(row: &mut Value, question: &str) {
+    row["question"] = json!(question);
+    if let Some(kind) = dev_cli::factory::service::decision_kind(question) {
+        let (category, action) = if kind == "missing_prerequisite" {
+            ("Prerequisite","Decide whether to plan the prerequisite. Obtain owner approval before expanding scope.")
+        } else {
+            (
+                "IntentConflict",
+                "Choose which conflicting behavior to retain.",
+            )
+        };
+        row["category"] = json!(category);
+        row["decision"] = json!({"owner":"foreman","action":action,"status":"pending"});
+    } else if question.starts_with("Provider safety flag:") {
+        row["category"] = json!("ProviderSafety");
+    }
+}
+
+fn blockers(state: &Snapshot, incident: bool, db: &Store, foreman: bool) -> Value {
+    let recovery = foreman.then_some(db);
     let mut rows = Vec::new();
     if incident {
         rows.push(json!({"kind":"Quarantined"}));
@@ -61,6 +104,8 @@ fn blockers(state: &Snapshot, incident: bool) -> Value {
         if let Phase::Blocked(reason) = &i.phase {
             let category = if reason == "PR closed without merge" {
                 "PullRequest"
+            } else if reason.starts_with(dev_cli::factory::service::CONFLICT_SCOPE) {
+                "ConflictScope"
             } else {
                 "Plan"
             };
@@ -73,10 +118,29 @@ fn blockers(state: &Snapshot, incident: bool) -> Value {
                     "unverified runtime identity" | "role policy mismatch" => "Runtime",
                     "invalid plan" => "Plan",
                     "worker cancelled" => "Cancellation",
+                    "Provider safety flag" => "ProviderSafety",
+                    "Missing prerequisite" => "Prerequisite",
+                    "Conflicting intent" => "IntentConflict",
                     _ if task.repairs > 0 => "Repair",
                     _ => "Provider",
                 };
-                rows.push(json!({"issue":id,"task":key,"kind":"Blocked","run":task.last,"category":category}));
+                let mut row = json!({"issue":id,"task":key,"kind":"Blocked","run":task.last,"category":category});
+                if let (Some(db), Some(run)) = (recovery, task.last) {
+                    let mode = state.stopped_recovery(id, key, run).filter(|mode| {
+                        !incident
+                            && (*mode != "retry_once"
+                                || db.check_retry_launch(state, run, &i.head).is_ok())
+                    });
+                    row["recovery"] = json!(mode.unwrap_or("inspect"));
+                }
+                if task
+                    .last
+                    .is_some_and(|n| dev_cli::factory::service::stopped_after_redo(state, n))
+                {
+                    row["stopped_after_redo"] = json!(true);
+                    row["attention"] = json!("Foreman review required before repeating work.");
+                }
+                rows.push(row);
             }
         }
     }
@@ -87,11 +151,28 @@ fn blockers(state: &Snapshot, incident: bool) -> Value {
         if state.recovering.contains(run) {
             rows.push(json!({"issue":r.issue,"task":r.key,"run":run,"kind":"Recovering"}));
         }
-        if r.phase == RunPhase::Escalated {
-            rows.push(json!({"issue":r.issue,"task":r.key,"run":run,"kind":"Escalated","question":"Ownership unconfirmed for two minutes. Slot reserved. Inspect the bound provider turn before any replacement."}));
-        }
-        if matches!(r.phase, RunPhase::Unknown | RunPhase::Draining) {
-            rows.push(json!({"issue":r.issue,"task":r.key,"run":run,"kind":r.phase}));
+        if matches!(
+            r.phase,
+            RunPhase::Unknown | RunPhase::Escalated | RunPhase::Draining
+        ) {
+            let mut row = json!({"issue":r.issue,"task":r.key,"run":run,"kind":r.phase});
+            if r.session.is_none() {
+                if let Ok(Some(key)) = db.launch_key(*run) {
+                    if matches!(db.binding(&key), Ok(None)) {
+                        row["ownership"] = json!("Unbound");
+                        row["launch_stage"]=json!(db.launch_stage(state,*run).unwrap_or("Unavailable"));
+                        row["revision"] = json!(r.revision);
+                        row["slot"] = json!(r.slot);
+                        row["operation"] = json!(key);
+                        row["source_head"] = json!(db.assigned_head(*run).ok());
+                        row["question"]=json!("Slot reserved. Sent launch has no authenticated turn binding. Require two matching provider reads of the original client ID and assignment, or sealed proof that turn/start was never sent. Unverified launches lack a matching send record. Never relaunch on timeout. Review publication after two terminal reads with no active tools.");
+                    }
+                }
+            }
+            if r.phase == RunPhase::Escalated && row["question"].is_null() {
+                row["question"]=json!("Slot reserved. Verify the launch binding and provider turn before any replacement.");
+            }
+            rows.push(row);
         }
     }
     json!({"blockers":rows})
@@ -234,6 +315,8 @@ pub fn scoped(db: &Store, name: &str, args: Value, foreman: bool) -> Result<Valu
                 db.incident()
                     .map_err(|_| "cannot read incident status")?
                     .is_some(),
+                db,
+                foreman,
             )
         }
         "get_usage" => {
@@ -243,7 +326,11 @@ pub fn scoped(db: &Store, name: &str, args: Value, foreman: bool) -> Result<Valu
                 let _: Empty = parse(args)?;
                 None
             };
-            usage(&state, filter)?
+            let mut report = usage(&state, filter)?;
+            report["delivery"] = db
+                .delivery_metrics(state.version, filter)
+                .map_err(|_| "cannot read delivery metrics")?;
+            report
         }
         "list_events" => {
             let Page { after, limit } = parse(args)?;

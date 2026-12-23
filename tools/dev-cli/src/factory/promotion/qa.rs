@@ -143,6 +143,8 @@ fn hosted_tests(
     {
         return Err("QA session changed".into());
     }
+    let result = log.with_extension("xcresult");
+    let bundle = result.to_str().ok_or("invalid result path")?;
     runner.run(
         root,
         "xcodebuild",
@@ -153,6 +155,8 @@ fn hosted_tests(
             "-scheme",
             "BradOS",
             "-only-testing:BradOSTests",
+            "-resultBundlePath",
+            bundle,
             "-destination",
             &format!("id={device}"),
             "-derivedDataPath",
@@ -167,34 +171,66 @@ fn hosted_tests(
         ],
         log,
     )?;
-    let text = fs::read_to_string(log).map_err(|_| "missing simulator test report")?;
-    let executed = text.lines().any(|line| {
-        let line = line.trim();
-        let count = line
-            .strip_prefix("✔ Test run with ")
-            .filter(|_| line.contains(" passed after "))
-            .or_else(|| {
-                line.strip_prefix("Executed ")
-                    .filter(|_| line.contains("with 0 failures"))
-            });
-        count
-            .and_then(|s| s.split_whitespace().next())
-            .and_then(|n| n.parse::<usize>().ok())
-            .is_some_and(|n| n > 0)
-    });
-    if !executed || !text.contains("** TEST SUCCEEDED **") {
+    let summary = log.with_extension("summary.json");
+    runner.run(
+        root,
+        "xcrun",
+        &[
+            "xcresulttool",
+            "get",
+            "test-results",
+            "summary",
+            "--path",
+            bundle,
+        ],
+        &summary,
+    )?;
+    let s = fs::read(summary)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .ok_or("missing simulator test report")?;
+    if !super::locked_mac::passes(&s, &device) {
         return Err("missing successful BradOSTests execution".into());
     }
     Ok(())
 }
 
-// XcodeGen owns this one derived file. Require a byte-for-byte second
-// generation, then restore only that file in the disposable QA worktree.
+// XcodeGen gives the empty, unreferenced Resources group a new UUID.
+// All inputs, references, group contents and build phases must still match.
+fn same_project(before: &str, after: &str) -> bool {
+    if before == after {
+        return true;
+    }
+    let id=regex::Regex::new(r#"(?m)^\t\t"TEMP_[A-F0-9]{8}-(?:[A-F0-9]{4}-){3}[A-F0-9]{12}" /\* Resources \*/ = \{\n\t\t\tisa = PBXGroup;\n\t\t\tchildren = \(\n\t\t\t\);\n\t\t\tpath = Resources;\n\t\t\tsourceTree = "<group>";\n\t\t\};$"#).unwrap();
+    before.matches("TEMP_").count() == 1
+        && after.matches("TEMP_").count() == 1
+        && id.is_match(before)
+        && id.is_match(after)
+        && id.replace(before, "") == id.replace(after, "")
+}
+
+#[test]
+fn only_ignores_unused_resource_group_uuid() {
+    let a="\t\t\"TEMP_829F60C0-27B3-42C6-8377-575E202225D8\" /* Resources */ = {\n\t\t\tisa = PBXGroup;\n\t\t\tchildren = (\n\t\t\t);\n\t\t\tpath = Resources;\n\t\t\tsourceTree = \"<group>\";\n\t\t};\nsettings";
+    let b = a.replace("829F60C0", "9413F4CE");
+    assert!(same_project(a, &b));
+    assert!(!same_project(a, &b.replace("settings", "other")));
+    assert!(!same_project(
+        a,
+        &b.replace("children = (", "children = (file,")
+    ));
+    assert!(!same_project(a, &format!("{b}TEMP_")));
+    assert!(!same_project(a, &b.replace("9413", "123")));
+}
+
 fn verify_generated(root: &Path, runner: &dyn QaRunner, log: &Path) -> Result<(), String> {
     let path = root.join(PROJECT);
-    let observed = fs::read(&path).map_err(|_| "missing generated project")?;
+    let observed = fs::read_to_string(&path).map_err(|_| "missing generated project")?;
     runner.run(&root.join("ios/BradOS"), "xcodegen", &["generate"], log)?;
-    if fs::read(&path).map_err(|_| "missing regenerated project")? != observed {
+    if !same_project(
+        &observed,
+        &fs::read_to_string(&path).map_err(|_| "missing regenerated project")?,
+    ) {
         return Err("non-reproducible simulator project".into());
     }
     git::git_text(root, &["restore", "--worktree", "--", PROJECT])?;
@@ -509,14 +545,24 @@ fn run_to_file(root: &Path, program: &str, args: &[&str], log: &Path) -> Result<
         .try_clone()
         .map_err(|_| "could not create private QA command output".to_owned())?;
     set_private_file(log)?;
-    let status = Command::new(program)
+    let mut child = Command::new(program)
         .current_dir(root)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout))
         .stderr(Stdio::from(stderr))
-        .status()
+        .spawn()
         .map_err(|_| format!("required local command is unavailable: {program}"))?;
+    let status = if program == "xcodebuild" && args.first() == Some(&"test") {
+        let arg = |k: &str| args.windows(2).find(|v| v[0] == k).map(|v| v[1]);
+        let bundle = arg("-resultBundlePath").ok_or("missing test bundle")?;
+        let device = arg("-destination")
+            .and_then(|s| s.strip_prefix("id="))
+            .ok_or("missing test device")?;
+        super::locked_mac::wait(&mut child, Path::new(bundle), device, 1800)?
+    } else {
+        child.wait().map_err(|_| "cannot observe QA command")?
+    };
     if status.success() {
         Ok(())
     } else {
@@ -632,10 +678,10 @@ mod tests {
                 fs::create_dir_all(parent).map_err(|error| error.to_string())?;
             }
             fs::write(log, b"mock command output").map_err(|error| error.to_string())?;
-            if args.first() == Some(&"test") && !self.fail_start {
+            if args.first() == Some(&"xcresulttool") && !self.fail_start {
                 fs::write(
                     log,
-                    "✔ Test run with 3 tests passed after 1.1 seconds.\n** TEST SUCCEEDED **",
+                    r#"{"result":"Passed","totalTestCount":3,"passedTests":3,"failedTests":0,"skippedTests":0,"devicesAndConfigurations":[{"device":{"deviceId":"1234-5678"}}]}"#,
                 )
                 .unwrap();
             }

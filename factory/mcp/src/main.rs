@@ -1,6 +1,13 @@
 //! Local single-principal MCP. The trusted launcher supplies all authority.
 //! No request can select a project, a credential, a provider or a database.
+#[cfg(test)]
+use dev_cli::factory::*;
+#[cfg(test)]
+use std::collections::{BTreeMap, BTreeSet};
 mod failures;
+#[cfg(test)]
+#[path = "../../../tools/dev-cli/src/factory/fixtures.rs"]
+mod inclusion_fixtures;
 mod protocol;
 mod read;
 mod tools;
@@ -23,6 +30,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args == ["--help"] {
         println!("{HELP}");
         return Ok(());
+    }
+    if let [op, path, policy, run, candidate, pr] = args.as_slice() {
+        if op == "--review-inclusion" {
+            let policy = serde_json::from_reader(File::open(policy)?)?;
+            println!(
+                "{}",
+                write::included::inspect(
+                    Path::new(path),
+                    &policy,
+                    run.parse()?,
+                    candidate,
+                    pr.parse()?
+                )?
+            );
+            return Ok(());
+        }
     }
     let [path, policy, extra @ ..] = args.as_slice() else {
         return Err(HELP.into());
@@ -76,6 +99,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .push(tools::accept_proposal());
     }
     if recovery {
+        listed
+            .as_array_mut()
+            .unwrap()
+            .push(tools::retire_included());
         listed.as_array_mut().unwrap().extend(tools::recovery());
         listed.as_array_mut().unwrap().extend(tools::qa());
         listed.as_array_mut().unwrap().push(tools::failures());
@@ -145,7 +172,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 "get_blockers" if registry.is_some() => {
-                    let mut result = read::read(&db, name, args)?;
+                    let mut result = read::scoped(&db, name, args, recovery && dot)?;
                     for row in result["blockers"]
                         .as_array_mut()
                         .ok_or("invalid blocker list")?
@@ -153,14 +180,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         if row["kind"] == "Blocked" {
                             if let Some(run) = row["run"].as_u64() {
                                 if let Some(question) = db.question(run)? {
-                                    row["question"] = json!(question);
+                                    read::attach_question(row, &question);
                                 }
                             }
                         }
                     }
                     if recovery && dot {
+                        result["recovery_notices"] = db.lost_work_notices(
+                            result["version"].as_u64().ok_or("missing version")?,
+                        )?;
                         let mut recent = failures::list(Path::new(path), &db, json!({"limit": 5}))?;
                         result["executor"] = recent["executor"].take();
+                        failures::check_blockers(&db, &mut result)?;
+                        write::included::attach(&db, Path::new(&extra[1]), &mut result);
                         result["scheduler"] = recent["scheduler"].take();
                         let qa = write::qa::queue(&db, json!({}))?;
                         if qa["version"] == result["version"] {
@@ -171,6 +203,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 "cancel_issue" | "hold_issue" | "resolve_blocker" if dot => {
                     Err("local operator only".into())
+                }
+                "retire_included" if recovery && dot => {
+                    current_registry()?;
+                    write::included::retire(&mut db, Path::new(path), Path::new(&extra[1]), args)
                 }
                 "list_qa_requests" if recovery && dot => write::qa::queue(&db, args),
                 "report_qa" | "request_repair" if recovery && dot => {
@@ -199,7 +235,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if let Some(p) = &port {
                         view["reviewable"] = current.review(p, &view)?;
                     }
-                    view["registered_decisions"] = json!(current.available(&view));
+                    view["registered_decisions"] = json!(current
+                        .available(&db, view["version"].as_u64().ok_or("missing version")?)?);
                     view["project"] = json!(project);
                     Ok(view)
                 }

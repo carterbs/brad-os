@@ -307,6 +307,9 @@ fn claimed_delivery_writes_only_after_authoritative_absence() {
                     return None;
                 }
                 Some(match p.strip_prefix("repos/carterbs/brad-os/").unwrap() {
+                    "branches/integration/protection" => {
+                        json!({"required_status_checks":{"strict":true}})
+                    }
                     "git/ref/heads/integration" => {
                         json!({"ref":"refs/heads/integration","object":{"type":"commit","sha":tip}})
                     }

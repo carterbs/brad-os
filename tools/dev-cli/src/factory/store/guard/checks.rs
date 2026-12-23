@@ -22,6 +22,9 @@ fn current(s: &Snapshot, id: u64) -> Result<(&Run, &Task), String> {
 
 fn tasks(s: &Snapshot, p: &Policy) -> Result<(), String> {
     let mut decisions = BTreeSet::new();
+    for carry in s.reconciliations.values().filter_map(|c|c.request.revision_carry.as_ref()) {
+        require(nonempty(&carry.owner_decision) && decisions.insert(&carry.owner_decision),"duplicate revision carry owner decision")?;
+    }
     let mut prs = BTreeSet::new();
     let digest = hash(p);
     for (&issue, i) in &s.issues {
@@ -473,6 +476,20 @@ fn delivery(old: &Snapshot, new: &Snapshot, p: &Policy, input: &Envelope) -> Res
                             && i.tasks.values().all(|t| {
                                 t.spec.kind == Kind::Code
                                     || !matches!(t.status, Status::Satisfied(_))
+                                    || (t.spec.key == reconcile::baseline::KEY
+                                        && t.spec.kind == Kind::Check
+                                        && t.spec.paths.is_empty()
+                                        && previous.tasks.get(&t.spec.key) == Some(t)
+                                        && r.resolution.as_ref().is_some_and(|a| {
+                                            old.runs.get(&a.run).is_some_and(|run| {
+                                                run.issue == *id
+                                                    && run.revision == i.revision
+                                                    && run.deps.get(&t.spec.key) == t.last.as_ref()
+                                                    && i.tasks.get(&run.key).is_some_and(|writer| {
+                                                        writer.status == Status::Satisfied(a.run)
+                                                    })
+                                            })
+                                        }))
                             }),
                         "unverified reconciliation",
                     )?;
@@ -558,6 +575,47 @@ pub(super) fn transition(
     {
         let before = old.issues.get(&r.issue).ok_or("missing held issue")?;
         let after = &new.issues[&r.issue];
+        if let Some(carry) = &r.revision_carry {
+            let task = before.tasks.get(&carry.task).ok_or("missing revision carry task")?;
+            require(r.adoption.is_none() && r.recheck.is_none() && r.resolution.is_none()
+                && before.pr.is_some() && before.revision.checked_sub(1) == Some(carry.previous_revision)
+                && old.confirm_blocked(r.issue, &carry.task, carry.run).is_ok()
+                && task.spec.kind == Kind::Code
+                && task.spec.paths == BTreeSet::from([reconcile::CARRY_CONTRACT.into()])
+                && carry.conflicts == BTreeSet::from([reconcile::CARRY_CONTRACT.into(), reconcile::CARRY_PROJECT.into()])
+                && after.tasks.get(&carry.task) == Some(task)
+                && after.graph == before.graph && after.revision == before.revision,
+                "invalid revision carry guard")?;
+        }
+        if let Some(a) = &r.recheck {
+            if let Some(c) = &a.correction {
+                let mut expected = before.clone();
+                let paths = &mut expected
+                    .tasks
+                    .get_mut(&a.task)
+                    .ok_or("missing corrected task")?
+                    .spec
+                    .paths;
+                require(
+                    before.graph.as_ref() == Some(&c.previous_graph)
+                        && old.confirm_blocked(r.issue, &a.task, a.run).is_ok()
+                        && old.runs[&a.run].parent == Some(a.published_run)
+                        && paths.remove(reconcile::correction::OLD)
+                        && paths.insert(reconcile::correction::NEW.into()),
+                    "unexpected scope change",
+                )?;
+                if let Some(base) = observed_base {
+                    expected.head = r.candidate.clone();
+                    expected.graph = after.graph.clone();
+                    require(
+                        base == &r.base && after.graph.is_some() && after == &expected,
+                        "invalid scope receipt",
+                    )?;
+                } else {
+                    require(!old.consumed(&c.owner_decision), "owner decision consumed")?;
+                }
+            }
+        }
         let mut expected = old.reconciliations.clone();
         let prior = expected.insert(
             r.id.clone(),
@@ -592,7 +650,20 @@ pub(super) fn transition(
                         let blocked = matches!(t.status, Status::Blocked(_))
                             && t.last == Some(a.run)
                             && t.spec.kind == Kind::Code;
-                        t.status = Status::Satisfied(a.run);
+                        if a.submitted.is_some() {
+                            require(
+                                old.runs.get(&a.run).is_some_and(|v| v.parent == Some(a.publisher()))
+                                    && old.runs.get(&a.publisher()).is_some_and(|v| {
+                                        v.issue == r.issue && v.key == a.task
+                                            && v.revision == before.revision
+                                            && v.phase == RunPhase::Stopped("Submitted".into())
+                                    })
+                                    && a.tested_tree == r.tree,
+                                "wrong submitted owner or tested tree",
+                            )?;
+                        }
+                        t.last = Some(a.publisher());
+                        t.status = Status::Satisfied(a.publisher());
                         blocked
                             && before.pr.is_none()
                             && prior.is_none()

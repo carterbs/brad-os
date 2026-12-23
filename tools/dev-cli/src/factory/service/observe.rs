@@ -1,4 +1,7 @@
 use super::*;
+pub(super) const LOST_ANSWER: &str =
+    "Turn stopped without a usable answer. Check published refs or PRs before retrying.";
+
 // Resume after the run that broke the connection, even if it is still
 // escalated. Wrap around once so a permanently unreadable run cannot
 // starve its peers and still gets checked for eventual recovery.
@@ -10,6 +13,94 @@ fn observation_order<T>(
     let cursor = after.unwrap_or(0);
     runs.range((Excluded(cursor), Unbounded))
         .chain(runs.range(..=cursor))
+}
+
+// clientId correlates an input, never authorizes resending it. Accept only
+// a unique, latest turn with the exact original user input.
+fn matched_turn(thread: &Value, tag: &str, prompt: &str) -> Option<String> {
+    let turns = thread["turns"].as_array()?;
+    let last = turns.last()?;
+    let id = last["id"].as_str()?;
+    let mut hits = 0;
+    for turn in turns {
+        if turn.get("itemsView").is_some_and(|v| v != "full") {
+            return None;
+        }
+        let mut users = 0;
+        for item in turn["items"].as_array()? {
+            if item["type"] != "userMessage" {
+                continue;
+            }
+            users += 1;
+            if item["clientId"] != tag {
+                continue;
+            }
+            let [input] = item["content"].as_array()?.as_slice() else {
+                return None;
+            };
+            if turn["id"] != id
+                || input["type"] != "text"
+                || hash(&input["text"].as_str()?) != prompt
+            {
+                return None;
+            }
+            hits += 1;
+        }
+        if turn["id"] == id && users != 1 {
+            return None;
+        }
+    }
+    (hits == 1 && !id.trim().is_empty() && turns.iter().filter(|t| t["id"] == id).count() == 1)
+        .then(|| id.to_owned())
+}
+
+impl Service {
+    fn reconcile_launch(&mut self, state: &Snapshot, run: u64) -> Result<bool, String> {
+        let Some(e) = self.db.launch_evidence(state, run)? else {
+            return Ok(false);
+        };
+        let Some(thread) = &e.thread else {
+            if !self.db.seal_unsent(&e)? {
+                return Ok(false);
+            }
+            self.report(
+                run,
+                Report::Blocked("Launch stopped before turn/start".into()),
+            )?;
+            return Ok(true);
+        };
+        let Some(client) = self.socket.as_mut() else {
+            return Ok(false);
+        };
+        let read = client.read(thread).and_then(|first| {
+            let Some(id) = matched_turn(&first, &e.tag, &e.prompt) else {
+                return Ok(None);
+            };
+            client
+                .read(thread)
+                .map(|second| matched_turn(&second, &e.tag, &e.prompt).filter(|other| *other == id))
+        });
+        self.events();
+        let turn = match read {
+            Ok(Some(id)) => id,
+            Ok(None) => return Ok(false),
+            Err(err) => {
+                if err != codex::socket::RPC_REJECTED {
+                    self.health.rotate(run);
+                    self.socket = None;
+                }
+                return Ok(false);
+            }
+        };
+        let binding = Binding::new(run, thread.clone(), turn)?;
+        // Restore ownership only. A later ordinary observation independently
+        // checks terminal state, quiet tools, publication and worker results.
+        if self.db.bind(&e.key, &json!(binding).to_string()).is_err() {
+            return Ok(false);
+        }
+        self.report(run, binding.started(state.runs[&run].model))?;
+        Ok(true)
+    }
 }
 
 impl Service {
@@ -81,6 +172,10 @@ impl Service {
                 if attempt.phase == RunPhase::Draining && self.db.launch_key(run)?.is_none() {
                     self.report(run, Report::Cancelled)?;
                 } else if self.health.due(&scope, now()?) || state.recovering.contains(&run) {
+                    if self.reconcile_launch(&state, run)? {
+                        self.health.clear(&scope, now()?)?;
+                        continue;
+                    }
                     self.health.fail(&scope, Fault::Unbound, now()?)?;
                     if state.recovering.contains(&run) || attempt.phase == RunPhase::Running {
                         self.report(run, Report::Unknown)?;
@@ -163,7 +258,7 @@ impl Service {
             let draining = attempt.phase == RunPhase::Draining;
             let confirmed = previously_stopped && stopped(&snapshot, &binding);
             let signal = if confirmed && snapshot["status"]["type"] == "notLoaded" {
-                codex::snapshot::archived_text(turn)
+                archived_result(turn)
             } else {
                 codex::snapshot::terminal(&snapshot, binding.thread(), binding.turn())
             };
@@ -202,7 +297,7 @@ impl Service {
                         Kind::Review | Kind::Check
                     ) =>
                 {
-                    let message="Provider safety flag stopped this verification. No result accepted. Review the failed turn with the owner before any further action. Do not automatically retry.";
+                    let message="Provider safety flag: the model provider flagged possible cybersecurity risk during verification. No review result was accepted. Review the stopped turn with the owner before further action. Do not automatically retry.";
                     if self.db.question(run)?.is_none() {
                         self.db.record_question(run, message)?;
                     }
@@ -269,7 +364,7 @@ impl Service {
                     } else {
                         codex::snapshot::answer(text).report(Ownership::Stopped)
                     };
-                    let outcome = if continuation::reviewing(&state, attempt)
+                    let mut outcome = if continuation::reviewing(&state, attempt)
                         || conflict::target(&state, attempt).is_none()
                         || matches!(outcome, Report::Blocked(_))
                     {
@@ -277,8 +372,33 @@ impl Service {
                     } else {
                         Report::Blocked("Conflict proposals require host verification".into())
                     };
+                    if review && matches!(outcome, Report::Blocked(_)) {
+                        if let Some(special) = self
+                            .db
+                            .question(run)?
+                            .as_deref()
+                            .and_then(decisions::report)
+                        {
+                            outcome = special;
+                        }
+                    }
                     if !review && matches!(outcome, Report::Blocked(_)) {
                         if let Some(question) = proof.or_else(|| foreman_question(text)) {
+                            if let Some(special) = decisions::report(&question) {
+                                outcome = special;
+                            } else if kind == Kind::Code
+                                && !refresh
+                                && !tooling_checks(issue, attempt)
+                                && conflict::target(&state, attempt).is_some_and(|x| {
+                                    conflict::lost_report(
+                                        &question,
+                                        &x.base,
+                                        self.vm_leases.contains_key(&run),
+                                    )
+                                })
+                            {
+                                outcome = Report::Blocked(conflict::LOST.into());
+                            }
                             // Usage ingestion may have drained a concurrent hold.
                             // A superseded turn no longer owns a foreman question.
                             if let Err(e) = self.db.record_question(run, &question) {
@@ -315,6 +435,9 @@ impl Service {
                 continue;
             }
             self.report(run, report)?;
+            if confirmed {
+                self.cache.stopped(run);
+            }
         }
         Ok(())
     }
@@ -328,10 +451,7 @@ fn settle_result(report: Report, confirmed: bool, kind: Kind) -> Report {
         return report;
     }
     match kind {
-        Kind::Code | Kind::Integration => Report::Blocked(
-            "Turn stopped without a usable answer. Check published refs or PRs before retrying."
-                .into(),
-        ),
+        Kind::Code | Kind::Integration => Report::Blocked(LOST_ANSWER.into()),
         _ => Report::Transient,
     }
 }
@@ -433,6 +553,17 @@ fn failed_read_only_requires_full_bound_terminal_failure() {
         assert!(!failed_review(&copy, &b));
     }
 }
+// The exclusive provider projects an interrupted turn on restart without
+// completedAt. A lost turn may end with plausible but uncommitted output.
+// It can release ownership after two reads, never submit an answer.
+fn archived_result(turn: &Value) -> Result<&str, Signal> {
+    if turn["status"] == "completed" {
+        codex::snapshot::archived_text(turn)
+    } else {
+        Err(Signal::Uncertain("provider interrupted the bound turn"))
+    }
+}
+
 pub(super) fn stopped(snapshot: &Value, binding: &Binding) -> bool {
     let Some((turn, prior)) = snapshot["turns"]
         .as_array()
@@ -443,10 +574,19 @@ pub(super) fn stopped(snapshot: &Value, binding: &Binding) -> bool {
     snapshot["id"] == binding.thread()
         && (snapshot["status"]["type"] == "idle"
             || (snapshot["status"]["type"] == "notLoaded"
-                && turn["status"] == "completed"
                 && turn["itemsView"] == "full"
-                && turn["completedAt"].as_u64().is_some_and(|at| at > 0)
-                && turn.get("error") == Some(&Value::Null)))
+                && turn.get("error") == Some(&Value::Null)
+                && match turn["status"].as_str() {
+                    Some("completed") => turn["completedAt"].as_u64().is_some_and(|at| at > 0),
+                    Some("interrupted") => {
+                        turn["startedAt"].as_u64().is_some_and(|at| at > 0)
+                            && turn.get("completedAt") == Some(&Value::Null)
+                            && turn["items"]
+                                .as_array()
+                                .is_some_and(|items| !items.is_empty())
+                    }
+                    _ => false,
+                }))
         && snapshot["status"].get("activeFlags").is_none()
         && turn["id"] == binding.turn()
         && turn["error"].is_null()
@@ -525,6 +665,39 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn restart_releases_only_a_quiet_interrupted_binding_and_never_its_answer() {
+        let b = binding(1);
+        let snapshot = json!({"id":"thread","status":{"type":"notLoaded"},
+            "turns":[{"id":"turn","status":"interrupted","startedAt":100,"completedAt":null,
+              "itemsView":"full","error":null,"items":[{"type":"commandExecution","status":"completed"},
+                {"type":"agentMessage","phase":"final_answer","text":"ok"}]}]});
+        assert!(stopped(&snapshot, &b));
+        assert!(archived_result(&snapshot["turns"][0]).is_err());
+        for (path, value) in [
+            ("/turns/0/status", json!("inProgress")),
+            ("/turns/0/status", json!("failed")),
+            ("/turns/0/id", json!("newer")),
+            ("/turns/0/itemsView", json!("summary")),
+            ("/turns/0/startedAt", json!(0)),
+            ("/turns/0/completedAt", json!(200)),
+            ("/turns/0/error", json!({"message":"provider denied"})),
+            ("/turns/0/items", json!([])),
+            ("/turns/0/items/0/status", json!("inProgress")),
+            (
+                "/status",
+                json!({"type":"notLoaded","activeFlags":["waitingOnApproval"]}),
+            ),
+        ] {
+            let mut copy = snapshot.clone();
+            *copy.pointer_mut(path).unwrap() = value;
+            assert!(!stopped(&copy, &b), "{path}");
+        }
+        let mut completed = snapshot["turns"][0].clone();
+        completed["status"] = json!("completed");
+        assert_eq!(archived_result(&completed).unwrap(), "ok");
     }
 
     #[test]
@@ -697,7 +870,7 @@ mod tests {
                 .report(1, b.started(service.db.snapshot().unwrap().runs[&1].model))
                 .unwrap();
             let (mut lease, listener) = vm::Lease::reserve().unwrap();
-            lease.bind(listener, session, dir.path().to_owned());
+            lease.bind(listener, session, dir.path().to_owned(), 1);
             service.vm_leases.insert(1, lease);
             let (socket, server) = codex::socket::tests::early_read(recover);
             service.socket = Some(socket);
@@ -755,6 +928,142 @@ mod tests {
             .iter()
             .any(|r| r["run"] == 1 && r["kind"] == "Unknown"));
         service.db.verify_replay().unwrap();
+    }
+    #[test]
+    fn guarded_worker_claim_survives_crash_before_prompt_setup() {
+        for finish_setup in [false, true] {
+            let dir = tempdir().unwrap();
+            let mut service = host(dir.path());
+            let (key, _) = service.db.service_claim().unwrap().unwrap();
+            let p = binding(1);
+            service.db.bind(&key, &json!(p).to_string()).unwrap();
+            service.report(1, p.started(Model::Sol)).unwrap();
+            service
+                .report(1, Report::Plan(crate::factory::fixtures::plan()))
+                .unwrap();
+            let (key, _) = service.db.guarded_claim(|| true).unwrap().unwrap();
+            let state = service.db.snapshot().unwrap();
+            assert_eq!(
+                service.db.launch_stage(&state, 2).unwrap(),
+                "BeforeTurnStart"
+            );
+            let marker = service.db.launch_evidence(&state, 2).unwrap().unwrap();
+            assert!(service.db.arm_launch(&key, &marker.tag, "worker").is_err());
+            assert!(service
+                .db
+                .bind(&key, &json!(binding(2)).to_string())
+                .is_err());
+            if finish_setup {
+                let tag = service
+                    .db
+                    .prepare_launch(&state, 2, &key, "prompt")
+                    .unwrap();
+                assert_ne!(tag, marker.tag);
+                assert!(!service.db.seal_unsent(&marker).unwrap());
+                assert!(service
+                    .db
+                    .prepare_launch(&state, 2, &key, "different")
+                    .is_err());
+                service.db.arm_launch(&key, &tag, "worker").unwrap();
+            }
+            let agents = service.agents.clone();
+            drop(service);
+            let mut service = Service::open(
+                &dir.path().join("factory.db"),
+                policy(),
+                agents,
+                dir.path(),
+                None,
+                false,
+            )
+            .unwrap();
+            service.observe().unwrap();
+            let after = service.db.snapshot().unwrap();
+            assert_eq!(after.claims().len(), usize::from(finish_setup));
+            assert_eq!(after.runs.len(), 2);
+            assert!(service.db.prepare_launch(&state, 2, &key, "late").is_err());
+            assert!(service.db.binding(&key).unwrap().is_none());
+            service.db.verify_replay().unwrap();
+        }
+    }
+    #[test]
+    fn send_boundary_survives_restart_and_never_infers_stop_from_missing_reads() {
+        for armed in [false, true] {
+            let dir = tempdir().unwrap();
+            let mut service = host(dir.path());
+            let (key, _) = service.db.service_claim().unwrap().unwrap();
+            let state = service.db.snapshot().unwrap();
+            let tag = service
+                .db
+                .prepare_launch(&state, 1, &key, "assignment")
+                .unwrap();
+            assert!(service
+                .db
+                .prepare_launch(&state, 1, &key, "assignment")
+                .is_err());
+            if armed {
+                service.db.arm_launch(&key, &tag, "thread").unwrap();
+                assert!(service.db.arm_launch(&key, &tag, "other").is_err());
+            }
+            assert_eq!(
+                service.db.launch_stage(&state, 1).unwrap(),
+                if armed {
+                    "AwaitingMatchingTurn"
+                } else {
+                    "BeforeTurnStart"
+                }
+            );
+            runtime::recover(&mut service.db, now().unwrap()).unwrap();
+            service.observe().unwrap();
+            let after = service.db.snapshot().unwrap();
+            assert_eq!(after.claims().len(), usize::from(armed));
+            if !armed {
+                assert!(service.db.arm_launch(&key, &tag, "thread").is_err());
+                assert!(service
+                    .db
+                    .bind(&key, &json!(binding(1)).to_string())
+                    .is_err());
+            } else {
+                let mut stale = after.clone();
+                stale.runs.get_mut(&1).unwrap().revision += 1;
+                assert!(service.db.launch_evidence(&stale, 1).unwrap().is_none());
+                let msg = json!({"type":"userMessage","clientId":tag,"content":[{"type":"text","text":"assignment"}]});
+                let t = json!({"id":"thread","turns":[{"id":"turn","items":[msg]}]});
+                assert!(matched_turn(&t, "other", &hash(&"assignment")).is_none());
+                assert!(matched_turn(&t, &tag, &hash(&"different")).is_none());
+                let mut partial = t.clone();
+                partial["turns"][0]["itemsView"] = json!("summary");
+                for wrong in [
+                    partial,
+                    json!({"turns":[t["turns"][0],{"id":"new","items":[]}]}),
+                    json!({"turns":[{"id":"another","items":[msg]},t["turns"][0]]}),
+                    json!({"turns":[{"id":"turn","items":[msg,msg]}]}),
+                    json!({}),
+                    json!({"id":"thread","turns":[]}),
+                    json!({"id":"thread","turns":[t["turns"][0],t["turns"][0]]}),
+                ] {
+                    assert!(matched_turn(&wrong, &tag, &hash(&"assignment")).is_none());
+                }
+                service.health.clear("run/1", now().unwrap()).unwrap();
+                let mut changed = t.clone();
+                changed["turns"][0]["id"] = json!("contradiction");
+                let (socket, server) =
+                    codex::socket::tests::terminal_reads(vec![t.clone(), changed]);
+                service.socket = Some(socket);
+                service.observe().unwrap();
+                server.join().unwrap();
+                assert!(service.bound(1).unwrap().is_none());
+                assert_eq!(service.db.snapshot().unwrap().claims().len(), 1);
+                service.health.clear("run/1", now().unwrap()).unwrap();
+                let (socket, server) = codex::socket::tests::terminal_reads(vec![t.clone(), t]);
+                service.socket = Some(socket);
+                service.observe().unwrap();
+                server.join().unwrap();
+                assert_eq!(service.bound(1).unwrap(), Some(binding(1)));
+                assert_eq!(service.db.snapshot().unwrap().claims().len(), 1);
+            }
+            service.db.verify_replay().unwrap();
+        }
     }
     #[test]
     fn ambiguous_launch_retains_claim_until_binding_is_recovered() {

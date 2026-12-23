@@ -23,16 +23,18 @@ FACTORY_MCP_BIN="$(pwd)/target/debug/factory-mcp" cargo test --locked -p dev-cli
 
 The [artifact model](../../formal/factory/Artifacts.tla) explores 4,104 distinct states over two runs. The runner checks all 256 visibility combinations against Rust. The stdio test uses a fixture worker, the real SQLite scheduler and a real MCP subprocess. It verifies chunk integrity, continuation and refusal of the superseded run.
 
-TLC 2.19 (5a47802), OpenJDK 21.0.13, breadth-first exploration with one worker per process, seed 42 and fingerprint polynomial 0 produced the following results. The runner uses a dynamic pool of up to four independent checks, including the two differential refinements. Each check has its own working directory and Java temporary directory. It emits vector dumps only for the 14 configurations replayed against Rust. It reports TLC results in declaration order after all checks complete; a failed check does not suppress its siblings. With a 1 GiB heap limit per TLC case, the concurrent heap is bounded at 4 GiB. Each positive search exhausted its queue. A changed reachable count requires reviewing the state space and updating the runner.
+TLC 2.19 (5a47802), OpenJDK 21.0.13, breadth-first exploration with one worker per process, seed 42 and fingerprint polynomial 0 produced the following results. The runner uses a dynamic pool of up to four independent checks, including the two differential refinements. Each check has its own working directory and Java temporary directory. It emits vector dumps only for the 16 configurations replayed against Rust. It reports TLC results in declaration order after all checks complete; a failed check does not suppress its siblings. With a 1 GiB heap limit per TLC case, the concurrent heap is bounded at 4 GiB. Each positive search exhausted its queue. A changed reachable count requires reviewing the state space and updating the runner.
 
 | Configuration | Generated | Distinct | Depth | Result |
 | --- | ---: | ---: | ---: | --- |
 | Admission | 2,304 | 1,152 | 1 | Exact launch order matched |
 | RoleDispatch | 375 | 45 | 9 | All 15 task and attempt combinations matched |
 | Attention | 80 | 40 | 1 | Wait, clear, recovery and claim ownership matched |
-| TaskRecovery | 5,120 | 2,560 | 1 | Rejection, same-task recovery and fresh planning matched |
+| McpRecovery | 28 | 14 | 5 | Real stdio, mailbox, claims and second failure matched |
+| TaskRecovery | 12,288 | 6,144 | 1 | Rejection, same-task recovery and fresh planning matched |
+| WorkerRecovery | 654 | 327 | 4 | 25 recovery routes and 64 protected promotion gate combinations matched |
 | Adoption | 705 | 353 | 5 | Held publication safety and conditional progress |
-| Reconcile | 3,108 | 1,552 | 5 | Ordinary and retained issue publication and confirmation safety |
+| Reconcile | 5,174 | 2,584 | 5 | Ordinary, retained, and literal-revision carry publication and confirmation safety |
 | Foreman | 256 | 128 | 1 | Dot admission matched the Rust reducer |
 | Wake | 92,160 | 46,080 | 1 | Every modeled wake decision matched the scheduler |
 | FactoryService | 168 | 84 | 12 | SQLite trace replay and restart matched |
@@ -52,7 +54,11 @@ TLC 2.19 (5a47802), OpenJDK 21.0.13, breadth-first exploration with one worker p
 
 ## Foreman escalation
 
-[Reconcile](../../formal/factory/Reconcile.tla) distinguishes ordinary publication, verified recovery of an earlier worker tip and an unverified divergence. Each mode has 512 initial or moved-base states. Only the two authorized modes add eight claim and confirmation states each. [UnsafeRecheck](../../formal/factory/UnsafeRecheck.cfg) bypasses the extra proof and must fail Safety on the second state. The Rust fixture checks the blocked ancestry, identical scoped merge trees, ambiguous publication, preserved hold and fresh Code assignment. Set both `FACTORY_MCP_BIN` and `BRAD_TEST_RECONCILER` to the corresponding debug binaries when running `cargo test --locked -p dev-cli --lib factory::reconcile` to exercise the stdio resolution and receipt against a disposable database.
+[WorkerRecovery](../../formal/factory/WorkerRecovery.tla) hands issue and TestFlight promotion conflicts to workers. Incompatible intent stops for a foreman decision. Missing prerequisites can surface at every modeled stage. Scope expansion requires a fresh Dot command and an owner decision under TaskRecovery. Only confirmed loss of unpublished work allows a single redo with a metric and foreman notice. The model assumes trusted observations and fair dispatch. It makes no guarantee about when a worker or owner responds.
+
+The [comparison](../../tools/dev-cli/examples/verify_factory/worker_recovery.rs) replays routing and promotion PR checks. IssueGate also verifies that a clean base advance retains the same worker result and refreshes only hosted evidence. Delivery checks the frozen release ledger separately. CI requires counterexamples for silent rework, missing owner approval and promotion with stale candidate QA. These checks exercise no live services.
+
+[Reconcile](../../formal/factory/Reconcile.tla) distinguishes ordinary publication, verified recovery of an earlier worker tip and an unverified divergence. Each mode has 512 initial or moved-base states. The three authorized modes add eight claim and confirmation states each. Revision carry abstracts the additional historical-scope and exact mechanical conflict proof; unverified carry cannot claim publication. [UnsafeRecheck](../../formal/factory/UnsafeRecheck.cfg) bypasses the extra proof and must fail Safety on the second state. The Rust fixture checks the blocked ancestry, identical scoped merge trees, ambiguous publication, preserved hold and fresh Code assignment. Set both `FACTORY_MCP_BIN` and `BRAD_TEST_RECONCILER` to the corresponding debug binaries when running `cargo test --locked -p dev-cli --lib factory::reconcile` to exercise the stdio resolution and receipt against a disposable database.
 
 [Adoption](../../formal/factory/Adoption.tla) covers a gap in the earlier safety models. Delivery combines publication and recording the head in one action. Reconcile begins with equal tips and assumes a host claim before publication. Neither safety invariant requires recovery after an unrecorded worker push. Adoption separately advances the task ref, issue ref and stored head. A stopped blocker can retain two child refs without a receipt. Five stable predicates abstract the exact assignment, ownership, protection, ancestry and checked evidence. Under weak fairness of the authorized host action, a continuously verified held publication eventually gets a receipt. Ref drift can disable that obligation. There is no guarantee of operator availability, evidence creation, atomic GitHub and SQLite reads, general scheduler liveness or eventual merge.
 
@@ -65,6 +71,8 @@ cargo build --locked -p dev-cli --bin factory-reconcile
 BRAD_TEST_RECONCILER="$PWD/target/debug/factory-reconcile" cargo test --locked -p dev-cli --lib factory::reconcile
 cargo test --locked -p dev-cli --test factory_scheduler
 ```
+
+[McpRecovery](../../formal/factory/McpRecovery.tla) starts with one exhausted Code attempt and a free slot. The runner compares the complete set of bounded TLC projections with the actual MCP subprocess, SQLite mailbox, reducer and service claim in disposable fixtures. It includes stopped bound and never-started cases, duplicate requests, stale consumption, late binding and a second transient. StrandedMcpRecovery restores the binding-only gate. UnsafeMcpRecovery resets the budget and reaches backoff. Both must fail their intended invariant. The model assumes a trusted readiness observation and abstracts the provider after claim. It does not prove VM availability, arbitrary interleavings or unrelated tools.
 
 [TaskRecovery](../../formal/factory/TaskRecovery.tla) crosses actors, provider phases, version, target, blocker, binding, outstanding input, action and decision freshness. The [comparison](../../tools/dev-cli/examples/verify_factory/recovery.rs) checks the reducer and successor identity. The standalone fixture `recovery_through_real_stdio` drives the MCP binary through a disposable database and verifies the resumed thread, new turn and feedback with a fake provider. It never calls a model or live factory.
 
@@ -192,7 +200,7 @@ JSON, the process supervisor or OpenAI service behavior. See the
 
 The [contract test](../../tools/dev-cli/tests/factory_contract.rs) exhaustively matches protocol enums and checks their names against [Contract.tla](../../formal/factory/Contract.tla). Revision binds the scheduler sources, formal models, verification code, both scheduler and service entry points, [agent configuration and prompts](../../factory) including Markdown, and CI policy to a SHA-256 digest. A changed file under those paths requires a contract review even for a refactor. Inspect the changed inputs, review the model and run the verification suite before recording the digest reported by the contract test. Never update a digest or a coverage count just to make a failure disappear. This detects source changes. It cannot prevent someone with control over the verifier or workflow from weakening it.
 
-The [GitHub ruleset](../../.github/main-ruleset.json) is an installation template. Checking it in has no effect on server settings. An administrator with repository administration write access can apply it once after checking for existing rules. It requires PRs and five up-to-date GitHub Actions checks on main. Keep the ruleset and job names synchronized.
+The [GitHub ruleset](../../.github/main-ruleset.json) is an installation template. Checking it in has no effect on server settings. An administrator with repository administration write access can apply it once after checking for existing rules. It requires PRs and five up-to-date GitHub Actions checks on main. Keep the ruleset and job names synchronized. Integration requires the same five checks and review protections. With “Require branches to be up to date” off for integration, a clean PR keeps its head checks and worker QA as integration advances. The host re-reads protection, mergeability and the actual Git refs before merging. Conflicts and changed issue heads still require repair.
 
 ```sh
 gh api repos/carterbs/brad-os/rules/branches/main

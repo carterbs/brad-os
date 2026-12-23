@@ -95,7 +95,11 @@ impl Snapshot {
         let (Ok(p), Ok(live)) = (self.effective_policy(policy), self.occupied()) else {
             return false;
         };
-        live.fit(id, spec, &p, p.limit).is_ok()
+        !self
+            .issues
+            .get(&id)
+            .is_some_and(service::decisions::pending)
+            && live.fit(id, spec, &p, p.limit).is_ok()
     }
 
     /// Diagnose a skipped ready task using the same admission checks as refill.

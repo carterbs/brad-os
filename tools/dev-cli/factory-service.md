@@ -221,3 +221,9 @@ Back up SQLite and prior executables privately, drain the executor, install bina
 The read-only refresh runs in a private clone. Never grant a shared seed fetch or write. Reconcile the original turn and exact outstanding approval with the operator. After an authorized cancellation wait for the scheduler to confirm the stopped run, check both remote tips and all PR history, then use the exact stopped-task resolution. Unknown ownership remains held. The host recomputes the merge before publishing.
 
 The live manifest and its deployment-specific restrictions remain pinned. The executor supplies versioned local role updates at assignment time, and refresh turns receive the delivery and private clone instructions. The recovery connector exposes the latest five records per journal through live_get_blockers for clients with an older tool catalog. Use live_list_failures with independent cursors for full history.
+
+### Pending GitHub checks
+
+For a sent Check, live recovery exposes one `CheckPoll` row in `live_get_blockers` after three failed reads (immediately for a response size limit). Read-only probes wait 30 seconds, 90 seconds, then ten minutes between attempts, including across restarts. Identical isolated probes update the last observation without repeating the event. Changes and recovery remain in `live_list_failures`. An alarm never releases a claim or authorizes a write.
+
+A 404 is ambiguous. Source absence requires visibility of the exact issue head and empty matching-ref reads for the missing task refs. Hold and compare retained work with protected integration. Never recreate a ref or infer an issue merge. For authentication or access failures verify the existing repository-scoped GitHub App read profile separately from the code profile used to push. Deploy the recovery MCP reader before the executor so it understands the new health fault names. Keep a compatible reader during rollback.

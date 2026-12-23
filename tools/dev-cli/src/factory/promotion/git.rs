@@ -114,12 +114,28 @@ fn commits(
     Ok(commits)
 }
 
-fn check_conflicts(root: &Path, main: &str, integration: &str) -> Result<(), String> {
-    let output = run_git(root, &["merge-tree", "--write-tree", main, integration])?;
-    if output.status.success() {
-        return Ok(());
+/// Git also exits 1 for bad refs, without a tree. A worker may repair, never
+/// publish the protected ref or carry QA across a candidate change.
+pub(super) fn merge_tree(root: &Path, main: &str, frozen: &str) -> Result<String, String> {
+    let output = run_git(root, &["merge-tree", "--write-tree", frozen, main])?;
+    let tree = std::str::from_utf8(
+        output
+            .stdout
+            .split(|b| *b == b'\n')
+            .next()
+            .unwrap_or_default(),
+    )
+    .unwrap_or_default();
+    match output.status.code() {
+        Some(0) if valid_sha(tree) => Ok(tree.into()),
+        Some(1) if valid_sha(tree) => {
+            let route = crate::factory::service::recovery_route("promotion_conflict");
+            Err(format!("Promotion conflict. Assign {route} to resolve frozen {frozen} with main {main} in a private checkout. Escalate incompatible intent or missing prerequisites to the foreman. Hold TestFlight until the repaired candidate passes fresh QA and protected checks."))
+        }
+        _ => Err(
+            "Git could not compare the promotion revisions. Reconcile refs before retrying.".into(),
+        ),
     }
-    Err("integration candidate conflicts with main; complete a new main-to-integration sync".into())
 }
 
 pub fn fetch(root: &Path) -> Result<(), String> {
@@ -149,7 +165,7 @@ pub fn inspect(root: &Path, sync_sha: &str, sync_pr: u64) -> Result<Preview, Str
     if main_sha == integration_sha {
         return Err("there are no integration-only changes to promote".into());
     }
-    check_conflicts(root, &main_sha, &integration_sha)?;
+    merge_tree(root, &main_sha, &integration_sha)?;
     if !is_ancestor(root, &main_sha, &integration_sha)? {
         return Err(
             "main is not contained in integration; complete a new main-to-integration sync".into(),

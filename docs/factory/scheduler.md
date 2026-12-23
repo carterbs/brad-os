@@ -47,6 +47,8 @@ The [admission model](../../formal/factory/Foreman.tla) starts after authenticat
 
 The [trusted recovery port](../../factory/mcp/README.md#stopped-task-recovery) records the exact issue, task, provider run, scheduler version and action in the mailbox. Only Dot may submit. The reducer repeats the checks at consumption. Require a current blocked assignment with a matching stopped provider binding, no outstanding ownership question and no hold. Scope-preserving guidance uses the normal Resolve transition. It carries optional suggestions to the successor through parent feedback.
 
+The separate RetryOnce action covers a terminal Code transient after two automatic retries. Require current revision, digest and head, independent readiness attestation and a sent, retired launch on that head. Either the saved binding matches the started session or both binding and start are absent. A late binding rejects the mailbox entry. Preserve the retry and repair counters, existing claims and evidence. Record parent feedback so another transient cannot repeat this exception. Ordinary admission and executor preflight still govern the successor.
+
 Changing scope requires an unused owner decision, a reviewed and unlinked structured proposal, both digests, and a settled issue without a PR. The Amend transition and new proposal link commit together. The previous decision, history and stopped runs remain available. The replacement graph must pass every existing policy check. Prior results cannot satisfy the new revision.
 
 ### Intent and issue
