@@ -590,6 +590,11 @@ fn submitted_recovery() {
 
 #[test]
 fn submitted_merge_requires_original_check_and_exact_assessment_chain() {
+    submitted_chain(false);
+    submitted_chain(true);
+}
+
+fn submitted_chain(continued: bool) {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("db");
     let mut p = policy();
@@ -606,6 +611,7 @@ fn submitted_merge_requires_original_check_and_exact_assessment_chain() {
         parent: parent.clone(),
         integration: integration.clone(),
         stopped: [5, 6, 7],
+        continuation: None,
     };
     let x = Resolution {
         prior: Some(4),
@@ -626,7 +632,10 @@ fn submitted_merge_requires_original_check_and_exact_assessment_chain() {
             reason: "inspect".into(),
         },
     );
-    for (n, source, rationale) in [
+    let tree = "7".repeat(40);
+    let mut next = x.clone();
+    let last = if continued { 10 } else { 8 };
+    let mut guides = vec![
         (6, "foreman-mcp", "inspect again".into()),
         (
             7,
@@ -634,7 +643,21 @@ fn submitted_merge_requires_original_check_and_exact_assessment_chain() {
             "Read-only recovery assessment v1".into(),
         ),
         (8, "foreman-mcp", service::conflict::feedback(&x)),
-    ] {
+    ];
+    if continued {
+        next.base = "9".repeat(40);
+        next.intermediate.as_mut().unwrap().continuation = Some(Continuation {
+            proposal: 8,
+            verification: 9,
+            base: base.clone(),
+            tree: tree.clone(),
+        });
+        guides.push((9, "foreman-mcp", format!("Verify {tree}")));
+        guides.push((10, "foreman-mcp", service::conflict::feedback(&next)));
+    }
+    let x = next;
+    let chain = x.intermediate.as_ref().unwrap();
+    for (n, source, rationale) in guides {
         send(
             &mut db,
             source,
@@ -651,7 +674,7 @@ fn submitted_merge_requires_original_check_and_exact_assessment_chain() {
         );
         let (op, _) = db.service_claim().unwrap().unwrap();
         let b = codex::Binding::new(n, format!("thread{n}"), "turn".into()).unwrap();
-        if n == 8 {
+        if n == last {
             let s = db.snapshot().unwrap();
             db.check_intermediate(&s, n, &x).unwrap();
             for bad in [
@@ -663,9 +686,14 @@ fn submitted_merge_requires_original_check_and_exact_assessment_chain() {
                 "reader",
                 "new",
                 "history",
+                "prior-base",
+                "prior-ref",
                 "protection",
                 "pr",
             ] {
+                if !continued && bad.starts_with("prior-") {
+                    continue;
+                }
                 let result = github::intermediate_preflight(&s, n, &x, |path| {
                     let name = path.strip_prefix("repos/carterbs/brad-os/")?;
                     Some(match name {
@@ -674,7 +702,7 @@ fn submitted_merge_requires_original_check_and_exact_assessment_chain() {
                         "git/ref/heads/factory/task-1-4"
                         | "git/ref/heads/factory/issue-1"
                         | "git/ref/heads/integration" => {
-                            json!({"ref":name.trim_start_matches("git/").replacen("ref/","refs/",1),"object":{"type":"commit","sha":if name.ends_with("integration"){&base}else if bad=="tip"{&head}else{&tip}}})
+                            json!({"ref":name.trim_start_matches("git/").replacen("ref/","refs/",1),"object":{"type":"commit","sha":if name.ends_with("integration"){&x.base}else if bad=="tip"{&head}else{&tip}}})
                         }
                         v if v == format!("git/commits/{tip}") => {
                             json!({"sha":tip,"parents":[{"sha":parent}]})
@@ -682,15 +710,19 @@ fn submitted_merge_requires_original_check_and_exact_assessment_chain() {
                         v if v == format!("git/commits/{parent}") => {
                             json!({"sha":parent,"parents":[{"sha":if bad=="parent"{&tip}else{&head}},{"sha":integration}]})
                         }
-                        v if v == format!("compare/{integration}...{base}") => {
+                        v if v == format!("compare/{integration}...{}", x.base) => {
                             json!({"status":if bad=="integration"{"diverged"}else{"ahead"},"merge_base_commit":{"sha":integration}})
+                        }
+                        v if v == format!("compare/{base}...{}", x.base) => {
+                            json!({"status":if bad=="prior-base"{"diverged"}else{"ahead"},"merge_base_commit":{"sha":base}})
                         }
                         v if v.starts_with("compare/") => {
                             json!({"status":if bad=="history"{"ahead"}else{"diverged"},"merge_base_commit":{"sha":integration},"files":[{"filename":if bad=="scope"{"other/file"}else{"src/file"}}]})
                         }
                         v if v.starts_with("git/matching-refs/") => {
                             if (bad == "reader" && v.ends_with("-7"))
-                                || (bad == "new" && v.ends_with("-8"))
+                                || (bad == "new" && v.ends_with(&format!("-{last}"))
+                                    || bad == "prior-ref" && v.ends_with("-9"))
                             {
                                 json!([{}])
                             } else {
@@ -712,6 +744,10 @@ fn submitted_merge_requires_original_check_and_exact_assessment_chain() {
         }
         db.bind(&op, &serde_json::to_string(&b).unwrap()).unwrap();
         for report in [b.started(Model::Luna), Report::Blocked("stopped".into())] {
+            if matches!(report, Report::Blocked(_)) && continued && (n == 8 || n == 9) {
+                db.record_question(n, &format!("PREREQUISITE: verified tree {tree}"))
+                    .unwrap();
+            }
             send(
                 &mut db,
                 "factory-service",
@@ -730,9 +766,10 @@ fn submitted_merge_requires_original_check_and_exact_assessment_chain() {
         },
     );
     let s = db.snapshot().unwrap();
+    let base = x.base.clone();
     let r:Request=serde_json::from_value(json!({"delivery_ref":DELIVERY_REF,"service_pin":pin,"id":"fixture","issue":1,
         "project":s.project,"version":s.version,"intent":s.issues[&1].digest,"head":head,"base":base,"candidate":"f".repeat(40),"tree":"1".repeat(40),"evidence":"e".repeat(64),
-        "resolution":{"run":8,"target":x,"log":"a".repeat(64)}})).unwrap();
+        "resolution":{"run":last,"target":x,"log":"a".repeat(64)}})).unwrap();
     r.validate(&s).unwrap();
     for bad in [
         "feedback",
@@ -770,13 +807,33 @@ fn submitted_merge_requires_original_check_and_exact_assessment_chain() {
     ] {
         let tx = conn.transaction().unwrap();
         assert!(tx.execute(sql, []).unwrap() > 0);
-        assert!(chain.authenticate(&tx, &s, 8, &x, true).is_err());
+        assert!(chain.authenticate(&tx, &s, last, &x, true).is_err());
+    }
+    if continued {
+        for sql in [
+            "DELETE FROM service_questions WHERE run=8",
+            "UPDATE service_questions SET question='PREREQUISITE: other' WHERE run=9",
+            "UPDATE inbox SET source='other' WHERE seq=(SELECT cause FROM outbox WHERE launch='9')",
+            "DELETE FROM service_bindings WHERE operation=(SELECT key FROM outbox WHERE launch='8')",
+        ] {
+            let tx = conn.transaction().unwrap();
+            assert_eq!(tx.execute(sql, []).unwrap(), 1);
+            assert!(chain.authenticate(&tx, &s, last, &x, true).is_err());
+        }
+        for id in [8, 9] {
+            let mut bad = s.clone();
+            bad.runs.get_mut(&id).unwrap().parent = Some(6);
+            assert!(r.validate(&bad).is_err());
+        }
+        let mut bad = s.clone();
+        bad.feedback.remove(&7);
+        assert!(r.validate(&bad).is_err());
     }
     let claim = db.ingest(&r.envelope(None, &s)).unwrap().state;
     let receipt = r.envelope(Some(base), &claim);
     let after = db.ingest(&receipt).unwrap().state;
     assert_eq!(db.ingest(&receipt).unwrap().state, after);
-    assert_eq!(after.issues[&1].tasks["a"].status, Status::Satisfied(8));
+    assert_eq!(after.issues[&1].tasks["a"].status, Status::Satisfied(last));
     assert_eq!(
         after.issues[&1].tasks["integration"].status,
         Status::Waiting
