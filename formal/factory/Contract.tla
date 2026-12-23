@@ -1,14 +1,16 @@
 --------------------------- MODULE Contract ---------------------------
-Revision == "ff7cd81c65c06b535c34b14137e26215a686f942af1585091e943bc18cdedbd5"
+Revision == "be9bd76b2df45865b742a38ae5de9e5c51b04cfbd9db0efbcb37e02d4f6bf088"
 Actor == {"Reconciler", "Dot", "Provider", "Worker"}
 Kind == {"Planning", "Code", "Check", "Review", "Integration"}
+OutputKind == {"Change", "Evidence", "Artifact", "Integration"}
+Destination == {"Verified", "Integration"}
 Role == {"Foreman", "Planner", "Worker", "Inspector", "Integrator"}
 Model == {"Luna", "Sol", "Astra"}
 Phase == {"Planning", "Active", "Verified", "Candidate", "Merging", "Merged", "Blocked", "Cancelling", "Cancelled"}
 Status == {"Waiting", "Ready", "Assigned", "Checking", "Integrating", "Satisfied", "Backoff", "Blocked"}
 RunPhase == {"Launching", "Running", "Unknown", "Escalated", "Draining", "Stopped"}
-Command == {"ReconcileIssueHead", "Tick", "Recover", "Restart", "Propose", "SetTaskModel", "Agree", "Amend", "Revise", "Hold", "RecoverTask", "Resolve", "Cancel", "CancelObserved", "Capacity", "Observe", "Attention", "Usage", "Receipt", "WithdrawMerge", "Feedback", "ContinueArtifact", "Release"}
-Report == {"Started", "Unknown", "Escalate", "Submitted", "Transient", "Blocked", "Cancelled", "Plan"}
+Command == {"ReconcileIssueHead", "ResumeStopped", "BindInputs", "Tick", "Recover", "Restart", "Propose", "SetTaskModel", "Agree", "Amend", "Revise", "Hold", "ProjectConflict", "RetireUnbound", "RecoverTask", "Resolve", "Cancel", "CancelObserved", "Capacity", "Observe", "Attention", "Usage", "Receipt", "WithdrawMerge", "Feedback", "ContinueArtifact", "Release"}
+Report == {"Started", "Unknown", "Escalate", "Submitted", "Proven", "Continue", "Finding", "Transient", "Blocked", "Cancelled", "Plan"}
 Effect == {"Launch", "Observe", "Cancel", "Check", "Publish", "Pr", "Gate", "Merge", "Release"}
 Receipt == {"PrClosed", "Failed", "Verified", "Published", "PublishedRepair", "LostRace", "PullRequest", "Evidence", "BaseChanged", "Merged", "Unknown", "Absent"}
 ReleaseInput == {"Baseline", "Commit", "Demand", "Retry", "Supersede", "Receipt"}

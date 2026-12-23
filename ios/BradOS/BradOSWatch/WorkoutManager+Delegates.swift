@@ -21,6 +21,7 @@ extension WorkoutManager: WCSessionDelegate {
                 print("[WorkoutManager] WCSession activated: \(activationState.rawValue)")
                 #endif
                 self.reconcileRestTimer()
+                self.reconcileWorkoutElapsedState()
                 self.requestRestTimerSnapshot()
             }
         }
@@ -99,13 +100,16 @@ extension WorkoutManager: WCSessionDelegate {
         didReceiveApplicationContext applicationContext: [String: Any]
     ) {
         Task { @MainActor in
-            _ = self.handleRestTimerMessage(applicationContext)
+            if !self.handleApplicationStateMessage(applicationContext) {
+                _ = self.handleRestTimerMessage(applicationContext)
+            }
         }
     }
 
     nonisolated func sessionReachabilityDidChange(_ session: WCSession) {
         Task { @MainActor in
             self.reconcileRestTimer()
+            self.reconcileWorkoutElapsedState()
             self.requestRestTimerSnapshot()
         }
     }
@@ -114,6 +118,16 @@ extension WorkoutManager: WCSessionDelegate {
 // MARK: - Message Handling Helpers
 
 extension WorkoutManager {
+
+    @discardableResult
+    func handleApplicationStateMessage(_ message: [String: Any]) -> Bool {
+        guard let data = message[WCMessageKey.applicationState] as? Data,
+              let context = try? JSONDecoder().decode(WorkoutApplicationContext.self, from: data) else {
+            return false
+        }
+        handleApplicationContext(context)
+        return true
+    }
 
     @discardableResult
     func handleRestTimerMessage(_ message: [String: Any]) -> Bool {
@@ -164,8 +178,26 @@ extension WorkoutManager {
         _ message: [String: Any],
         replyHandler: (([String: Any]) -> Void)? = nil
     ) -> Bool {
+        if handleApplicationStateMessage(message) {
+            replyHandler?(["received": true])
+            return true
+        }
+
         if let contextData = message[WCMessageKey.workoutContext] as? Data,
            let context = try? JSONDecoder().decode(WatchWorkoutContext.self, from: contextData) {
+            if let elapsedState = context.elapsedState {
+                handleWorkoutElapsedState(elapsedState)
+                guard workoutElapsedState?.workoutId == elapsedState.workoutId,
+                      workoutElapsedState?.isActive == true else {
+                    replyHandler?(["received": false])
+                    return true
+                }
+            } else if let workoutId = context.workoutId,
+                      let elapsedState = workoutElapsedState,
+                      elapsedState.workoutId != workoutId || !elapsedState.isActive {
+                replyHandler?(["received": false])
+                return true
+            }
             workoutContext = context
             currentExerciseIndex = findCurrentExerciseIndex(in: context)
             replyHandler?(["received": true])

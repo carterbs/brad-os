@@ -179,6 +179,9 @@ pub(in crate::factory) fn choose(
     }
     let mut eligible = vec![];
     for (&id, i) in &s.issues {
+        // Historical handoffs are understood only on their original graphs.
+        if i.tasks.values().any(|t|t.spec.contract.is_some()){continue;}
+
         if i.phase != Phase::Active
             || i.intent.artifact.is_some()
             || decisions::pending(i)
@@ -524,6 +527,7 @@ fn reader_is_distinct_from_the_bound_stopped_implementor() {
         tip: "a".repeat(40),
         base: "b".repeat(40),
         prior: None,
+        intermediate: None,
         verification_method: None,
     };
     state.feedback.insert(3, feedback(&x));

@@ -30,6 +30,33 @@ struct Mutation {
 
 const MUTATIONS: &[Mutation] = &[
     Mutation {
+        name: "accept an observation for a different source",
+        file: "proof.rs",
+        original: "self.head == assigned && github::valid_sha(assigned)",
+        replacement: "github::valid_sha(assigned)",
+        test: "factory::proof::tests::only_concrete_observations_for_the_exact_assignment_are_accepted",
+        test_file: "proof.rs",
+        assertion: "assert!(p.validate(&spec, &sha('f')).is_err());",
+    },
+    Mutation {
+        name: "strand a consumer after verified delivery without a PR",
+        file: "inputs.rs",
+        original: "(Phase::Verified, Destination::Verified) if i.pr.is_none() => None,",
+        replacement: "(Phase::Verified, Destination::Verified) if i.pr.is_none() => return None,",
+        test: "factory::inputs::tests::verified_receipt_wakes_consumer_and_survives_restart_and_revision",
+        test_file: "inputs.rs",
+        assertion: r#"assert_eq!(s.issues[&2].tasks["a"].status, Status::Assigned(4));"#,
+    },
+    Mutation {
+        name: "lose the checkpoint on the next assignment",
+        file: "queue.rs",
+        original: "let parent = task.last;",
+        replacement: "let parent = None;",
+        test: "factory::responsibility::tests::checkpoint_continues_without_charging_repairs_or_trusting_prose",
+        test_file: "responsibility.rs",
+        assertion: "assert_eq!(s.runs[&3].parent",
+    },
+    Mutation {
         name: "strand a completed worker after a timer",
         file: "service/observe.rs",
         original: r#"Some("sleep") => {"#,
@@ -671,15 +698,15 @@ mod tests {
             }
             let (selected, dump) = selection(args.iter().map(Into::into).collect()).unwrap();
             assert_eq!(dump.is_some(), shard == 0);
-            assert!((1..=4).contains(&selected.len()));
+            assert_eq!(selected.len(), if shard == 0 { 1 } else { 4 });
             for item in selected {
                 assert_eq!(item.original.starts_with("runner.limit ="), shard == 0);
                 assert!(all.insert(item.name));
             }
         }
         assert_eq!(all.len(), MUTATIONS.len());
-        assert_eq!(all.len(), 14);
-        assert_eq!(selection(vec![]).unwrap().0.len(), 14);
+        assert_eq!(all.len(), 17);
+        assert_eq!(selection(vec![]).unwrap().0.len(), 17);
         assert!(selection(vec!["vectors.dump".into()]).unwrap().1.is_some());
     }
 

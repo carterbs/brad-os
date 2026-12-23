@@ -7,6 +7,7 @@ enum WCMessageKey {
     static let workoutContext = "workoutContext"
     static let exerciseUpdate = "exerciseUpdate"
     static let restTimerEvent = "restTimerEvent"
+    static let applicationState = "workoutApplicationState"
     static let setLogRequest = "setLogRequest"
 }
 
@@ -17,11 +18,18 @@ struct WatchWorkoutContext: Codable {
     var workoutId: String?
     let dayName: String
     var exercises: [WatchExerciseInfo]
+    var elapsedState: WorkoutElapsedState?
 
-    init(workoutId: String? = nil, dayName: String, exercises: [WatchExerciseInfo]) {
+    init(
+        workoutId: String? = nil,
+        dayName: String,
+        exercises: [WatchExerciseInfo],
+        elapsedState: WorkoutElapsedState? = nil
+    ) {
         self.workoutId = workoutId
         self.dayName = dayName
         self.exercises = exercises
+        self.elapsedState = elapsedState
     }
 }
 

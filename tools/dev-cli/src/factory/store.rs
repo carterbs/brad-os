@@ -43,6 +43,27 @@ pub struct Store {
     policy: Policy,
 }
 
+impl Store {
+    pub fn next_actions(&self, s: &Snapshot) -> Vec<NextAction> {
+        s.next_actions(&self.policy)
+    }
+    pub(super) fn check_carried(&self, s:&Snapshot, run:u64, x:&reconcile::Resolution) -> Result<(),String> {
+        reconcile::carried::authenticate(&self.conn,s,run,x,false)
+    }
+
+    pub(super) fn check_intermediate(
+        &self,
+        state: &Snapshot,
+        run: u64,
+        x: &reconcile::Resolution,
+    ) -> Result<(), String> {
+        if let Some(chain) = &x.intermediate {
+            chain.authenticate(&self.conn, state, run, x, false)?;
+        }
+        Ok(())
+    }
+}
+
 fn check_pin(conn: &Connection, expected: &str) -> Result<(), String> {
     let matches: bool = conn
         .query_row(
@@ -367,6 +388,10 @@ impl Store {
         let (tx, old) = guard::before(tx, &self.policy, Some(input))?;
         if let Command::ReconcileIssueHead { request, .. } = &input.command {
             if let Some(a) = &request.resolution {
+                if let Some(chain) = &a.target.intermediate {
+                    chain.authenticate(&tx, &old, a.run, &a.target, true)?;
+                }
+                reconcile::carried::authenticate(&tx, &old, a.run, &a.target, true)?;
                 reconcile::baseline::provenance(&tx, &old, request, a)?;
             }
             if let Some(a) = request.adoption.as_ref().filter(|a| a.submitted.is_some()) {
@@ -397,7 +422,7 @@ impl Store {
         }
         if let Command::Observe {
             run,
-            report: Report::Submitted,
+            report: Report::Submitted | Report::Proven(_),
         } = input.command
         {
             if old
@@ -405,14 +430,29 @@ impl Store {
                 .get(&run)
                 .is_some_and(|r| old.issues[&r.issue].intent.artifact.is_some())
             {
-                let recorded: bool = tx
+                let row: Option<String> = tx
                     .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM artifact_records WHERE run=?)",
+                        "SELECT record FROM artifact_records WHERE run=?",
                         [run],
-                        |row| row.get(0),
+                        |r| r.get(0),
                     )
+                    .optional()
                     .map_err(error)?;
-                require(recorded, "artifact missing before submission")?;
+                let row = row.ok_or("artifact missing before submission")?;
+                if let Command::Observe {
+                    report: Report::Proven(proof),
+                    ..
+                } = &input.command
+                {
+                    let meta: serde_json::Value = serde_json::from_str(&row).map_err(error)?;
+                    let r = &old.runs[&run];
+                    let i = &old.issues[&r.issue];
+                    let digest = meta["sha256"].as_str().ok_or("missing digest")?;
+                    require(
+                        *proof == TaskProof::for_artifact(&i.head, &i.tasks[&r.key].spec, digest),
+                        "artifact digest does not match capture",
+                    )?;
+                }
             }
         }
         let mut observed = input.clone();
@@ -472,6 +512,35 @@ impl Store {
         }
         let result = decide(&old, &observed, &self.policy);
         if result.is_ok() {
+            if let Command::ProjectConflict(a) = &input.command {
+                let clear: bool = tx.query_row("SELECT NOT EXISTS(SELECT 1 FROM service_ingress WHERE consumed=0)", [], |r| r.get(0)).map_err(error)?;
+                require(clear, "pending mailbox")?;
+                let issue = &old.issues[&a.issue];
+                let paths = &issue.tasks[&a.key].spec.paths;
+                if old.runs[&a.run].deps.is_empty() {
+                    reconcile::projection_preflight(a, paths)?;
+                } else {
+                    let parent = reconcile::published_preflight(Path::new("."), a, paths)?;
+                    service::retry_launch(&tx, &old, a.run, &parent)?;
+                    reconcile::baseline::published_history(&tx,&old,a)?;
+                }
+            }
+            if let Command::RetireUnbound(a) = &input.command {
+                // Serialized with bind, ingress and dispatch under BEGIN IMMEDIATE.
+                let valid: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM outbox o WHERE key=? AND launch=?
+                     AND sent=1 AND retired=1 AND json_extract(effect,'$.Launch.head')=?
+                     AND json_extract(effect,'$.Launch.issue')=?
+                     AND json_extract(effect,'$.Launch.spec.key')=?
+                     AND NOT EXISTS(SELECT 1 FROM service_bindings WHERE operation=o.key)
+                     AND NOT EXISTS(SELECT 1 FROM service_launch WHERE operation=o.key)
+                     AND NOT EXISTS(SELECT 1 FROM service_reports WHERE run=CAST(o.launch AS INTEGER))
+                     AND NOT EXISTS(SELECT 1 FROM service_questions WHERE run=CAST(o.launch AS INTEGER))
+                     AND NOT EXISTS(SELECT 1 FROM service_ingress WHERE consumed=0))",
+                    params![a.operation,a.run.to_string(),a.head,a.issue,a.key], |r|r.get(0)
+                ).map_err(error)?;
+                require(valid, "requires exact legacy launch without binding or pending ingress")?;
+            }
             if let Command::RecoverTask {
                 run,
                 action: Recovery::RetryOnce { head, .. },
@@ -550,6 +619,24 @@ impl Store {
         result
     }
 
+    // Only the privileged command that actually caused this launch may
+    // select a historical comparison point. Never infer one from worker text.
+    pub(super) fn check_published_projection(&self, run: u64, worker: &Run, target: &reconcile::Resolution, pr: &str) -> Result<(), String> {
+        reconcile::baseline::published_origin(&self.conn, run, worker, target, pr)
+    }
+
+    pub(super) fn projection(&self, run: u64, worker: &Run) -> Result<Option<ProjectConflict>, String> {
+        let body: String = self.conn.query_row(
+            "SELECT i.observed FROM inbox i JOIN outbox o ON o.cause=i.seq
+             WHERE o.launch=? AND o.sent=1 AND o.retired=1",
+            [run.to_string()], |r|r.get(0)).map_err(error)?;
+        let envelope: Envelope = serde_json::from_str(&body).map_err(error)?;
+        Ok(match envelope.command {
+            Command::ProjectConflict(a) if envelope.actor == Actor::Dot && a.issue == worker.issue
+                && a.key == worker.key && a.revision == worker.revision && worker.parent == Some(a.run) => Some(a),
+            _ => None,
+        })
+    }
     /// Return the original operation key, including after launch retirement.
     /// None proves the launch was never claimed. Missing rows are an error.
     pub fn launch_key(&self, run: u64) -> Result<Option<String>, String> {
