@@ -1,4 +1,8 @@
 //! Host-only, held-issue publication. Claims and receipts are journaled with the snapshot.
+mod submitted;
+#[cfg(test)]
+mod submitted_tests;
+pub use submitted::Submitted;
 use super::*;
 use store::Store;
 #[cfg(test)]
@@ -10,6 +14,8 @@ pub(super) const DELIVERY_REF: &str = "refs/heads/integration";
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Adoption {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submitted: Option<Submitted>,
     pub task: String,
     pub run: u64,
     pub tested_tree: String,
@@ -244,6 +250,9 @@ impl Request {
         }
         if let Some(a) = &self.adoption {
             s.confirm_blocked(self.issue, &a.task, a.run)?;
+            if let Some(source) = &a.submitted {
+                source.validate(self, a, s)?;
+            }
             require(
                 i.phase == Phase::Active
                     && i.pr.is_none()
@@ -337,11 +346,20 @@ pub(super) fn transition(
         );
         let i = s.get(r.issue)?;
         i.head = r.candidate.clone();
-        i.tasks.get_mut(&a.task).unwrap().status = Status::Satisfied(a.run);
-        s.events.push(format!(
-            "issue {} adopted blocked run {} task {} evidence {}",
-            r.issue, a.run, a.task, r.evidence
-        ));
+        let task = i.tasks.get_mut(&a.task).unwrap();
+        task.last = Some(a.publisher());
+        task.status = Status::Satisfied(a.publisher());
+        if a.submitted.is_some() {
+            s.events.push(format!(
+                "issue {} adopted submitted run {} behind blocked run {} task {} evidence {}",
+                r.issue, a.publisher(), a.run, a.task, r.evidence
+            ));
+        } else {
+            s.events.push(format!(
+                "issue {} adopted blocked run {} task {} evidence {}",
+                r.issue, a.run, a.task, r.evidence
+            ));
+        }
         return Ok(());
     }
     if !confirmed {

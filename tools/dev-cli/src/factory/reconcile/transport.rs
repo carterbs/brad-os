@@ -97,7 +97,7 @@ pub(super) fn prepare(
         &r.base
     } else if let Some(a) = &r.adoption {
         require(
-            meta.trim() == format!("{} {} {}", r.candidate, r.tree, r.head),
+            meta.trim() == format!("{} {} {}", r.candidate, r.tree, a.parent(r)),
             "not the assigned single-parent commit",
         )?;
         run(git(dir).args(["merge-base", "--is-ancestor", &r.head, &r.base]))?;
@@ -108,7 +108,7 @@ pub(super) fn prepare(
                     != run(git(dir).args(["rev-parse", &format!("{}^{{tree}}", r.base)]))?.trim(),
             "wrong or empty tested merge",
         )?;
-        &r.head
+        a.parent(r)
     } else {
         require(
             meta.trim()
