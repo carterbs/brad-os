@@ -1,4 +1,74 @@
 import Foundation
+#if DEBUG && BRAD_OS_FACTORY_OTLP
+// The ordinary offline factory phone has its own loopback collector.
+// Keep SDK providers in normal development, hosted and paired builds.
+/// Debug-only OTLP/HTTP for the local Brad OS collector. Setup is explicit.
+final class DebugTelemetry {
+    static let shared = DebugTelemetry()
+
+    private let lock = NSLock()
+    private var transport: DebugOTLPTransport?
+    private var didSetUp = false
+
+    private var current: DebugOTLPTransport? {
+        lock.withLock { transport }
+    }
+
+    private init() {}
+
+    func setup() {
+        lock.withLock {
+            guard !didSetUp else { return }
+            let environment = ProcessInfo.processInfo.environment
+            let udid = environment["SIMULATOR_UDID"] ?? "unknown"
+            transport = DebugOTLPTransport(
+                baseURL: environment["BRAD_OS_OTEL_BASE_URL"] ?? "http://localhost:4318",
+                resource: [
+                    "service.name": "brad-os-ios",
+                    "simulator.udid": udid,
+                    "simulator.name": environment["SIMULATOR_DEVICE_NAME"] ?? "unknown"
+                ]
+            )
+            didSetUp = true
+            print("[DebugTelemetry] Initialized with UDID: \(udid)")
+        }
+    }
+
+    func flush() {
+        current?.flush()
+    }
+
+    func shutdown() {
+        let previous = lock.withLock {
+            defer { transport = nil }
+            return transport
+        }
+        previous?.shutdown()
+    }
+
+    enum Severity: String {
+        case info = "INFO"
+        case warn = "WARN"
+        case error = "ERROR"
+    }
+
+    func log(severity: Severity, message: String, attributes: [String: String]) {
+        guard let transport = current else { return }
+        DebugLogExporter.export(
+            to: transport, severity: severity, message: message, attributes: attributes
+        )
+    }
+
+    func startOTelSpan(
+        name: String,
+        kind: DebugSpanKind,
+        attributes: [String: String]
+    ) -> DebugSpanExporter? {
+        guard let transport = current else { return nil }
+        return DebugSpanExporter(transport: transport, name: name, kind: kind, attributes: attributes)
+    }
+}
+#else
 #if DEBUG
 import OpenTelemetryApi
 import OpenTelemetrySdk
@@ -101,3 +171,4 @@ final class DebugTelemetry {
     }
     #endif
 }
+#endif

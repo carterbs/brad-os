@@ -238,7 +238,7 @@ struct MeditationView: View {
                 loadSavedPreferences()
                 checkForRecoverableSession()
             }
-            .alert("Resume Session?", isPresented: $showRecoveryPrompt) {
+            .alert("Resume Session?" as LocalizedStringKey, isPresented: $showRecoveryPrompt) {
                 Button("Resume") {
                     if let recovered = recoverableSession {
                         if storage.isGuidedSession(recovered) {
