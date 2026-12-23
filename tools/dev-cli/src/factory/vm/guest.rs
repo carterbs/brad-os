@@ -252,8 +252,8 @@ fn services() -> io::Result<()> {
     }
     Err(Error::other("guest service readiness timeout"))
 }
-// Both steps use the same Debug products. The disposable Apple silicon guest
-// has four CPUs and no IDE or debugger. Keep the full scheme and its plugins.
+// Keep the original three-job recipe for unseeded guests and fallback.
+// Use the same recipe for the app and its hosted tests.
 fn app_xcodebuild(action: &str, dest: &str, cached: bool) -> Command {
     let mut build = cmd(
         "xcodebuild",
@@ -272,26 +272,19 @@ fn app_xcodebuild(action: &str, dest: &str, cached: bool) -> Command {
             "-disableAutomaticPackageResolution",
             "-skipPackageUpdates",
             "-jobs",
-            "4",
-            // Avoid a second x86_64 slice of the embedded Watch app.
-            "ARCHS=arm64",
-            "COMPILER_INDEX_STORE_ENABLE=NO",
-            "GCC_GENERATE_DEBUGGING_SYMBOLS=NO",
+            if cached { "4" } else { "3" },
             // Ad hoc signing preserves the identifier required by SecItemAdd.
             "CODE_SIGN_IDENTITY=-",
         ],
     );
     if cached {
         build.args([
+            "ARCHS=arm64",
+            "COMPILER_INDEX_STORE_ENABLE=NO",
+            "GCC_GENERATE_DEBUGGING_SYMBOLS=NO",
             "COMPILATION_CACHE_ENABLE_CACHING=YES",
             "COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS=YES",
-            "SWIFT_ENABLE_EXPLICIT_MODULES=YES",
-            "CLANG_ENABLE_EXPLICIT_MODULES=YES",
-        ]);
-    } else {
-        build.args([
-            "SWIFT_ENABLE_EXPLICIT_MODULES=NO",
-            "CLANG_ENABLE_EXPLICIT_MODULES=NO",
+            "-showBuildTimingSummary",
         ]);
     }
     build
@@ -622,8 +615,7 @@ fn append_build_report(
     if let Some((elapsed, cached)) = build_time {
         log.push_str(&format!("Compiler seed available={cached}\n"));
         if cached {
-            if let Ok(file) = File::open(qa_log) {
-                let (hits, misses) = compiler::replays(file);
+            if let Some((hits, misses)) = File::open(qa_log).ok().and_then(compiler::replays) {
                 log.push_str(&format!(
                     "Compiler cache diagnostics hits={hits} misses={misses}\n"
                 ));
@@ -836,7 +828,7 @@ mod tests {
         let path = dir.path().join("qa.log");
         fs::write(
             &path,
-            b"remark: replayed cache hit x\nremark: cache miss y\n",
+            b"CompilationCacheMetrics\nnote: 553 hits / 560 cacheable tasks (99%)\n",
         )
         .unwrap();
         let mut log = String::new();
@@ -846,7 +838,7 @@ mod tests {
             false,
             &path,
         );
-        assert!(log.contains("hits=1 misses=1"));
+        assert!(log.contains("hits=553 misses=7"));
         assert!(log.contains("App build elapsed_ms=17"));
         log.clear();
         append_build_report(&mut log, None, true, &path);
@@ -917,12 +909,7 @@ mod tests {
                 .collect();
             assert_eq!(commands.len(), 2, "{}", evidence.log);
             for flag in [
-                "ARCHS=arm64",
-                "COMPILER_INDEX_STORE_ENABLE=NO",
-                "GCC_GENERATE_DEBUGGING_SYMBOLS=NO",
-                "SWIFT_ENABLE_EXPLICIT_MODULES=NO",
-                "CLANG_ENABLE_EXPLICIT_MODULES=NO",
-                "-jobs 4",
+                "-jobs 3",
                 "CODE_SIGN_IDENTITY=-",
                 "-disableAutomaticPackageResolution",
             ] {
@@ -931,7 +918,9 @@ mod tests {
                     "{flag}: {commands:?}"
                 );
             }
-            assert_eq!(evidence.log.matches("ARCHS=arm64").count(), 2);
+            assert!(commands.iter().all(|line| !line.contains("ARCHS=")
+                && !line.contains("EXPLICIT_MODULES=")
+                && !line.contains("COMPILATION_CACHE_ENABLE_CACHING=YES")));
             assert!(evidence.log.contains("-only-testing:BradOSTests"));
             assert!(evidence
                 .log

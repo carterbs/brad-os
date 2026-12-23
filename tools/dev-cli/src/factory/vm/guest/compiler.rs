@@ -6,17 +6,19 @@ const CACHE: &str = "CompilationCache.noindex";
 const DD: &str = "dd";
 
 // Diagnostic only. A populated seed alone cannot establish compiler reuse.
-pub(super) fn replays(reader: impl Read) -> (usize, usize) {
+pub(super) fn replays(reader: impl Read) -> Option<(usize, usize)> {
     use std::io::{BufRead, BufReader};
-    let mut counts = (0, 0);
-    for line in BufReader::new(reader).lines().map_while(Result::ok) {
-        if line.contains("replayed cache hit") {
-            counts.0 += 1;
-        } else if line.contains("cache miss") {
-            counts.1 += 1;
-        }
-    }
-    counts
+    // Xcode 26.5 emits several diagnostic lines for a single miss.
+    // Use its per-build totals instead of counting individual remarks.
+    BufReader::new(reader)
+        .lines()
+        .map_while(Result::ok)
+        .find_map(|line| {
+            let (hits, rest) = line.trim().strip_prefix("note: ")?.split_once(" hits / ")?;
+            let (tasks, _) = rest.split_once(" cacheable tasks")?;
+            let hits = hits.parse::<usize>().ok()?;
+            Some((hits, tasks.parse::<usize>().ok()?.checked_sub(hits)?))
+        })
 }
 
 fn seed_path() -> io::Result<PathBuf> {
@@ -234,12 +236,24 @@ mod tests {
         let flags: Vec<_> = args.get_args().map(|v| v.to_str().unwrap()).collect();
         assert!(flags.contains(&"COMPILATION_CACHE_ENABLE_CACHING=YES"));
         assert!(!flags.contains(&"SWIFT_ENABLE_EXPLICIT_MODULES=NO"));
-        assert!(flags.contains(&"COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS=YES"));
+        assert!(flags.contains(&"-showBuildTimingSummary"));
+        assert!(flags.contains(&"ARCHS=arm64"));
     }
 
     #[test]
     fn replay_counts_exclude_flags_and_non_cache_diagnostics() {
-        let log = b"remarks enabled\nremark: replayed cache hit x\nremark: cache miss y\nremark: replayed cache hit z\n";
-        assert_eq!(replays(&log[..]), (2, 1));
+        let log = b"note: Local cache miss for key: abc\nnote: Replay cache miss\nCompilationCacheMetrics\nnote: 553 hits / 560 cacheable tasks (99%)\n";
+        assert_eq!(replays(&log[..]), Some((553, 7)));
+        for bad in [
+            "",
+            "note: 3 hits / 2 cacheable tasks (100%)",
+            "note: 1 hits / 3 other tasks",
+        ] {
+            assert_eq!(replays(bad.as_bytes()), None);
+        }
+        assert_eq!(
+            replays("note: 0 hits / 560 cacheable tasks (0%)".as_bytes()),
+            Some((0, 560))
+        );
     }
 }

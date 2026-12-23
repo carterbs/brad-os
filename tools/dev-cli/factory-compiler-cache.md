@@ -1,12 +1,12 @@
 # Measuring simulator builds and reusing compiler work
 
-The factory builds the full BradOS Debug scheme for an Apple silicon simulator. The guest uses four build jobs and omits the Intel simulator slice, debug symbols and IDE index. The cold path uses implicit modules. The compiler cache uses explicit modules. The SwiftLint plugin, ad hoc signatures, Watch app, services and requested QA still run. This configuration is specific to disposable factory QA and reduces source-level debugging information.
+The factory builds the full BradOS Debug scheme for an Apple silicon simulator. Unseeded builds retain the existing three-job settings. Only a compiler-seeded build uses four jobs and omits the Intel simulator slice, debug symbols and IDE index. The SwiftLint plugin, ad hoc signatures, Watch app, services and requested QA still run. This configuration is specific to disposable factory QA and reduces source-level debugging information.
 
 ## Measure a cold build and an unchanged retry
 
 Use a private, offline lab as described in [Private local VM activation](factory-service.md#private-local-vm-activation). Keep production disconnected. Build the broker test and both copies of factory-vm from the same revision. Set VM_LAB, VM_PROFILE, VM_ROOT and VM_WORK. The pool must have a pristine, unseeded template and no shared app bundles. Put the app revision in the index of a fresh VM_WORK and keep the journey, client and evidence untracked.
 
-For the original measurement use commit `3c980b3b8c2ca8886b3a0c11e7a1fddc817470bf`, Xcode 26.5 (17F42), four vCPUs, 8 GiB RAM, iPhone 17 and iOS 26.5. Keep the machine otherwise idle and the kit, hardware and simulator fixed. With the new binaries installed in the disposable lab, run from the tooling checkout:
+For the original measurement use commit `3c980b3b8c2ca8886b3a0c11e7a1fddc817470bf`, Xcode 26.5 (17F42), four vCPUs, 8 GiB RAM, iPhone 17 and iOS 26.5. Keep the machine otherwise idle and the kit, hardware and simulator fixed. With the new binaries installed in the disposable lab, run from the tooling checkout.
 
 ```sh
 cp -n tools/dev-cli/tests/fixtures/KeychainJourney.swift "$VM_WORK/Journey.swift" &&
@@ -31,7 +31,7 @@ git archive --format=tar.gz --mtime=2000-01-01T00:00:00Z "$SHA^{tree}" -- ios/Br
 shasum -a 256 "$JOB/source.tar.gz" | cut -d ' ' -f 1 > "$JOB/prime.sha256"
 ```
 
-In the guest, as the same user that will run QA, execute:
+In the guest, as the same user that will run QA, execute the following command.
 
 ```sh
 "/Volumes/My Shared Files/kit/factory-vm" --prime-compiler-cache
