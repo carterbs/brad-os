@@ -2,7 +2,7 @@
 pub(super) mod baseline;
 pub(super) mod correction;
 pub(super) mod intermediate;
-pub use intermediate::Intermediate;
+pub use intermediate::{Continuation, Intermediate};
 mod submitted;
 #[cfg(test)]
 mod submitted_tests;

@@ -205,3 +205,11 @@ Use the authenticated stopped-task guide above for the assessment run with no op
 ```
 
 The service verifies launch causes, retired sessions, the failed Check and remote history before starting a new worker. The host repeats the ownership checks on claim and confirmation. Require fresh full verification of the combined tree and the normal task-only proposal. Verify receipt replay, downstream checks and protected integration independently. Never reuse a historical test result or substitute a private bundle for the published tip.
+
+### Continue an unpublished intermediate proposal on newer integration
+
+Only use this extension for one stopped intermediate proposal followed directly by one stopped verification assignment under the same approval. Verify both retained reports, their exact common tree, their authenticated foreman guides and the absence of both task refs. Reproduce the conflict against the new protected base before requesting work. Keep the old worktrees intact.
+
+Guide the latest verification run with the same conflict protocol, issue tip, publisher and intermediate history. Set the new target base to current integration. Append a `continuation` object inside `intermediate` with numeric `proposal` and `verification` run IDs, the original assigned `base` and the retained `tree` SHA. Describe the approved local verification tools and retained evidence in `verification_method`. Do not include options. Check the request readback and actual worker binding.
+
+Only the new assignment can publish on its unique task ref. Preserve both histories and revalidate the changed tree. Earlier reports cannot satisfy the new proposal, the independent checks or protected integration. The host rejects a prior publication, changed ancestry, conflicting reports and any second continuation.

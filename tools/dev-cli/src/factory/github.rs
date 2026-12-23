@@ -2622,6 +2622,14 @@ fn intermediate_refs(
     {
         return None;
     }
+    if let Some(c) = &chain.continuation {
+        if api.relation(&c.base, &x.base)? != "ahead" {
+            return None;
+        }
+        for n in [c.proposal, c.verification] {
+            super::service::conflict::unpublished(id, n, &mut api.fetch)?;
+        }
+    }
     for n in chain.stopped {
         super::service::conflict::unpublished(id, n, &mut api.fetch)?;
     }

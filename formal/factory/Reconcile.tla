@@ -12,15 +12,17 @@ vars == <<phase, tip, head, invalidated, actor, guards, moved, mode>>
 \* the stopped Code task and requires new worker QA after confirmation.
 \* Projected uses the recorded issue tip. The journaled assignment and
 \* independently reconstructed snapshot, paths and QA must all agree.
+\* Continued requires two unpublished bound stops on the same retained
+\* tree and a fresh tested proposal on a later protected integration base.
 OldTip == IF mode \in {"Ordinary","Projected","UnverifiedProjection"} THEN "Old" ELSE "Published"
-Init == /\ mode \in {"Ordinary","Verified","Unverified","VerifiedCarry","UnverifiedCarry","Projected","UnverifiedProjection"}
+Init == /\ mode \in {"Ordinary","Verified","Unverified","VerifiedCarry","UnverifiedCarry","Projected","UnverifiedProjection","Continued","UnverifiedContinuation"}
         /\ phase = "Held" /\ tip = OldTip /\ head = "Old"
         /\ invalidated = FALSE /\ moved = FALSE
         /\ actor \in Actor /\ guards \in [1..6 -> BOOLEAN]
 Next ==
     \/ /\ phase = "Held" /\ tip = OldTip /\ ~moved
        /\ actor = "Reconciler" /\ (\A k \in 1..6 : guards[k])
-       /\ (~CheckRetained \/ mode \notin {"Unverified","UnverifiedCarry","UnverifiedProjection"})
+       /\ (~CheckRetained \/ mode \notin {"Unverified","UnverifiedCarry","UnverifiedProjection","UnverifiedContinuation"})
        /\ phase' = "Claimed" /\ UNCHANGED <<tip,head,invalidated,actor,guards,moved,mode>>
     \/ /\ phase = "Claimed" /\ tip = OldTip /\ tip' = "Other"
        /\ UNCHANGED <<phase,head,invalidated,actor,guards,moved,mode>>
@@ -35,5 +37,5 @@ Safety == /\ ((head = "Both") <=> (phase = "Confirmed"))
           /\ ((phase = "Confirmed") => (tip = "Both" /\ invalidated))
           /\ ((tip = "Other") => head = "Old")
           /\ ((phase # "Held") => (actor = "Reconciler" /\ FALSE \notin {guards[k]:k \in 1..6}))
-          /\ (mode \in {"Unverified","UnverifiedCarry","UnverifiedProjection"} => phase = "Held")
+          /\ (mode \in {"Unverified","UnverifiedCarry","UnverifiedProjection","UnverifiedContinuation"} => phase = "Held")
 ====================================================================
