@@ -246,6 +246,155 @@ fn resolved(
     Ok(tree)
 }
 
+// A branch update can occur before the controller stages a replacement.
+// Accept only the exact clean tooling merge of the held tip and the
+// protected anchor. Reconstruct that same parent after a lost response.
+fn release_parent(
+    root: &Path,
+    previous: &str,
+    anchor: &str,
+    synced: &str,
+    tip: &str,
+) -> Result<String, String> {
+    if tip != previous {
+        let chain = git_text(
+            root,
+            &[
+                "rev-list",
+                "--first-parent",
+                "--reverse",
+                &format!("{previous}..{tip}"),
+            ],
+        )?;
+        if let Some(first) = chain.lines().next() {
+            if commit_parents(root, first)? == [previous, anchor] {
+                if repair::tree(root, first)? != synced {
+                    return Err(STALE.into());
+                }
+                repair::tooling(root, previous, first)?;
+                return Ok(first.into());
+            }
+        }
+    }
+    Ok(previous.into())
+}
+
+// Match the two accepted trees to the same Code task and revision.
+// A stopped retry in between provides no proof of its own.
+fn submitted_pair(
+    s: &Snapshot,
+    id: u64,
+    base: &str,
+    original: &str,
+    old_tree: &str,
+    new_tree: &str,
+) -> bool {
+    use crate::factory::{Kind, RunPhase, Status};
+    let issue = &s.issues[&id];
+    issue.tasks.values().any(|task| {
+        let Status::Satisfied(mut n) = task.status else {
+            return false;
+        };
+        if task.spec.kind != Kind::Code {
+            return false;
+        }
+        let mut latest = true;
+        loop {
+            let Some(r) = s.runs.get(&n) else {
+                return false;
+            };
+            if r.issue != id
+                || r.key != task.spec.key
+                || r.revision != issue.revision
+                || r.stopped.is_none()
+                || r.quarantine.is_some()
+                || s.attention.contains(&n)
+                || s.recovering.contains(&n)
+            {
+                return false;
+            }
+            let Some(source) = s.assigned_sources.get(&n) else {
+                return false;
+            };
+            if let Some(proof) = s.proofs.get(&n) {
+                let (expected, tree) = if latest {
+                    (original, new_tree)
+                } else {
+                    (base, old_tree)
+                };
+                if !matches!(&r.phase, RunPhase::Stopped(reason) if reason == "Submitted")
+                    || source != expected
+                    || proof.head != expected
+                    || proof.tree.as_deref() != Some(tree)
+                {
+                    return false;
+                }
+                if !latest {
+                    return true;
+                }
+                latest = false;
+            } else if latest
+                || source != original
+                || !matches!(&r.phase, RunPhase::Stopped(reason) if reason == "blocked")
+            {
+                return false;
+            }
+            let Some(parent) = r.parent.filter(|p| *p < n) else {
+                return false;
+            };
+            n = parent;
+        }
+    })
+}
+
+// A verified repair can have a final two-parent refresh with integration.
+// Only the generated project may require resolution in this second merge.
+// Never use that later tree as the source of the release delta.
+fn worker_input(
+    root: &Path,
+    s: &Snapshot,
+    id: u64,
+    head: &str,
+    fork: &str,
+    conflicts: &[String],
+) -> Result<(String, String), String> {
+    const PROJECT: &str = "ios/BradOS/BradOS.xcodeproj/project.pbxproj";
+    let parents = commit_parents(root, head)?;
+    let (original, baseline) = match parents.as_slice() {
+        [_] => return Ok((fork.into(), head.into())),
+        [original, baseline] => (original, baseline),
+        _ => return Err(WORKER.into()),
+    };
+    let inputs = commit_parents(root, original)?;
+    let [base] = inputs.as_slice() else {
+        return Err(WORKER.into());
+    };
+    if baseline != fork
+        || !conflicts.iter().any(|p| p == PROJECT)
+        || !submitted_pair(
+            s,
+            id,
+            base,
+            original,
+            &repair::tree(root, original)?,
+            &repair::tree(root, head)?,
+        )
+    {
+        return Err(WORKER.into());
+    }
+    let (auto, overlap) = combine(root, base, original, baseline)?;
+    if overlap != [PROJECT]
+        || changed(root, &auto, head)? != overlap
+        || !git_text(root, &["ls-tree", head, "--", PROJECT])?.starts_with("100644 blob ")
+        || !run_git(root, &["diff", "--check", baseline, head])?
+            .status
+            .success()
+    {
+        return Err(WORKER.into());
+    }
+    Ok((base.clone(), original.clone()))
+}
+
 pub(in crate::factory::promotion) fn run<G: GitHubProvider>(
     args: &[String],
     provider: impl Fn(String) -> G,
@@ -427,6 +576,7 @@ pub(in crate::factory::promotion) fn run<G: GitHubProvider>(
         Ok(current)
     };
     let observed = observe(&mut g)?;
+    let parent_tip = release_parent(root, previous, &anchor, &synced, &observed.head_sha)?;
     let criteria = issues
         .iter()
         .map(|id| snapshot.issues[id].intent.criteria.len())
@@ -455,27 +605,22 @@ pub(in crate::factory::promotion) fn run<G: GitHubProvider>(
             &["merge-base", "--all", &worker.base_sha, &worker.head_sha],
         )?;
         let fork = fork.trim();
+        let (input, source) =
+            worker_input(root, &snapshot, entry.0, &worker.head_sha, fork, &conflicts)?;
         if !valid_sha(fork)
             || !range.iter().any(|sha| sha == fork)
-            || !is_ancestor(root, through, fork)?
+            || !range.contains(&input)
+            || !is_ancestor(root, through, &input)?
+            || !is_ancestor(root, &input, fork)?
             || changed(root, &worker.base_sha, merge)? != files
         {
             return Err(WORKER.into());
         }
-        // Validate every original input against the actual fork and every
-        // clean output against the verified worker head. Never reverse a
-        // later edit or infer a resolution from the integration tip.
-        resolved(
-            root,
-            through,
-            fork,
-            &worker.head_sha,
-            &auto,
-            &files,
-            &conflicts,
-        )?
+        // Compare the original submission to the frozen inputs and automatic
+        // outputs without reversing later edits on the integration branch.
+        resolved(root, through, &input, &source, &auto, &files, &conflicts)?
     } else if !conflicts.is_empty() {
-        if publish.is_some() || observed.head_sha != *previous {
+        if publish.is_some() || observed.head_sha != parent_tip {
             return Err(WORKER.into());
         }
         return Ok(json!({
@@ -490,7 +635,7 @@ pub(in crate::factory::promotion) fn run<G: GitHubProvider>(
     let initial = repair::commit(
         root,
         &tree,
-        &[previous, through],
+        &[&parent_tip, through],
         resolution.unwrap_or(through),
         "Reconcile verified product receipts with the frozen release",
     )?;
@@ -518,7 +663,7 @@ pub(in crate::factory::promotion) fn run<G: GitHubProvider>(
     // protected base. Reconcile only an exact durable receipt and manifest.
     let tip = &observed.head_sha;
     let mut recovered = None;
-    let (parent, base) = if tip == previous {
+    let (parent, base) = if tip == &parent_tip {
         (&initial, anchor)
     } else {
         let base = merge_base(tip)?;
