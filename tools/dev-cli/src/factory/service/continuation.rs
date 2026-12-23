@@ -1454,6 +1454,7 @@ mod tests {
                 polls: BTreeMap::new(),
                 merge_enabled: false,
                 cache: Default::default(),
+                renewal: Default::default(),
                 vm_leases: BTreeMap::new(),
                 _lock: executor_lock(&path).unwrap(),
             };
