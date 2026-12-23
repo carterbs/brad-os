@@ -2,6 +2,12 @@
 
 Companion to the [Rust scheduler](scheduler.md). The [local service](../../tools/dev-cli/factory-service.md) holds a sibling `.executor.lock` for exclusive execution. It drains a durable mailbox before recovery. Enqueue confirms storage. Inspect events and state for the decision. SQLite is authoritative for scheduling decisions. Git, CI, Codex and TestFlight remain authoritative for effects that actually occurred.
 
+## Executor restart
+
+The authenticated service supplies one set of role defaults from its verified manifest. The store records these defaults in the internal restart observation alongside the unsent launch IDs determined in the same transaction. Mailbox clients cannot submit this observation. Replay uses the recorded inputs and never reads today's manifest. Recovery without a new configuration retains the active settings.
+
+An upgrade only withdraws a launch when its outbox record proves it was never sent. Keep the old run as history, without charging a retry. An uncertain launch, a bound turn or an unresolved write retains its identity. Resolve those operations before changing the affected graph. Held issues remain held. Leave completed issues and historical receipts intact.
+
 ## Records and keys
 
 The table describes logical records. The [SQLite store](../../tools/dev-cli/src/factory/store.rs) keeps one project per database, a serialized snapshot, ordered inbox and responses, events, live claims and a transactional outbox. It checks invariants before exposing effects and quarantines unsafe state. Service initialization pins the canonical workspace, resolved role and prompt digest, Codex version, optional rates and protected merge setting.
@@ -12,7 +18,7 @@ Use project-scoped foreign keys and immutable IDs. Store UTC times, event sequen
 | --- | --- |
 | projects, policies | Repository identity, trusted base, schema and resolved policy versions, model allowlist, limits, routing, release settings |
 | proposals, agreements | Proposal source and disposition, immutable intent digest, acceptance criteria, constraints, actor, decision evidence, unique agreement ID |
-| issues, plans | One issue per initial agreement, current approved revision, priority, state, issue branch, unique PR identity, merge SHA. Immutable graph per issue and revision. |
+| issues, plans | One issue per initial agreement, current approved revision, priority, state, issue branch, unique PR identity, merge SHA. Approved work and dependencies per revision. The task specifications and graph digest are a rebuildable execution view. |
 | tasks, edges | Unique plan and task key, stable task identity across revisions, kind, rank, readiness sequence, evidence requirements, resource claims. Edge endpoints in same plan. |
 | runs, claims | Attempt number, parent, assignment revision, worker, generation, phase, environment, session and provider ID, deadlines, outcome. At most one unreleased claim per task and per capacity slot. |
 | evidence, integrations | Task, artifact hashes, source and base commits, candidate tree, check versions, reviewer findings, verified ref and merge receipt |

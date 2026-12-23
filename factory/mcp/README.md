@@ -47,6 +47,12 @@ Read `live_get_blockers` first and match a Blocked task to the current issue. Bo
 
 Use `live_get_request` and a fresh issue read to confirm adoption. A queued receipt only confirms durable submission. Retry an uncertain request with identical inputs. After a stale rejection reconcile before using a new request ID. Do not resubmit if the attempt changed.
 
+### Blocked issue with a tracked PR
+
+When `live_get_blockers` flags `tracked_merge`, read `live_get_issue` before retrying. Only a foreman detail read for a blocked BradOS issue with a recorded PR requests GitHub evidence. It uses fixed GETs under one 12-second deadline. The launcher needs GitHub read access. Polling and public reads stay local.
+
+`ReviewRequired` indicates the tracked PR merged with the expected parents, the merge is reachable from integration, current protection policies match and the merged head passed the required checks. If `exact_head` is false, the PR contains additional commits. Check the diff, later changes, intent and remaining QA before requesting owner review. This evidence cannot close the issue, grant credit or authorize a retry. `Unverified` leaves inclusion unknown.
+
 ### Independent inclusion of a missing Code submission
 
 A `CheckPoll` blocker alone authorizes no action. For a single non-native Code task with a retained direct child recorded in the stopped predecessor's feedback, the trusted host can run a read-only review using its normal GitHub read access.

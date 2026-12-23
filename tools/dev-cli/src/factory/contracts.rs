@@ -33,6 +33,28 @@ pub struct TaskContract {
     pub delivery: Destination,
 }
 
+impl TaskContract {
+    pub(super) fn for_job(
+        kind: Kind,
+        intent: &Intent,
+        code: bool,
+        inputs: BTreeSet<ExternalInput>,
+    ) -> Self {
+        let output = match kind {
+            Kind::Planning => unreachable!("bootstrap planner cannot deliver a task"),
+            Kind::Code => OutputKind::Change,
+            Kind::Check if intent.artifact.is_some() => OutputKind::Artifact,
+            Kind::Check | Kind::Review => OutputKind::Evidence,
+            Kind::Integration => OutputKind::Integration,
+        };
+        Self {
+            inputs,
+            output,
+            delivery: if code { Destination::Integration } else { Destination::Verified },
+        }
+    }
+}
+
 impl Plan {
     /// The service requires a contract on every proposed job. Older journal
     /// entries can only replay as a whole graph with the original wire shape.
@@ -63,13 +85,10 @@ impl Plan {
                 .contract
                 .as_ref()
                 .ok_or_else(|| format!("{}: missing contract", task.key))?;
-            let output = match task.kind {
-                Kind::Code => OutputKind::Change,
-                Kind::Check if intent.artifact.is_some() => OutputKind::Artifact,
-                Kind::Check | Kind::Review => OutputKind::Evidence,
-                Kind::Integration => OutputKind::Integration,
-                Kind::Planning => return Err("bootstrap planner cannot deliver a task".into()),
-            };
+            if task.kind == Kind::Planning {
+                return Err("bootstrap planner cannot deliver a task".into());
+            }
+            let output = TaskContract::for_job(task.kind, intent, code, BTreeSet::new()).output;
             if contract.delivery != destination || contract.output != output {
                 return Err(format!(
                     "{}: expected {output:?} for {destination:?} delivery",

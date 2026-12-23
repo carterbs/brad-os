@@ -17,6 +17,8 @@ pub use qa_repair::{repair_budget, QaRepair};
 mod routing;
 pub use routing::*;
 mod contracts;
+mod execution;
+pub use execution::Execution;
 pub use contracts::*;
 mod inputs;
 pub use inputs::ResolvedInput;
@@ -39,6 +41,8 @@ mod simulation;
 pub mod store;
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution: Option<Execution>,
     /// Persist the scheduler semantics at a journaled restart boundary.
     /// Historical events must replay using the old aging rule.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -259,6 +263,8 @@ pub enum Command {
         issue: u64,
         key: String,
         run: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guest_loss: Option<String>,
     },
     BindInputs {
         issue: u64,
@@ -271,6 +277,8 @@ pub enum Command {
     Recover,
     Restart {
         unsent: BTreeSet<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        execution: Option<Execution>,
     },
     Propose {
         key: String,
@@ -588,12 +596,12 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
     }
     let mut release = None;
     match input.command.clone() {
-        ResumeStopped { issue, key, run } => {
+        ResumeStopped { issue, key, run, guest_loss } => {
             require(
                 input.expected == Some(state.version),
                 "expected version required",
             )?;
-            service::ownership::resume(&mut s, issue, key, run)?;
+            service::ownership::resume(&mut s, issue, key, run, guest_loss.as_deref())?;
         }
         BindInputs {
             issue,
@@ -631,7 +639,12 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
             )?;
             s.capacity = Some((limit, runners));
         }
-        Restart { unsent } => s.reconcile(p, &unsent)?,
+        Restart { unsent, execution } => {
+            if let Some(current) = execution {
+                s.activate(current, &unsent)?;
+            }
+            s.reconcile(p, &unsent)?;
+        }
         Propose { key, text } => {
             require(nonempty(&key) && nonempty(&text), "empty proposal")?;
             if !s.proposals.contains_key(&key) {
@@ -798,6 +811,7 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
         Release(r) => release = Some(r),
         cmd => s.control(p, cmd)?,
     }
+    s.project_execution(p)?;
     s.advance()?;
     if s.recovering.is_empty() {
         s.refill(p)?;

@@ -351,6 +351,21 @@ impl Store {
         check_pin(&self.conn, expected)
     }
     pub(super) fn ingest(&mut self, input: &Envelope) -> Result<Transition, String> {
+        self.ingest_with_execution(input, None)
+    }
+
+    pub(super) fn ingest_with_execution(
+        &mut self,
+        input: &Envelope,
+        execution: Option<Execution>,
+    ) -> Result<Transition, String> {
+        if execution.is_some() {
+            require(
+                input.source == "runtime" && input.actor == Actor::Provider
+                    && matches!(input.command, Command::Recover),
+                "invalid executor activation",
+            )?;
+        }
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -506,7 +521,7 @@ impl Store {
                     }
                 }
                 observed.expected.get_or_insert(old.version);
-                observed.command = Command::Restart { unsent };
+                observed.command = Command::Restart { unsent, execution };
             }
             _ => {}
         }
@@ -1155,6 +1170,7 @@ mod tests {
         let mut cmd = Envelope {
             actor: Actor::Provider,
             command: Command::Restart {
+                execution: None,
                 unsent: BTreeSet::new(),
             },
             ..agree(2)

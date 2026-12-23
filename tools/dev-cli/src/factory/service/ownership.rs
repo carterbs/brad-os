@@ -1,11 +1,15 @@
 //! Recover only a stopped generation that cannot have a live writer.
-//! The two reasons below originate in the trusted observer. Worker-provided
+//! Reasons originate in host preflight or the trusted observer. Worker-provided
 //! text never selects a branch or authorizes a retry.
 use super::*;
 
 pub(super) const UNSENT: &str = "Launch stopped before turn/start";
 
 pub(in crate::factory) fn eligible(s: &Snapshot, id: u64, key: &str, n: u64) -> bool {
+    accepts(s, id, key, n, None)
+}
+
+fn accepts(s: &Snapshot, id: u64, key: &str, n: u64, loss: Option<&str>) -> bool {
     let Some(issue) = s.issues.get(&id) else {
         return false;
     };
@@ -18,9 +22,14 @@ pub(in crate::factory) fn eligible(s: &Snapshot, id: u64, key: &str, n: u64) -> 
     let Status::Blocked(reason) = &task.status else {
         return false;
     };
+    let pending = if loss.is_some() {
+        issue.tasks.iter().any(|(k, t)| k != key && matches!(t.status, Status::Blocked(_)))
+    } else {
+        decisions::pending(issue)
+    };
     if issue.phase != Phase::Active
         || s.paused.contains(&id)
-        || decisions::pending(issue)
+        || pending
         || !s.recovering.is_empty()
         || task.spec.contract.is_none()
         || task.retries >= 2
@@ -57,8 +66,17 @@ pub(in crate::factory) fn eligible(s: &Snapshot, id: u64, key: &str, n: u64) -> 
     {
         return false;
     }
+    if let Some(digest) = loss {
+        return issue.intent.artifact.is_none()
+            && task.retries == 0
+            && matches!(task.spec.kind, Kind::Code | Kind::Check)
+            && guest::matches_loss(reason, n, &issue.head, digest)
+            && s.confirm_blocked(id, key, n).is_ok();
+    }
     match reason.as_str() {
-        UNSENT => run.session.is_none() && run.started.is_none(),
+        why if why == UNSENT || infra::Needs::parse(why).is_some() => {
+            run.session.is_none() && run.started.is_none()
+        }
         observe::LOST_ANSWER => s.confirm_blocked(id, key, n).is_ok(),
         _ => false,
     }
@@ -108,40 +126,90 @@ pub(in crate::factory) fn resume(
     issue: u64,
     key: String,
     run: u64,
+    loss: Option<&str>,
 ) -> Result<(), String> {
     require(
-        eligible(s, issue, &key, run),
+        accepts(s, issue, &key, run, loss),
         "stale or unsafe stopped assignment",
     )?;
     let task = s.get(issue)?.tasks.get_mut(&key).ok_or("missing task")?;
+    let preflight =
+        matches!(&task.status, Status::Blocked(why) if infra::Needs::parse(why).is_some());
     task.retries += 1;
     task.status = Status::Waiting;
-    s.feedback.insert(run, "The previous generation stopped without a usable result. Resume the approved task from its checkpoint. Recheck ownership and current refs before writing. Return fresh evidence for the assigned source.".into());
+    if loss.is_some() {
+        s.feedback.insert(run, guest::FEEDBACK.into());
+    } else if preflight {
+        if let Some(feedback) = s.runs[&run].parent.and_then(|n| s.feedback.get(&n)).cloned() {
+            s.feedback.insert(run, feedback);
+        }
+    } else {
+        s.feedback.insert(run, "The previous generation stopped without a usable result. Resume the approved task from its checkpoint. Recheck ownership and current refs before writing. Return fresh evidence for the assigned source.".into());
+    }
     s.events.push(format!(
         "issue {issue} resumed stopped task {key} after run {run}"
     ));
     Ok(())
 }
 
-pub(super) fn recover(
+pub(super) fn recover_live(
+    s: &Snapshot,
+    p: &Policy,
+    at: u64,
+    fetch: impl FnMut(&str) -> Option<Value>,
+    verify: impl FnMut(u64, &str) -> Option<String>,
+) -> Option<Envelope> {
+    let mut probes = BTreeMap::new();
+    recover_if(s, p, at, fetch, verify, |needs| {
+        *probes.entry(needs).or_insert_with(|| needs.restored())
+    })
+}
+
+fn recover_if(
     s: &Snapshot,
     p: &Policy,
     at: u64,
     mut fetch: impl FnMut(&str) -> Option<Value>,
+    mut verify: impl FnMut(u64, &str) -> Option<String>,
+    mut ready: impl FnMut(infra::Needs) -> bool,
 ) -> Option<Envelope> {
     let mut choices = Vec::new();
     for (&id, i) in &s.issues {
         for (key, task) in &i.tasks {
             if let Some(n) = task.last {
-                if eligible(s, id, key, n) && s.fits_recovery(p, id, &task.spec) {
-                    choices.push((i.priority, n, id, key));
+                let loss = match &task.status {
+                    Status::Blocked(why)
+                        if matches!(why.as_str(), decisions::MISSING | "Codex reported a blocker")
+                            && task.spec.contract.is_some() => verify(n, why),
+                    _ => None,
+                };
+                if !accepts(s, id, key, n, loss.as_deref()) {
+                    continue;
+                }
+                let fits = if loss.is_some() && decisions::pending(i) {
+                    let mut view = s.clone();
+                    view.issues.get_mut(&id)?.tasks.get_mut(key)?.status = Status::Waiting;
+                    view.fits_recovery(p, id, &task.spec)
+                } else {
+                    s.fits_recovery(p, id, &task.spec)
+                };
+                if fits {
+                    choices.push((i.priority, n, id, key, loss));
                 }
             }
         }
     }
     choices.sort_unstable();
-    for (_, run, issue, key) in choices {
+    for (_, run, issue, key, guest_loss) in choices {
         let i = &s.issues[&issue];
+        let needs = match &i.tasks[key].status {
+            _ if guest_loss.is_some() => Some(infra::Needs::Vm),
+            Status::Blocked(why) => infra::Needs::parse(why),
+            _ => None,
+        };
+        if needs.is_some_and(|n| !ready(n)) {
+            continue;
+        }
         if i.tasks[key].spec.kind == Kind::Code && unpublished(issue, i, run, &mut fetch).is_none()
         {
             continue;
@@ -157,6 +225,7 @@ pub(super) fn recover(
                 issue,
                 key: key.clone(),
                 run,
+                guest_loss,
             },
         });
     }
@@ -167,6 +236,15 @@ pub(super) fn recover(
 mod tests {
     use super::*;
     use crate::factory::fixtures::*;
+
+    fn recover(
+        s: &Snapshot,
+        p: &Policy,
+        at: u64,
+        fetch: impl FnMut(&str) -> Option<Value>,
+    ) -> Option<Envelope> {
+        recover_live(s, p, at, fetch, |_, _| None)
+    }
 
     fn step(s: &Snapshot, cmd: Command) -> Snapshot {
         decide(
@@ -319,7 +397,7 @@ mod tests {
             assert_eq!(next.issues[&1].pr, s.issues[&1].pr);
             assert!(next.feedback.contains_key(&2));
             assert!(decide(&next, &e, &policy()).is_err());
-            assert!(resume(&mut next.clone(), 1, "a".into(), 2).is_err());
+            assert!(resume(&mut next.clone(), 1, "a".into(), 2, None).is_err());
         }
     }
 
@@ -358,6 +436,54 @@ mod tests {
         assert!(recover(&armed, &policy(), 10, |_| None).is_none());
         let s = stopped(Kind::Code, false);
         assert!(recover(&s, &policy(), 10, |p| reply(p, false, "")).is_some());
+    }
+
+    #[test]
+    fn preflight_waits_for_host_recovery_without_spending_attempts() {
+        let mut s = stopped(Kind::Code, false);
+        let reason = "Host preflight waiting for pinned verification tools";
+        s.get(1).unwrap().tasks.get_mut("a").unwrap().status = Status::Blocked(reason.into());
+        assert!(eligible(&s, 1, "a", 2));
+        let probe = |active: bool, fault: &str| {
+            recover_if(
+                &s, &policy(), 10,
+                |p| { assert!(active); reply(p, false, fault) },
+                |_, _| panic!("no guest"),
+                |needs| active && needs == infra::Needs::Tools,
+            )
+        };
+        assert!(probe(false, "").is_none());
+        assert!(probe(true, "published").is_none());
+        let next = decide(&s, &probe(true, "").unwrap(), &policy()).unwrap().state;
+        assert_eq!(next.runs[&3].parent, Some(2));
+        assert_eq!(next.issues[&1].tasks["a"].retries, 1);
+        s.runs.get_mut(&2).unwrap().started = Some(8);
+        assert!(!eligible(&s, 1, "a", 2));
+    }
+
+    #[test]
+    fn stopped_guest_needs_host_proof_restored_lease_and_absent_publication() {
+        let mut s = stopped(Kind::Code, true);
+        let why = "Codex reported a blocker";
+        s.get(1).unwrap().tasks.get_mut("a").unwrap().status = Status::Blocked(why.into());
+        let proof = hash(&format!("VM_LOST {} unpublished", s.issues[&1].head));
+        assert!(recover(&s, &policy(), 10, |_| panic!()).is_none());
+        let probe = |active: bool, fault: &str| {
+            recover_if(
+                &s, &policy(), 10,
+                |p| reply(p, false, fault),
+                |_, _| Some(proof.clone()),
+                |needs| active && needs == infra::Needs::Vm,
+            )
+        };
+        assert!(probe(false, "").is_none());
+        assert!(probe(true, "published").is_none());
+        let next = decide(&s, &probe(true, "").unwrap(), &policy()).unwrap().state;
+        assert_eq!(next.feedback[&2], guest::FEEDBACK);
+        assert_eq!(next.issues[&1].tasks["a"].retries, 1);
+        assert!(resume(&mut s.clone(), 1, "a".into(), 2, Some("forged")).is_err());
+        s.get(1).unwrap().tasks.get_mut("a").unwrap().status = Status::Blocked(decisions::MISSING.into());
+        assert!(resume(&mut s, 1, "a".into(), 2, Some(&proof)).is_err());
     }
 
     #[test]
@@ -415,10 +541,10 @@ mod tests {
             let mut s = base.clone();
             damage(&mut s);
             assert!(recover(&s, &policy(), 10, |_| panic!("not eligible")).is_none());
-            assert!(resume(&mut s, 1, "a".into(), 2).is_err());
+            assert!(resume(&mut s, 1, "a".into(), 2, None).is_err());
         }
         for (id, key, run) in [(0, "a", 2), (1, "missing", 2), (1, "a", 42)] {
-            assert!(resume(&mut base.clone(), id, key.into(), run).is_err());
+            assert!(resume(&mut base.clone(), id, key.into(), run, None).is_err());
         }
         let mut full = base;
         full.capacity = Some((0, BTreeMap::new()));
