@@ -231,6 +231,11 @@ fn inspect(
 
 pub(super) const WORKER_QA: &str = "Worker QA v1";
 
+// This exact diagnostic is part of the durable recovery protocol.
+pub(super) fn intermediate_parent(sha: &str, actual: &str, parent: &str) -> String {
+    format!("Published {sha} on intermediate parent {actual}, expected {parent}. Preserve both refs. Reconcile the intervening history before publishing again.")
+}
+
 fn qa_record(commit: &Value) -> Option<()> {
     let tree = oid(&commit["tree"]["sha"])?;
     let message = commit["message"].as_str()?;
@@ -627,6 +632,15 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
                                 "ahead" | "diverged" => Some(Receipt::Failed(
                                     "stale task parent; rebuild on current issue head".into(),
                                 )),
+                                // Both writes are observable. A stopped writer whose parent
+                                // skipped journal history cannot be fixed by polling the
+                                // same task ref. Re-enter bounded repair without adopting it.
+                                "behind" if self.tip(&format!("factory/issue-{}", r.issue)).as_ref() == Some(&sha)
+                                    && !issue.tasks.values().any(|other| matches!(other.status,
+                                        Status::Checking(n) | Status::Integrating(n) if n != *run)) =>
+                                {
+                                    Some(Receipt::Failed(intermediate_parent(&sha, actual, parent)))
+                                }
                                 _ => None,
                             };
                         }
@@ -790,7 +804,10 @@ pub(super) fn reconciliation_refs(
         if r.pr.is_some()
             || head != r.candidate
             || base != r.base
-            || api.tip(&format!("factory/task-{}-{}", r.issue, a.run))? != head
+            || api.tip(&format!("factory/task-{}-{}", r.issue, a.publisher()))? != head
+            || (a.submitted.is_some()
+                && !api.read(&format!("git/matching-refs/heads/factory/task-{}-{}", r.issue, a.run))?
+                    .as_array()?.is_empty())
         {
             return None;
         }
@@ -800,8 +817,11 @@ pub(super) fn reconciliation_refs(
         if commit["sha"] != head
             || commit["tree"]["sha"] != r.tree
             || api.parents(&head)?
-                != if r.adoption.is_some() {
-                    vec![r.head.as_str()]
+                != if let Some(a) = &r.adoption {
+                    if a.submitted.is_some() {
+                        qa_record(&commit)?;
+                    }
+                    vec![a.parent(r)]
                 } else {
                     vec![r.publication_parent(), r.base.as_str()]
                 }
@@ -1083,6 +1103,25 @@ pub(super) mod tests {
         assert_eq!(
             advance(&s, receipt).issues[&1].phase,
             Phase::Merged(sha('c'))
+        );
+    }
+    #[test]
+    fn published_on_intermediate_parent_cannot_poll_forever() {
+        let s = check();
+        let read = |path: &str, matching: bool| {
+            if path.ends_with(&format!("git/commits/{}", sha('b'))) {
+                Some(json!({"sha":sha('b'),"parents":[{"sha":sha('c')}]}))
+            } else if path.ends_with(&format!("compare/{}...{}", sha('c'), sha('a'))) {
+                Some(json!({"status":"behind","merge_base_commit":{"sha":sha('a')}}))
+            } else if !matching && path.contains("factory/issue-") {
+                None
+            } else {
+                api(path)
+            }
+        };
+        assert_eq!(observe(&s, |p| read(p, false)), None);
+        assert!(
+            matches!(observe(&s,|p|read(p,true)), Some(Receipt::Failed(message)) if message.contains("intermediate"))
         );
     }
     #[test]

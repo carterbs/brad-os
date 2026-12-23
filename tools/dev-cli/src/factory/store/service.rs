@@ -3,6 +3,37 @@
 //! The host must initialize the service before starting its executors.
 use super::*;
 
+const RETRY_CONFLICT: &str = "retry launch head or binding mismatch";
+
+pub(in crate::factory) fn retry_launch(
+    conn: &Connection,
+    state: &Snapshot,
+    run: u64,
+    head: &str,
+) -> Result<(), String> {
+    // Preflight may finish before Started. An independently persisted
+    // provider binding contradicts a never-started snapshot.
+    let row:Option<(String,Option<String>)>=conn.query_row(
+        "SELECT o.effect,b.session FROM outbox o LEFT JOIN service_bindings b ON b.operation=o.key
+         WHERE o.sent=1 AND o.retired=1 AND o.launch=?",
+        [run.to_string()],|row|Ok((row.get(0)?,row.get(1)?))
+    ).optional().map_err(error)?;
+    let (effect, saved) = row.ok_or(RETRY_CONFLICT)?;
+    let attempt = state.runs.get(&run).ok_or(RETRY_CONFLICT)?;
+    let matches_session = match (saved.as_deref(), attempt.session.as_deref()) {
+        (None, None) => attempt.started.is_none(),
+        (Some(a), Some(b)) => codex::Binding::restore(a)
+            .is_ok_and(|binding| binding.run() == run && Ok(binding) == codex::Binding::restore(b)),
+        _ => false,
+    };
+    require(
+        matches_session
+            && matches!(serde_json::from_str(&effect).map_err(error)?,
+        Effect::Launch{run:id,head:h,..} if id==run && h==head),
+        RETRY_CONFLICT,
+    )
+}
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS artifact_stage(run INTEGER PRIMARY KEY, path TEXT NOT NULL, dev INTEGER NOT NULL, inode INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS artifact_records(run INTEGER PRIMARY KEY, record TEXT NOT NULL);
