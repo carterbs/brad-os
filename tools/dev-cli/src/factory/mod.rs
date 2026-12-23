@@ -16,6 +16,16 @@ mod qa_repair;
 pub use qa_repair::{repair_budget, QaRepair};
 mod routing;
 pub use routing::*;
+mod contracts;
+pub use contracts::*;
+mod inputs;
+pub use inputs::ResolvedInput;
+mod proof;
+pub use proof::*;
+mod progress;
+mod responsibility;
+mod source;
+pub use progress::{Action, NextAction};
 mod plan;
 pub use plan::*;
 mod delivery;
@@ -33,6 +43,18 @@ pub struct Snapshot {
     /// Historical events must replay using the old aging rule.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub strict_priority: bool,
+    // Old journals omit these fields. An accepted receipt is immutable by
+    // run id even after the owning task is repaired or its issue replanned.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub proofs: BTreeMap<u64, TaskProof>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub assigned_sources: BTreeMap<u64, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub consumed_inputs: BTreeMap<u64, Vec<ResolvedInput>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bound_revision: BTreeMap<u64, u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub gate_diagnoses: BTreeMap<u64, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub qa_repairs: BTreeMap<u64, QaRepair>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -141,6 +163,9 @@ pub enum Report {
     Unknown,
     Escalate,
     Submitted,
+    Proven(TaskProof),
+    Continue(String),
+    Finding { task: String, reason: String },
     Transient,
     Blocked(String),
     Cancelled,
@@ -192,6 +217,10 @@ pub use usage::*;
 mod integration;
 pub mod reconcile;
 mod recovery;
+mod projection;
+pub use projection::ProjectConflict;
+mod retirement;
+pub use retirement::OwnerRetirement;
 pub use recovery::Recovery;
 #[cfg(test)]
 mod model;
@@ -225,6 +254,18 @@ pub enum Command {
     ReconcileIssueHead {
         request: reconcile::Request,
         observed_base: Option<String>,
+    },
+    ResumeStopped {
+        issue: u64,
+        key: String,
+        run: u64,
+    },
+    BindInputs {
+        issue: u64,
+        revision: u64,
+        head: String,
+        base: String,
+        merges: BTreeSet<String>,
     },
     Tick,
     Recover,
@@ -265,6 +306,8 @@ pub enum Command {
         issue: u64,
         reason: String,
     },
+    ProjectConflict(ProjectConflict),
+    RetireUnbound(OwnerRetirement),
     RecoverTask {
         issue: u64,
         key: String,
@@ -415,10 +458,12 @@ impl Snapshot {
             .ok_or_else(|| "unknown issue".into())
     }
     fn accept(&mut self, id: u64, mut plan: Plan, p: &Policy) -> Result<(), String> {
+        let inputs = self.validate_inputs(id, &plan);
         let i = self.get(id)?;
         let result = i
             .routing
             .route_plan(&mut plan)
+            .and(inputs)
             .and_then(|()| plan.validate(p, &i.intent));
         match result {
             Err(reason) => {
@@ -483,6 +528,8 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
         | SetTaskModel { .. }
         | Revise { .. }
         | Hold { .. }
+        | ProjectConflict(_)
+        | RetireUnbound(_)
         | RecoverTask { .. }
         | Resolve { .. }
         | Cancel(_)
@@ -541,7 +588,35 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
     }
     let mut release = None;
     match input.command.clone() {
+        ResumeStopped { issue, key, run } => {
+            require(
+                input.expected == Some(state.version),
+                "expected version required",
+            )?;
+            service::ownership::resume(&mut s, issue, key, run)?;
+        }
+        BindInputs {
+            issue,
+            revision,
+            head,
+            base,
+            merges,
+        } => {
+            require(
+                s.ready_to_bind(issue).as_ref() == Some(&merges)
+                    && s.issues[&issue].revision == revision
+                    && s.issues[&issue].head == head
+                    && github::valid_sha(&base),
+                "stale or invalid source receipt",
+            )?;
+            s.get(issue)?.head = base;
+            s.bound_revision.insert(issue, revision);
+            s.events
+                .push(format!("issue {issue} dependencies verified"));
+        }
         Tick | Recover => {}
+        ProjectConflict(a) => a.assign(&mut s, p)?,
+        RetireUnbound(request) => request.retire(&mut s)?,
         CancelObserved { issue, unsent } => {
             s.pending.retain(|key, _| !unsent.contains(key));
             s.control(p, Cancel(issue))?;
@@ -726,6 +801,18 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
     s.advance()?;
     if s.recovering.is_empty() {
         s.refill(p)?;
+    }
+    if let ProjectConflict(a) = &input.command {
+        require(matches!(s.issues[&a.issue].tasks[&a.key].status,Status::Assigned(n)
+            if !state.runs.contains_key(&n) && s.runs[&n].parent==Some(a.run)),
+            "no fresh conflict worker available")?;
+        if !state.runs[&a.run].deps.is_empty() {
+            let i = &s.issues[&a.issue];
+            let r = &s.runs[&i.tasks[&a.key].last.ok_or("missing proposal")?];
+            require(input.source == "host-projection" && service::conflict::target(&s,r)
+                .is_some_and(|x| reconcile::baseline::eligible(&s,i,r,&x)),
+                "unverified historical check or review graph")?;
+        }
     }
     reconcile::fence(state, &s)?;
     let idle = s.claims().is_empty()

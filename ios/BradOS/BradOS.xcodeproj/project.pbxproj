@@ -33,6 +33,7 @@
 		1C6D78344669756397DAB573 /* CyclingModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 291611BD7E1315D2A2F4A174 /* CyclingModels.swift */; };
 		1FEB0DA2D4D27545C69B6DBA /* SilenceGenerator.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAED63E66BC5988EFD25B8AD /* SilenceGenerator.swift */; };
 		200749D46EBD0700568B698B /* WorkoutManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6217335B37E06D06CD8A4B61 /* WorkoutManager.swift */; };
+		11311E3CA695B9974A72F1B0 /* WorkoutElapsedState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6786A637E116437D77CCBD7B /* WorkoutElapsedState.swift */; };
 		20CB765E5282630D3D7BA92B /* BradOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A394104666E96EB79B89DD0 /* BradOSApp.swift */; };
 		229EACA75C114A6B9D41C633 /* MeditationManifestService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 287EDC2B2F8BEE19E85C3B29 /* MeditationManifestService.swift */; };
 		241DCAB761D26DBA8D75E61C /* WorkoutManager+Delegates.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC7EADC22BF4A801B488ACB8 /* WorkoutManager+Delegates.swift */; };
@@ -296,6 +297,7 @@
 		5A12DE5733AC6D6A7EBC02A8 /* WorkoutView+UI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkoutView+UI.swift"; sourceTree = "<group>"; };
 		5B37E86AF5C7D66DFC52BB9D /* MeditationCategoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeditationCategoryView.swift; sourceTree = "<group>"; };
 		5C1BFD66CBAFB7B59F93D736 /* RestTimerState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RestTimerState.swift; sourceTree = "<group>"; };
+		6786A637E116437D77CCBD7B /* WorkoutElapsedState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkoutElapsedState.swift; sourceTree = "<group>"; };
 		5ED2476A259A66F0FE6C7082 /* MealPlanView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MealPlanView.swift; sourceTree = "<group>"; };
 		5F3D18814CDDE99C1B9E404F /* MeditationAPIService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeditationAPIService.swift; sourceTree = "<group>"; };
 		60811224B9F92689C02CFB3D /* WorkoutDashboardCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkoutDashboardCard.swift; sourceTree = "<group>"; };
@@ -618,6 +620,7 @@
 			isa = PBXGroup;
 			children = (
 				5C1BFD66CBAFB7B59F93D736 /* RestTimerState.swift */,
+				6786A637E116437D77CCBD7B /* WorkoutElapsedState.swift */,
 			);
 			name = Services;
 			path = BradOSCore/Sources/BradOSCore/Services;
@@ -1250,6 +1253,7 @@
 			files = (
 				277E8DD8472DE83B491C51DF /* BradOSWatchApp.swift in Sources */,
 				EC51B9898C5681F1AA445778 /* RestTimerState.swift in Sources */,
+				11311E3CA695B9974A72F1B0 /* WorkoutElapsedState.swift in Sources */,
 				E80AB6815E4050B7623F3350 /* WatchMessages.swift in Sources */,
 				17782B51CDF2746E1BB59290 /* WorkoutManager+Context.swift in Sources */,
 				241DCAB761D26DBA8D75E61C /* WorkoutManager+Delegates.swift in Sources */,

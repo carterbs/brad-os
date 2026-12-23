@@ -47,6 +47,9 @@ pub struct Plan {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Spec {
+    /// Absent only on the bootstrap planner and pre-contract journal entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract: Option<TaskContract>,
     pub key: String,
     pub kind: Kind,
     pub objective: String,
@@ -188,7 +191,10 @@ impl Policy {
                 return Err(format!("invalid runner: {name}"));
             }
         }
-        if self.planner.kind != Kind::Planning || !self.planner.deps.is_empty() {
+        if self.planner.kind != Kind::Planning
+            || !self.planner.deps.is_empty()
+            || self.planner.contract.is_some()
+        {
             return Err("expected independent planner".into());
         }
         self.planner.validate(self)
@@ -267,6 +273,9 @@ impl Plan {
         }
         if self.tasks.is_empty() {
             return Err("empty plan".into());
+        }
+        if self.tasks.iter().any(|task| task.contract.is_some()) {
+            self.validate_contracts(intent)?;
         }
         let mut graph = BTreeMap::new();
         let mut covered = BTreeSet::new();

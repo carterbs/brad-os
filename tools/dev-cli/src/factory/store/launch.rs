@@ -9,6 +9,9 @@ pub(crate) struct Evidence {
 }
 
 impl Store {
+    // Reserved local send fence. This can never identify a provider session.
+    pub(in crate::factory) const HOST_PR: &'static str = "host-pr";
+
     fn launch_tag(
         conn: &Connection,
         state: &Snapshot,
@@ -44,19 +47,27 @@ impl Store {
 
     // The guarded executor has exclusive dispatch authority. Record its
     // preflight in the sent transaction. An empty digest cannot arm a turn.
-    // Integration may publish via the host before any provider call.
+    // The host arms its own PR and merge writes after successful preflight.
+    // No marker is ever reconstructed from past outbox rows.
     pub(super) fn record_worker_claim(
         conn: &Connection,
         state: &Snapshot,
         key: &str,
         effect: &Effect,
     ) -> Result<(), String> {
+        if matches!(effect, Effect::Merge { .. }) {
+            conn.execute(
+                "INSERT INTO service_merge(operation,effect,stage) VALUES(?,?,'claimed')",
+                params![key, serde_json::to_string(effect).map_err(error)?],
+            )
+            .map_err(error)?;
+            return Ok(());
+        }
         let Effect::Launch { run, spec, .. } = effect else {
             return Ok(());
         };
-        match spec.kind {
-            Kind::Integration => return Ok(()),
-            Kind::Planning | Kind::Code | Kind::Check | Kind::Review => {}
+        if spec.kind == Kind::Integration && spec.contract.is_none() {
+            return Ok(());
         }
         let tag = Self::launch_tag(conn, state, *run, key, "")?;
         conn.execute(
@@ -65,6 +76,41 @@ impl Store {
         )
         .map_err(error)?;
         Ok(())
+    }
+
+    // A merge has no worker generation. Bind the marker to the exact outbox
+    // effect, including the PR, issue head and integration base. A crash after
+    // sealing but before the absence receipt must allow another seal only.
+    fn merge_stage(&self, key: &str, effect: &Effect, next: &str) -> Result<bool, String> {
+        require(
+            matches!(effect, Effect::Merge { .. }),
+            "expected guarded merge",
+        )?;
+        self.conn
+            .execute(
+                "UPDATE service_merge SET stage=?3 WHERE operation=?1 AND effect=?2
+             AND (stage='claimed' OR (stage='sealed' AND ?3='sealed'))
+             AND EXISTS(SELECT 1 FROM outbox WHERE key=?1 AND effect=?2
+                        AND sent=1 AND retired=0 AND launch IS NULL)",
+                params![key, serde_json::to_string(effect).map_err(error)?, next],
+            )
+            .map(|n| n == 1)
+            .map_err(error)
+    }
+
+    pub(in crate::factory) fn arm_merge(&self, key: &str, effect: &Effect) -> Result<(), String> {
+        require(
+            self.merge_stage(key, effect, "armed")?,
+            "merge is no longer awaiting preflight",
+        )
+    }
+
+    pub(in crate::factory) fn seal_unsent_merge(
+        &self,
+        key: &str,
+        effect: &Effect,
+    ) -> Result<bool, String> {
+        self.merge_stage(key, effect, "sealed")
     }
 
     pub(crate) fn prepare_launch(
@@ -127,6 +173,17 @@ impl Store {
         require(state.runs.contains_key(&run), "unknown launch")?;
         Ok(match self.launch_evidence(state, run)? {
             None => "Unverified",
+            Some(e) if e.thread.as_deref() == Some(Self::HOST_PR) => "AwaitingMatchingPr",
+            Some(e)
+                if e.thread.is_none()
+                    && state.assigned_sources.contains_key(&run)
+                    && state.issues[&state.runs[&run].issue]
+                        .tasks
+                        .get(&state.runs[&run].key)
+                        .is_some_and(|task| task.spec.kind == Kind::Integration) =>
+            {
+                "BeforePrWrite"
+            }
             Some(e) if e.thread.is_none() => "BeforeTurnStart",
             Some(_) => "AwaitingMatchingTurn",
         })
@@ -139,7 +196,7 @@ impl Store {
 }
 
 #[test]
-fn host_mutations_and_observations_have_no_preflight_proof() {
+fn legacy_integration_and_observations_have_no_preflight_proof() {
     let db = Connection::open_in_memory().unwrap();
     let mut spec = fixtures::spec();
     spec.kind = Kind::Integration;

@@ -56,6 +56,9 @@ jobs:
         run: |
           # The entire library runs once. Tooling covers the remaining targets.
           cargo test --locked -p dev-cli --lib --bin factory-worktree-check
+      - name: Exercise batch recovery with the synthetic simulator broker
+        run: |
+          cargo test --locked -p dev-cli --lib factory::service::batch:: -- --ignored --test-threads=1
 
   factory-protocol:
     runs-on: ubuntu-latest

@@ -5,11 +5,21 @@ use sha2::{Digest, Sha256};
 use std::fs;
 
 fn setup(root: &Path, format: ArtifactFormat) -> Service {
+    setup_contract(root, format, false)
+}
+
+fn setup_contract(root: &Path, format: ArtifactFormat, typed: bool) -> Service {
     let path = root.join("factory.db");
     let mut db = Store::open(&path, policy()).unwrap();
     let mut cmd = agree(1);
     let mut plan = fixtures::plan();
-    let Command::Agree { intent, digest, .. } = &mut cmd.command else {
+    let Command::Agree {
+        intent,
+        digest,
+        head,
+        ..
+    } = &mut cmd.command
+    else {
         unreachable!()
     };
     intent.artifact = Some(format);
@@ -19,6 +29,14 @@ fn setup(root: &Path, format: ArtifactFormat) -> Service {
     plan.tasks[0].kind = Kind::Check;
     assert!(plan.validate(&policy(), intent).is_err());
     plan.tasks[0].paths.clear();
+    if typed {
+        *head = "a".repeat(40);
+        plan.tasks[0].contract = Some(TaskContract {
+            inputs: BTreeSet::new(),
+            output: OutputKind::Artifact,
+            delivery: Destination::Verified,
+        });
+    }
     db.apply(&cmd).unwrap();
     db.claim_runtime().unwrap().unwrap();
     db.apply(&Envelope {
@@ -43,7 +61,7 @@ fn setup(root: &Path, format: ArtifactFormat) -> Service {
     .unwrap()
 }
 fn submit(host: &mut Service, bytes: &[u8], resume: bool) {
-    let answer = json!({"outcome":"submitted","reason":"","head":"main","evidence":"checked phone and desktop","sha256":format!("{:x}",Sha256::digest(bytes))});
+    let answer = json!({"outcome":"submitted","reason":"","head":host.db.snapshot().unwrap().issues[&1].head,"evidence":"checked phone and desktop","sha256":format!("{:x}",Sha256::digest(bytes))});
     let (socket, server) =
         codex::socket::tests::assignment_fixture(answer, resume, Some(bytes.to_vec()));
     host.socket = Some(socket);
@@ -55,6 +73,29 @@ fn submit(host: &mut Service, bytes: &[u8], resume: bool) {
     host.dispatch().unwrap();
     host.poll_github().unwrap();
     host.db.verify_replay().unwrap();
+}
+#[test]
+fn artifact_output_uses_only_the_captured_digest_as_the_external_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = setup_contract(dir.path(), ArtifactFormat::Html, true);
+    let bytes = b"<!doctype html><h1>Private example</h1>";
+    submit(&mut host, bytes, false);
+    let s = host.db.snapshot().unwrap();
+    assert_eq!(s.issues[&1].phase, Phase::Verified);
+    let edge = ExternalInput {
+        issue: 1,
+        revision: 1,
+        task: "a".into(),
+        output: OutputKind::Artifact,
+    };
+    let receipt = s.delivered_input(2, &edge).unwrap();
+    let display = serde_json::to_string(&receipt).unwrap();
+    assert!(!display.contains("Private example") && !display.contains("checked phone"));
+    assert_eq!(
+        receipt.proof.unwrap().observations["inclusive"],
+        format!("sha256:{:x}", Sha256::digest(bytes))
+    );
+    assert!(host.db.next_actions(&s).is_empty());
 }
 #[test]
 fn artifact_delivery_and_continuation() {

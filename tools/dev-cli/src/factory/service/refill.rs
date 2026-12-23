@@ -538,7 +538,8 @@ mod tests {
         assert!(pick(&s, "TLC jar unavailable after publishing", private.clone()).is_none());
         s.runs.insert(3, s.runs[&2].clone());
         assert!(pick(&s, missing, private).is_none());
-        assert!(payload["local_tools"]
+        pinned::attach(&mut payload, true, Kind::Code, || (true, true));
+        assert!(payload["pinned_tools"]
             .as_str()
             .unwrap()
             .contains("tla2tools.jar"));
@@ -548,7 +549,7 @@ mod tests {
             Some(String::new())
         );
         assert_eq!(available_question(Some(q.into()), d.path()), Some(q.into()));
-        let file = d.path().join("tla2tools.jar");
+        let file = d.path().canonicalize().unwrap().join("tla2tools.jar");
         assert!(!verified_file(&file, "bad"));
         std::fs::write(&file, b"abc").unwrap();
         assert!(!verified_file(&file, "bad"));
@@ -722,6 +723,9 @@ fn select(
     }
     let mut choices = vec![];
     for (&id, i) in &s.issues {
+        // Historical handoffs are understood only on their original graphs.
+        if i.tasks.values().any(|t|t.spec.contract.is_some()){continue;}
+
         if i.phase != Phase::Active
             || i.intent.artifact.is_some()
             || i.pr.is_some()
@@ -1088,16 +1092,13 @@ fn missing_tool(q: &str) -> bool {
             && q.contains("unavailable")
             && q.contains("before editing or publishing")
 }
-fn verified_file(file: &Path, expected: &str) -> bool {
-    use sha2::{Digest, Sha256};
-    std::fs::read(file).is_ok_and(|data| format!("{:x}", Sha256::digest(data)) == expected)
-}
+use super::pinned::verified_file;
 fn available_question(q: Option<String>, root: &Path) -> Option<String> {
     q.map(|reason| {
         if missing_tool(&reason)
             && !verified_file(
                 &root.join("bin/verification/tla2tools.jar"),
-                "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88",
+                pinned::TLC_SHA,
             )
         {
             // No question has different meaning for older preflight attempts.

@@ -3,6 +3,7 @@
 use super::*;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::sync::mpsc;
+mod progress;
 
 // A completed pass, never a notification or a successful reconnect,
 // resets the timer. The live launchd job restarts this process. The
@@ -135,7 +136,10 @@ struct Incident {
 #[derive(Default, Clone, Serialize, Deserialize)]
 struct Status {
     heartbeat: u64,
-    last_completion: Option<u64>,
+    #[serde(default)]
+    verified: usize,
+    #[serde(default)]
+    progress: progress::Progress,
     busy_since: Option<u64>,
     #[serde(default)]
     waiting_since: BTreeMap<u64, u64>,
@@ -255,44 +259,18 @@ impl Monitor {
         }
         Ok(())
     }
-    // Unlike a run stop, only a confirmed merge advances delivery.
-    fn delivery(&mut self, s: &Snapshot, at: u64) -> Result<(), String> {
-        let mut confirmed = 0;
-        let mut active = BTreeSet::new();
-        for (&id, i) in &s.issues {
-            if matches!(i.phase, Phase::Merged(_)) {
-                confirmed += 1;
-            } else if !s.paused.contains(&id)
-                && matches!(
-                    i.phase,
-                    Phase::Active | Phase::Verified | Phase::Candidate | Phase::Merging
-                )
-            {
-                active.insert(id);
-                self.state.waiting_since.entry(id).or_insert(at);
-            }
-        }
-        self.state.waiting_since.retain(|id, _| active.contains(id));
-        if active.is_empty() || confirmed > self.state.confirmed {
-            self.state.delivery_since = None;
-        }
-        self.state.confirmed = confirmed;
-        let mut warnings = BTreeSet::new();
-        if !active.is_empty()
-            && at.saturating_sub(*self.state.delivery_since.get_or_insert(at)) >= NO_COMPLETION
-        {
-            warnings.insert("delivery".to_string());
-        }
-        for (id, since) in &self.state.waiting_since {
-            if at.saturating_sub(*since) >= NO_COMPLETION {
-                warnings.insert(format!("delivery/{id}"));
-            }
-        }
+    fn progress(&mut self, s: &Snapshot, at: u64) -> Result<(), String> {
+        let warnings = self.state.observe(s, at);
         for key in self
             .state
             .issues
             .keys()
-            .filter(|k| k.as_str() == "delivery" || k.starts_with("delivery/"))
+            .filter(|k| {
+                matches!(
+                    k.split('/').next(),
+                    Some("delivery" | "throughput" | "claim" | "merge" | "input")
+                )
+            })
             .cloned()
             .collect::<Vec<_>>()
         {
@@ -324,27 +302,7 @@ impl Monitor {
         } else {
             self.clear("backlog", at)?;
         }
-        self.delivery(s, at)?;
-        let completed = s.runs.values().filter_map(|r| r.stopped).max();
-        let busy = s.runs.values().any(|r| r.stopped.is_none())
-            || !s.pending.is_empty()
-            || s.issues.iter().any(|(id, i)| {
-                !s.paused.contains(id)
-                    && i.tasks
-                        .values()
-                        .any(|t| matches!(t.status, StatusTask::Ready { .. }))
-            });
-        if !busy || completed != self.state.last_completion {
-            self.state.busy_since = None;
-        }
-        self.state.last_completion = completed;
-        if busy && at.saturating_sub(*self.state.busy_since.get_or_insert(at)) >= NO_COMPLETION {
-            if !self.state.issues.contains_key("throughput") {
-                self.fail("throughput", Fault::NoCompletion, at)?;
-            }
-        } else {
-            self.clear("throughput", at)?;
-        }
+        self.progress(s, at)?;
         for key in self.state.issues.keys().cloned().collect::<Vec<_>>() {
             if let Some(id) = key.strip_prefix("run/").and_then(|v| v.parse::<u64>().ok()) {
                 if s.runs.get(&id).is_none_or(|r| r.stopped.is_some()) {
@@ -550,6 +508,7 @@ pub fn inspect(path: &Path, after: Option<u64>, limit: u32) -> Result<Value, Str
             let scope: String = r.get(2)?;
             let run = scope
                 .strip_prefix("run/")
+                .or_else(|| scope.strip_prefix("claim/"))
                 .and_then(|v| v.parse::<u64>().ok());
             Ok(
                 json!({"sequence":r.get::<_,u64>(0)?,"at":r.get::<_,u64>(1)?,"scope":scope,
@@ -571,6 +530,7 @@ pub fn inspect(path: &Path, after: Option<u64>, limit: u32) -> Result<Value, Str
     let stale = current < s.heartbeat || current - s.heartbeat >= STALE;
     Ok(
         json!({"heartbeat":s.heartbeat,"stale":stale,"attention":stale||!s.issues.is_empty(),
-        "active":s.issues,"unmerged_since":s.waiting_since,"delivery_since":s.delivery_since,"confirmed_merges":s.confirmed,"records":rows,"next_after":cursor}),
+        "active":s.issues,"unmerged_since":s.waiting_since,"delivery_since":s.delivery_since,"confirmed_merges":s.confirmed,
+        "confirmed_verified":s.verified,"progress":s.progress_view(),"records":rows,"next_after":cursor}),
     )
 }

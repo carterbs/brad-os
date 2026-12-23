@@ -88,11 +88,11 @@ const CASES: &[TlcCase] = &[
     tlc_case!("SilentRedo", 0),
     tlc_case!("UnsafeScope", 0),
     tlc_case!("StalePromotion", 0),
-    tlc_case!("Reconcile", 2584),
+    tlc_case!("Reconcile", 5680),
     tlc_case!("UnsafeRecheck", 0),
     tlc_case!("Adoption", 353),
     tlc_case!("Stranded", 0),
-    tlc_case!("LaunchFence", 18),
+    tlc_case!("LaunchFence", 26),
     tlc_case!("UnsafeLaunchFence", 0),
     tlc_case!("FactoryService", 84),
     tlc_case!("UnsafeService", 0),
@@ -111,6 +111,8 @@ const CASES: &[TlcCase] = &[
     tlc_case!("FailureJournal", 300),
     tlc_case!("LostFailure", 0),
     tlc_case!("ErasedFailure", 0),
+    tlc_case!("LifecycleProgress", 608),
+    tlc_case!("MissedDependencyWake", 0),
     tlc_case!("ExecutorProgress", 246),
     tlc_case!("Orphan", 0),
     tlc_case!("Stale", 0),
@@ -245,6 +247,7 @@ fn spec_for(case: &str) -> &'static str {
         "StopRecovery" | "LegacyStop" | "MissedTimer" => "StopRecovery.tla",
         "ObserverProgress" | "RestartFirst" => "ObserverProgress.tla",
         "FaultRecovery" | "SilentFault" | "UnsafeAdmission" | "FrozenProbe" => "FaultRecovery.tla",
+        "LifecycleProgress" | "MissedDependencyWake" => "LifecycleProgress.tla",
         "ExecutorProgress" | "Stale" | "Orphan" => "ExecutorProgress.tla",
         "RefillProgress" | "SerialRefill" | "StrandRefill" | "ForgetRefill" => "RefillProgress.tla",
         "FloorProgress" | "NoWatchdog" | "FalseGreen" => "FloorProgress.tla",
@@ -252,6 +255,30 @@ fn spec_for(case: &str) -> &'static str {
         "Delivery" => "Delivery.tla",
         _ => "Queue.tla",
     }
+}
+
+// Require the actual repeating suffix to show a confirmed integration
+// receipt and a viable consumer ignored even on its own service turn.
+fn missed_dependency_wake(log: &str) -> bool {
+    let Some((trace, back)) = log.rsplit_once("\nBack to state ") else {
+        return false;
+    };
+    let Some((number, _)) = back.split_once(": <Tick ") else {
+        return false;
+    };
+    let Some((_, cycle)) = trace.rsplit_once(&format!("\nState {number}: ")) else {
+        return false;
+    };
+    trace.contains("Temporal properties were violated.")
+        && cycle.contains(r#"turn = "Service""#)
+        && cycle.contains(r#"turn = "Peer""#)
+        && cycle.split("\nState ").all(|state| {
+            state.contains("reply = TRUE")
+                && state.contains(r#"step |-> "Waiting""#)
+                && state.contains("input |-> 0,")
+                && state.contains("writes |-> 1,")
+                && (1..=3).any(|n| state.contains(&format!("merged |-> {n},")))
+        })
 }
 
 fn case_passes(case: TlcCase, status: &ExitStatus, log: &str) -> bool {
@@ -286,6 +313,8 @@ fn case_passes(case: TlcCase, status: &ExitStatus, log: &str) -> bool {
             } else {
                 log.contains("decision = <<1, 0>>")
             }
+    } else if case.name == "MissedDependencyWake" {
+        status.code() == Some(13) && missed_dependency_wake(log)
     } else if case.name == "SerialRefill" {
         status.code() == Some(13)
             && log.contains("Temporal properties were violated.")
@@ -339,7 +368,10 @@ fn case_passes(case: TlcCase, status: &ExitStatus, log: &str) -> bool {
         status.code() == Some(12)
             && log.contains("Invariant Safety is violated.")
             && log.contains("State 2:")
-            && log.contains("mode = \"Unverified\"")
+            && (log.contains("mode = \"Unverified\"") || log.contains("mode = \"UnverifiedProjection\"")
+                || log.contains("mode = \"UnverifiedCarry\"")
+                || log.contains("mode = \"UnverifiedQA\"")
+                || log.contains("mode = \"UnverifiedContinuation\""))
             && log.contains("phase = \"Claimed\"")
     } else if case.name == "UnsafeLaunchFence" {
         status.code() == Some(12)
@@ -698,9 +730,41 @@ mod tests {
         assert!(admission_only(Some("vectors".as_ref()), Some("--unknown".as_ref())).is_err());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn missed_wake_requires_an_available_receipt_throughout_the_cycle() {
+        use std::os::unix::process::ExitStatusExt;
+        let case = tlc_case!("MissedDependencyWake", 0);
+        assert_eq!(spec_for(case.name), "LifecycleProgress.tla");
+        let state = r#"reply = TRUE
+step |-> "Waiting", input |-> 0, writes |-> 1, merged |-> 2,"#;
+        let log = format!(
+            "Temporal properties were violated.\nState 1: <Read ...>\n{state}\nturn = \"Peer\"\nState 2: <Tick ...>\n{state}\nturn = \"Service\"\nBack to state 1: <Tick ...>"
+        );
+        let status = ExitStatus::from_raw(13 << 8);
+        assert!(case_passes(case, &status, &log));
+        assert!(!case_passes(case, &ExitStatus::from_raw(12 << 8), &log));
+        for (from, to) in [
+            ("Back to state 1", "Back to state 3"),
+            ("Back to state", "Stuttering"),
+            (": <Tick ", ": <Crash "),
+            ("Service", "Peer"),
+            ("reply = TRUE", "reply = FALSE"),
+            ("merged |-> 2", "merged |-> 0"),
+            ("input |-> 0", "input |-> 2"),
+            ("Waiting", "Ready"),
+        ] {
+            assert!(!case_passes(
+                case,
+                &status,
+                &log.replacen(from, to, if from == ": <Tick " { 2 } else { 1 })
+            ));
+        }
+    }
+
     #[test]
     fn case_inventory_is_preserved() {
-        assert_eq!(CASES.len(), 68);
+        assert_eq!(CASES.len(), 70);
         let mut names = std::collections::HashSet::new();
         assert!(CASES.iter().all(|case| names.insert(case.name)));
     }

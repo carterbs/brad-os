@@ -1,0 +1,277 @@
+//! A single contract-based worker assignment. Keep the installed role profile
+//! pinned and preserve every deployment-specific restriction. Only exact copies
+//! of superseded, repository-owned workflow text are replaced.
+use super::*;
+
+const WORKER: &str = include_str!("../../../../../factory/prompts/worker.md");
+const INSPECTOR: &str = include_str!("../../../../../factory/prompts/inspector.md");
+const ASSIGNMENT: &str = include_str!("../../../../../factory/prompts/assignment.md");
+
+pub(super) fn prepare(s: &Snapshot, run: u64, prompt: &mut Value, instructions: &mut String) {
+    let attempt = &s.runs[&run];
+    let issue = &s.issues[&attempt.issue];
+    let spec = &issue.tasks[&attempt.key].spec;
+    if spec.contract.is_none()
+        || issue.intent.artifact.is_some()
+        || !matches!(spec.kind, Kind::Code | Kind::Check | Kind::Review)
+    {
+        return;
+    }
+    let code = spec.kind == Kind::Code;
+    let previous = if spec.kind == Kind::Review {
+        INSPECTOR
+    } else {
+        WORKER
+    };
+    let (role, update) = previous.split_once("## Local factory update").unwrap();
+    *instructions = instructions
+        .replace(previous.trim(), "")
+        .replace(role.trim(), "")
+        .replace(update.trim(), "")
+        .replace(decisions::GUIDANCE, "")
+        .replace("at most 131072 UTF-8 bytes", "under 2048 UTF-8 bytes")
+        .replace("Stop after verifying both assigned branch tips. Report submitted to allow the separate integrator to open the PR.", "The host handles PRs.");
+    let (common, roles) = ASSIGNMENT.split_once("## Code").unwrap();
+    let (writer, reader) = roles.split_once("## Verification").unwrap();
+    instructions.push_str("\n\n");
+    instructions.push_str(common);
+    instructions.push_str(if code { writer } else { reader });
+
+    // Identity and previous-generation feedback come from the journal.
+    // result::assignment attaches the immutable internal and external proofs.
+    let fields = prompt.as_object_mut().expect("assignment packet");
+    for obsolete in [
+        "mac_qa",
+        "repair",
+        "recheck",
+        "delivery_target",
+        "conflict",
+        "publication",
+    ] {
+        fields.remove(obsolete);
+    }
+    if !code {
+        fields.remove("scope");
+    }
+    prompt["issue_head"] = json!(issue.head);
+    prompt["pr"] = json!(issue.pr);
+    prompt["prior_run"] = json!(attempt.parent);
+    prompt["feedback"] = json!(attempt.parent.and_then(|n| s.feedback.get(&n)));
+    prompt["allowed_paths"] = if code { json!(spec.paths) } else { json!([]) };
+    if code {
+        prompt["publication"] = json!({
+            "task_ref":format!("factory/task-{}-{run}",attempt.issue),
+            "issue_ref":format!("factory/issue-{}",attempt.issue),
+        });
+    }
+    if let Some(vm) = prompt["local_vm"].as_str() {
+        let guidance = vm.lines()
+            .filter(|line| !line.starts_with("Only for Code before first publication,") && !line.starts_with("DOT: WAIT_FOR "))
+            .collect::<Vec<_>>().join("\n")
+            .replace("Report the exact assigned head, tested tree, observations, unrun cases and private evidence references using the Check result schema.",
+                "Keep the tested tree, unrun cases and private evidence references in HANDOFF.md. Submit observations with the assigned head and an empty tree.")
+            .replace("Report blocked with the run number, git write-tree, completed checks and missing checks.",
+                "Record the tree, completed checks and outstanding checks in HANDOFF.md and return continue for private work.")
+            .replace("Block with a concrete reproduction if a required observation is missing or a defect is found.",
+                "Report a reproducible defect using finding if a direct Code task owns it.");
+        prompt["local_vm"] = json!(guidance);
+    }
+    if let Some(tools) = prompt["local_tools"].as_str() {
+        prompt["local_tools"] = json!(tools.replace("If TLC is missing before editing or publishing, return blocked with reason DOT: MISSING_TOOL TLC unpublished.",
+            "Preserve private work and identify any missing tooling in the continuation reason."));
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::factory::fixtures::{agree, policy};
+
+    fn state(kind: Kind) -> Snapshot {
+        let mut state = decide(&Snapshot::default(), &agree(4), &policy())
+            .unwrap()
+            .state;
+        let issue = state.issues.get_mut(&4).unwrap();
+        let task = issue.tasks.get_mut("plan").unwrap();
+        task.spec.kind = kind;
+        task.spec.contract = Some(TaskContract {
+            inputs: BTreeSet::new(),
+            output: if kind == Kind::Code {
+                OutputKind::Change
+            } else {
+                OutputKind::Evidence
+            },
+            delivery: Destination::Integration,
+        });
+        task.spec.paths = BTreeSet::from(["src/feature".into()]);
+        task.spec.criteria = BTreeSet::from(["works".into()]);
+        issue.head = "1".repeat(40);
+        issue.pr = Some("14".into());
+        state.assigned_sources.insert(1, "1".repeat(40));
+        state
+    }
+
+    #[test]
+    fn code_preserves_live_isolation_and_replaces_procedural_recovery() {
+        let mut s = state(Kind::Code);
+        let mut run = s.runs[&1].clone();
+        run.parent = Some(1);
+        s.runs.insert(2, run);
+        s.assigned_sources.insert(2, "2".repeat(40));
+        s.feedback
+            .insert(1, "test failed on the merged base".into());
+        let mut p = json!({
+            "allowed_paths":["src"],"head":"2".repeat(40),"base":"integration",
+            "mac_qa":"old","repair":"Host handles base refresh.","recheck":"old",
+            "checkpoint":{"job":"/private/job","prior":[{"run":1}]},
+            "local_vm":include_str!("../../../../../factory/prompts/local-vm.md"),
+            "watch_qa":"pair separately","journey_preflight":"check selectors",
+            "scope":qa_repair::GUIDANCE,"repair_targets":["sibling"],
+            "task":{"criteria":["works"]},"external_inputs":[{"run":7}],
+            "dependency_outputs":[{"run":3,"proof":"verified"}]
+        });
+        let (generic, _) = WORKER.split_once("## Local factory update").unwrap();
+        let mut instructions = format!(
+            "Private network restriction.\n{generic}## Live deployment\nUse git clone --no-local --no-checkout. Never change credentials.\n{}{}{}",
+            live_guidance(Role::Worker), checkpoint::INSTRUCTIONS, decisions::GUIDANCE);
+        prepare(&s, 2, &mut p, &mut instructions);
+        assert_eq!(p["allowed_paths"], json!(["src/feature"]));
+        assert_eq!(p["head"], "2".repeat(40));
+        assert_eq!(p["issue_head"], "1".repeat(40));
+        assert_eq!(p["pr"], "14");
+        assert_eq!(p["base"], "integration");
+        assert_eq!(p["prior_run"], 1);
+        assert_eq!(p["feedback"], "test failed on the merged base");
+        assert_eq!(p["publication"]["task_ref"], "factory/task-4-2");
+        assert_eq!(p["publication"]["issue_ref"], "factory/issue-4");
+        assert_eq!(p["repair_targets"], json!(["sibling"]));
+        assert_eq!(p["dependency_outputs"][0]["proof"], "verified");
+        assert_eq!(p["external_inputs"][0]["run"], 7);
+        assert_eq!(p["checkpoint"]["prior"][0]["run"], 1);
+        assert_eq!(p["scope"], qa_repair::GUIDANCE);
+        assert_eq!(p["watch_qa"], "pair separately");
+        assert_eq!(p["journey_preflight"], "check selectors");
+        for key in ["mac_qa", "repair", "recheck"] {
+            assert!(p.get(key).is_none());
+        }
+        let vm = p["local_vm"].as_str().unwrap();
+        for keep in [
+            "factory-vm",
+            "30 minutes",
+            "source.txt",
+            "BradOSTests",
+            "disposable Mac",
+        ] {
+            assert!(vm.contains(keep), "{keep}");
+        }
+        assert!(!vm.contains("WAIT_FOR") && !vm.contains("Report blocked"));
+        for keep in [
+            "Private network restriction",
+            "git clone --no-local",
+            "Never change credentials",
+            "login=false",
+            "HANDOFF.md",
+            "recovery.patch",
+            "continue",
+            "finding",
+            "QA-Resolution",
+            "QA-Log",
+            "BRAD_FACTORY_BRANCH",
+            "protected integration",
+            "current verified issue tip",
+            "only to a single-parent candidate",
+            "Never force",
+        ] {
+            assert!(instructions.contains(keep), "{keep}");
+        }
+        for obsolete in [
+            "sole parent",
+            "Do not merge integration",
+            "WAIT_FOR",
+            "DOT: CONTINUE",
+            "follow these steps",
+        ] {
+            assert!(!instructions.contains(obsolete), "{obsolete}");
+        }
+    }
+
+    #[test]
+    fn read_only_task_has_no_publication_guidance_or_writable_scope() {
+        for kind in [Kind::Check, Kind::Review] {
+            let mut p = json!({"allowed_paths":["src"],"task":{},"scope":"write","publication":"old",
+                "local_vm":include_str!("../../../../../factory/prompts/native-check.md")});
+            let profile = if kind == Kind::Check {
+                WORKER
+            } else {
+                INSPECTOR
+            };
+            let mut instructions = format!(
+                "{}\n\n{profile}",
+                include_str!("../../../../../factory/prompts/unattended.md")
+            );
+            prepare(&state(kind), 1, &mut p, &mut instructions);
+            assert_eq!(p["allowed_paths"], json!([]));
+            assert!(p.get("publication").is_none() && p.get("scope").is_none());
+            assert!(instructions.contains("under 2048 UTF-8 bytes"));
+            assert!(instructions.contains("read-only"));
+            assert!(instructions.contains("finding"));
+            assert!(!instructions.contains("BRAD_FACTORY_BRANCH"));
+            assert!(!instructions.contains("in `evidence`"));
+            let vm = p["local_vm"].as_str().unwrap();
+            assert!(vm.contains("Never edit tracked files") && vm.contains("continue"));
+            assert!(!vm.contains("Report blocked"));
+            assert!(vm.contains("empty tree"));
+            assert!(!vm.contains("Check result schema"));
+        }
+    }
+
+    #[test]
+    fn compatibility_and_non_worker_packets_are_unchanged() {
+        let mut old = state(Kind::Code);
+        old.issues
+            .get_mut(&4)
+            .unwrap()
+            .tasks
+            .get_mut("plan")
+            .unwrap()
+            .spec
+            .contract = None;
+        let mut artifact = state(Kind::Check);
+        artifact.issues.get_mut(&4).unwrap().intent.artifact = Some(ArtifactFormat::Pdf);
+        for s in [
+            old,
+            artifact,
+            state(Kind::Planning),
+            state(Kind::Integration),
+        ] {
+            let original = json!({"mac_qa":"old"});
+            let mut p = original.clone();
+            let mut instructions = WORKER.to_string();
+            prepare(&s, 1, &mut p, &mut instructions);
+            assert_eq!(p, original);
+            assert_eq!(instructions, WORKER);
+        }
+    }
+
+    #[test]
+    fn tools_retain_runtime_paths_and_never_require_native_screenshots() {
+        let mut p = json!({"task":{"paths":["src"]}});
+        route_tools(&mut p);
+        let mut instructions = WORKER.to_string();
+        prepare(&state(Kind::Code), 1, &mut p, &mut instructions);
+        pinned::attach(&mut p, true, Kind::Code, || (true, true));
+        assert!(p["pinned_tools"]
+            .as_str()
+            .unwrap()
+            .contains("JAVA_TOOL_OPTIONS"));
+        assert!(!p["local_tools"]
+            .as_str()
+            .unwrap()
+            .contains("DOT: MISSING_TOOL"));
+        assert!(p["verification"]
+            .as_str()
+            .unwrap()
+            .contains("Do not launch the app"));
+        assert!(p.get("local_vm").is_none());
+        assert!(!instructions.contains("Do not merge integration"));
+    }
+}

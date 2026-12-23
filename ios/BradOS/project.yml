@@ -147,6 +147,7 @@ targets:
         excludes:
           - "*.entitlements"
       - path: BradOSCore/Sources/BradOSCore/Services/RestTimerState.swift
+      - path: BradOSCore/Sources/BradOSCore/Services/WorkoutElapsedState.swift
     buildToolPlugins:
       - plugin: SwiftLintBuildToolPlugin
         package: SwiftLintPlugins

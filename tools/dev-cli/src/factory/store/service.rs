@@ -53,6 +53,9 @@ CREATE TABLE IF NOT EXISTS service_ingress(
     rejection TEXT,
     UNIQUE(source,id));
 CREATE INDEX IF NOT EXISTS service_pending ON service_ingress(seq) WHERE consumed=0;
+CREATE TABLE IF NOT EXISTS service_merge(
+ operation TEXT PRIMARY KEY NOT NULL REFERENCES outbox(key),
+ effect TEXT NOT NULL, stage TEXT NOT NULL CHECK(stage IN ('claimed','armed','sealed')));
 CREATE TABLE IF NOT EXISTS service_launch(
  operation TEXT PRIMARY KEY NOT NULL REFERENCES outbox(key),
  tag TEXT NOT NULL UNIQUE, prompt TEXT NOT NULL, thread TEXT,
@@ -92,7 +95,10 @@ impl Store {
         };
         self.conn
             .execute(
-                "INSERT INTO service_reports VALUES(?,?,?,?) ON CONFLICT(run) DO NOTHING",
+                "INSERT INTO service_reports SELECT ?,?,?,?
+                WHERE NOT EXISTS(SELECT 1 FROM project
+                    WHERE json_extract(snapshot,'$.runs.'||?1||'.phase.Stopped')='owner-abandoned')
+                ON CONFLICT(run) DO NOTHING",
                 params![n, head, report, cutoff],
             )
             .map_err(error)?;
@@ -244,7 +250,9 @@ impl Store {
         require(
             !matches!(
                 input.command,
-                Command::Restart { .. }
+                Command::ProjectConflict(_)
+                    | Command::RetireUnbound(_)
+                    | Command::Restart { .. }
                     | Command::CancelObserved { .. }
                     | Command::WithdrawMerge { .. }
             ),
@@ -462,12 +470,14 @@ impl Store {
             .execute(
                 "INSERT INTO service_bindings(operation,session)
             SELECT key,? FROM outbox WHERE key=? AND sent=1 AND launch IS NOT NULL
+            AND NOT EXISTS(SELECT 1 FROM project
+                WHERE json_extract(snapshot,'$.runs.'||outbox.launch||'.phase.Stopped')='owner-abandoned')
             AND NOT EXISTS(SELECT 1 FROM service_launch l WHERE l.operation=outbox.key
-                AND (l.thread IS NULL OR l.thread IS NOT json_extract(?1,'$.thread')
+                AND (l.thread IS NULL OR l.thread=?3 OR l.thread IS NOT json_extract(?1,'$.thread')
                      OR launch IS NOT CAST(json_extract(?1,'$.run') AS TEXT)))
             ON CONFLICT(operation) DO UPDATE SET session=excluded.session
             WHERE service_bindings.session=excluded.session",
-                params![session, key],
+                params![session, key, Self::HOST_PR],
             )
             .map_err(error)?;
         require(

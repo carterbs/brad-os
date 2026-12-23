@@ -26,6 +26,8 @@ extension WorkoutView {
                         stateManager.initializeForWorkout(workoutId: workoutId)
                     }
 
+                    watchWorkoutController.sendWorkoutElapsedState(from: workout)
+
                     // Resync Watch with in-progress workout context
                     if watchWorkoutController.canSendToWatch {
                         if !watchWorkoutController.isWorkoutActive {
@@ -35,6 +37,7 @@ extension WorkoutView {
                     }
                 } else if workout.status == .completed || workout.status == .skipped {
                     // Workout is finished - clear any stale local state
+                    watchWorkoutController.sendWorkoutElapsedState(from: workout)
                     dismissRestTimer()
                     stateManager.clearState(for: workoutId)
                 }
@@ -127,6 +130,7 @@ extension WorkoutView {
             var completedWorkout = try await apiClient.completeWorkout(id: workoutId)
             completedWorkout.planDayName = existingPlanDayName
             workout = completedWorkout
+            watchWorkoutController.sendWorkoutElapsedState(from: completedWorkout)
 
             // End Watch workout
             if watchWorkoutController.isWorkoutActive {
@@ -153,6 +157,7 @@ extension WorkoutView {
             var skippedWorkout = try await apiClient.skipWorkout(id: workoutId)
             skippedWorkout.planDayName = existingPlanDayName
             workout = skippedWorkout
+            watchWorkoutController.sendWorkoutElapsedState(from: skippedWorkout)
 
             // Cancel Watch workout
             watchWorkoutController.cancelWorkout()

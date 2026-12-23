@@ -2,6 +2,7 @@ use super::*;
 
 pub fn spec() -> Spec {
     Spec {
+        contract: None,
         key: "a".into(),
         kind: Kind::Code,
         objective: "Add filter".into(),
