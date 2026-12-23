@@ -41,7 +41,9 @@ struct SyntheticFixtureURLProtocolTests {
         let client = makeClient()
         _ = try #require(try await client.getTodaysWorkout())
 
-        _ = try await client.logSet(id: "synthetic-set-3", actualReps: 9, actualWeight: 135)
+        let logged = try await client.logSet(id: "synthetic-set-3", actualReps: 9, actualWeight: 142.5)
+        #expect(logged.actualReps == 9)
+        #expect(logged.actualWeight == 142.5)
 
         let today = try #require(try await client.getTodaysWorkout())
         let detail = try await client.getWorkout(id: today.id)
@@ -52,7 +54,28 @@ struct SyntheticFixtureURLProtocolTests {
         #expect(detail.id == today.id)
         #expect(todaySets.map(\.status) == [.completed, .completed, .completed])
         #expect(todaySets.map(\.actualReps) == [10, 8, 9])
+        #expect(todaySets.last == logged)
+        #expect(detailSets.last == logged)
         #expect(detailSets.map(\.status) == todaySets.map(\.status))
+    }
+
+    @Test("the fixture reads both inline and streamed workout updates", arguments: [false, true])
+    func workoutRequestBodies(streamed: Bool) async throws {
+        SyntheticFixtureStore.shared.reset()
+        let url = try #require(URL(string: "https://synthetic.invalid/api/dev/workout-sets/synthetic-set-3/log"))
+        var request = URLRequest(url: url)
+        request.httpMethod = "PUT"
+        let body = Data(#"{"actual_reps":7,"actual_weight":117.5}"#.utf8)
+        if streamed {
+            request.httpBodyStream = InputStream(data: body)
+        } else {
+            request.httpBody = body
+        }
+        _ = try SyntheticFixtureStore.shared.response(for: request)
+        let workout = try await makeClient().getWorkout(id: SyntheticFixtureStore.workoutID)
+        let set = try #require(workout.exercises?.first?.sets.last)
+        #expect(set.actualReps == 7)
+        #expect(set.actualWeight == 117.5)
     }
 
     @Test("a meal swap is shared by session and latest-plan reads")
@@ -141,13 +164,23 @@ struct SyntheticFixtureURLProtocolTests {
         #expect(sleep[0].totalSleepMinutes == 406)
     }
 
+    @Test("the test host honors the embedded simulator mode")
+    func embeddedSimulatorMode() throws {
+        let mode = try #require(Bundle.main.object(forInfoDictionaryKey: "SyntheticQAMode") as? String)
+        #expect(mode == "YES" || mode == "NO")
+        #if DEBUG && targetEnvironment(simulator)
+        #expect(SyntheticQAConfiguration.isEnabled == (mode == "YES"))
+        #else
+        #expect(!SyntheticQAConfiguration.isEnabled)
+        #endif
+    }
+
     @Test("synthetic configuration ignores hosted URL overrides")
     func syntheticConfigurationCannotBeRedirected() {
-        #expect(SyntheticQAConfiguration.isEnabled)
         let configuration = APIConfiguration.resolveDefault(
             environment: ["BRAD_OS_API_URL": "https://brad-os.web.app/api/prod"],
             isPhysicalDevice: true,
-            syntheticQAEnabled: SyntheticQAConfiguration.isEnabled
+            syntheticQAEnabled: true
         )
 
         #expect(configuration.baseURL.host == "synthetic.invalid")

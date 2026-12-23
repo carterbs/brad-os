@@ -175,10 +175,16 @@ final class SyntheticFixtureStore: @unchecked Sendable {
 
         let action = String(components[2])
         let oldSet = exercises[exerciseIndex].sets[setIndex]
-        let body = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         let updatedSet: WorkoutSet
         switch action {
         case "log":
+            // URLSession can hand URLProtocol a stream even when the client set httpBody.
+            guard let data = Self.requestBody(for: request),
+                  let body = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let reps = body["actual_reps"] as? Int,
+                  let weight = body["actual_weight"] as? Double else {
+                throw URLError(.cannotDecodeContentData)
+            }
             updatedSet = WorkoutSet(
                 id: oldSet.id,
                 workoutId: oldSet.workoutId,
@@ -186,8 +192,8 @@ final class SyntheticFixtureStore: @unchecked Sendable {
                 setNumber: oldSet.setNumber,
                 targetReps: oldSet.targetReps,
                 targetWeight: oldSet.targetWeight,
-                actualReps: body?["actual_reps"] as? Int ?? oldSet.targetReps,
-                actualWeight: body?["actual_weight"] as? Double ?? oldSet.targetWeight,
+                actualReps: reps,
+                actualWeight: weight,
                 status: .completed
             )
         case "skip":
