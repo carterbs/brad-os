@@ -1,5 +1,5 @@
 --------------------------- MODULE Contract ---------------------------
-Revision == "cf779da459ebd613167a5e8b38e3fdc2bfde9e9b11b3cd6df96bb66ab9cef7a0"
+Revision == "fcb87de490ce86a0ef5dcec02a0b39a3d44390d152ed1166156122d2f66703fa"
 Actor == {"Reconciler", "Dot", "Provider", "Worker"}
 Kind == {"Planning", "Code", "Check", "Review", "Integration"}
 Role == {"Foreman", "Planner", "Worker", "Inspector", "Integrator"}

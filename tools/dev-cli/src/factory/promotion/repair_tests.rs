@@ -5,6 +5,15 @@ use serde_json::{json, Value};
 
 #[test]
 fn repair_requires_exact_receipts_and_new_evidence() {
+    interrupted(false)
+}
+
+#[test]
+fn interrupted_push_then_new_main_requires_a_fresh_plan() {
+    interrupted(true)
+}
+
+fn interrupted(advance: bool) {
     let f = fixture().unwrap();
     let root = &f.root;
     let run = |args: &[&str]| git(root, args).unwrap();
@@ -92,7 +101,7 @@ fn repair_requires_exact_receipts_and_new_evidence() {
         let mut g = MockGitHub::new(&f);
         let mut pr = initial.promotion_pr.clone().unwrap();
         pr.head_sha = remote();
-        pr.base_sha = main.clone();
+        pr.base_sha = run(&["rev-parse", "main"]);
         g.pr = Some(pr.clone());
         g.extra_prs.push(PullRequest {
             number: 24,
@@ -171,6 +180,33 @@ fn repair_requires_exact_receipts_and_new_evidence() {
     assert!(lost.is_err());
     assert_eq!(remote(), plan["head"].as_str().unwrap());
     assert_eq!(load(), initial);
+    if advance {
+        let published = remote();
+        let moved = commit(root, "tools/helper", "later", "advance after push").unwrap();
+        run(&["push", "origin", "main"]);
+        let receipt = new_dir.join("repair.json");
+        let saved = fs::read(&receipt).unwrap();
+        fs::write(&receipt, "{}").unwrap();
+        assert!(check(&publish).is_err());
+        fs::write(&receipt, saved).unwrap();
+        let refreshed = check(&publish).unwrap();
+        assert_eq!(refreshed["reconciled"], published);
+        assert_eq!(refreshed["published"], false);
+        assert_eq!(refreshed["base"], moved);
+        assert_ne!(refreshed["plan"], plan["plan"]);
+        assert_eq!(remote(), published);
+        assert_eq!(load(), initial);
+        let fresh = format!("{args} --publish {}", refreshed["plan"].as_str().unwrap());
+        assert_eq!(check(&fresh).unwrap()["published"], true);
+        assert_eq!(run(&["rev-parse", &format!("{}^1", remote())]), published);
+        assert_eq!(
+            run(&["diff", "--name-only", &published, &remote()]),
+            "tools/helper"
+        );
+        assert_eq!(load().preview.main_sha, moved);
+        batch::check_refs(root, &load().preview).unwrap();
+        return;
+    }
     let result = check(&publish).unwrap();
     assert_eq!(result["published"], true);
     assert!(check(&publish).is_err());

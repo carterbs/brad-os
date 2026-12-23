@@ -301,51 +301,95 @@ pub(in crate::factory::promotion) fn run<G: GitHubProvider>(
     }
     check_reverts(root, &fix.base_sha, source)?;
     check_reverts(root, source, &current_ref(root, "integration")?)?;
-    let parent = if main == p.main_sha {
-        previous.clone()
+    let describe = |base: &str, head: &str| -> Result<_, String> {
+        let next = preview(root, base, &p.sync_sha, head, &history(root, base)?)?;
+        let candidate = Candidate::freeze(&snapshot, base, head, next.commits.clone())?;
+        if old.intents != candidate.intents {
+            return Err(STALE.into());
+        }
+        let receipt = json!({
+            "pr":number,"previous":previous,"base":base,"head":head,"tree":tree(root,head)?,
+            "merge":source,"source_pr":repair_pr,"plan":hash(&(number,previous,source,repair_pr,&candidate)),
+            "batch":next.identity(),"manifest":hash(&candidate),
+        });
+        Ok((next, candidate, receipt))
+    };
+    // A previous publish may have reached GitHub before the local transaction
+    // committed. Verify its immutable plan against its own base first. Never
+    // infer an authorized repair from seeing a different remote head alone.
+    let reference = format!("refs/heads/{branch}");
+    git_text(root, &["fetch", "--no-tags", "origin", &reference])?;
+    let tip = git_text(root, &["rev-parse", "--verify", "FETCH_HEAD^{commit}"])?
+        .trim()
+        .to_owned();
+    if !valid_sha(&tip) {
+        return Err(STALE.into());
+    }
+    let mut recovered = None;
+    let base = if tip == *previous {
+        p.main_sha.clone()
     } else {
-        tooling(root, &p.main_sha, &main)?;
-        let synced = merge_tree(root, &main, previous)?;
-        tooling(root, previous, &synced)?;
+        let base = git_text(root, &["merge-base", &tip, &main])?
+            .trim()
+            .to_owned();
+        if !is_ancestor(root, previous, &tip)? || !is_ancestor(root, &p.main_sha, &base)? {
+            return Err(STALE.into());
+        }
+        let (prior, frozen, proof) = describe(&base, &tip)?;
+        let staged = cfg.directory.join(prior.identity());
+        if read::<Value>(&staged.join("repair.json"))? != proof
+            || read::<Candidate>(&staged.join("candidate.json"))? != frozen
+        {
+            return Err(STALE.into());
+        }
+        recovered = Some(proof);
+        base
+    };
+    let parent = if main == base {
+        tip.clone()
+    } else {
+        tooling(root, &base, &main)?;
+        let synced = merge_tree(root, &main, &tip)?;
+        tooling(root, &tip, &synced)?;
         commit(
             root,
             &synced,
-            &[previous, &main],
+            &[&tip, &main],
             source,
             "Sync protected tooling into the frozen release",
         )?
     };
-    let result = replay(root, &parent, &fix.base_sha, source)?;
-    let head = commit(
-        root,
-        &result,
-        &[&parent],
-        source,
-        &format!("Apply verified iOS repair #{repair_pr} ({source})"),
-    )?;
-    let new = preview(root, &main, &p.sync_sha, &head, &range)?;
+    let head = if recovered.is_some() {
+        parent
+    } else {
+        let result = replay(root, &parent, &fix.base_sha, source)?;
+        commit(
+            root,
+            &result,
+            &[&parent],
+            source,
+            &format!("Apply verified iOS repair #{repair_pr} ({source})"),
+        )?
+    };
+    let (new, candidate, receipt) = describe(&main, &head)?;
     check_refs(root, &new)?;
-    let candidate = Candidate::freeze(&snapshot, &main, &head, new.commits.clone())?;
-    if old.intents != candidate.intents {
-        return Err(STALE.into());
-    }
-    let plan = hash(&(number, previous, source, repair_pr, &candidate));
-    let receipt = json!({
-        "pr": number, "previous": previous, "base": main, "head": head, "tree": result,
-        "merge": source, "source_pr": repair_pr, "plan": plan,
-        "batch": new.identity(), "manifest": hash(&candidate),
-    });
     let summary = |published| {
         let mut response = receipt.clone();
         response["published"] = json!(published);
+        if recovered.is_some() {
+            response["reconciled"] = json!(tip);
+        }
         response
     };
-    let reference = format!("refs/heads/{branch}");
     let observe = |g: &mut G| -> Result<PullRequest, String> {
         g.protection("main")?.validate()?;
         let current = g.promotion_pr(number)?;
         let mut expected = new.clone();
         expected.integration_sha = current.head_sha.clone();
+        // A PR may still report its previous base before a tooling sync.
+        if current.head_sha == tip && tip != head && current.base_sha == base {
+            expected.main_sha = base.clone();
+        }
         if !valid_promotion_pr(&current, &expected)
             || current.number != number
             || current.author != prior_pr.author
@@ -361,13 +405,20 @@ pub(in crate::factory::promotion) fn run<G: GitHubProvider>(
         Ok(current)
     };
     let observed = observe(&mut github)?;
-    if observed.head_sha != *previous && observed.head_sha != head {
+    if observed.head_sha != tip {
         return Err(STALE.into());
     }
     let Some(key) = publish else {
         return Ok(summary(false));
     };
-    if key != &plan {
+    if receipt["plan"] != *key {
+        if recovered
+            .as_ref()
+            .is_some_and(|stored| stored["plan"] == *key)
+        {
+            // The old authorization cannot publish even a tooling-only change.
+            return Ok(summary(false));
+        }
         return Err(STALE.into());
     }
     let dir = cfg.directory.join(new.identity());
@@ -380,17 +431,17 @@ pub(in crate::factory::promotion) fn run<G: GitHubProvider>(
     }
     record(&dir, "candidate.json", json!(candidate))?;
     record(&dir, "repair.json", receipt.clone())?;
-    if observed.head_sha == *previous {
+    if tip != head {
         // A fast-forward with an exact old-value lease. On lost response only
         // the remote branch and matching protected PR can confirm success.
-        if !is_ancestor(root, previous, &head)? {
+        if !is_ancestor(root, &tip, &head)? {
             return Err(STALE.into());
         }
         run_git(
             root,
             &[
                 "push",
-                &format!("--force-with-lease={reference}:{previous}"),
+                &format!("--force-with-lease={reference}:{tip}"),
                 "origin",
                 &format!("{head}:{reference}"),
             ],
