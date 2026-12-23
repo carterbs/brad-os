@@ -7,7 +7,7 @@ const CONFLICT: &str = "hold for worker: repair does not apply exactly to the fr
 const SCOPE: &str = "expected only regular iOS Swift source and test changes";
 const STALE: &str = "wrong or stale release, receipt or repair request";
 
-fn tooling(root: &Path, from: &str, to: &str) -> Result<(), String> {
+pub(super) fn tooling(root: &Path, from: &str, to: &str) -> Result<(), String> {
     let files = git_text(
         root,
         &["diff", "--no-renames", "--name-only", "-z", from, to],
@@ -30,6 +30,17 @@ pub(in crate::factory::promotion) fn lineage(
     frozen: &str,
     head: &str,
 ) -> Result<Vec<String>, String> {
+    Ok(chain(root, main, frozen, head, &[])?.0)
+}
+
+pub(super) fn chain(
+    root: &Path,
+    main: &str,
+    frozen: &str,
+    head: &str,
+    later: &[String],
+) -> Result<(Vec<String>, usize), String> {
+    let mut expansion = 0;
     let mut tail = Vec::new();
     let mut tip = head.to_string();
     let mut base = main.to_string();
@@ -52,6 +63,17 @@ pub(in crate::factory::promotion) fn lineage(
                 }
                 base = old;
             }
+            [first, through]
+                if expansion == 0
+                    && later.contains(through)
+                    && is_ancestor(root, &base, through)? =>
+            {
+                // A replacement can have ordinary verified repairs or tooling syncs above it.
+                expansion = later.iter().position(|s| s == through).ok_or(STALE)? + 1;
+                base = git_text(root, &["merge-base", first, &base])?
+                    .trim()
+                    .to_string();
+            }
             [parent] => {
                 let paths = git_text(
                     root,
@@ -70,10 +92,10 @@ pub(in crate::factory::promotion) fn lineage(
         tip = parents[0].clone();
     }
     tail.reverse();
-    Ok(tail)
+    Ok((tail, expansion))
 }
 
-fn tree(root: &Path, sha: &str) -> Result<String, String> {
+pub(super) fn tree(root: &Path, sha: &str) -> Result<String, String> {
     Ok(
         git_text(root, &["rev-parse", "--verify", &format!("{sha}^{{tree}}")])?
             .trim()
@@ -136,7 +158,7 @@ pub(in crate::factory::promotion) fn replay(
 
 // Stable metadata means a crash after the leased push can be reconciled
 // solely by observing the exact same head. Never copy a host identity.
-fn commit(
+pub(super) fn commit(
     root: &Path,
     tree: &str,
     parents: &[&str],
@@ -163,7 +185,7 @@ fn commit(
     Ok(sha.trim().into())
 }
 
-fn record(dir: &Path, name: &str, value: Value) -> Result<(), String> {
+pub(super) fn record(dir: &Path, name: &str, value: Value) -> Result<(), String> {
     let path = dir.join(name);
     if path.exists() {
         return if read::<Value>(&path)? == value {
@@ -179,6 +201,44 @@ fn record(dir: &Path, name: &str, value: Value) -> Result<(), String> {
     fs::File::open(dir)
         .and_then(|d| d.sync_all())
         .map_err(|_| STALE.to_string())
+}
+
+pub(super) fn guard(
+    cfg: &Config,
+    s: &PromotionState,
+    number: u64,
+    previous: &str,
+) -> Result<(), String> {
+    let p = &s.preview;
+    let prior_pr = s.promotion_pr.as_ref().ok_or(STALE)?;
+    let old_dir = cfg.directory.join(p.identity());
+    if s.schema != 1
+        || s.repository != "carterbs/brad-os"
+        || p.repository != s.repository
+        || s.sync_pr != 0
+        || p.sync_pr != 0
+        || prior_pr.number != number
+        || p.integration_sha != previous
+        || !valid_promotion_pr(prior_pr, p)
+        || s.pr_create != WriteState::Confirmed
+        || s.merge != WriteState::NotStarted
+        || s.release.is_some()
+        || s.dot_marker.is_some()
+        || s.merge_sha.is_some()
+        || prior_pr.merged
+        || prior_pr.draft
+        || prior_pr.state != "open"
+        || prior_pr.author.is_empty()
+        || s.writes.promotion_merge != 0
+        || s.writes.testflight_upload != 0
+        || s.writes.testflight_group_assignment != 0
+        || ["dot.json", "sent.json", "hold.json", "evidence.json"]
+            .iter()
+            .any(|name| old_dir.join(name).exists() || cfg.directory.join(name).exists())
+    {
+        return Err("hold: wrong batch or review or merge already attempted".into());
+    }
+    Ok(())
 }
 
 pub(in crate::factory::promotion) fn run<G: GitHubProvider>(
@@ -208,35 +268,10 @@ pub(in crate::factory::promotion) fn run<G: GitHubProvider>(
     let cfg = private_config(Path::new(file))?;
     let (mut store, saved) = state::StateFile::open(&cfg.directory.join("active.json"))?;
     let mut s = saved.ok_or(STALE)?;
+    guard(&cfg, &s, number, previous)?;
     let p = &s.preview;
     let prior_pr = s.promotion_pr.as_ref().ok_or(STALE)?;
     let old_dir = cfg.directory.join(p.identity());
-    if s.schema != 1
-        || s.repository != "carterbs/brad-os"
-        || p.repository != s.repository
-        || s.sync_pr != 0
-        || p.sync_pr != 0
-        || prior_pr.number != number
-        || p.integration_sha != *previous
-        || !valid_promotion_pr(prior_pr, p)
-        || s.pr_create != WriteState::Confirmed
-        || s.merge != WriteState::NotStarted
-        || s.release.is_some()
-        || s.dot_marker.is_some()
-        || s.merge_sha.is_some()
-        || prior_pr.merged
-        || prior_pr.draft
-        || prior_pr.state != "open"
-        || prior_pr.author.is_empty()
-        || s.writes.promotion_merge != 0
-        || s.writes.testflight_upload != 0
-        || s.writes.testflight_group_assignment != 0
-        || ["dot.json", "sent.json", "hold.json", "evidence.json"]
-            .iter()
-            .any(|name| old_dir.join(name).exists() || cfg.directory.join(name).exists())
-    {
-        return Err("hold: wrong batch or review or merge already attempted".into());
-    }
     let root = &cfg.root;
     fetch(root)?;
     let main = current_ref(root, "main")?;
@@ -244,10 +279,12 @@ pub(in crate::factory::promotion) fn run<G: GitHubProvider>(
     let snapshot = Store::release_snapshot(&cfg.database, &policy)?;
     let range = history(root, &main)?;
     let eligible = receipts(&snapshot, &range)?;
-    let n = policy.release_count as usize;
+    let threshold = policy.release_count as usize;
+    let cutoff = supersede::cutoff(&old_dir, &s, threshold)?;
+    let n = s.issues.len();
     let old: Candidate = read(&old_dir.join("candidate.json"))?;
     if n == 0
-        || eligible.get(n - 1).map(|v| &v.1) != Some(&p.sync_sha)
+        || eligible.get(n - 1).map(|v| &v.1) != Some(&cutoff)
         || s.issues != eligible.iter().take(n).map(|e| e.0).collect::<Vec<_>>()
         || !is_ancestor(root, &p.main_sha, previous)?
         || !is_ancestor(root, &p.main_sha, &main)?
@@ -425,12 +462,18 @@ pub(in crate::factory::promotion) fn run<G: GitHubProvider>(
     fs::create_dir_all(&dir).map_err(|_| STALE)?;
     for entry in fs::read_dir(&dir).map_err(|_| STALE)? {
         let name = entry.map_err(|_| STALE)?.file_name();
-        if name != "candidate.json" && name != "repair.json" {
+        if name != "candidate.json"
+            && name != "repair.json"
+            && !(n > threshold && name == supersede::PROOF)
+        {
             return Err("unexpected previous evidence".into());
         }
     }
     record(&dir, "candidate.json", json!(candidate))?;
     record(&dir, "repair.json", receipt.clone())?;
+    if n > threshold {
+        supersede::carry(&old_dir, &dir, &receipt)?;
+    }
     if tip != head {
         // A fast-forward with an exact old-value lease. On lost response only
         // the remote branch and matching protected PR can confirm success.
