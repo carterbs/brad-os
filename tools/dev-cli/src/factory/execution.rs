@@ -1,5 +1,7 @@
 //! Derive the runnable plan from approved work and the installed factory.
 use super::*;
+#[cfg(test)]
+mod live;
 mod restart;
 #[cfg(test)]
 mod tests;
@@ -8,12 +10,16 @@ mod tests;
 /// Only the trusted executor installs this at restart.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Execution {
+    // Prompt/model changes can leave tiers unchanged. An unsent assignment
+    // from the prior manifest still needs a fresh operation key.
+    manifest: String,
     roles: BTreeMap<Kind, (Model, String)>,
 }
 
 impl Execution {
     pub(super) fn from_agents(agents: &agents::Agents) -> Self {
         Self {
+            manifest: agents.digest.clone(),
             roles: [Kind::Code, Kind::Check, Kind::Review, Kind::Integration]
                 .into_iter()
                 .filter_map(|kind| {
@@ -31,9 +37,11 @@ impl Execution {
         mut tasks: Vec<Spec>,
     ) -> Result<Plan, String> {
         let code = tasks.iter().any(|t| t.kind == Kind::Code);
-        let jobs: BTreeSet<_> = tasks.iter()
+        let jobs: BTreeSet<_> = tasks
+            .iter()
             .filter(|t| t.kind != Kind::Integration)
-            .map(|t| t.key.clone()).collect();
+            .map(|t| t.key.clone())
+            .collect();
         let legacy = tasks.iter().any(|s| s.contract.is_none());
         if code && !tasks.iter().any(|t| t.kind == Kind::Integration) {
             let mut key = "integration".to_owned();
@@ -58,7 +66,8 @@ impl Execution {
                 missing.retain(|c| !spec.criteria.contains(c));
             }
             if !missing.is_empty() {
-                let owner = tasks.iter_mut()
+                let owner = tasks
+                    .iter_mut()
                     .filter(|s| matches!(s.kind, Kind::Check | Kind::Code))
                     .min_by_key(|s| s.kind != Kind::Check)
                     .ok_or("missing worker for delivery criteria")?;
@@ -78,9 +87,13 @@ impl Execution {
             spec.contract = Some(TaskContract::for_job(kind, &issue.intent, code, inputs));
             // Preserve the route used by an assignment already handed out.
             if issue.tasks.get(&spec.key).is_some_and(|t| {
-                matches!(t.status, Status::Assigned(_) | Status::Checking(_)
-                    | Status::Integrating(_) | Status::Satisfied(_))
-                    && t.spec.contract.is_some()
+                matches!(
+                    t.status,
+                    Status::Assigned(_)
+                        | Status::Checking(_)
+                        | Status::Integrating(_)
+                        | Status::Satisfied(_)
+                ) && t.spec.contract.is_some()
             }) {
                 continue;
             }
@@ -95,7 +108,11 @@ impl Execution {
             };
             issue.routing.apply(spec);
         }
-        let plan = Plan { project: p.project.clone(), digest: issue.digest.clone(), tasks };
+        let plan = Plan {
+            project: p.project.clone(),
+            digest: issue.digest.clone(),
+            tasks,
+        };
         plan.validate_contracts(&issue.intent)?;
         Ok(plan)
     }
@@ -105,15 +122,25 @@ impl Snapshot {
     /// The graph and its digest are a materialized view. The journal retains
     /// the previous assignments, so an upgrade never rewrites history.
     pub(super) fn project_execution(&mut self, p: &Policy) -> Result<(), String> {
-        let Some(execution) = &self.execution else { return Ok(()) };
+        let Some(execution) = &self.execution else {
+            return Ok(());
+        };
         for (&id, issue) in &mut self.issues {
             if issue.phase != Phase::Active || self.paused.contains(&id) {
                 continue;
             }
             let legacy = issue.tasks.values().any(|t| t.spec.contract.is_none());
-            if legacy && (issue.tasks.values().any(|t| matches!(
-                t.status, Status::Assigned(_) | Status::Checking(_) | Status::Integrating(_)))
-                || self.runs.values().any(|r| r.issue == id && r.stopped.is_none())) {
+            if legacy
+                && (issue.tasks.values().any(|t| {
+                    matches!(
+                        t.status,
+                        Status::Assigned(_) | Status::Checking(_) | Status::Integrating(_)
+                    )
+                }) || self
+                    .runs
+                    .values()
+                    .any(|r| r.issue == id && r.stopped.is_none()))
+            {
                 continue;
             }
             let tasks = issue.tasks.values().map(|t| t.spec.clone()).collect();
@@ -134,13 +161,17 @@ impl Snapshot {
                 continue;
             }
             for spec in plan.tasks {
-                let task = issue.tasks.entry(spec.key.clone())
+                let task = issue
+                    .tasks
+                    .entry(spec.key.clone())
                     .or_insert_with(|| Task::new(spec.clone()));
                 // No typed proof exists for a legacy success. Re-observe
                 // reads and never publish the same writer automatically.
                 if legacy && matches!(task.status, Status::Satisfied(_)) {
                     task.status = if task.spec.kind == Kind::Code {
-                        Status::Blocked("Existing change needs verified publication evidence".into())
+                        Status::Blocked(
+                            "Existing change needs verified publication evidence".into(),
+                        )
                     } else {
                         Status::Waiting
                     };
@@ -148,7 +179,9 @@ impl Snapshot {
                 task.spec = spec;
             }
             issue.graph = Some(digest);
-            self.events.push(format!("issue {id} applied current execution configuration"));
+            self.events.push(format!(
+                "issue {id} applied current execution configuration"
+            ));
         }
         Ok(())
     }

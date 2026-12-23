@@ -64,7 +64,15 @@ fn setup_contract(root: &Path, format: ArtifactFormat, typed: bool) -> Service {
     .unwrap();
     let s = db.snapshot().unwrap();
     assert_eq!(s.issues[&1].tasks["a"].status, Status::Assigned(2));
-    assert_eq!(s.issues[&1].tasks["a"].spec.contract.as_ref().unwrap().output, OutputKind::Artifact);
+    assert_eq!(
+        s.issues[&1].tasks["a"]
+            .spec
+            .contract
+            .as_ref()
+            .unwrap()
+            .output,
+        OutputKind::Artifact
+    );
     host
 }
 fn submit(host: &mut Service, bytes: &[u8], resume: bool) {

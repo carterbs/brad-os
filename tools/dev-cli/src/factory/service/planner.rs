@@ -101,8 +101,11 @@ pub(super) fn resolve(text: &str, agents: &Agents, issue: &Issue, policy: &Polic
     }
     let work_only = matches!(jobs[0].contract, ProposalContract::Work(_));
     let code = jobs.iter().any(|j| j.kind == Kind::Code);
-    if jobs.iter().any(|j| matches!(j.contract, ProposalContract::Work(_)) != work_only
-        || (work_only && j.kind == Kind::Integration)) || (work_only && code && jobs.len() == 128) {
+    if jobs.iter().any(|j| {
+        matches!(j.contract, ProposalContract::Work(_)) != work_only
+            || (work_only && j.kind == Kind::Integration)
+    }) || (work_only && code && jobs.len() == 128)
+    {
         return Report::Blocked("Invalid delivery proposal".into());
     }
     let tasks = jobs
@@ -121,7 +124,9 @@ pub(super) fn resolve(text: &str, agents: &Agents, issue: &Issue, policy: &Polic
             Spec {
                 contract: Some(match j.contract {
                     ProposalContract::Prior(contract) => contract,
-                    ProposalContract::Work(work) => TaskContract::for_job(j.kind, &issue.intent, code, work.inputs),
+                    ProposalContract::Work(work) => {
+                        TaskContract::for_job(j.kind, &issue.intent, code, work.inputs)
+                    }
                 }),
                 key: j.key,
                 kind: j.kind,
@@ -274,28 +279,34 @@ mod tests {
     fn planner_supplies_work_and_external_inputs_only() {
         let schema = schema();
         let job_schema = &schema["properties"]["tasks"]["items"];
-        assert_eq!(job_schema["properties"]["kind"]["enum"], json!(["Code","Check","Review"]));
-        assert_eq!(job_schema["properties"]["contract"]["required"],json!(["inputs"]));
+        assert_eq!(
+            job_schema["properties"]["kind"]["enum"],
+            json!(["Code", "Check", "Review"])
+        );
+        assert_eq!(
+            job_schema["properties"]["contract"]["required"],
+            json!(["inputs"])
+        );
         let mut code = job("code", "Code", &[]);
         code["contract"] = json!({"inputs":[]});
-        let Report::Plan(plan)=read(&proposal(vec![code.clone()]).to_string()) else {
+        let Report::Plan(plan) = read(&proposal(vec![code.clone()]).to_string()) else {
             panic!("host should expand worker plan")
         };
-        assert_eq!(plan.tasks.len(),2);
-        assert_eq!(plan.tasks[1].kind,Kind::Integration);
-        assert_eq!(plan.tasks[1].deps,BTreeSet::from(["code".into()]));
-        plan.validate(&fixtures::policy(),&fixtures::intent()).unwrap();
-        let delivery = job("ship","Integration",&["code"]);
-        assert!(matches!(read(&proposal(vec![code,delivery]).to_string()),Report::Blocked(_)));
+        assert_eq!(plan.tasks.len(), 2);
+        assert_eq!(plan.tasks[1].kind, Kind::Integration);
+        assert_eq!(plan.tasks[1].deps, BTreeSet::from(["code".into()]));
+        plan.validate(&fixtures::policy(), &fixtures::intent())
+            .unwrap();
+        let delivery = job("ship", "Integration", &["code"]);
+        assert!(matches!(
+            read(&proposal(vec![code, delivery]).to_string()),
+            Report::Blocked(_)
+        ));
     }
 
     #[test]
     fn prior_planner_answers_still_require_an_explicit_contract_without_new_authority() {
-        for term in [
-            "supersedes",
-            "available_inputs",
-            "Integration",
-        ] {
+        for term in ["supersedes", "available_inputs", "Integration"] {
             assert!(INSTRUCTIONS.contains(term));
         }
         let job_schema = &schema()["properties"]["tasks"]["items"];

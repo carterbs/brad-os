@@ -29,7 +29,11 @@ pub(super) fn verify(
     if pr == 0 || pr.to_string() != number || !valid_sha(recorded) {
         return None;
     }
-    let mut api = Api { repo: BRADOS, base: INTEGRATION, fetch };
+    let mut api = Api {
+        repo: BRADOS,
+        base: INTEGRATION,
+        fetch,
+    };
     let p = api.tracked_pr(issue, pr)?;
     let pr_head = oid(&p["head"]["sha"])?;
     let base = oid(&p["base"]["sha"])?;
@@ -46,7 +50,8 @@ pub(super) fn verify(
     if !api.contains(&integration, merge) {
         return None;
     }
-    api.checks(pr_head, &CHECKS.map(String::from).into(), None)?.ok()?;
+    api.checks(pr_head, &CHECKS.map(String::from).into(), None)?
+        .ok()?;
     (api.tip(INTEGRATION)? == integration).then(|| TrackedMerge {
         pr,
         recorded_head: recorded.into(),

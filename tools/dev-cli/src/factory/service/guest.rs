@@ -23,7 +23,8 @@ fn denied(mut log: File, run: u64) -> std::io::Result<bool> {
     let mut data = Vec::new();
     log.take(len - offset).read_to_end(&mut data)?;
     let prefix = format!("VM QA run={run} reason=");
-    Ok(data.split_inclusive(|b| *b == b'\n')
+    Ok(data
+        .split_inclusive(|b| *b == b'\n')
         .skip(usize::from(offset > 0))
         .any(|line| {
             let Some((kind, value)) = std::str::from_utf8(line)
@@ -31,10 +32,26 @@ fn denied(mut log: File, run: u64) -> std::io::Result<bool> {
                 .and_then(|l| l.strip_suffix('\n'))
                 .and_then(|l| l.strip_prefix(&prefix))
                 .and_then(|s| s.split_once(" remaining_s="))
-            else { return false };
-            matches!(kind, "vm_revoked" | "vm_expired" | "vm_budget" | "vm_checkpoint")
-                && value.parse::<u64>().is_ok_and(|s| s <= 7200)
+            else {
+                return false;
+            };
+            matches!(
+                kind,
+                "vm_revoked" | "vm_expired" | "vm_budget" | "vm_checkpoint"
+            ) && value.parse::<u64>().is_ok_and(|s| s <= 7200)
         }))
+}
+
+// Enrollment belongs to a run. A broker rollout must not change where we
+// look for an earlier denial, or allow a record from the wrong process.
+fn host_denied(root: &Path, run: u64) -> std::io::Result<bool> {
+    let receipt = root.join("private/vm/receipts").join(run.to_string());
+    let log = if receipt.try_exists()? {
+        "logs/vm-broker.err"
+    } else {
+        "logs/executor.err"
+    };
+    denied(File::open(root.join(log))?, run)
 }
 
 pub(super) fn verified(db: &Store, s: &Snapshot, run: u64, why: &str) -> Option<String> {
@@ -42,9 +59,7 @@ pub(super) fn verified(db: &Store, s: &Snapshot, run: u64, why: &str) -> Option<
     let digest = hash(&db.question(run).ok()??);
     (matches_loss(why, run, head, &digest)
         && db.check_retry_launch(s, run, head).is_ok()
-        && File::open(Path::new(identity::ROOT).join("logs/executor.err"))
-            .and_then(|f| denied(f, run))
-            .unwrap_or(false))
+        && host_denied(Path::new(identity::ROOT), run).unwrap_or(false))
     .then_some(digest)
 }
 
@@ -52,6 +67,23 @@ pub(super) fn verified(db: &Store, s: &Snapshot, run: u64, why: &str) -> Option<
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn consult_only_the_broker_that_owned_the_run() {
+        use std::fs;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir(root.join("logs")).unwrap();
+        let record = "VM QA run=42 reason=vm_revoked remaining_s=200\n";
+        fs::write(root.join("logs/executor.err"), record).unwrap();
+        fs::create_dir_all(root.join("private/vm/receipts/43")).unwrap();
+        assert!(host_denied(root, 42).unwrap());
+        fs::create_dir(root.join("private/vm/receipts/42")).unwrap();
+        assert!(host_denied(root, 42).is_err());
+        fs::write(root.join("logs/vm-broker.err"), record).unwrap();
+        assert!(host_denied(root, 42).unwrap());
+        assert!(!host_denied(root, 43).unwrap());
+    }
 
     #[test]
     fn guest_question_and_host_denial_must_match_the_run() {

@@ -15,7 +15,13 @@ pub(super) enum Needs {
 
 impl Needs {
     pub(super) fn route(tools: bool, native: bool) -> Self {
-        if tools { Self::Tools } else if native { Self::Vm } else { Self::Node }
+        if tools {
+            Self::Tools
+        } else if native {
+            Self::Vm
+        } else {
+            Self::Node
+        }
     }
 
     pub(super) fn parse(reason: &str) -> Option<Self> {
@@ -31,11 +37,14 @@ impl Needs {
         if !contracted {
             return Report::Transient;
         }
-        Report::Blocked(match self {
-            Self::Node => NODE,
-            Self::Tools => TOOLS,
-            Self::Vm => VM,
-        }.into())
+        Report::Blocked(
+            match self {
+                Self::Node => NODE,
+                Self::Tools => TOOLS,
+                Self::Vm => VM,
+            }
+            .into(),
+        )
     }
 
     pub(super) fn check(
@@ -74,8 +83,12 @@ fn locked(pool: &Path) -> bool {
 fn broker(pool: &Path) -> bool {
     match pool.join("receipts").try_exists() {
         Ok(false) => std::net::TcpListener::bind(("127.0.0.1", 0)).is_ok(),
-        Ok(true) => pool.join("qa.sock").symlink_metadata()
-            .is_ok_and(|m| m.file_type().is_socket()) && locked(pool),
+        Ok(true) => {
+            pool.join("qa.sock")
+                .symlink_metadata()
+                .is_ok_and(|m| m.file_type().is_socket())
+                && locked(pool)
+        }
         Err(_) => false,
     }
 }
@@ -93,7 +106,9 @@ mod tests {
             (false, true, Needs::Vm),
         ] {
             assert_eq!(Needs::route(tools, native), needs);
-            let Report::Blocked(reason) = needs.wait(true) else { panic!() };
+            let Report::Blocked(reason) = needs.wait(true) else {
+                panic!()
+            };
             assert_eq!(Needs::parse(&reason), Some(needs));
             assert_eq!(Needs::parse(&format!("{reason} ")), None);
             assert_eq!(needs.wait(false), Report::Transient);
@@ -111,7 +126,16 @@ mod tests {
         fs::create_dir_all(&pool).unwrap();
         let node = || Needs::Node.check(root, || panic!(), |_| panic!());
         let tools = |pins| Needs::Tools.check(root, || pins, |_| panic!());
-        let native = |ok| Needs::Vm.check(root, || panic!(), |p| { assert_eq!(p, pool); ok });
+        let native = |ok| {
+            Needs::Vm.check(
+                root,
+                || panic!(),
+                |p| {
+                    assert_eq!(p, pool);
+                    ok
+                },
+            )
+        };
         assert!(node().is_err());
         fs::write(root.join("bin/node"), "").unwrap();
         assert!(node().is_ok());

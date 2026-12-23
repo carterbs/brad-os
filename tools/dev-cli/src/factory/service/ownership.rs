@@ -23,7 +23,10 @@ fn accepts(s: &Snapshot, id: u64, key: &str, n: u64, loss: Option<&str>) -> bool
         return false;
     };
     let pending = if loss.is_some() {
-        issue.tasks.iter().any(|(k, t)| k != key && matches!(t.status, Status::Blocked(_)))
+        issue
+            .tasks
+            .iter()
+            .any(|(k, t)| k != key && matches!(t.status, Status::Blocked(_)))
     } else {
         decisions::pending(issue)
     };
@@ -140,7 +143,11 @@ pub(in crate::factory) fn resume(
     if loss.is_some() {
         s.feedback.insert(run, guest::FEEDBACK.into());
     } else if preflight {
-        if let Some(feedback) = s.runs[&run].parent.and_then(|n| s.feedback.get(&n)).cloned() {
+        if let Some(feedback) = s.runs[&run]
+            .parent
+            .and_then(|n| s.feedback.get(&n))
+            .cloned()
+        {
             s.feedback.insert(run, feedback);
         }
     } else {
@@ -179,8 +186,13 @@ fn recover_if(
             if let Some(n) = task.last {
                 let loss = match &task.status {
                     Status::Blocked(why)
-                        if matches!(why.as_str(), decisions::MISSING | "Codex reported a blocker")
-                            && task.spec.contract.is_some() => verify(n, why),
+                        if matches!(
+                            why.as_str(),
+                            decisions::MISSING | "Codex reported a blocker"
+                        ) && task.spec.contract.is_some() =>
+                    {
+                        verify(n, why)
+                    }
                     _ => None,
                 };
                 if !accepts(s, id, key, n, loss.as_deref()) {
@@ -446,15 +458,22 @@ mod tests {
         assert!(eligible(&s, 1, "a", 2));
         let probe = |active: bool, fault: &str| {
             recover_if(
-                &s, &policy(), 10,
-                |p| { assert!(active); reply(p, false, fault) },
+                &s,
+                &policy(),
+                10,
+                |p| {
+                    assert!(active);
+                    reply(p, false, fault)
+                },
                 |_, _| panic!("no guest"),
                 |needs| active && needs == infra::Needs::Tools,
             )
         };
         assert!(probe(false, "").is_none());
         assert!(probe(true, "published").is_none());
-        let next = decide(&s, &probe(true, "").unwrap(), &policy()).unwrap().state;
+        let next = decide(&s, &probe(true, "").unwrap(), &policy())
+            .unwrap()
+            .state;
         assert_eq!(next.runs[&3].parent, Some(2));
         assert_eq!(next.issues[&1].tasks["a"].retries, 1);
         s.runs.get_mut(&2).unwrap().started = Some(8);
@@ -470,7 +489,9 @@ mod tests {
         assert!(recover(&s, &policy(), 10, |_| panic!()).is_none());
         let probe = |active: bool, fault: &str| {
             recover_if(
-                &s, &policy(), 10,
+                &s,
+                &policy(),
+                10,
                 |p| reply(p, false, fault),
                 |_, _| Some(proof.clone()),
                 |needs| active && needs == infra::Needs::Vm,
@@ -478,11 +499,14 @@ mod tests {
         };
         assert!(probe(false, "").is_none());
         assert!(probe(true, "published").is_none());
-        let next = decide(&s, &probe(true, "").unwrap(), &policy()).unwrap().state;
+        let next = decide(&s, &probe(true, "").unwrap(), &policy())
+            .unwrap()
+            .state;
         assert_eq!(next.feedback[&2], guest::FEEDBACK);
         assert_eq!(next.issues[&1].tasks["a"].retries, 1);
         assert!(resume(&mut s.clone(), 1, "a".into(), 2, Some("forged")).is_err());
-        s.get(1).unwrap().tasks.get_mut("a").unwrap().status = Status::Blocked(decisions::MISSING.into());
+        s.get(1).unwrap().tasks.get_mut("a").unwrap().status =
+            Status::Blocked(decisions::MISSING.into());
         assert!(resume(&mut s, 1, "a".into(), 2, Some(&proof)).is_err());
     }
 

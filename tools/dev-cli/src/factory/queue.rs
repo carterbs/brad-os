@@ -154,7 +154,8 @@ impl Snapshot {
         }
         for (&id, issue) in &mut self.issues {
             if self.paused.contains(&id)
-                || (self.execution.is_some() && issue.phase == Phase::Active
+                || (self.execution.is_some()
+                    && issue.phase == Phase::Active
                     && issue.tasks.values().any(|t| t.spec.contract.is_none()))
                 || !matches!(issue.phase, Phase::Planning | Phase::Active)
             {
@@ -213,7 +214,8 @@ impl Snapshot {
                 .and_then(|prior| self.runs.get(&prior))
                 .filter(|r| {
                     !fresh
-                        && (self.execution.is_none() || task.spec.kind == Kind::Planning
+                        && (self.execution.is_none()
+                            || task.spec.kind == Kind::Planning
                             || parent.is_some_and(|n| self.assigned_sources.contains_key(&n)))
                         && r.runner == runner
                         && r.model == spec.model

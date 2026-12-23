@@ -855,7 +855,10 @@ mod tests {
             digest: "fixture".into(),
         };
         let mut host = Service::open(&db, p, agents, root, None, false).unwrap();
-        let mut input = Envelope { at: now().unwrap(), ..agree(1) };
+        let mut input = Envelope {
+            at: now().unwrap(),
+            ..agree(1)
+        };
         if let Command::Agree { head, .. } = &mut input.command {
             *head = "a".repeat(40);
         }

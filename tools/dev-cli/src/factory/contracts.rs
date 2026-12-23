@@ -50,7 +50,11 @@ impl TaskContract {
         Self {
             inputs,
             output,
-            delivery: if code { Destination::Integration } else { Destination::Verified },
+            delivery: if code {
+                Destination::Integration
+            } else {
+                Destination::Verified
+            },
         }
     }
 }

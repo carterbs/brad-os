@@ -341,6 +341,11 @@ fn admissions(old: &Snapshot, new: &Snapshot, p: &Policy, input: &Envelope) -> R
             "invalid admission generation",
         )?;
         let issue = &new.issues[&r.issue];
+        let spec = &issue.tasks[&r.key].spec;
+        require(
+            new.execution.is_none() || spec.kind == Kind::Planning || spec.contract.is_some(),
+            "cannot launch an unprojected assignment",
+        )?;
         if let Some(contract) = &issue.tasks[&r.key].spec.contract {
             let inputs = new
                 .consumed_inputs
