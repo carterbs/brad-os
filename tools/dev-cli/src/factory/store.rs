@@ -507,6 +507,11 @@ impl Store {
         }
         let result = decide(&old, &observed, &self.policy);
         if result.is_ok() {
+            if let Command::ProjectConflict(a) = &input.command {
+                let clear: bool = tx.query_row("SELECT NOT EXISTS(SELECT 1 FROM service_ingress WHERE consumed=0)", [], |r| r.get(0)).map_err(error)?;
+                require(clear, "pending mailbox")?;
+                reconcile::projection_preflight(a, &old.issues[&a.issue].tasks[&a.key].spec.paths)?;
+            }
             if let Command::RetireUnbound(a) = &input.command {
                 // Serialized with bind, ingress and dispatch under BEGIN IMMEDIATE.
                 let valid: bool = tx.query_row(
@@ -601,6 +606,20 @@ impl Store {
         result
     }
 
+    // Only the privileged command that actually caused this launch may
+    // select a historical comparison point. Never infer one from worker text.
+    pub(super) fn projection(&self, run: u64, worker: &Run) -> Result<Option<ProjectConflict>, String> {
+        let body: String = self.conn.query_row(
+            "SELECT i.observed FROM inbox i JOIN outbox o ON o.cause=i.seq
+             WHERE o.launch=? AND o.sent=1 AND o.retired=1",
+            [run.to_string()], |r|r.get(0)).map_err(error)?;
+        let envelope: Envelope = serde_json::from_str(&body).map_err(error)?;
+        Ok(match envelope.command {
+            Command::ProjectConflict(a) if envelope.actor == Actor::Dot && a.issue == worker.issue
+                && a.key == worker.key && a.revision == worker.revision && worker.parent == Some(a.run) => Some(a),
+            _ => None,
+        })
+    }
     /// Return the original operation key, including after launch retirement.
     /// None proves the launch was never claimed. Missing rows are an error.
     pub fn launch_key(&self, run: u64) -> Result<Option<String>, String> {
