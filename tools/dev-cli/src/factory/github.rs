@@ -25,6 +25,8 @@ pub(super) const CHECKS: [&str; 5] = [
 mod candidate;
 pub(super) mod cutover;
 mod history;
+mod stale;
+pub use stale::refresh_gate;
 mod repair;
 pub(super) use repair::carry_refs;
 pub(super) mod verified;
@@ -48,8 +50,8 @@ fn baseline(p: &Value, branch: &str) -> bool {
                 })
         })
 }
-pub(super) mod protection;
 pub mod inclusion;
+pub(super) mod protection;
 #[cfg(test)]
 mod protection_fixture;
 #[cfg(test)]
@@ -655,6 +657,16 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
         issue: u64,
         head: &str,
     ) -> Option<Receipt> {
+        self.gate_using(policy, state, issue, head, stale::confirmed)
+    }
+    fn gate_using(
+        &mut self,
+        policy: &Policy,
+        state: &Snapshot,
+        issue: u64,
+        head: &str,
+        confirm: impl FnOnce(&str, &str, &BTreeSet<String>) -> bool,
+    ) -> Option<Receipt> {
         let i = state.issues.get(&issue)?;
         if i.head != head || i.policy_digest != super::hash(policy) {
             return None;
@@ -692,12 +704,36 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
         // candidate. Report a confirmed conflict even if no checks exist.
         if diverged.is_some() && integration {
             if pr["mergeable_state"] == "dirty" && pr["mergeable"] == false {
-                // A stale GitHub comparison cannot identify the conflicted
-                // parents. Wait for an exact result before choosing a worker.
-                if reported != base {
-                    return None;
-                }
                 let history = self.read(&format!("compare/{base}...{head}"))?;
+                if reported != base {
+                    // A stale PR flag is only a hint. Require an independently
+                    // reconstructed conflict on the current immutable pair.
+                    let owner = conflict_scope(i, &history).ok()?;
+                    if !gate_conflict(policy, state, issue, i, &base, &history)
+                        .starts_with("Conflict proposal v1\n")
+                    {
+                        return None;
+                    }
+                    if i.phase != Phase::Candidate
+                        || owner.spec.contract.is_some()
+                        || state.paused.contains(&issue)
+                        || !state.recovering.is_empty()
+                        || protection::pair(&mut self.fetch).is_none()
+                        || !confirm(head, &base, &owner.spec.paths)
+                    {
+                        return None;
+                    }
+                    let fresh = self.pr(issue, head, Some(i.pr.as_deref()?))?;
+                    if fresh["state"] != "open"
+                        || fresh["draft"] != false
+                        || fresh["merged"] != false
+                        || fresh["mergeable"] != false
+                        || fresh["mergeable_state"] != "dirty"
+                        || !self.contains(&base, oid(&fresh["base"]["sha"])?)
+                    {
+                        return None;
+                    }
+                }
                 let reason = gate_conflict(policy, state, issue, i, &base, &history);
                 return (self.tip(self.base)? == base
                     && self.tip(&format!("factory/issue-{issue}"))? == head)
@@ -834,9 +870,13 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
                                 // Both writes are observable. A stopped writer whose parent
                                 // skipped journal history cannot be fixed by polling the
                                 // same task ref. Re-enter bounded repair without adopting it.
-                                "behind" if self.tip(&format!("factory/issue-{}", r.issue)).as_ref() == Some(&sha)
-                                    && !issue.tasks.values().any(|other| matches!(other.status,
-                                        Status::Checking(n) | Status::Integrating(n) if n != *run)) =>
+                                "behind"
+                                    if self.tip(&format!("factory/issue-{}", r.issue)).as_ref()
+                                        == Some(&sha)
+                                        && !issue.tasks.values().any(|other| {
+                                            matches!(other.status,
+                                        Status::Checking(n) | Status::Integrating(n) if n != *run)
+                                        }) =>
                                 {
                                     Some(Receipt::Failed(intermediate_parent(&sha, actual, parent)))
                                 }
@@ -1050,8 +1090,13 @@ pub(super) fn reconciliation_refs(
             || base != r.base
             || api.tip(&format!("factory/task-{}-{}", r.issue, a.publisher()))? != head
             || (a.submitted.is_some()
-                && !api.read(&format!("git/matching-refs/heads/factory/task-{}-{}", r.issue, a.run))?
-                    .as_array()?.is_empty())
+                && !api
+                    .read(&format!(
+                        "git/matching-refs/heads/factory/task-{}-{}",
+                        r.issue, a.run
+                    ))?
+                    .as_array()?
+                    .is_empty())
         {
             return None;
         }
@@ -1952,6 +1997,59 @@ mod integration_delivery {
                 })
                 .unwrap()
                 .unwrap();
+                // Stale PR metadata by itself cannot authorize a repair. Only
+                // the independently proven current pair may use the same path.
+                for fault in [
+                    "",
+                    "clean",
+                    "missing",
+                    "changed",
+                    "draft",
+                    "outside",
+                    "held",
+                    "unprotected",
+                ] {
+                    let mut snapshot = live.clone();
+                    if fault == "held" {
+                        snapshot.paused.insert(1);
+                    }
+                    let mut tips = 0;
+                    let mut prs = 0;
+                    let mut api = Api {
+                        repo: BRADOS,
+                        base: INTEGRATION,
+                        fetch: |path: &str| {
+                            if fault == "unprotected" && path.ends_with("/protection") {
+                                return None;
+                            }
+                            let mut row = advanced(path, "dirty")?;
+                            if path.ends_with("/pulls/7") {
+                                prs += 1;
+                                row["base"]["sha"] = json!(sha('a'));
+                                if prs > 1 && fault == "draft" {
+                                    row["draft"] = json!(true);
+                                }
+                            }
+                            if path.ends_with("/git/ref/heads/integration") {
+                                tips += 1;
+                                if tips > 1 && fault == "changed" {
+                                    row["object"]["sha"] = json!(sha('e'));
+                                }
+                            }
+                            if fault == "outside" && row["files"].is_array() {
+                                row["files"][0]["filename"] = json!("other");
+                            }
+                            Some(row)
+                        },
+                    };
+                    let result =
+                        api.gate_using(&p, &snapshot, 1, &sha('b'), |head, base, paths| {
+                            assert_eq!((head, base), (sha('b').as_str(), sha('d').as_str()));
+                            assert!(paths.contains("src"));
+                            !matches!(fault, "clean" | "missing")
+                        });
+                    assert_eq!(result, (fault == "").then(|| dirty.clone()), "{fault}");
+                }
                 let assigned = provider(
                     &live,
                     Apply {

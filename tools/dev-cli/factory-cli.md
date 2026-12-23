@@ -25,8 +25,9 @@ echo '{"source":"local","id":"p","actor":"Dot","expected":0,"at":1,"schema":1,"c
 - Only `init` creates a project. Both initialization and backup require a fresh filename.
 - `apply` reads one [Envelope](src/factory/mod.rs) and returns the committed transition. Retry with identical content and the original source and ID. Use UTC seconds and the current snapshot version for writes.
 - While the service is active, use `factory-service enqueue DB POLICY.json < envelope.json` to preserve mailbox order. The service must have initialized the mailbox. A successful enqueue acknowledges durable receipt. Verify the applied result separately.
+- During a rolling upgrade, `factory-scheduler refresh-gate DB POLICY.json SENT_GATE_KEY` polls GitHub for one outstanding integration gate. A stale dirty PR requires an independent in-scope Git conflict on the current commits, rechecked refs and protection. The command queues only a confirmed conflict proposal in the service mailbox and prints its ID. Verify consumption and the assigned run separately. Leave inconclusive results pending.
 - `events` takes an exclusive cursor and a page size up to 1000.
-- For offline administration, `recover` takes recorded UTC seconds and schedules reconciliation. This CLI never dispatches effects or contacts providers. The local service invokes recovery itself. Reconcile external operations since a restored backup before starting the service.
+- For offline administration, `recover` takes recorded UTC seconds and schedules reconciliation. Recovery never dispatches effects or contacts providers. The local service invokes recovery itself. Reconcile external operations since a restored backup before starting the service.
 - `backup` includes committed WAL data and verifies replay against the copy. Discard a failed export. Keep an independent backup and test restoration in isolation before activating a service.
 
 ## Implementation decisions
