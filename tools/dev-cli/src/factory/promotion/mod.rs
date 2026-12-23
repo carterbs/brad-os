@@ -264,6 +264,8 @@ pub struct PromotionState {
     #[serde(default)]
     pub issues: Vec<u64>,
     pub promotion_pr: Option<PullRequest>,
+    #[serde(default)]
+    pub dot_marker: Option<String>,
     pub pr_create: WriteState,
     pub candidate_qa: Option<QaEvidence>,
     pub merge: WriteState,
@@ -296,6 +298,7 @@ impl PromotionState {
             preview,
             issues: Vec::new(),
             promotion_pr: None,
+            dot_marker: None,
             pr_create: WriteState::NotStarted,
             candidate_qa: None,
             merge: WriteState::NotStarted,

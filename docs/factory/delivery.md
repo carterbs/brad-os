@@ -89,6 +89,18 @@ A create-only branch named factory/release-<integration SHA> feeds a protected m
 
 State records a pending operation before each provider write and uses a local exclusive lock. If a PR, merge, upload or group-assignment response is uncertain, rerun the same command to reconcile provider state; it will not issue a second write while the first remains unresolved. Keep the state, Xcode export settings, QA artifacts and signing key outside the checkout with local-only permissions. Do not edit or delete a pending state record to retry a write. The required branch protection, GitHub write access, Mac simulator tools, signing key, app and existing internal group must already be available. The command stops when any evidence or permission is missing.
 
+### Repair a frozen iOS batch
+
+On the trusted host, preview one protected integration merge against the exact open promotion. The factory issue outcome must name the full failed head. Use the merge commit from the factory receipt.
+
+```sh
+factory-promotion repair --config "$config" --pr "$promotion" --previous "$failed_head" --merge "$repair_merge"
+```
+
+The preview fetches refs and creates local Git objects. It leaves the branch and batch unchanged. Inspect the returned base, head, tree and manifest. A repair can include only regular Swift source or test additions and edits under the iOS app. The old and new file identities must match the protected change exactly. The service can sync a newer tooling-only main. It stops on conflicting code, changed membership, stale approval state or a product change on main. Route an incompatible repair to a worker with the exact failed head and source merge.
+
+After checking the preview and existing holds, repeat the command with `--publish "$plan"` using the returned plan digest. The service checks the old branch tip and verifies the new one on the same PR. Retry the identical request after uncertain publication. It can recover a matching update without pushing again. The previous batch retains its evidence. The replacement needs fresh checks, integration tests, independent UI evidence and review. This command cannot merge main or start distribution.
+
 ## Dot and the local service
 
 The [local MCP server](../../factory/mcp/README.md) supports trusted stdio clients, cursor reads and resource subscriptions. Workers use [unattended instructions](../../factory/prompts/unattended.md). A terminal question explicitly addressed to Dot is stored separately from the public journal. A live approval wait keeps its claim and can only be answered through an authorized runtime client. A stopped blocked task can be resumed with foreman feedback. Reconcile current blockers on reconnect even if a notification was missed. The tunnel and remote wake-up path are pending.
