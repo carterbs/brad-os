@@ -1,4 +1,5 @@
 //! Host-only, held-issue publication. Claims and receipts are journaled with the snapshot.
+pub(super) mod correction;
 mod submitted;
 #[cfg(test)]
 mod submitted_tests;
@@ -24,6 +25,8 @@ pub struct Adoption {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Recheck {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correction: Option<correction::Correction>,
     pub task: String,
     pub run: u64,
     pub published_run: u64,
@@ -244,6 +247,9 @@ impl Request {
                 && !s.recheck_parent(Some(a.run)),
             "invalid retained Code recovery",
         )?;
+        if let Some(c) = &a.correction {
+            return c.validate(self, a, s);
+        }
         let mut n = a.run;
         loop {
             let r = s.runs.get(&n).ok_or("missing publication ancestor")?;
@@ -398,6 +404,7 @@ impl Request {
 }
 pub(super) fn transition(
     s: &mut Snapshot,
+    p: &Policy,
     input: &Envelope,
     r: &Request,
     observed_base: Option<String>,
@@ -416,6 +423,21 @@ pub(super) fn transition(
         "invalid host envelope",
     )?;
     let confirmed = observed_base.is_some();
+    if let Some(a) = &r.recheck {
+        if let Some(c) = &a.correction {
+            let i = s.issues.get_mut(&r.issue).unwrap();
+            let plan = c.plan(r, a, i, p)?;
+            if confirmed {
+                require(
+                    observed_base.as_ref() == Some(&r.base),
+                    "integration moved during scope correction",
+                )?;
+                i.graph = Some(plan.validate(p, &i.intent)?);
+                i.tasks.get_mut(&a.task).unwrap().spec =
+                    plan.tasks.into_iter().find(|t| t.key == a.task).unwrap();
+            }
+        }
+    }
     if let Some(a) = &r.adoption {
         require(
             r.version == s.version - 1

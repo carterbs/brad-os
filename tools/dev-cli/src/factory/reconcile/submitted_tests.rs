@@ -18,7 +18,7 @@ fn send(db: &mut Store, source: &str, actor: Actor, command: Command) {
     .unwrap();
 }
 
-fn seed(db: &mut Store, head: &str, base: &str, candidate: &str) {
+fn seed(db: &mut Store, head: &str, base: &str, candidate: &str, tree: &str) {
     let mut agreement = agree(1);
     if let Command::Agree { head: h, .. } = &mut agreement.command {
         *h = head.into();
@@ -26,6 +26,9 @@ fn seed(db: &mut Store, head: &str, base: &str, candidate: &str) {
     db.apply(&agreement).unwrap();
     db.service_claim().unwrap().unwrap();
     let mut graph = plan();
+    graph.tasks[0]
+        .paths
+        .insert("ios/BradOS/BradOS/BradOSTests/Views".into());
     graph.tasks[0].rationale = github::WORKER_QA.into();
     graph.tasks.push(Spec {
         key: "integration".into(),
@@ -56,6 +59,10 @@ fn seed(db: &mut Store, head: &str, base: &str, candidate: &str) {
                 report: binding.started(Model::Luna),
             },
         );
+        if run == 5 {
+            db.record_question(run, &format!("CONTINUE {candidate} {} /fixture", tree))
+                .unwrap();
+        }
         if run == 4 {
             provider(
                 db,
@@ -161,6 +168,7 @@ fn submitted_recovery() {
     let candidate = git(&["rev-parse", "HEAD"]);
     git(&["bundle", "create", "bundle", "integration", "child"]);
     let mut p = policy();
+    p.paths.insert("ios".into());
     p.checks = github::CHECKS.map(str::to_string).into_iter().collect();
     let mut db = Store::open(&root.join("db"), p.clone()).unwrap();
     let manifest =
@@ -174,7 +182,7 @@ fn submitted_recovery() {
     };
     let pin = deployment.integration_pin().unwrap();
     db.service_init(&pin).unwrap();
-    seed(&mut db, &head, &base, &candidate);
+    seed(&mut db, &head, &base, &candidate, &tree);
     let s = db.snapshot().unwrap();
     let mut r: Request = serde_json::from_value(json!({
         "delivery_ref":DELIVERY_REF,"service_pin":pin,"id":"fixture","issue":1,
@@ -327,6 +335,132 @@ fn submitted_recovery() {
         &BTreeSet::from(["src/src".into()])
     )
     .is_err());
+    // A later integration tip makes adoption impossible. Reproduce both
+    // trees and prove that a separate scope receipt grants no QA credit.
+    let retained = git(&["commit-tree", &tree, "-p", &head, "-m", "private"]);
+    git(&["switch", "integration"]);
+    fs::write(root.join("infra"), "new").unwrap();
+    git(&["add", "infra"]);
+    git(&["commit", "-m", "later"]);
+    let later = git(&["rev-parse", "HEAD"]);
+    let combined = git(&["merge-tree", "--write-tree", &later, &candidate]);
+    let proposal = git(&[
+        "commit-tree",
+        &combined,
+        "-p",
+        &candidate,
+        "-p",
+        &later,
+        "-m",
+        "combined",
+    ]);
+    git(&["branch", "private", &retained]);
+    git(&["branch", "combined", &proposal]);
+    git(&["bundle", "create", "both", "private", "combined"]);
+    let mut held = Store::open(&root.join("held"), p.clone()).unwrap();
+    held.service_init(&pin).unwrap();
+    seed(&mut held, &head, &base, &candidate, &tree);
+    let mut request = serde_json::to_value(&r).unwrap();
+    request["recheck"] = json!({"run":5,"published_run":4,"task":"a","published":candidate,
+        "retained":retained,"retained_tree":tree,"correction":{
+        "owner_decision":"owner-review","previous_graph":s.issues[&1].graph,
+        "published_parent":base,"published_tree":tree,"submitted":request["adoption"]["submitted"]}});
+    request["adoption"] = json!(null);
+    request["candidate"] = json!(proposal);
+    request["base"] = json!(later);
+    request["tree"] = json!(combined);
+    let corrected: Request = serde_json::from_value(request.clone()).unwrap();
+    corrected.validate(&s).unwrap();
+    for key in [
+        "previous_graph",
+        "published_parent",
+        "published_tree",
+        "owner_decision",
+    ] {
+        let mut bad = request.clone();
+        bad["recheck"]["correction"][key] = json!("");
+        assert!(serde_json::from_value::<Request>(bad)
+            .unwrap()
+            .validate(&s)
+            .is_err());
+    }
+    tip("integration", &later);
+    let read = || {
+        github::reconciliation_refs(&corrected, &p.checks, |path| {
+            serde_json::from_slice(&fs::read(root.join(format!("{path}.json"))).ok()?).ok()
+        })
+    };
+    assert!(read().is_some());
+    commit(&base, &tree, "");
+    assert!(read().is_none());
+    commit(&base, &tree, &message);
+    tip("integration", &base);
+    let verify =
+        |req: &Request| transport::prepare(work.path(), req, &root.join("both"), &spec().paths);
+    verify(&corrected).unwrap();
+    let mut bad = corrected.clone();
+    bad.recheck
+        .as_mut()
+        .unwrap()
+        .correction
+        .as_mut()
+        .unwrap()
+        .published_parent = head.clone();
+    assert!(verify(&bad).is_err());
+    let mut wrong = corrected.clone();
+    wrong.recheck.as_mut().unwrap().retained_tree = head.clone();
+    assert!(held.ingest(&wrong.envelope(None, &s)).is_err());
+    let claim = held.ingest(&corrected.envelope(None, &s)).unwrap().state;
+    assert!(claim.consumed("owner-review"));
+    assert!(decide(&claim, &corrected.envelope(Some(head.clone()), &claim), &p).is_err());
+    let receipt = corrected.envelope(Some(later), &claim);
+    let after = held.ingest(&receipt).unwrap().state;
+    assert_eq!(after, held.ingest(&receipt).unwrap().state);
+    assert!(after.recheck_parent(Some(5)));
+    let task = &after.issues[&1].tasks["a"];
+    assert!(task.spec.paths.contains("ios/BradOS/BradOSTests/Views"));
+    assert!(matches!(task.status, Status::Blocked(_)));
+    assert!(after.paused.contains(&1));
+    held.verify_replay().unwrap();
+    send(
+        &mut held,
+        "dot",
+        Actor::Dot,
+        Command::Resolve {
+            issue: 1,
+            key: None,
+            reason: "release".into(),
+        },
+    );
+    send(
+        &mut held,
+        "foreman-mcp",
+        Actor::Dot,
+        Command::RecoverTask {
+            issue: 1,
+            key: "a".into(),
+            run: 5,
+            action: Recovery::Guide {
+                rationale: "verify merged tree".into(),
+                options: None,
+            },
+        },
+    );
+    let mut fresh = held.snapshot().unwrap();
+    assert!(
+        matches!(fresh.pending.values().next(),Some(Effect::Launch{run:6,head,resume:None,..}) if head==&proposal)
+    );
+    fresh.project = "brados-live".into();
+    let qa =
+        format!("QA-Tree: {combined}\nQA-Tests: fresh tests\nQA-Review: passed\nQA-UI: journey");
+    let mut diff = json!({"sha":head,"files":[],"commit":{"tree":{"sha":combined},"message":qa}});
+    let publish = |diff: &serde_json::Value| github::test_publication(&fresh, &p, diff, 6, &head);
+    assert_eq!(publish(&diff), Some(Receipt::Published(head.clone())));
+    diff["commit"]["message"] = json!(message);
+    assert!(matches!(publish(&diff), Some(Receipt::Failed(_))));
+    diff["commit"]["tree"]["sha"] = json!(tree);
+    assert!(matches!(publish(&diff), Some(Receipt::Failed(_))));
+    held.verify_replay().unwrap();
     let wrong = Request {
         base: head.clone(),
         ..r.clone()

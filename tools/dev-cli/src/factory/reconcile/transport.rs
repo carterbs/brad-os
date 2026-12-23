@@ -79,7 +79,7 @@ pub(super) fn prepare(
             "wrong recovery parents or tree",
         )?;
         let prior = run(git(dir).args(["show", "-s", "--format=%P", &a.published]))?;
-        require(prior.trim() == r.head, "unexpected published parent")?;
+        require(prior.trim() == a.parent(r), "unexpected published parent")?;
         run(git(dir).args(["fsck", "--strict", "--no-reflogs", &a.retained]))?;
         let parent = run(git(dir).args(["rev-parse", &format!("{}^", a.retained)]))?;
         let parent = parent.trim();
@@ -91,7 +91,21 @@ pub(super) fn prepare(
         for (from, to) in [(r.head.as_str(), parent), (parent, r.base.as_str())] {
             run(git(dir).args(["merge-base", "--is-ancestor", from, to]))?;
         }
-        for (from, to) in [(r.head.as_str(), &a.published), (parent, &a.retained)] {
+        if let Some(c) = &a.correction {
+            require(
+                parent == r.head
+                    && run(git(dir).args(["show", "-s", "--format=%T", &a.published]))?.trim()
+                        == c.published_tree,
+                "wrong submitted or retained subject",
+            )?;
+            for (from, to) in [
+                (&r.head, &c.published_parent),
+                (&c.published_parent, &r.base),
+            ] {
+                run(git(dir).args(["merge-base", "--is-ancestor", from, to]))?;
+            }
+        }
+        for (from, to) in [(a.parent(r), &a.published), (parent, &a.retained)] {
             check_paths(dir, from, to, paths)?;
             let merged = run(git(dir).args(["merge-tree", "--write-tree", &r.base, to]))?;
             require(
@@ -513,6 +527,17 @@ pub fn host(
             .spec
             .paths
             .clone()
+    } else if let Some(a) = r.recheck.as_ref().filter(|a| a.correction.is_some()) {
+        db.verify_replay()?;
+        a.correction
+            .as_ref()
+            .unwrap()
+            .plan(r, a, i, policy)?
+            .tasks
+            .into_iter()
+            .find(|t| t.key == a.task)
+            .ok_or("missing task")?
+            .paths
     } else if let Some(key) = task {
         db.verify_replay()?;
         i.tasks.get(key).ok_or("unknown task")?.spec.paths.clone()

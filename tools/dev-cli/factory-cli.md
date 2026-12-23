@@ -107,6 +107,14 @@ Use this host-only mode under the same authorized issue hold, drained mailbox, p
 4. The host conditionally advances only the existing issue ref from the published tip. An uncertain send stays fenced. The same request can confirm an observed resolution but cannot send again. Inspect the receipt, replay, current base and both histories before any separately authorized release of the hold. A changed base requires fresh assessment.
 5. Once released, use `live_resolve_stopped_task` for the exact blocked generation and check `live_get_request`. The successor keeps the parent link and receives a new thread with Worker QA v1. It must have a fresh local VM channel. Confirm an actual passing interaction journey, named screenshots, staged source identity and observations for the changed flow, failure case and nearby behavior. The reconciliation receipt supplies no QA credit.
 
+### Correct a duplicated app directory on a submitted recheck
+
+When the publisher meets the submitted recovery requirements above but integration has advanced, preserve both candidates. This exception only replaces `ios/BradOS/BradOS/BradOSTests/Views` with `ios/BradOS/BradOSTests/Views` on the blocked writer. Obtain explicit owner authorization for that exact substitution and authenticate the decision independently. Do not revise the issue or reuse the old QA results.
+
+Follow the retained recheck procedure with the original assignment as `head`. The private retry must have that exact parent and a matching durable CONTINUE handoff. The submitted parent must descend from the assignment and be an ancestor of current protected integration. Include `recheck.correction` in both request and review with the unique `owner_decision` reference, prior `previous_graph` digest, `published_parent`, `published_tree` and the original `submitted` object described above. Verify both diffs against the corrected scope and both clean merge trees against the reviewed resolution. Stop if the base moves. Only confirmation changes the graph. The held writer retains its blocked status, revision and lineage.
+
+After separate release and guidance, require new evidence on the combined tree. A QA-only commit requires the exact confirmed tree, QA trailers, the assigned single parent and matching current task and issue tips. Normal CI, review and merge protection remain mandatory.
+
 ### Carry a retained implementation through a literal-only contract revision
 
 This exceptional host-only mode is for a previously verified, retained app implementation

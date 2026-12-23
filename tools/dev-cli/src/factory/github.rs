@@ -987,9 +987,19 @@ pub(super) fn reconciliation_refs(
                 .read(&format!("git/matching-refs/heads/{branch}"))?
                 .as_array()?
                 .is_empty()
-            || api.parents(&a.published)? != [r.head.as_str()]
+            || api.parents(&a.published)? != [a.parent(r)]
         {
             return None;
+        }
+        if let Some(c) = &a.correction {
+            let commit = api.read(&format!("git/commits/{}", a.published))?;
+            if commit["sha"] != a.published
+                || commit["tree"]["sha"] != c.published_tree
+                || base != r.base
+            {
+                return None;
+            }
+            qa_record(&commit)?;
         }
     }
     if let Some(a) = &r.adoption {
@@ -2694,4 +2704,17 @@ fn resume_pinned_pre_pr_proposal_only_after_confirmed_interruption() {
             "{mode}"
         );
     }
+}
+
+#[cfg(test)]
+pub(super) fn test_publication(
+    state: &Snapshot,
+    policy: &Policy,
+    diff: &Value,
+    run: u64,
+    sha: &str,
+) -> Option<Receipt> {
+    Api{repo:BRADOS,base:INTEGRATION,fetch:|path:&str|match path.split_once("git/ref/heads/"){
+    Some((_,name))=>Some(serde_json::json!({"ref":format!("refs/heads/{name}"),"object":{"type":"commit","sha":sha}})),
+    None=>Some(diff.clone())}}.publication(policy,state,run,sha)
 }
