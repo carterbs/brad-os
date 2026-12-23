@@ -8,7 +8,7 @@ jobs:
   build:
     runs-on: macos-latest
     timeout-minutes: 50
-    name: Cold stock vs explicit modules vs whole module
+    name: Cold stock builds before and after simulator boot
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
       HOMEBREW_NO_AUTO_UPDATE: '1'
@@ -38,25 +38,27 @@ jobs:
           echo '[{"fingerprint":"ef7d692fc6706e8f5628e26bcafaefa445c58a97","packageIdentity":"swiftlintplugins","targetName":"SwiftLintBuildToolPlugin"}]' > ~/Library/org.swift.swiftpm/security/plugins.json
           id=$(xcrun simctl create Factory com.apple.CoreSimulator.SimDeviceType.iPhone-17 com.apple.CoreSimulator.SimRuntime.iOS-26-5)
           echo "DEVICE_ID=$id" >> "$GITHUB_ENV"
-          xcrun simctl bootstatus "$id" -b
-      - name: First stock build
+      - name: First clean stock build before simulator boot
         shell: bash
         run: |
           test ! -e dd
-          /usr/bin/time -p xcodebuild -project ios/BradOS/BradOS.xcodeproj -scheme BradOS -destination "platform=iOS Simulator,id=$DEVICE_ID" -derivedDataPath dd -clonedSourcePackagesDirPath SourcePackages -disableAutomaticPackageResolution -skipPackageUpdates -jobs 3 CODE_SIGN_IDENTITY=- -showBuildTimingSummary build 2>&1 | tee first.log | tail -100
-      - name: Verify both signatures and install first build
+          vm_stat
+          /usr/bin/time -p xcodebuild -project ios/BradOS/BradOS.xcodeproj -scheme BradOS -destination "platform=iOS Simulator,id=$DEVICE_ID" -derivedDataPath dd -clonedSourcePackagesDirPath SourcePackages -disableAutomaticPackageResolution -skipPackageUpdates -jobs 3 CODE_SIGN_IDENTITY=- -showBuildTimingSummary build 2>&1 | tee first.log | tail -60
+      - name: Verify both signatures then boot and install first build
         run: |
           codesign --verify --deep "dd/Build/Products/Debug-iphonesimulator/Brad OS.app"
           codesign --verify --deep "dd/Build/Products/Debug-watchsimulator/Brad OS Watch.app"
+          /usr/bin/time -p xcrun simctl bootstatus "$DEVICE_ID" -b
           xcrun simctl install "$DEVICE_ID" "dd/Build/Products/Debug-iphonesimulator/Brad OS.app"
           echo 'first' >> "$GITHUB_STEP_SUMMARY"
           grep '^real ' first.log >> "$GITHUB_STEP_SUMMARY"
-      - name: Cold explicit modules with three jobs
+      - name: Second stock build with fresh DerivedData
         shell: bash
         run: |
           mv dd first-build
           test ! -e dd
-          /usr/bin/time -p xcodebuild -project ios/BradOS/BradOS.xcodeproj -scheme BradOS -destination "platform=iOS Simulator,id=$DEVICE_ID" -derivedDataPath dd -clonedSourcePackagesDirPath SourcePackages -disableAutomaticPackageResolution -skipPackageUpdates -jobs 3 CODE_SIGN_IDENTITY=- ARCHS=arm64 COMPILER_INDEX_STORE_ENABLE=NO GCC_GENERATE_DEBUGGING_SYMBOLS=NO SWIFT_ENABLE_EXPLICIT_MODULES=YES CLANG_ENABLE_EXPLICIT_MODULES=YES -showBuildTimingSummary build 2>&1 | tee second.log | tail -100
+          vm_stat
+          /usr/bin/time -p xcodebuild -project ios/BradOS/BradOS.xcodeproj -scheme BradOS -destination "platform=iOS Simulator,id=$DEVICE_ID" -derivedDataPath dd -clonedSourcePackagesDirPath SourcePackages -disableAutomaticPackageResolution -skipPackageUpdates -jobs 3 CODE_SIGN_IDENTITY=- -showBuildTimingSummary build 2>&1 | tee second.log | tail -60
       - name: Verify both signatures and install second build
         run: |
           codesign --verify --deep "dd/Build/Products/Debug-iphonesimulator/Brad OS.app"
@@ -64,16 +66,3 @@ jobs:
           xcrun simctl install "$DEVICE_ID" "dd/Build/Products/Debug-iphonesimulator/Brad OS.app"
           echo 'second' >> "$GITHUB_STEP_SUMMARY"
           grep '^real ' second.log >> "$GITHUB_STEP_SUMMARY"
-      - name: Cold whole-module compilation with three jobs
-        shell: bash
-        run: |
-          mv dd second-build
-          test ! -e dd
-          /usr/bin/time -p xcodebuild -project ios/BradOS/BradOS.xcodeproj -scheme BradOS -destination "platform=iOS Simulator,id=$DEVICE_ID" -derivedDataPath dd -clonedSourcePackagesDirPath SourcePackages -disableAutomaticPackageResolution -skipPackageUpdates -jobs 3 CODE_SIGN_IDENTITY=- ARCHS=arm64 COMPILER_INDEX_STORE_ENABLE=NO GCC_GENERATE_DEBUGGING_SYMBOLS=NO SWIFT_ENABLE_EXPLICIT_MODULES=YES CLANG_ENABLE_EXPLICIT_MODULES=YES SWIFT_COMPILATION_MODE=wholemodule SWIFT_OPTIMIZATION_LEVEL=-Onone SWIFT_EAGER_MODULE_EMISSION_IN_WMO=NO -showBuildTimingSummary build 2>&1 | tee wmo.log | tail -100
-      - name: Verify both signatures and install wmo build
-        run: |
-          codesign --verify --deep "dd/Build/Products/Debug-iphonesimulator/Brad OS.app"
-          codesign --verify --deep "dd/Build/Products/Debug-watchsimulator/Brad OS Watch.app"
-          xcrun simctl install "$DEVICE_ID" "dd/Build/Products/Debug-iphonesimulator/Brad OS.app"
-          echo 'wmo' >> "$GITHUB_STEP_SUMMARY"
-          grep '^real ' wmo.log >> "$GITHUB_STEP_SUMMARY"
