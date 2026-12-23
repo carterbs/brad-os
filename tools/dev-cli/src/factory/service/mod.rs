@@ -945,7 +945,7 @@ impl Service {
             if attempt.phase == RunPhase::Running && attempt.quarantine.is_none() {
                 if let Some(session) = &attempt.session {
                     if Binding::restore(session)? == binding {
-                        lease.bind(socket, session.clone(), vm_root);
+                        lease.bind(socket, session.clone(), vm_root, run);
                         self.vm_leases.insert(run, lease);
                     }
                 }

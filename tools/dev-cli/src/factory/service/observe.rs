@@ -870,7 +870,7 @@ mod tests {
                 .report(1, b.started(service.db.snapshot().unwrap().runs[&1].model))
                 .unwrap();
             let (mut lease, listener) = vm::Lease::reserve().unwrap();
-            lease.bind(listener, session, dir.path().to_owned());
+            lease.bind(listener, session, dir.path().to_owned(), 1);
             service.vm_leases.insert(1, lease);
             let (socket, server) = codex::socket::tests::early_read(recover);
             service.socket = Some(socket);

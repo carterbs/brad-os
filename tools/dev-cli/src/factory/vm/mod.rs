@@ -90,7 +90,10 @@ fn request(url: &str, body: &Path) -> io::Result<Vec<u8>> {
         .env_remove(ENV)
         .args([
             "-q",
-            "-fsS",
+            "--fail-with-body",
+            "-sS",
+            "--noproxy",
+            "*",
             "--header",
             "Content-Type: application/octet-stream",
             "--max-time",
@@ -117,8 +120,30 @@ fn request(url: &str, body: &Path) -> io::Result<Vec<u8>> {
         .unwrap()
         .take(MAX_REPLY as u64 + 1)
         .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_REPLY {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    if status.code() == Some(22) {
+        #[derive(Deserialize)]
+        struct Stop {
+            reason: String,
+            run: u64,
+            remaining_s: u64,
+        }
+        if let Ok(stop) = serde_json::from_slice::<Stop>(&bytes) {
+            if matches!(
+                stop.reason.as_str(),
+                "vm_budget" | "vm_checkpoint" | "vm_expired" | "vm_revoked"
+            ) {
+                return Err(Error::other(format!(
+                    "{} run={} remaining_s={}. Stop VM attempts now (30 min required). Preserve the exact staged tree and prior private evidence for checkpoint. Report blocked with tree ID and outstanding QA. No pass or retry without fresh assignment and verification.",
+                    stop.reason, stop.run, stop.remaining_s)));
+            }
+        }
+    }
     require(
-        child.wait()?.success() && bytes.len() <= MAX_REPLY,
+        status.success() && bytes.len() <= MAX_REPLY,
         "VM unavailable or reply exceeded limit",
     )?;
     Ok(bytes)
