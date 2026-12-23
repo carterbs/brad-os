@@ -2,7 +2,7 @@
 //! both the files and its lease, so no host decision may trust these receipts.
 use super::*;
 
-fn passed(core: &str, journey: &str) -> bool {
+pub(super) fn passed(core: &str, journey: &str) -> bool {
     // A failed journey is useful only if the guest got past the core command.
     let first = journey.lines().next().unwrap_or("");
     let reached_ui = first == "journey result Ok(())"
@@ -106,6 +106,8 @@ fn receipt_covers_the_full_inputs_lease_and_original_logs() {
     let dir = tmp.path();
     let source = "tree\njourney\narchive\n";
     let evidence = Evidence {
+        bundles: vec![],
+        captures: [0, 0],
         passed: false,
         log: tests::UI_ERROR.into(),
         images: vec![],

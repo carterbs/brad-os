@@ -30,9 +30,32 @@ When SwiftPM tests are assigned, append `--brados-core` after the evidence direc
 
 A correlated rejection on the first reads of a freshly bound VM turn can race transcript creation. The executor retries only the read once on the same connection within the startup window. An unresolved read follows the normal ownership and revocation rules. Explicit recovery of a blocked recheck on the same confirmed issue head and revision requires another fresh turn and new evidence.
 
-The service gives each eligible Code turn a random loopback bearer lease via the shell environment. Never log or forward it. The listener starts processing after the durable thread and turn binding. It serves only that lease, accepts one request at a time and expires after two hours or earlier on cancellation, quarantine, pause, lost ownership or executor restart. The host fixes all paths and commands. Only a read-only offline kit and the individual job enter each fresh Tart clone. Each guest has a disconnected network adapter, its own loopback API, emulator, telemetry, build directories and iPhone. Guest results are untrusted worker observations. They cannot authorize promotion. The executor logs slot, queue time, digests, reported pass, attachment count and elapsed time.
+The service gives each eligible Code turn a random loopback bearer lease via the shell environment. Never log or forward it. The listener starts processing after the durable thread and turn binding. It serves only that lease, accepts one request at a time and expires after two hours or earlier on cancellation, quarantine, pause, lost ownership or restart of the process that owns the listener. The host fixes all paths and commands. Only a read-only offline kit and the individual job enter each fresh Tart clone. Each guest has a disconnected network adapter, its own loopback API, emulator, telemetry, build directories and iPhone. Guest results are untrusted worker observations. They cannot authorize promotion. The executor logs slot, queue time, digests, reported pass, attachment count and elapsed time.
 
 The MacSlots model covers five claimants, cancellation, restart and dirty disks. DirtyMac must fail when cleanup is bypassed. Never reassign a guest or share a guest between unrelated builds. A leftover clone fences its slot. Confirm no live owner and stop that exact guest before deleting a stale clone. Never remove a lock to recover capacity.
+
+## Surviving executor restarts
+
+With the [independent broker](../../tools/dev-cli/factory-service.md#independent-vm-broker)
+enabled, the executor can restart without stopping an in-flight guest or replacing
+the worker's connection. During restart recovery the broker holds admission and
+result delivery for up to two minutes. Only the same confirmed run, thread and turn
+can resume. Cancellation, pause, quarantine, changed ownership or expiration revokes
+the lease. Recovery never extends the original two-hour deadline.
+
+For each enrolled run the broker retains the latest passing journey, raw guest reply,
+archive digest and tree under the private pool. Starting a new attempt invalidates
+the previous selection. The host checks the requested phone, Watch and hosted test
+summaries for positive counts, matching destinations and zero failures or skips.
+It decodes the screenshots, checks that an initial launch image alone cannot pass,
+and compares the received archive against an independent export of the candidate's
+Git tree. The worker's evidence directory cannot supply this proof. A non-native
+Code change that made no VM request can still use a justified `QA-UI: N/A ...`.
+
+These checks establish what the guest reported for the supplied inputs. They do
+not interpret the pixels, prove that the assertions cover the requirement, or
+authorize a release. Workers must still inspect the screenshots and self-review.
+Keep all credentials and evidence private.
 
 ## Separate operator runner
 

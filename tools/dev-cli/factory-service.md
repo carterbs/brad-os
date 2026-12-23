@@ -216,6 +216,37 @@ Before enabling, run the ignored sandbox_canary twice concurrently with unique V
 
 Back up SQLite and prior executables privately, drain the executor, install binaries atomically and create private/vm/enabled to opt in for new Code turns. Restart only the executor and check live bindings and blocked work. Removing enabled prevents new leases. Let existing leases drain before reverting binaries. Preserve newer ledger writes and all outstanding claims. Never use the enable marker to release a candidate or authorize distribution.
 
+### Independent VM broker
+
+Deploy only after the current guests and native turns drain. Back up the journal and
+executables, verify replay, and install the matching factory-service, factory-reconcile,
+factory-vm client and kit executable. Repeat the existing guest qualification above.
+Keep the worker profiles and private pool isolated. The executor and trusted reconciler
+need read access to the GitHub repository over their existing SSH path for proof checks.
+
+1. With the executor stopped, create an empty private/vm/receipts directory owned by
+   the operator with mode 0700. Its presence selects the independent broker. Preserve
+   this directory and every existing enrollment on later upgrades.
+2. Load [the LaunchAgent](factory-vm-broker.plist) as a separate job under the
+   operator's GUI domain. It runs factory-service vm-broker with no GitHub or Codex
+   credentials. It holds broker.lock and listens on private/vm/qa.sock. Check the
+   job and socket before starting the executor. Without this socket new reservations
+   fail closed. An installation without the directory uses the original embedded mode.
+3. Start the executor. Confirm one synthetic run creates a numbered private receipt
+   directory. During a controlled canary restart only the executor while a guest is
+   running. Check for the original session, one clone, one returned journey, a decoded
+   screenshot and a verified candidate archive. The broker and guest must stay up.
+4. For rollback, disable new VM reservations, drain running turns and any outstanding
+   evidence checks, then stop both jobs before restoring the previous matched binaries
+   and qualification. Retain the private receipts with the journal. Never delete a
+   receipt to make a blocked verification proceed.
+
+The broker never dispatches work or writes to the factory database. It reads the pinned
+snapshot and claim index. The control socket issues the original token once during
+launch. After restart status returns a digest of the bound session only. A broker
+crash or reboot still requires the existing lost-lease procedure. Monitor private
+storage and preserve receipts while their assignment or recovery can still be checked.
+
 ### Recovering a blocked refresh
 
 The read-only refresh runs in a private clone. Never grant a shared seed fetch or write. Reconcile the original turn and exact outstanding approval with the operator. After an authorized cancellation wait for the scheduler to confirm the stopped run, check both remote tips and all PR history, then use the exact stopped-task resolution. Unknown ownership remains held. The host recomputes the merge before publishing.

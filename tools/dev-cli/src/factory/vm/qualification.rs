@@ -2,7 +2,7 @@
 use super::*;
 use std::os::unix::fs::MetadataExt;
 const FIXTURE: &[u8] = include_bytes!("../../../tests/fixtures/KeychainJourney.swift");
-const INPUTS: [&str; 8] = [
+pub(super) const INPUTS: [&str; 8] = [
     "kit/factory-vm",
     "kit/kit.tar",
     "kit/Package.resolved",
@@ -20,6 +20,8 @@ pub(super) fn version(root: &Path) -> io::Result<String> {
     digest.update(FIXTURE);
     digest.update(include_bytes!("host.rs"));
     digest.update(include_bytes!("broker.rs"));
+    digest.update(include_bytes!("supervisor.rs"));
+    digest.update(include_bytes!("proof.rs"));
     for input in INPUTS {
         let m = root.join(input).symlink_metadata()?;
         require(m.is_file(), "invalid QA input")?;

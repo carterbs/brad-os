@@ -11,6 +11,15 @@ use std::{
 const REMOTE: &str = "git@github.com:carterbs/brad-os.git";
 
 fn git(dir: &Path, args: &[&str], code: i32, deadline: Instant) -> Option<Vec<u8>> {
+    bounded_git(dir, args, code, deadline, 1024 * 1024)
+}
+pub(in crate::factory) fn bounded_git(
+    dir: &Path,
+    args: &[&str],
+    code: i32,
+    deadline: Instant,
+    limit: u64,
+) -> Option<Vec<u8>> {
     if Instant::now() >= deadline {
         return None;
     }
@@ -47,7 +56,7 @@ fn git(dir: &Path, args: &[&str], code: i32, deadline: Instant) -> Option<Vec<u8
             }
         }
     }
-    if file.metadata().ok()?.len() > 1024 * 1024 {
+    if file.metadata().ok()?.len() > limit {
         return None;
     }
     file.seek(SeekFrom::Start(0)).ok()?;

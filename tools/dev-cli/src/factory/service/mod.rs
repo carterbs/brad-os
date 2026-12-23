@@ -169,7 +169,7 @@ pub(super) fn tooling(spec: &Spec) -> bool {
             .chain(&spec.criteria)
             .any(|line| native_requirement(line))
 }
-fn native_requirement(line: &str) -> bool {
+pub(in crate::factory) fn native_requirement(line: &str) -> bool {
     let lower = line.to_ascii_lowercase();
     lower
         .split(|c: char| !c.is_ascii_alphanumeric())
@@ -898,7 +898,7 @@ impl Service {
                 eprintln!("worker preflight for {run}: waiting for qualified VM");
                 return self.report(run, Report::Transient);
             }
-            match vm::Lease::reserve() {
+            match vm::supervisor::reserve(&vm_root, run) {
                 Ok(pair) => {
                     if check_vm {
                         instructions.push_str("\n\nFor this Check use the read-only local_vm instructions. Code repair and publication directions do not apply.");
@@ -1072,7 +1072,11 @@ impl Service {
             if attempt.phase == RunPhase::Running && attempt.quarantine.is_none() {
                 if let Some(session) = &attempt.session {
                     if Binding::restore(session)? == binding {
-                        lease.bind(socket, session.clone(), vm_root, run);
+                        if let Some(socket) = socket {
+                            lease.bind(socket, session.clone(), vm_root, run);
+                        } else {
+                            lease.binding = session.clone();
+                        }
                         self.vm_leases.insert(run, lease);
                     }
                 }
@@ -1347,6 +1351,7 @@ impl Service {
         // The executor lock spans this pass and every dispatch/recovery.
         // A stopped VM lease has been dropped before touching any outputs.
         if self.agents.endpoint == identity::ENDPOINT && state.project == "brados-live" {
+            vm::supervisor::restore(&vm::supervisor::pool(), &state, &mut self.vm_leases);
             self.cache.tick(&state, &self.vm_leases);
             self.renew_code(&state, now()?, identity::provision);
         }

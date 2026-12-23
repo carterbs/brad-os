@@ -465,6 +465,12 @@ pub fn host(
         }
     } else {
         verify_evidence(&fs::read(evidence).map_err(|e| e.to_string())?, r)?;
+        if let Some(proposal) = &r.resolution {
+            require(
+                crate::factory::vm::proof::verified(&s, proposal.run, &r.candidate)?,
+                "missing VM evidence for conflict proposal",
+            )?;
+        }
         if s.project == "brados-live" && r.adoption.is_none() && r.recheck.is_none() {
             github::verified::reviewed(i, r.issue, &r.head, &r.tree, github::verified::path)?;
         }

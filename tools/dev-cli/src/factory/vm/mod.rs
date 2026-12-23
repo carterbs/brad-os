@@ -11,10 +11,13 @@ use std::{
     time::{Duration, Instant},
 };
 mod broker;
+pub(in crate::factory) mod supervisor;
+pub use supervisor::serve as serve_broker;
 mod core_retry;
 mod guest;
 mod host;
 mod preflight;
+pub(in crate::factory) mod proof;
 mod qualification;
 pub(crate) use broker::Lease;
 pub(crate) use qualification::qualified;
@@ -27,6 +30,10 @@ const LOCK: &str =
 
 #[derive(Serialize, Deserialize)]
 struct Evidence {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    bundles: Vec<proof::Bundle>,
+    #[serde(default)]
+    captures: [usize; 2],
     passed: bool,
     log: String,
     images: Vec<String>,
@@ -77,7 +84,15 @@ fn unpack(body: &[u8]) -> io::Result<(&[u8], &[u8])> {
     )?;
     Ok(body[4..].split_at(size))
 }
+#[cfg(test)]
 fn request(url: &str, body: &Path) -> io::Result<Vec<u8>> {
+    send(url, body, &"a".repeat(40))
+}
+fn send(url: &str, body: &Path, tree: &str) -> io::Result<Vec<u8>> {
+    require(
+        crate::factory::github::valid_sha(tree),
+        "invalid source tree",
+    )?;
     let (port, key) = url.split_once('.').ok_or(Error::other("no VM lease"))?;
     let port = port
         .parse::<u16>()
@@ -96,6 +111,8 @@ fn request(url: &str, body: &Path) -> io::Result<Vec<u8>> {
             "*",
             "--header",
             "Content-Type: application/octet-stream",
+            "-H",
+            &format!("X-Factory-Tree: {tree}"),
             "--max-time",
             "2700",
             "--config",
@@ -228,6 +245,31 @@ fn save(
     }
     Ok(())
 }
+fn archive_args(tree: &str, core: bool) -> Vec<&str> {
+    let mut args = vec![
+        "archive",
+        "--format=tar.gz",
+        // A bare tree has no commit timestamp. Git otherwise embeds the
+        // current time, invalidating identical inputs on every call.
+        "--mtime=2000-01-01T00:00:00Z",
+        tree,
+        "--",
+        "ios/BradOS",
+        "packages/functions",
+        "scripts/otel-collector",
+        "package.json",
+        "package-lock.json",
+        "tsconfig.json",
+    ];
+    if core {
+        args.extend([
+            ".nvmrc",
+            "scripts/check-node-version.js",
+            "scripts/factory-worker-test",
+        ]);
+    }
+    args
+}
 pub fn client(args: Vec<String>) -> io::Result<()> {
     if args == ["--guest"] {
         return guest::main();
@@ -272,28 +314,7 @@ pub fn client(args: Vec<String>) -> io::Result<()> {
     let tree = tree.trim();
     let archive = |core: bool| -> io::Result<Vec<u8>> {
         let mut archive = git();
-        archive.args([
-            "archive",
-            "--format=tar.gz",
-            // A bare tree has no commit timestamp. Git otherwise embeds the
-            // current time, invalidating identical inputs on every call.
-            "--mtime=2000-01-01T00:00:00Z",
-            tree,
-            "--",
-            "ios/BradOS",
-            "packages/functions",
-            "scripts/otel-collector",
-            "package.json",
-            "package-lock.json",
-            "tsconfig.json",
-        ]);
-        if core {
-            archive.args([
-                ".nvmrc",
-                "scripts/check-node-version.js",
-                "scripts/factory-worker-test",
-            ]);
-        }
+        archive.args(archive_args(tree, core));
         let archive = git_output(&mut archive, "pre-request source archive")?;
         require(archive.len() <= MAX_SOURCE, "archive too large")?;
         Ok(archive)
@@ -324,7 +345,7 @@ pub fn client(args: Vec<String>) -> io::Result<()> {
         hex(&swift),
         hex(&archive)
     );
-    let reply = request(&lease, file.path())?;
+    let reply = send(&lease, file.path(), tree)?;
     let checked_tree = git_output(git().arg("write-tree"), "post-request staged-tree read");
     let result = save_checked(
         Path::new(dest),
@@ -441,7 +462,7 @@ pub(in crate::factory) mod integration {
         lease
     }
 
-    fn synthetic_guest(root: &Path) -> PathBuf {
+    pub(super) fn synthetic_guest(root: &Path) -> PathBuf {
         let tart = root.join("tart.app/Contents/MacOS/tart");
         fs::create_dir_all(tart.parent().unwrap()).unwrap();
         fs::write(
@@ -452,7 +473,10 @@ case "$1:$3" in
 run:*) exec /bin/sleep 30 ;;
 exec:*/factory-vm)
   archive=$(find . -name source.tar.gz -print -quit)
-  if test -e failed-journey; then
+  if test -e supervised.json; then
+    touch guest-running
+    cat supervised.json
+  elif test -e failed-journey; then
     echo '{"passed":false,"log":"journey result Err(UI tests: exit status: 65)","images":["iVBORw0KGgo="]}'
   elif test -e expect-core; then
     for f in .nvmrc scripts/check-node-version.js scripts/factory-worker-test; do
@@ -538,11 +562,9 @@ esac
         fs::write(root.join("expect-core"), "test").unwrap();
         assert!(call().success());
         assert!(worker.join("second/core.receipt").is_file());
-        assert!(
-            fs::read_to_string(worker.join("second/core.log"))
-                .unwrap()
-                .contains("476 tests")
-        );
+        assert!(fs::read_to_string(worker.join("second/core.log"))
+            .unwrap()
+            .contains("476 tests"));
         assert_eq!(
             fs::read_to_string(worker.join("proof/source.txt"))
                 .unwrap()
@@ -661,18 +683,16 @@ esac
             assert!(!dir.join("core.receipt").exists());
         }
         let dir = tmp.path().join("exact");
-        assert!(
-            save_checked(
-                &dir,
-                reply,
-                source,
-                None,
-                None,
-                tree,
-                Ok(b"tree\n".to_vec())
-            )
-            .is_ok()
-        );
+        assert!(save_checked(
+            &dir,
+            reply,
+            source,
+            None,
+            None,
+            tree,
+            Ok(b"tree\n".to_vec())
+        )
+        .is_ok());
         assert_eq!(fs::read_to_string(dir.join("source.txt")).unwrap(), source);
         assert!(!dir.join("unverified.txt").exists());
     }
@@ -691,15 +711,13 @@ esac
         .iter()
         .enumerate()
         {
-            assert!(
-                save(
-                    &dir.path().join(i.to_string()),
-                    s.as_bytes(),
-                    "source",
-                    false
-                )
-                .is_err()
-            );
+            assert!(save(
+                &dir.path().join(i.to_string()),
+                s.as_bytes(),
+                "source",
+                false
+            )
+            .is_err());
         }
         let legacy = br#"{"passed":true,"log":"guest","images":["iVBORw0KGgo="]}"#;
         assert!(save(&dir.path().join("missing-core"), legacy, "tree", true).is_err());
