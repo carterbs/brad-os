@@ -653,6 +653,17 @@ impl Service {
             .then(|| backlog::base(&state, attempt.parent))
             .flatten();
         let proposal = conflict::target(&state, attempt);
+        if let Some(x) = proposal.as_ref().filter(|_| !attempt.deps.is_empty()) {
+            let deadline = Instant::now() + Duration::from_secs(45);
+            if reconcile::baseline::preflight(&state, run, x, |path| github::get(path, deadline))
+                .is_none()
+            {
+                return self.report(
+                    run,
+                    Report::Blocked("Cannot verify historical baseline conflict assignment".into()),
+                );
+            }
+        }
         let resume = if proposal.is_some()
             || private.is_some()
             || continuation::repairing(&state, attempt)

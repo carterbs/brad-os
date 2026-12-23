@@ -476,6 +476,20 @@ fn delivery(old: &Snapshot, new: &Snapshot, p: &Policy, input: &Envelope) -> Res
                             && i.tasks.values().all(|t| {
                                 t.spec.kind == Kind::Code
                                     || !matches!(t.status, Status::Satisfied(_))
+                                    || (t.spec.key == reconcile::baseline::KEY
+                                        && t.spec.kind == Kind::Check
+                                        && t.spec.paths.is_empty()
+                                        && previous.tasks.get(&t.spec.key) == Some(t)
+                                        && r.resolution.as_ref().is_some_and(|a| {
+                                            old.runs.get(&a.run).is_some_and(|run| {
+                                                run.issue == *id
+                                                    && run.revision == i.revision
+                                                    && run.deps.get(&t.spec.key) == t.last.as_ref()
+                                                    && i.tasks.get(&run.key).is_some_and(|writer| {
+                                                        writer.status == Status::Satisfied(a.run)
+                                                    })
+                                            })
+                                        }))
                             }),
                         "unverified reconciliation",
                     )?;

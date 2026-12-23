@@ -23,6 +23,7 @@ pub(super) const CHECKS: [&str; 5] = [
 ];
 
 pub(super) mod cutover;
+mod history;
 mod repair;
 pub(super) mod verified;
 
@@ -403,7 +404,7 @@ pub(super) fn pr_needed(
     let list = api.read(&format!(
         "pulls?state=all&head=carterbs%3Afactory%2Fissue-{issue}&per_page=2"
     ))?;
-    match list.as_array()?.as_slice() {
+    match api.current_rows(issue, head, list)?.as_slice() {
         [] if known.is_none() => Some(true),
         [row] => {
             let id = row["number"].as_u64()?.to_string();
@@ -543,7 +544,8 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
             let list = self.read(&format!(
                 "pulls?state=all&head={owner}%3Afactory%2Fissue-{issue}&per_page=2"
             ))?;
-            let [row] = list.as_array()?.as_slice() else {
+            let rows = self.current_rows(issue, head, list)?;
+            let [row] = rows.as_slice() else {
                 return None;
             };
             row["number"].as_u64()?
@@ -948,7 +950,12 @@ pub(super) fn reconciliation_refs(
         "pulls?state=all&head=carterbs%3Afactory%2Fissue-{}&per_page=2",
         r.issue
     ))?;
-    match (list.as_array()?.as_slice(), r.pr.as_deref()) {
+    let rows = if r.resolution.is_some() || r.pr.is_some() {
+        api.current_rows(r.issue, &head, list)?
+    } else {
+        list.as_array()?.clone()
+    };
+    match (rows.as_slice(), r.pr.as_deref()) {
         ([], None) => {}
         ([row], Some(id)) if row["number"].as_u64()?.to_string() == id => {
             let pr = api.pr(r.issue, &head, Some(id))?;
@@ -2243,6 +2250,35 @@ fn conflict_scope<'a>(
     if writers.next().is_some() || !owner.spec.deps.is_empty() || owner.spec.paths.is_empty() {
         return Err("the repair requires a single implementation owner with independent scope");
     }
+    conflict_files(owner, history)
+}
+
+pub(super) fn baseline_refs(
+    id: u64,
+    owner: &super::Task,
+    x: &super::reconcile::Resolution,
+    mut fetch: impl FnMut(&str) -> Option<Value>,
+) -> Option<()> {
+    let mut api = Api {
+        repo: BRADOS,
+        base: INTEGRATION,
+        fetch: &mut fetch,
+    };
+    if api.tip(INTEGRATION)? != x.base {
+        return None;
+    }
+    let history = api.read(&format!("compare/{}...{}", x.base, x.tip))?;
+    conflict_files(owner, &history).ok()?;
+    if !pr_needed(id, &x.tip, None, &mut api.fetch)? || api.tip(INTEGRATION)? != x.base {
+        return None;
+    }
+    Some(())
+}
+
+fn conflict_files<'a>(
+    owner: &'a super::Task,
+    history: &Value,
+) -> Result<&'a super::Task, &'static str> {
     let files = history["files"]
         .as_array()
         .ok_or("missing issue file comparison")?;

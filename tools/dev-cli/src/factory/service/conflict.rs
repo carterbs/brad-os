@@ -428,7 +428,7 @@ pub(super) fn retry_suite(
     unpublished(id, n, fetch)
 }
 
-pub(super) fn unpublished(
+pub(in crate::factory) fn unpublished(
     id: u64,
     n: u64,
     fetch: impl FnOnce(&str) -> Option<Value>,

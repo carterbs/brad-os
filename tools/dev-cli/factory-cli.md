@@ -171,3 +171,17 @@ Code task blocked. Once readback, replay and base freshness are verified, lift
 the hold separately and resolve the exact stopped task so a fresh worker
 assignment performs new exact-tree QA; the carry receipt is not itself QA,
 an approval, a protected merge or release authorization.
+
+### Foreman recovery of a divergent CI tooling branch
+
+Use this only for a single tooling writer with a completed, read-only `hosted-baseline` Check, a waiting independent Review and a waiting Integration task. The baseline is historical evidence only. Keep its original report, measurement rules and tested head. Never count it as candidate validation.
+
+Verify the last two stopped writers, their retired bindings and exact assignment, absence of their task refs, the unpublished local commit and its parent, and the protected integration and issue tips. Reproduce genuine in-scope conflicts privately. If a branch has one retired PR, require a closed, merged PR for this repository and integration whose merge SHA equals its head and is strictly behind both tips. Stop on ambiguous or conflicting ownership.
+
+Use one authenticated `live_resolve_stopped_task` request for the latest blocked Code run with a fresh version and unique request ID. Omit options and retry_once. The rationale is the literal line `Conflict proposal v1`, then a newline and compact JSON in this exact order.
+
+```json
+{"tip":"<current issue SHA>","base":"<protected integration SHA>","prior":null,"verification_method":"<retained commit and parent, private evidence location and checks to repeat>"}
+```
+
+Read back the request ID before further action. The service checks both refs, the assigned scope and all three task branch absences before starting an isolated worker. The worker must verify the retained change independently, resolve both histories, run the full assigned checks and publish only the unique task proposal. The host verifies both parents, exact tree, QA, log and scope and holds only this issue while applying the receipt. Never manually push the issue branch. Check for a new independent review after confirmation and hold release. Verify the new PR and all required hosted checks separately.
