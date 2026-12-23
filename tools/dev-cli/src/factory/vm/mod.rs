@@ -17,8 +17,8 @@ mod core_retry;
 mod guest;
 mod host;
 mod preflight;
-pub(in crate::factory) mod proof;
 mod products;
+pub(in crate::factory) mod proof;
 mod qualification;
 pub(crate) use broker::Lease;
 pub(crate) use qualification::qualified;
@@ -274,6 +274,9 @@ fn archive_args(tree: &str, core: bool) -> Vec<&str> {
     args
 }
 pub fn client(args: Vec<String>) -> io::Result<()> {
+    if args == ["--prime-compiler-cache"] {
+        return guest::compiler::prime();
+    }
     if args == ["--guest"] {
         return guest::main();
     }
@@ -406,6 +409,98 @@ mod tests {
     use super::*;
 
     #[test]
+    fn canary_isolates_the_lease_and_uses_distinct_evidence_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let work = root.path().join("work");
+        for destination in ["proof", "proof-retry"] {
+            let c = canary_command(root.path(), &work, "lab-token", destination);
+            assert_eq!(c.get_current_dir(), Some(work.as_path()));
+            let args: Vec<_> = c.get_args().map(|s| s.to_str().unwrap()).collect();
+            assert_eq!(
+                args,
+                [
+                    "sandbox",
+                    "-P",
+                    "code",
+                    "--",
+                    "./factory-vm",
+                    "Journey.swift",
+                    destination
+                ]
+            );
+            assert!(c
+                .get_envs()
+                .any(|(k, v)| k == ENV && v.unwrap() == "lab-token"));
+        }
+    }
+
+    fn canary_command(root: &Path, work: &Path, credential: &str, destination: &str) -> Command {
+        let mut command = Command::new(root.join("codex-aarch64-apple-darwin"));
+        command
+            .current_dir(work)
+            .env_clear()
+            .env("HOME", std::env::var_os("HOME").unwrap())
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .env(
+                "CODEX_HOME",
+                root.join(std::env::var("VM_PROFILE").unwrap_or_else(|_| "profile1".into())),
+            )
+            .env(ENV, credential)
+            .args([
+                "sandbox",
+                "-P",
+                "code",
+                "--",
+                "./factory-vm",
+                "Journey.swift",
+                destination,
+            ]);
+        command
+    }
+
+    fn verify_repeat(work: &Path) -> io::Result<()> {
+        let first = work.join("proof");
+        let next = work.join("proof-retry");
+        let cold = fs::read_to_string(first.join("journey.log"))?;
+        let retry = fs::read_to_string(next.join("journey.log"))?;
+        let restored = "Restored simulator apps from this lease.";
+        require(
+            first.join("screen-1.png").is_file()
+                && next.join("screen-1.png").is_file()
+                && fs::read(first.join("source.txt"))? == fs::read(next.join("source.txt"))?
+                && cold.starts_with("journey result Ok(())")
+                && retry.starts_with("journey result Ok(())")
+                && cold.contains("App build elapsed_ms=")
+                && !cold.contains(restored)
+                && !retry.contains("App build elapsed_ms=")
+                && retry.contains(restored),
+            "expected fresh evidence for one build followed by one matching restore",
+        )
+    }
+
+    #[test]
+    fn repeat_requires_a_fresh_successful_restore_and_matching_source() {
+        let root = tempfile::tempdir().unwrap();
+        let work = root.path();
+        for dir in ["proof", "proof-retry"] {
+            let dir = work.join(dir);
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join("source.txt"), "tree\njourney\narchive\n").unwrap();
+            fs::write(dir.join("screen-1.png"), "capture").unwrap();
+            fs::write(
+                dir.join("journey.log"),
+                "journey result Ok(())\nApp build elapsed_ms=13\n",
+            )
+            .unwrap();
+        }
+        assert!(verify_repeat(work).is_err());
+        let retry = work.join("proof-retry");
+        fs::write(retry.join("journey.log"), "journey result Ok(())\nRestored simulator apps from this lease. Running fresh UI tests.\n").unwrap();
+        verify_repeat(work).unwrap();
+        fs::write(retry.join("source.txt"), "changed").unwrap();
+        assert!(verify_repeat(work).is_err());
+    }
+    #[test]
     #[ignore = "requires disposable offline Tart installation, pinned Codex and an isolated checkout"]
     fn sandbox_canary() {
         let path = |key| PathBuf::from(std::env::var_os(key).unwrap());
@@ -424,29 +519,23 @@ mod tests {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| root.clone()),
         );
-        let status = Command::new(root.join("codex-aarch64-apple-darwin"))
-            .current_dir(&work)
-            .env_clear()
-            .env("HOME", std::env::var_os("HOME").unwrap())
-            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
-            .env(
-                "CODEX_HOME",
-                root.join(std::env::var("VM_PROFILE").unwrap_or_else(|_| "profile1".into())),
-            )
-            .env(ENV, lease.credential())
-            .args([
-                "sandbox",
-                "-P",
-                "code",
-                "--",
-                "./factory-vm",
-                "Journey.swift",
-                "proof",
-            ])
-            .status()
-            .unwrap();
-        assert!(status.success());
-        assert!(work.join("proof/screen-1.png").is_file());
+        let repeat = std::env::var("VM_REPEAT").as_deref() == Ok("1");
+        let run = |destination: &str| {
+            let status = canary_command(&root, &work, lease.credential(), destination)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            assert!(work.join(destination).join("screen-1.png").is_file());
+        };
+        if repeat {
+            assert!(qualify || qualified(&pool));
+            assert!(!work.join("proof-retry").exists());
+        }
+        run("proof");
+        if repeat {
+            run("proof-retry");
+            verify_repeat(&work).unwrap();
+        }
         if let Some(v) = before {
             qualification::record(&pool, &work, &v).unwrap();
         }

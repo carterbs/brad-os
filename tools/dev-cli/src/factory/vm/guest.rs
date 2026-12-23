@@ -2,6 +2,7 @@
 //! attachments, is worker evidence and has no authority over release gates.
 use super::*;
 use std::thread::sleep;
+pub(super) mod compiler;
 mod meals;
 mod watch;
 pub(super) use watch::requested as paired;
@@ -91,7 +92,7 @@ fn swift_pins(root: &Path, kit: &Path, legacy: &[&str]) -> io::Result<Vec<u8>> {
     plugin["state"]["version"] = serde_json::json!("0.65.1");
     Ok(serde_json::to_vec(&data)?)
 }
-fn prepare(share: &str) -> io::Result<()> {
+fn prepare_source(share: &str) -> io::Result<()> {
     logged(cmd("tar", &["xf", &format!("{share}/kit/kit.tar")]), false)?;
     logged(
         cmd("tar", &["xf", &format!("{share}/job/source.tar.gz")]),
@@ -148,6 +149,10 @@ fn prepare(share: &str) -> io::Result<()> {
             &serde_json::json!([{"fingerprint":fingerprint,"packageIdentity":"swiftlintplugins","targetName":"SwiftLintBuildToolPlugin"}]),
         )?,
     )?;
+    Ok(())
+}
+fn prepare(share: &str) -> io::Result<()> {
+    prepare_source(share)?;
     fs::create_dir_all("Journey/Checks")?;
     fs::write("Journey/project.yml", include_str!("Journey.yml"))?;
     fs::copy(
@@ -247,7 +252,53 @@ fn services() -> io::Result<()> {
     }
     Err(Error::other("guest service readiness timeout"))
 }
+// Both steps use the same Debug products. The disposable Apple silicon guest
+// has four CPUs and no IDE or debugger. Keep the full scheme and its plugins.
+fn app_xcodebuild(action: &str, dest: &str, cached: bool) -> Command {
+    let mut build = cmd(
+        "xcodebuild",
+        &[
+            action,
+            "-project",
+            "ios/BradOS/BradOS.xcodeproj",
+            "-scheme",
+            "BradOS",
+            "-destination",
+            dest,
+            "-derivedDataPath",
+            "dd",
+            "-clonedSourcePackagesDirPath",
+            "SourcePackages",
+            "-disableAutomaticPackageResolution",
+            "-skipPackageUpdates",
+            "-jobs",
+            "4",
+            // Avoid a second x86_64 slice of the embedded Watch app.
+            "ARCHS=arm64",
+            "COMPILER_INDEX_STORE_ENABLE=NO",
+            "GCC_GENERATE_DEBUGGING_SYMBOLS=NO",
+            // Ad hoc signing preserves the identifier required by SecItemAdd.
+            "CODE_SIGN_IDENTITY=-",
+        ],
+    );
+    if cached {
+        build.args([
+            "COMPILATION_CACHE_ENABLE_CACHING=YES",
+            "COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS=YES",
+            "SWIFT_ENABLE_EXPLICIT_MODULES=YES",
+            "CLANG_ENABLE_EXPLICIT_MODULES=YES",
+        ]);
+    } else {
+        build.args([
+            "SWIFT_ENABLE_EXPLICIT_MODULES=NO",
+            "CLANG_ENABLE_EXPLICIT_MODULES=NO",
+        ]);
+    }
+    build
+}
+
 fn journey(
+    build_time: &mut Option<(Duration, bool)>,
     share: &str,
     bundles: &mut Vec<proof::Bundle>,
     report: &mut Option<products::Report>,
@@ -293,33 +344,14 @@ fn journey(
         pair.boot()?;
     }
     services().map_err(|e| Error::new(e.kind(), format!("start synthetic services: {e}")))?;
+    let mut cached = false;
     *report = products::prepare(&Path::new(share).join("job"), || {
-        logged(
-            cmd(
-                "xcodebuild",
-                &[
-                    "-project",
-                    "ios/BradOS/BradOS.xcodeproj",
-                    "-scheme",
-                    "BradOS",
-                    "-destination",
-                    &dest,
-                    "-derivedDataPath",
-                    "dd",
-                    "-clonedSourcePackagesDirPath",
-                    "SourcePackages",
-                    "-disableAutomaticPackageResolution",
-                    "-skipPackageUpdates",
-                    "-jobs",
-                    "3",
-                    // Simulator-only ad hoc signing preserves the application identifier
-                    // required by SecItemAdd. No development certificate or profile.
-                    "CODE_SIGN_IDENTITY=-",
-                    "build",
-                ],
-            ),
-            false,
-        )
+        let started = Instant::now();
+        cached = compiler::run_build(Path::new("dd"), compiler::restore(share), |warm| {
+            logged(app_xcodebuild("build", &dest, warm), false)
+        })?;
+        *build_time = Some((started.elapsed(), cached));
+        Ok(())
     })?;
     logged(cmd("xcrun", &["simctl", "bootstatus", id, "-b"]), false)?;
     if let Some(pair) = &pair {
@@ -350,7 +382,7 @@ fn journey(
         phone_tests(&dest)?;
     }
     if hosted_requested(&fs::read(format!("{share}/job/Journey.swift"))?) {
-        app_tests(id)?;
+        app_tests(id, cached)?;
         bundles.push(bundle("hosted.xcresult", id)?);
     }
     if let Some(pair) = pair {
@@ -452,39 +484,21 @@ fn phone_tests(dest: &str) -> io::Result<()> {
 
 // Use the generated project with its test host. No arguments or test paths
 // come from worker text. Preserve the separate UI journey and its captures.
-fn app_tests(id: &str) -> io::Result<()> {
+fn app_tests(id: &str, cached: bool) -> io::Result<()> {
     let dest = format!("platform=iOS Simulator,id={id}");
     let log = File::create("hosted.log")?;
-    let status = cmd(
-        "xcodebuild",
-        &[
-            "test",
-            "-project",
-            "ios/BradOS/BradOS.xcodeproj",
-            "-scheme",
-            "BradOS",
+    let status = app_xcodebuild("test", &dest, cached)
+        .args([
             "-only-testing:BradOSTests",
             "-resultBundlePath",
             "hosted.xcresult",
-            "-destination",
-            &dest,
-            "-derivedDataPath",
-            "dd",
-            "-clonedSourcePackagesDirPath",
-            "SourcePackages",
-            "-disableAutomaticPackageResolution",
-            "-skipPackageUpdates",
-            "-jobs",
-            "3",
             "-parallel-testing-enabled",
             "NO",
-            "CODE_SIGN_IDENTITY=-",
-        ],
-    )
-    .stdin(Stdio::null())
-    .stdout(log.try_clone()?)
-    .stderr(log)
-    .status()?;
+        ])
+        .stdin(Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log)
+        .status()?;
     require(status.success(), "BradOSTests command failed")?;
     // Xcode interleaves app diagnostics with test output, even mid-line.
     // Use the result bundle for the exact simulator instead of parsing stdout.
@@ -607,7 +621,8 @@ fn run(share: &str, work: &str, writer: impl Write) -> io::Result<()> {
     std::env::set_current_dir(work)?;
     let mut bundles = Vec::new();
     let mut products = None;
-    let result = journey(share, &mut bundles, &mut products);
+    let mut build_time = None;
+    let result = journey(&mut build_time, share, &mut bundles, &mut products);
     let mut images = Vec::new();
     if let Ok(first) = image(Path::new("initial.png")) {
         images.push(first);
@@ -641,6 +656,18 @@ fn run(share: &str, work: &str, writer: impl Write) -> io::Result<()> {
         }
     }
     let mut log = format!("journey result {result:?}\n");
+    if let Some((elapsed, cached)) = build_time {
+        log.push_str(&format!("Compiler seed available={cached}\n"));
+        if cached {
+            if let Ok(file) = File::open("qa.log") {
+                let (hits, misses) = compiler::replays(file);
+                log.push_str(&format!(
+                    "Compiler cache diagnostics hits={hits} misses={misses}\n"
+                ));
+            }
+        }
+        log.push_str(&format!("App build elapsed_ms={}\n", elapsed.as_millis()));
+    }
     fn tail(mut file: File) -> io::Result<String> {
         use std::io::{Seek, SeekFrom};
         file.seek(SeekFrom::Start(
@@ -794,6 +821,7 @@ mod tests {
     fn synthetic_guest() {
         if std::env::var_os("BRAD_TEST_GUEST_CHILD").is_some() {
             let root = std::env::current_dir().unwrap();
+            compiler::exercise_provisioning(&root);
             let mut buffer = Vec::new();
             run(root.join("share").to_str().unwrap(), "work", &mut buffer).unwrap();
             let evidence: Evidence = serde_json::from_slice(&buffer).unwrap();
@@ -837,21 +865,48 @@ mod tests {
             fs::remove_file("wrong-watch-device").unwrap();
             fs::write("Journey/Checks/Journey.swift", "import XCTest").unwrap();
             assert!(watch::Pair::create("dummy").unwrap().is_none());
+            assert!(evidence.log.lines().any(|line| line
+                .strip_prefix("App build elapsed_ms=")
+                .is_some_and(|ms| ms.parse::<u128>().is_ok())));
+            // Build and hosted tests must use identical app settings, while
+            // the two standalone UI test runners keep their own settings.
+            let commands: Vec<_> = evidence
+                .log
+                .lines()
+                .filter(|line| line.contains("-scheme BradOS "))
+                .collect();
+            assert_eq!(commands.len(), 2, "{}", evidence.log);
+            for flag in [
+                "ARCHS=arm64",
+                "COMPILER_INDEX_STORE_ENABLE=NO",
+                "GCC_GENERATE_DEBUGGING_SYMBOLS=NO",
+                "SWIFT_ENABLE_EXPLICIT_MODULES=NO",
+                "CLANG_ENABLE_EXPLICIT_MODULES=NO",
+                "-jobs 4",
+                "CODE_SIGN_IDENTITY=-",
+                "-disableAutomaticPackageResolution",
+            ] {
+                assert!(
+                    commands.iter().all(|line| line.contains(flag)),
+                    "{flag}: {commands:?}"
+                );
+            }
+            assert_eq!(evidence.log.matches("ARCHS=arm64").count(), 2);
             assert!(evidence.log.contains("-only-testing:BradOSTests"));
             assert!(evidence
                 .log
                 .contains("BradOSTests result bundle passed 72 tests"));
-            assert!(app_tests("other").is_err());
+            assert!(app_tests("other", false).is_err());
             fs::write("malformed-hosted", "").unwrap();
-            assert!(app_tests("dummy").is_err());
+            assert!(app_tests("dummy", false).is_err());
             fs::remove_file("malformed-hosted").unwrap();
             fs::write("empty-hosted", "").unwrap();
-            assert!(app_tests("dummy")
+            assert!(app_tests("dummy", false)
                 .unwrap_err()
                 .to_string()
                 .contains("no successful"));
             fs::write("fail-hosted", "").unwrap();
-            assert!(app_tests("dummy")
+            assert!(app_tests("dummy", false)
                 .unwrap_err()
                 .to_string()
                 .contains("command failed"));
@@ -862,12 +917,15 @@ mod tests {
             fs::remove_file("ios/BradOS/BradOS/GoogleService-Info.plist").unwrap();
             // Prepare extracts the kit again, so use a persistent failure flag.
             fs::write("reject-core", "").unwrap();
-            assert!(
-                journey(root.join("share").to_str().unwrap(), &mut Vec::new(), &mut None)
-                    .unwrap_err()
-                    .to_string()
-                    .contains("BradOSCore tests failed")
-            );
+            assert!(journey(
+                &mut None,
+                root.join("share").to_str().unwrap(),
+                &mut Vec::new(),
+                &mut None
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("BradOSCore tests failed"));
             assert!(evidence.log.contains("com.bradcarter.brad-os"));
             assert!(evidence.log.contains("-disableAutomaticPackageResolution"));
             assert!(evidence.log.contains("CODE_SIGN_IDENTITY=-"));
@@ -957,7 +1015,11 @@ mod tests {
                 }
                 "scripts/factory-worker-test" => "echo \"$@\"; test ! -e reject-core",
                 "xcodebuild" => {
-                    r#"echo "$@"; test ! -e fail-hosted || exit 1; echo "2026-12-22 01:32:✔ Test run with 72 tests in 12 suites passed after 2.258 seconds."; echo "** TEST SUCCEEDED **""#
+                    r#"if test "$1" = build; then
+  mkdir -p dd/CompilationCache.noindex
+  echo cached > dd/CompilationCache.noindex/probe
+fi
+echo "$@"; test ! -e fail-hosted || exit 1; echo "2026-12-22 01:32:✔ Test run with 72 tests in 12 suites passed after 2.258 seconds."; echo "** TEST SUCCEEDED **""#
                 }
                 "xcrun" => {
                     r#"
