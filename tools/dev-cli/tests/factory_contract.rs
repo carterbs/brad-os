@@ -58,6 +58,7 @@ fn protocol_alphabet_matches_specification() {
             Amend,
             Revise,
             Hold,
+            ProjectConflict,
             RetireUnbound,
             RecoverTask,
             Resolve,

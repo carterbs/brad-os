@@ -17,6 +17,7 @@ struct Host<'a, F> {
     checks: &'a BTreeSet<String>,
     paths: BTreeSet<String>,
     bundle: &'a Path,
+    projection: Option<ProjectConflict>,
 }
 impl<F: Fn(&str, Instant) -> Option<serde_json::Value>> Remote for Host<'_, F> {
     fn observe(&self, r: &Request) -> Result<(String, String), String> {
@@ -28,7 +29,8 @@ impl<F: Fn(&str, Instant) -> Option<serde_json::Value>> Remote for Host<'_, F> {
         push(self.dir, r, self.target, self.exe)
     }
     fn verify(&self, r: &Request) -> Result<(), String> {
-        prepare(
+        prepare_with(
+            self.projection.as_ref(),
             self.dir,
             r,
             &self.bundle.canonicalize().map_err(|e| e.to_string())?,
@@ -58,7 +60,12 @@ fn run(g: &mut Git) -> Result<String, String> {
     )?;
     String::from_utf8(out.stdout).map_err(|_| "non UTF-8 Git data".into())
 }
-pub(super) fn prepare(
+#[cfg(test)]
+pub(super) fn prepare(dir:&Path,r:&Request,bundle:&Path,paths:&BTreeSet<String>)->Result<(),String>{
+    prepare_with(None,dir,r,bundle,paths)
+}
+fn prepare_with(
+    projection: Option<&ProjectConflict>,
     dir: &Path,
     r: &Request,
     bundle: &Path,
@@ -148,7 +155,17 @@ pub(super) fn prepare(
         &r.base
     };
     if let Some(a) = &r.resolution {
-        check_resolution(dir, r, a, paths)?;
+        if let Some(x) = projection {
+            require(x.issue == r.issue && x.head == r.head && x.head == a.target.tip
+                && x.base == r.base && r.pr.as_ref() == Some(&x.pr)
+                && a.target.prior.is_none() && a.target.intermediate.is_none(),
+                "changed historical conflict target")?;
+            let tree = projected_tree(dir, x, paths)?;
+            check_paths(dir, &tree, &r.candidate, paths)?;
+            safe_modes(dir,r)?;
+        } else {
+            check_resolution(dir, r, a, paths)?;
+        }
     }
     check_paths(dir, from, &r.candidate, paths)
 }
@@ -300,31 +317,12 @@ fn check_resolution(
     a: &Proposal,
     paths: &BTreeSet<String>,
 ) -> Result<(), String> {
-    let output = git(dir)
-        .args([
-            "merge-tree",
-            "--write-tree",
-            "--name-only",
-            "--no-messages",
-            "-z",
-            &a.target.tip,
-            &r.base,
-        ])
-        .output()
-        .map_err(|e| e.to_string())?;
-    let raw = std::str::from_utf8(&output.stdout).map_err(|_| "non-UTF8 conflict")?;
-    let (tree, names) = raw.split_once('\0').ok_or("missing Git result")?;
-    require(
-        output.status.code() == Some(1)
-            && valid_hex(tree, 40)
-            && names.ends_with('\0')
-            && !names.is_empty()
-            && names.split_terminator('\0').all(|name| {
-                !name.is_empty() && paths.iter().any(|path| Path::new(name).starts_with(path))
-            }),
-        "expected in-scope conflicts",
-    )?;
-    check_paths(dir, tree, &r.candidate, paths)?;
+    let tree = conflicts(dir,&a.target.tip,&r.base,None,paths)?;
+    check_paths(dir,&tree,&r.candidate,paths)?;
+    safe_modes(dir,r)
+}
+
+fn safe_modes(dir:&Path,r:&Request)->Result<(),String>{
     let modes = run(git(dir).args(["diff", "--raw", "--no-renames", "-z", &r.base, &r.candidate]))?;
     for row in modes.split_terminator('\0').step_by(2) {
         let mut parts = row.split_whitespace();
@@ -336,6 +334,10 @@ fn check_resolution(
     }
     Ok(())
 }
+
+mod projection;
+use projection::{conflicts,projected_tree};
+pub(in crate::factory) use projection::projection_preflight;
 
 fn check_paths(dir: &Path, from: &str, to: &str, paths: &BTreeSet<String>) -> Result<(), String> {
     let diff = run(git(dir).args(["diff", "--no-renames", "--name-only", "-z", from, to]))?;
@@ -553,6 +555,8 @@ pub fn host(
         db,
         r,
         &mut Host {
+            projection: r.resolution.as_ref()
+                .map(|a| db.projection(a.run, &s.runs[&a.run])).transpose()?.flatten(),
             target: TARGET,
             exe: &exe,
             fetch: github::get,
@@ -838,6 +842,7 @@ mod tests {
         g(&["update-ref", branch, &r.head]);
         let checks = BTreeSet::from(["ci".into()]);
         let mut host = Host {
+            projection: None,
             dir,
             paths,
             bundle: &bundle,

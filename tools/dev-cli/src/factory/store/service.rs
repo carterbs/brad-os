@@ -250,7 +250,8 @@ impl Store {
         require(
             !matches!(
                 input.command,
-                Command::RetireUnbound(_)
+                Command::ProjectConflict(_)
+                    | Command::RetireUnbound(_)
                     | Command::Restart { .. }
                     | Command::CancelObserved { .. }
                     | Command::WithdrawMerge { .. }
