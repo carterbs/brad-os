@@ -100,7 +100,8 @@ When changing the service protocol, update the model, its replay mapping, negati
 `live_get_activity({})` is an on-demand foreman read. It reports each durable
 run as queued, awaiting input, terminal, unverified ownership, productive,
 quiet, stalled or unknown, along with nullable last activity and tool-running
-facts. Quiet starts at five minutes and stalled at ten minutes of verified
+facts. Escalated ownership remains unverified until ownership is confirmed.
+Quiet starts at five minutes and stalled at ten minutes of verified
 silence. These thresholds are independent of whether a tool is still running.
 The successful turn-start response anchors the initial window without filling
 the last-activity field. Only correlated provider lifecycle timestamps advance

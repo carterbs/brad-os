@@ -142,8 +142,10 @@ fn activity_status(
         .as_deref()
         .and_then(|session| Binding::restore(session).ok())
         .is_some_and(|binding| binding.run() == run);
-    if matches!(attempt.phase, RunPhase::Unknown | RunPhase::Draining)
-        || state.recovering.contains(&run)
+    if matches!(
+        attempt.phase,
+        RunPhase::Unknown | RunPhase::Escalated | RunPhase::Draining
+    ) || state.recovering.contains(&run)
         || attempt.quarantine.is_some()
         || !binding_is_current
     {
@@ -557,6 +559,18 @@ mod tests {
         snapshot.attention.insert(1);
         assert_eq!(
             activity_status(&snapshot, 1, None, 1),
+            "unverified_ownership"
+        );
+        snapshot.attention.clear();
+        snapshot.runs.get_mut(&1).unwrap().phase = RunPhase::Escalated;
+        let recent = Activity {
+            turn_started_at_ms: Some(1),
+            last_activity_at_ms: None,
+            tool_running: Some(false),
+            covered: true,
+        };
+        assert_eq!(
+            activity_status(&snapshot, 1, Some(&recent), 1),
             "unverified_ownership"
         );
         send(&mut db, Actor::Dot, Command::Cancel(1));
