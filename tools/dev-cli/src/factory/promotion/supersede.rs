@@ -447,11 +447,29 @@ pub(in crate::factory::promotion) fn run<G: GitHubProvider>(
             return Err(WORKER.into());
         }
         let worker = verify_source(&mut g, root, &snapshot, entry, &protection)?;
+        // verify_source has checked both parents, the exact PR head's CI and
+        // the complete protected merge tree. A later integration edit can
+        // share a path with a repair without being part of that repair.
+        let fork = git_text(
+            root,
+            &["merge-base", "--all", &worker.base_sha, &worker.head_sha],
+        )?;
+        let fork = fork.trim();
+        if !valid_sha(fork)
+            || !range.iter().any(|sha| sha == fork)
+            || !is_ancestor(root, through, fork)?
+            || changed(root, &worker.base_sha, merge)? != files
+        {
+            return Err(WORKER.into());
+        }
+        // Validate every original input against the actual fork and every
+        // clean output against the verified worker head. Never reverse a
+        // later edit or infer a resolution from the integration tip.
         resolved(
             root,
             through,
-            &worker.base_sha,
-            merge,
+            fork,
+            &worker.head_sha,
             &auto,
             &files,
             &conflicts,

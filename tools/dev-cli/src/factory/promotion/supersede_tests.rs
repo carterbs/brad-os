@@ -5,15 +5,20 @@ use serde_json::{json, Value};
 
 #[test]
 fn dependency_closed_supersession_survives_interrupted_publish() {
-    scenario(true);
+    scenario(true, false);
 }
 
 #[test]
 fn clean_release_delta_needs_no_worker() {
-    scenario(false);
+    scenario(false, false);
 }
 
-fn scenario(conflict: bool) {
+#[test]
+fn later_disjoint_edit_to_a_resolution_file_stays_out_of_frozen_product() {
+    scenario(true, true);
+}
+
+fn scenario(conflict: bool, advance: bool) {
     let f = fixture().unwrap();
     let root = &f.root;
     let run = |args: &[&str]| git(root, args).unwrap();
@@ -139,7 +144,17 @@ fn scenario(conflict: bool) {
         (head, run(&["rev-parse", "HEAD"]))
     };
     fs::create_dir_all(root.join("ios/BradOS")).unwrap();
-    let (head, through) = merge(2, product, "new");
+    let original = if advance {
+        "new\nmiddle\noriginal"
+    } else {
+        "new"
+    };
+    let resolved = if advance {
+        "combined\nmiddle\noriginal"
+    } else {
+        "combined"
+    };
+    let (head, through) = merge(2, product, original);
     let mut item = issue(2);
     item.phase = Phase::Merged(through.clone());
     item.pr = Some("24".into());
@@ -147,8 +162,13 @@ fn scenario(conflict: bool) {
     snapshot.issues.insert(2, item);
     run(&["checkout", "-qb", "worker"]);
     commit(root, other, "keep", "carry").unwrap();
-    let worker = commit(root, app, "combined", "resolve").unwrap();
+    let worker = commit(root, app, resolved, "resolve").unwrap();
     run(&["checkout", "-q", "integration"]);
+    let merge_base = if advance {
+        commit(root, app, "new\nmiddle\nlater", "later product").unwrap()
+    } else {
+        through.clone()
+    };
     run(&["merge", "--no-ff", "-m", "worker repair", "worker"]);
     let repair = run(&["rev-parse", "HEAD"]);
     run(&["push", "origin", "integration"]);
@@ -168,9 +188,10 @@ fn scenario(conflict: bool) {
             pr.base_sha = run(&["rev-parse", "main"]);
         }
         g.pr = Some(pr.clone());
-        for (id, base, head, merged) in
-            [(2, &base, &head, &through), (3, &through, &worker, &repair)]
-        {
+        for (id, base, head, merged) in [
+            (2, &base, &head, &through),
+            (3, &merge_base, &worker, &repair),
+        ] {
             g.extra_prs.push(PullRequest {
                 number: id + 22,
                 state: "closed".into(),
@@ -252,9 +273,16 @@ fn scenario(conflict: bool) {
     assert_eq!(run(&["show", &format!("{new}:{other}")]), "keep");
     assert_eq!(
         run(&["show", &format!("{new}:{app}")]),
-        if conflict { "combined" } else { "release" }
+        if conflict { resolved } else { "release" }
     );
     assert_eq!(run(&["show", &format!("{new}:tools/helper")]), "protected");
+    if advance {
+        assert_eq!(
+            run(&["show", &format!("{repair}:{app}")]),
+            "combined\nmiddle\nlater"
+        );
+        assert!(git(root, &["merge-base", "--is-ancestor", &merge_base, new]).is_err());
+    }
     let mut publish = format!("{request} --publish {}", plan["plan"].as_str().unwrap());
     assert!(check(&format!("{request} --publish wrong")).is_err());
     if conflict {
