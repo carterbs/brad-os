@@ -18,10 +18,16 @@ struct Host<'a, F> {
     paths: BTreeSet<String>,
     bundle: &'a Path,
     projection: Option<ProjectConflict>,
+    carried: Option<(&'a Request, u64)>,
 }
 impl<F: Fn(&str, Instant) -> Option<serde_json::Value>> Remote for Host<'_, F> {
     fn observe(&self, r: &Request) -> Result<(String, String), String> {
         let deadline = Instant::now() + Duration::from_secs(45);
+        if let Some((original, stopped)) = self.carried {
+            let x = &r.resolution.as_ref().ok_or("missing conflict target")?.target;
+            github::carry_refs(original, x, stopped, false, |path| (self.fetch)(path, deadline))
+                .ok_or("changed carried QA refs")?;
+        }
         github::reconciliation_refs(r, self.checks, |path| (self.fetch)(path, deadline))
             .ok_or("unverified protection, PR or refs".into())
     }
@@ -30,7 +36,7 @@ impl<F: Fn(&str, Instant) -> Option<serde_json::Value>> Remote for Host<'_, F> {
     }
     fn verify(&self, r: &Request) -> Result<(), String> {
         prepare_with(
-            self.projection.as_ref(),
+            self.projection.as_ref(), self.carried.map(|(original,_)|original),
             self.dir,
             r,
             &self.bundle.canonicalize().map_err(|e| e.to_string())?,
@@ -62,10 +68,11 @@ fn run(g: &mut Git) -> Result<String, String> {
 }
 #[cfg(test)]
 pub(super) fn prepare(dir:&Path,r:&Request,bundle:&Path,paths:&BTreeSet<String>)->Result<(),String>{
-    prepare_with(None,dir,r,bundle,paths)
+    prepare_with(None,None,dir,r,bundle,paths)
 }
 fn prepare_with(
     projection: Option<&ProjectConflict>,
+    carried: Option<&Request>,
     dir: &Path,
     r: &Request,
     bundle: &Path,
@@ -165,6 +172,9 @@ fn prepare_with(
             safe_modes(dir,r)?;
         } else {
             check_resolution(dir, r, a, paths)?;
+            if let Some(original) = carried {
+                return carried_tree(dir, original, r, &a.target);
+            }
         }
     }
     check_paths(dir, from, &r.candidate, paths)
@@ -175,6 +185,9 @@ fn exact_merge_base(dir:&Path,head:&str,base:&str)->Result<String,String> {
     require(result.lines().count()==1 && valid_hex(result.trim(),40),"ambiguous retained history merge base")?;
     Ok(result.trim().to_owned())
 }
+
+mod inherited;
+use inherited::{carried_tree,changed,literal_only};
 
 fn revision_carry_tree(
     dir: &Path,
@@ -219,45 +232,15 @@ fn revision_carry_tree(
             "verified publication is not an ancestor of carried tip")?;
     }
 
-    let changed = |from: &str, to: &str| -> Result<BTreeSet<String>, String> {
-        Ok(
-            run(git(dir).args(["diff", "--no-renames", "--name-only", "-z", from, to]))?
-                .split_terminator('\0')
-                .map(str::to_owned)
-                .collect(),
-        )
-    };
     require(
-        changed(&r.head, &a.published)? == BTreeSet::from([CARRY_CONTRACT.into()]),
+        changed(dir, &r.head, &a.published)? == BTreeSet::from([CARRY_CONTRACT.into()]),
         "published revision modified more than the contract",
     )?;
-    let literal_only = |from: &str, to: &str| -> Result<(), String> {
-        let read = |revision: &str| -> Result<String, String> {
-            let result=git(dir).args(["show",&format!("{revision}:{CARRY_CONTRACT}")])
-                .output().map_err(|e|e.to_string())?;
-            require(result.status.success(), "missing contract blob")?;
-            String::from_utf8(result.stdout).map_err(|_|"non-UTF8 contract blob".into())
-        };
-        let before=read(from)?;
-        let after=read(to)?;
-        let a:Vec<_>=before.split_inclusive('\n').collect();
-        let b:Vec<_>=after.split_inclusive('\n').collect();
-        require(a.len()==b.len()
-            && a.iter().zip(&b).filter(|(x,y)|x!=y).count()==1
-            && a.iter().zip(&b).filter(|(x,y)|x!=y).all(|(x,y)| {
-                x.ends_with('\n')==y.ends_with('\n') && [x,y].iter().all(|line|
-                    line.strip_suffix('\n').unwrap_or(line)
-                        .strip_prefix("Revision == \"")
-                        .and_then(|v|v.strip_suffix('\"')).is_some_and(|v|valid_hex(v,64)))
-            }),
-            "not a single Revision literal",
-        )
-    };
-    literal_only(&r.head, &a.published)?;
-    literal_only(&r.base, &r.candidate)?;
+    literal_only(dir, &r.head, &a.published)?;
+    literal_only(dir, &r.base, &r.candidate)?;
     let merge_base=exact_merge_base(dir,&r.head,&r.base)?;
     regular_modes(merge_base.trim())?;
-    let retained = changed(merge_base.trim(), &r.head)?;
+    let retained = changed(dir, merge_base.trim(), &r.head)?;
     require(
         !retained.is_empty()
             && retained
@@ -268,7 +251,7 @@ fn revision_carry_tree(
     let mut expected = retained.clone();
     expected.insert(CARRY_CONTRACT.into());
     require(
-        changed(&r.base, &r.candidate)? == expected,
+        changed(dir, &r.base, &r.candidate)? == expected,
         "retained paths changed",
     )?;
     let output = git(dir)
@@ -294,7 +277,7 @@ fn revision_carry_tree(
                 .map(str::to_owned)
                 .collect::<BTreeSet<_>>()
                 == a.conflicts
-            && changed(tree, &r.candidate)? == a.conflicts,
+            && changed(dir, tree, &r.candidate)? == a.conflicts,
         "resolution changed anything outside exact approved conflicts",
     )?;
     let modes = run(git(dir).args(["diff", "--raw", "--no-renames", "-z", &r.base, &r.candidate]))?;
@@ -555,6 +538,10 @@ pub fn host(
         db,
         r,
         &mut Host {
+            carried: r.resolution.as_ref().and_then(|a| {
+                let worker=s.runs.get(&a.run)?;
+                Some((carried::receipt(&s,worker,&a.target)?,worker.parent?))
+            }),
             projection: r.resolution.as_ref()
                 .map(|a| db.projection(a.run, &s.runs[&a.run])).transpose()?.flatten(),
             target: TARGET,
@@ -712,6 +699,44 @@ mod tests {
             .insert(app.into());
         assert!(check(&r, &paths).is_err());
         r.revision_carry.as_mut().unwrap().conflicts.remove(app);
+        // A rejected QA-only submission can be the parent of a real
+        // current-base proposal, but inherited files are never editable.
+        g(&["switch","-c","verified"]);
+        g(&["commit","--allow-empty","-m","rechecked"]);
+        let tip=g(&["rev-parse","HEAD"]);
+        g(&["switch","main"]);
+        put(CARRY_CONTRACT,&lit('e'));
+        put("outside","protected");
+        g(&["add","."]);
+        g(&["commit","-m","advanced"]);
+        let next=g(&["rev-parse","HEAD"]);
+        g(&["switch","verified"]);
+        assert_eq!(git(repo).args(["-c","user.name=Test","-c","user.email=test@example.invalid",
+            "merge","--no-commit","main"]).output().unwrap().status.code(),Some(1));
+        put(CARRY_CONTRACT,&lit('f'));
+        g(&["add","."]);
+        g(&["commit","-m","tested proposal"]);
+        let mut proposed=Request{revision_carry:None,head:r.candidate.clone(),base:next.clone(),
+            resolution:Some(Proposal{run:7,log:"a".repeat(64),target:Resolution{tip,base:next,prior:Some(5),
+                verification_method:Some("verify".into()),intermediate:None}}),..r.clone()};
+        let validate=|req:&mut Request,old:&Request| {
+            req.candidate=g(&["rev-parse","HEAD"]);
+            req.tree=g(&["rev-parse","HEAD^{tree}"]);
+            let bundle=tmp.path().join("proposal.bundle");
+            g(&["bundle","create",bundle.to_str().unwrap(),"verified"]);
+            let dst=tempfile::tempdir().unwrap();
+            prepare_with(None,Some(old),dst.path(),req,&bundle,&BTreeSet::from([CARRY_CONTRACT.into()]))
+        };
+        assert_eq!(validate(&mut proposed,&r),Ok(()));
+        assert!(validate(&mut proposed,&Request{tree:"8".repeat(40),..r.clone()}).is_err());
+        put(CARRY_CONTRACT,"unsafe change");
+        g(&["commit","-am","unsafe","--amend"]);
+        assert!(validate(&mut proposed,&r).is_err());
+        put(CARRY_CONTRACT,&lit('f'));
+        put(app,"tampered");
+        g(&["commit","-am","outside","--amend"]);
+        assert!(validate(&mut proposed,&r).is_err());
+        g(&["switch","issue"]);
         put(app, "unrelated changed payload");
         g(&["add", "."]);
         g(&["commit", "--amend", "--no-edit"]);
@@ -843,6 +868,7 @@ mod tests {
         let checks = BTreeSet::from(["ci".into()]);
         let mut host = Host {
             projection: None,
+            carried: None,
             dir,
             paths,
             bundle: &bundle,

@@ -47,6 +47,10 @@ impl Store {
     pub fn next_actions(&self, s: &Snapshot) -> Vec<NextAction> {
         s.next_actions(&self.policy)
     }
+    pub(super) fn check_carried(&self, s:&Snapshot, run:u64, x:&reconcile::Resolution) -> Result<(),String> {
+        reconcile::carried::authenticate(&self.conn,s,run,x,false)
+    }
+
     pub(super) fn check_intermediate(
         &self,
         state: &Snapshot,
@@ -387,6 +391,7 @@ impl Store {
                 if let Some(chain) = &a.target.intermediate {
                     chain.authenticate(&tx, &old, a.run, &a.target, true)?;
                 }
+                reconcile::carried::authenticate(&tx, &old, a.run, &a.target, true)?;
                 reconcile::baseline::provenance(&tx, &old, request, a)?;
             }
             if let Some(a) = request.adoption.as_ref().filter(|a| a.submitted.is_some()) {

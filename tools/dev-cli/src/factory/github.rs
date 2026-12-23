@@ -26,6 +26,7 @@ mod candidate;
 pub(super) mod cutover;
 mod history;
 mod repair;
+pub(super) use repair::carry_refs;
 pub(super) mod verified;
 
 pub(super) fn supported_checks(checks: &BTreeSet<String>) -> bool {

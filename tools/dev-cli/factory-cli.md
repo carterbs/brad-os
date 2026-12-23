@@ -205,3 +205,26 @@ Use the authenticated stopped-task guide above for the assessment run with no op
 ```
 
 The service verifies launch causes, retired sessions, the failed Check and remote history before starting a new worker. The host repeats the ownership checks on claim and confirmation. Require fresh full verification of the combined tree and the normal task-only proposal. Verify receipt replay, downstream checks and protected integration independently. Never reuse a historical test result or substitute a private bundle for the published tip.
+
+### Recover a rejected evidence-only revision carry
+
+Use this path only when a confirmed literal revision carry was followed by a
+submitted QA commit with the identical tree and a single parent equal to the
+recorded issue head. Verify that the task and issue branches and open PR still
+name that commit. Verify the successful Check, subsequent rejected Publish and
+the immediately blocked successor with no task ref. Preserve both assignments
+and evidence. Do not publish another empty commit.
+
+When integration has a real Revision conflict, use the stopped-task conflict
+proposal guide on that successor. Set `tip` to the submitted QA commit, `base`
+to protected integration and `prior` to its submitted run. Include a
+`verification_method` explaining the previously tested tree, required fresh
+merged-tree checks and the pinned local verification/tla2tools.jar under the
+host bin directory. Omit options and retry_once. Check the request receipt
+before further action.
+
+The worker can edit only the Revision literal. The host reconstructs the merge
+from both parents, checks the inherited path set against the confirmed carry,
+and requires the new proposal's QA and validation log. A lost send must be
+confirmed by exact readback. Never resend a pending publication. Keep the
+existing PR and wait for protected checks on its new head.
