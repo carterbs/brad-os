@@ -2,7 +2,7 @@
 //! SpringBoard. The two XCTest runners share only synthetic guest services.
 use super::*;
 const BUNDLE: &str = "com.bradcarter.brad-os.watchkitapp";
-const APP_PATH: &str = "dd/Build/Products/Debug-watchsimulator/Brad OS Watch.app";
+const APP_PATH: &str = products::WATCH;
 
 pub(in crate::factory::vm) fn requested(source: &str) -> bool {
     source.lines().any(|line| line == "// factory-vm: Watch")

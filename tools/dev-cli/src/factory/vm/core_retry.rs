@@ -108,6 +108,7 @@ fn receipt_covers_the_full_inputs_lease_and_original_logs() {
     let evidence = Evidence {
         bundles: vec![],
         captures: [0, 0],
+        products: None,
         passed: false,
         log: tests::UI_ERROR.into(),
         images: vec![],

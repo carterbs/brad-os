@@ -34,6 +34,16 @@ The service gives each eligible Code turn a random loopback bearer lease via the
 
 The MacSlots model covers five claimants, cancellation, restart and dirty disks. DirtyMac must fail when cleanup is bypassed. Never reassign a guest or share a guest between unrelated builds. A leftover clone fences its slot. Confirm no live owner and stop that exact guest before deleting a stale clone. Never remove a lock to recover capacity.
 
+### Repeating a journey on unchanged source
+
+The broker can reuse the last pair of simulator app bundles within **one worker lease**. A UI failure after compilation can still supply those bundles. Run the next journey normally with a new evidence directory. The source archive digest and qualified image, offline kit and runner must match. Editing only the external Journey.swift preserves the key. Changing the staged app, backend or dependencies invalidates it. Another worker or a fresh turn always starts cold.
+
+The guest packages only the ad hoc signed iPhone and Watch apps before starting the UI journey. After the guest returns its normal result, the broker allows up to 30 seconds to stream the archive into a single anonymous file capped at 128 MiB. The digest checks transfer integrity. The bytes remain untrusted. Only a private copy in the next read-only job enters another disposable guest. That guest verifies both signatures in a staging directory and falls back to the regular build on a miss or invalid bundle. No host extraction, writable mount, shared VM disk or persistent lookup is involved. Each run still starts fresh services and simulators and collects new UI, Watch and hosted test evidence. Product reuse grants no QA credit.
+
+The separate `--brados-core --reuse-core PRIOR_DIRECTORY` option still requires a valid receipt. Switching from a fresh core run to a UI-only retry omits the core wrapper files and changes the source digest. Expect a cold build on that first transition. Subsequent UI-only retries can reuse the matching apps. A normal `--brados-core` request runs core tests even on a product hit. The broker still verifies the exact source export and fresh journey evidence.
+
+Requalify the pool after deploying these binaries. In a disposable lab check for `products=saved` after the cold build and `products=restored` on an unchanged retry in the same lease. Verify fresh screenshots and distinct VM clones, then edit a staged source file and confirm the next job builds again. A discarded transfer or an unavailable product leaves the current QA result intact.
+
 ## Surviving executor restarts
 
 With the [independent broker](../../tools/dev-cli/factory-service.md#independent-vm-broker)

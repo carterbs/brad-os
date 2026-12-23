@@ -22,6 +22,7 @@ pub(super) fn version(root: &Path) -> io::Result<String> {
     digest.update(include_bytes!("broker.rs"));
     digest.update(include_bytes!("supervisor.rs"));
     digest.update(include_bytes!("proof.rs"));
+    digest.update(include_bytes!("products.rs"));
     for input in INPUTS {
         let m = root.join(input).symlink_metadata()?;
         require(m.is_file(), "invalid QA input")?;

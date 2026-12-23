@@ -182,6 +182,7 @@ impl Lease {
         let permit = self.permit.clone();
         let until = self.until;
         thread::spawn(move || {
+            let mut products = products::Cache::default();
             while permit.active() && Instant::now() < until {
                 let (stream, _) = match listener.accept() {
                     Ok(pair) => pair,
@@ -234,7 +235,7 @@ impl Lease {
                         if durable {
                             proof::begin(&root, run)?;
                         }
-                        host::run(&root, &job, &body, || {
+                        host::run(&root, &job, &body, &mut products, || {
                             ready()?;
                             queued_out = until.saturating_duration_since(Instant::now()) < JOB;
                             require(!queued_out && job.active(), "VM admission closed")

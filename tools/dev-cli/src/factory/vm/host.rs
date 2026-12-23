@@ -212,14 +212,33 @@ fn boot(vm: &mut Guest, job: &Path, permit: &Permit) -> io::Result<()> {
     }
     Err(Error::other("VM agent unavailable"))
 }
+// A second, optional transfer keeps untrusted products outside the evidence
+// stream and its 12 MiB ceiling. Failure leaves the original QA result intact.
+fn collect(vm: &Guest, permit: &Permit, expected: String) -> io::Result<File> {
+    let path = format!("/private/tmp/qa/{}", products::ARCHIVE);
+    let mut child = tart(vm.root, &["exec", vm.name, "/bin/cat", &path])
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let stdout = child.stdout.take().unwrap();
+    let root = vm.root.to_owned();
+    let reader =
+        thread::spawn(move || products::receive(&root, stdout, &expected, products::LIMIT));
+    wait(child, 30, permit)?;
+    reader
+        .join()
+        .map_err(|_| Error::other("VM product transfer interrupted"))?
+}
+
 pub(super) fn run(
     root: &Path,
     permit: &Permit,
     body: &[u8],
+    cache: &mut products::Cache,
     mut admit: impl FnMut() -> io::Result<()>,
 ) -> io::Result<Vec<u8>> {
     let (swift, archive) = unpack(body)?;
     let queued = Instant::now();
+    let source = hex(archive);
     admit()?;
     let mut vm = claim_before(root, permit, &mut admit)?;
     admit()?;
@@ -227,7 +246,7 @@ pub(super) fn run(
         "VM QA slot={} queue_ms={} source={} journey={}",
         vm.name,
         queued.elapsed().as_millis(),
-        hex(archive),
+        source,
         hex(swift)
     );
     let dir = tempfile::tempdir_in(root)?;
@@ -235,6 +254,8 @@ pub(super) fn run(
     fs::create_dir(&job)?;
     fs::write(job.join("source.tar.gz"), archive)?;
     fs::write(job.join("Journey.swift"), swift)?;
+    let pool = qualification::version(root)?;
+    let staged = cache.stage(&job, &source, &pool).unwrap_or(false);
     boot(&mut vm, &job, permit)?;
     let mut exec = tart(
         root,
@@ -258,12 +279,26 @@ pub(super) fn run(
         .join()
         .map_err(|_| Error::other("VM output interrupted"))??;
     let evidence: Evidence = serde_json::from_slice(&reply)?;
+    let status = match evidence.products {
+        Some(products::Report::Restored) if staged => "restored",
+        Some(products::Report::Built(digest)) if permit.active() => {
+            match collect(&vm, permit, digest) {
+                Ok(file) if permit.active() && qualification::version(root)? == pool => {
+                    cache.save(&source, &pool, file);
+                    "saved"
+                }
+                _ => "discarded",
+            }
+        }
+        _ => "unavailable",
+    };
     eprintln!(
-        "VM QA slot={} reported_pass={} attachments={} elapsed_ms={}",
+        "VM QA slot={} reported_pass={} attachments={} elapsed_ms={} products={}",
         vm.name,
         evidence.passed,
         evidence.images.len(),
-        queued.elapsed().as_millis()
+        queued.elapsed().as_millis(),
+        status
     );
     Ok(reply)
 }

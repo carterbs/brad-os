@@ -18,6 +18,7 @@ mod guest;
 mod host;
 mod preflight;
 pub(in crate::factory) mod proof;
+mod products;
 mod qualification;
 pub(crate) use broker::Lease;
 pub(crate) use qualification::qualified;
@@ -34,6 +35,8 @@ struct Evidence {
     bundles: Vec<proof::Bundle>,
     #[serde(default)]
     captures: [usize; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    products: Option<products::Report>,
     passed: bool,
     log: String,
     images: Vec<String>,
@@ -463,6 +466,11 @@ pub(in crate::factory) mod integration {
     }
 
     pub(super) fn synthetic_guest(root: &Path) -> PathBuf {
+        for input in qualification::INPUTS {
+            let file = root.join(input);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, "fixture").unwrap();
+        }
         let tart = root.join("tart.app/Contents/MacOS/tart");
         fs::create_dir_all(tart.parent().unwrap()).unwrap();
         fs::write(
@@ -471,7 +479,18 @@ pub(in crate::factory) mod integration {
 echo "$@" >> operations
 case "$1:$3" in
 run:*) exec /bin/sleep 30 ;;
+exec:/bin/cat) test "$4" = /private/tmp/qa/simulator-apps.tar.gz && cat product ;;
 exec:*/factory-vm)
+  if test -f product; then
+    file=$(find . -name simulator-apps.tar.gz -print -quit)
+    if test -n "$file"; then
+      cmp "$file" product || exit 1
+      echo '{"products":"Restored","passed":true,"log":"fresh UI","images":[]}'
+    else
+      cat built.json
+    fi
+    exit 0
+  fi
   archive=$(find . -name source.tar.gz -print -quit)
   if test -e supervised.json; then
     touch guest-running
@@ -493,6 +512,37 @@ esac
         .unwrap();
         fs::set_permissions(&tart, fs::Permissions::from_mode(0o700)).unwrap();
         tart
+    }
+
+    #[test]
+    fn new_guest_reuses_only_matching_products_after_ui_failure() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        synthetic_guest(root);
+        let product = b"\0opaque\xff";
+        fs::write(root.join("product"), product).unwrap();
+        let response = serde_json::json!({
+            "passed": false, "log": "failed UI", "images": [],
+            "products": { "Built": hex(product) }
+        });
+        fs::write(root.join("built.json"), response.to_string()).unwrap();
+        let run = |cache: &mut products::Cache, body: &[u8]| {
+            let reply = host::run(root, &broker::Permit::new(), body, cache, || Ok(())).unwrap();
+            serde_json::from_slice::<Evidence>(&reply).unwrap()
+        };
+        let mut cache = products::Cache::default();
+        let original = b"\0\0\0\x01Asource";
+        assert!(!run(&mut cache, original).passed);
+        let fresh = run(&mut cache, b"\0\0\0\x01Bsource");
+        assert!(fresh.passed);
+        assert_eq!(fresh.log, "fresh UI");
+        assert!(!run(&mut products::Cache::default(), original).passed);
+        assert!(!run(&mut cache, b"\0\0\0\x01Bchanged").passed);
+        let operations = fs::read_to_string(root.join("operations")).unwrap();
+        assert_eq!(operations.matches("clone factory-base").count(), 4);
+        assert_eq!(operations.matches("delete factory-qa-").count(), 4);
+        assert_eq!(operations.matches(":ro").count(), 8);
+        assert_eq!(operations.matches("/bin/cat").count(), 3);
     }
 
     #[test]
