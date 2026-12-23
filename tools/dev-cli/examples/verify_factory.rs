@@ -92,7 +92,7 @@ const CASES: &[TlcCase] = &[
     tlc_case!("UnsafeRecheck", 0),
     tlc_case!("Adoption", 353),
     tlc_case!("Stranded", 0),
-    tlc_case!("LaunchFence", 16),
+    tlc_case!("LaunchFence", 18),
     tlc_case!("UnsafeLaunchFence", 0),
     tlc_case!("FactoryService", 84),
     tlc_case!("UnsafeService", 0),

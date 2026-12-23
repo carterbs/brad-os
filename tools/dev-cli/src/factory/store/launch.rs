@@ -10,15 +10,14 @@ pub(crate) struct Evidence {
 
 impl Store {
     fn launch_tag(
-        &self,
+        conn: &Connection,
         state: &Snapshot,
         run: u64,
         key: &str,
         prompt: &str,
     ) -> Result<String, String> {
         let r = &state.runs[&run];
-        let raw: String = self
-            .conn
+        let raw: String = conn
             .query_row(
                 "SELECT effect FROM outbox WHERE key=? AND sent=1 AND launch=?",
                 params![key, run.to_string()],
@@ -43,6 +42,31 @@ impl Store {
         )))
     }
 
+    // The guarded executor has exclusive dispatch authority. Record its
+    // preflight in the sent transaction. An empty digest cannot arm a turn.
+    // Integration may publish via the host before any provider call.
+    pub(super) fn record_worker_claim(
+        conn: &Connection,
+        state: &Snapshot,
+        key: &str,
+        effect: &Effect,
+    ) -> Result<(), String> {
+        let Effect::Launch { run, spec, .. } = effect else {
+            return Ok(());
+        };
+        match spec.kind {
+            Kind::Integration => return Ok(()),
+            Kind::Planning | Kind::Code | Kind::Check | Kind::Review => {}
+        }
+        let tag = Self::launch_tag(conn, state, *run, key, "")?;
+        conn.execute(
+            "INSERT INTO service_launch(operation,tag,prompt) VALUES(?,?,'')",
+            params![key, tag],
+        )
+        .map_err(error)?;
+        Ok(())
+    }
+
     pub(crate) fn prepare_launch(
         &self,
         state: &Snapshot,
@@ -51,14 +75,18 @@ impl Store {
         text: &str,
     ) -> Result<String, String> {
         let prompt = hash(&text);
-        let tag = self.launch_tag(state, run, key, &prompt)?;
+        let tag = Self::launch_tag(&self.conn, state, run, key, &prompt)?;
+        let initial = Self::launch_tag(&self.conn, state, run, key, "")?;
         let changed = self
             .conn
             .execute(
                 "INSERT INTO service_launch(operation,tag,prompt)
           SELECT key,?2,?3 FROM outbox WHERE key=?1 AND sent=1 AND retired=0
-          AND NOT EXISTS(SELECT 1 FROM service_bindings WHERE operation=?1)",
-                params![key, tag, prompt],
+          AND NOT EXISTS(SELECT 1 FROM service_bindings WHERE operation=?1)
+          ON CONFLICT(operation) DO UPDATE SET tag=excluded.tag,prompt=excluded.prompt
+          WHERE service_launch.prompt='' AND service_launch.tag=?4
+            AND service_launch.thread IS NULL AND service_launch.sealed=0",
+                params![key, tag, prompt, initial],
             )
             .map_err(error)?;
         require(changed == 1, "launch is no longer pending")?;
@@ -69,7 +97,7 @@ impl Store {
     // an unsent operation are mutually exclusive, including after a crash.
     pub(crate) fn arm_launch(&self, key: &str, tag: &str, thread: &str) -> Result<(), String> {
         let n=self.conn.execute("UPDATE service_launch SET thread=?3 WHERE operation=?1 AND tag=?2
-            AND sealed=0 AND thread IS NULL AND EXISTS(SELECT 1 FROM outbox WHERE key=?1 AND retired=0)",
+            AND sealed=0 AND prompt<>'' AND thread IS NULL AND EXISTS(SELECT 1 FROM outbox WHERE key=?1 AND retired=0)",
             params![key,tag,thread]).map_err(error)?;
         require(n == 1, "launch already armed or retired")
     }
@@ -87,7 +115,7 @@ impl Store {
           WHERE launch=? AND sent=1 AND NOT EXISTS(SELECT 1 FROM service_bindings b WHERE b.operation=outbox.key)",
           [run.to_string()],|r|Ok(Evidence{key:r.get(0)?,tag:r.get(1)?,prompt:r.get(2)?,thread:r.get(3)?})).optional().map_err(error)?;
         if let Some(e) = &row {
-            if self.launch_tag(state, run, &e.key, &e.prompt)? != e.tag {
+            if Self::launch_tag(&self.conn, state, run, &e.key, &e.prompt)? != e.tag {
                 return Ok(None);
             }
         }
@@ -107,5 +135,26 @@ impl Store {
     pub(crate) fn seal_unsent(&self, e: &Evidence) -> Result<bool, String> {
         self.conn.execute("UPDATE service_launch SET sealed=1 WHERE operation=?1 AND tag=?2 AND thread IS NULL
           AND NOT EXISTS(SELECT 1 FROM service_bindings WHERE operation=?1)",params![e.key,e.tag]).map(|n|n==1).map_err(error)
+    }
+}
+
+#[test]
+fn host_mutations_and_observations_have_no_preflight_proof() {
+    let db = Connection::open_in_memory().unwrap();
+    let mut spec = fixtures::spec();
+    spec.kind = Kind::Integration;
+    for effect in [
+        Effect::Launch {
+            run: 1,
+            issue: 1,
+            spec: Box::new(spec),
+            runner: "local".into(),
+            head: "base".into(),
+            resume: None,
+        },
+        Effect::Observe { run: 1 },
+    ] {
+        // No schema or run exists, so any attempt to record a marker fails.
+        Store::record_worker_claim(&db, &Snapshot::default(), "key", &effect).unwrap();
     }
 }

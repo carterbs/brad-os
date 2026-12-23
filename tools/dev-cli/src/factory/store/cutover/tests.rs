@@ -201,6 +201,10 @@ fn missing_protection_never_claims_a_launch_or_accepts_drift() {
     assert!(db.guarded_claim(|| panic!("no launch")).unwrap().is_none());
     db.apply(&agree(1)).unwrap();
     assert!(db.guarded_claim(|| false).unwrap().is_none());
+    // Without the service schema the evidence write fails. Roll back sent too.
+    assert!(db.guarded_claim(|| true).is_err());
+    assert!(db.sent().unwrap().is_empty());
+    db.service_init("fixture").unwrap();
     assert!(db.sent().unwrap().is_empty());
     assert!(matches!(
         db.guarded_claim(|| true).unwrap(),

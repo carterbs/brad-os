@@ -422,7 +422,10 @@ impl Store {
             )
             .map_err(error)?;
         let allow = waiting && protected();
-        self.claim_matching(|e| managed(e) && (allow || !matches!(e, Effect::Launch { .. })))
+        self.claim_matching_with(
+            |e| managed(e) && (allow || !matches!(e, Effect::Launch { .. })),
+            Self::record_worker_claim,
+        )
     }
 
     /// Read the immutable assignment even after the launch has retired.
