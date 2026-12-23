@@ -103,11 +103,20 @@ impl Drop for Ticket {
             .retain(|(_, id)| !Arc::ptr_eq(id, &self.0));
     }
 }
+#[cfg(test)]
 fn claim<'a>(root: &'a Path, permit: &Permit) -> io::Result<Guest<'a>> {
+    claim_before(root, permit, || Ok(()))
+}
+fn claim_before<'a>(
+    root: &'a Path,
+    permit: &Permit,
+    mut admit: impl FnMut() -> io::Result<()>,
+) -> io::Result<Guest<'a>> {
     let start = Instant::now();
     let ticket = Ticket::enter(root);
     let mut retry = std::collections::BTreeMap::new();
     while start.elapsed().as_secs() < 1200 && permit.active() {
+        admit()?;
         if !ticket.first(root) {
             thread::sleep(Duration::from_millis(100));
             continue;
@@ -203,10 +212,17 @@ fn boot(vm: &mut Guest, job: &Path, permit: &Permit) -> io::Result<()> {
     }
     Err(Error::other("VM agent unavailable"))
 }
-pub(super) fn run(root: &Path, permit: &Permit, body: &[u8]) -> io::Result<Vec<u8>> {
+pub(super) fn run(
+    root: &Path,
+    permit: &Permit,
+    body: &[u8],
+    mut admit: impl FnMut() -> io::Result<()>,
+) -> io::Result<Vec<u8>> {
     let (swift, archive) = unpack(body)?;
     let queued = Instant::now();
-    let mut vm = claim(root, permit)?;
+    admit()?;
+    let mut vm = claim_before(root, permit, &mut admit)?;
+    admit()?;
     eprintln!(
         "VM QA slot={} queue_ms={} source={} journey={}",
         vm.name,
