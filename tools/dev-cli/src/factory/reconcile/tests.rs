@@ -796,6 +796,7 @@ fn checked_adoption_cli() {
         adoption: None,
         resolution: None,
         recheck: Some(Recheck {
+            correction: None,
             task: "a".into(),
             run: 3,
             published_run: 2,

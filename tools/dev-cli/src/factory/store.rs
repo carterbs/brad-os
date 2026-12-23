@@ -369,6 +369,11 @@ impl Store {
             if let Some(a) = request.adoption.as_ref().filter(|a| a.submitted.is_some()) {
                 a.check_launches(&tx, &old, request)?;
             }
+            if let Some(a) = &request.recheck {
+                if let Some(c) = &a.correction {
+                    c.check_launches(&tx, &old, request, a)?;
+                }
+            }
         }
         if let Some((run, binding)) = retired {
             let session = old
