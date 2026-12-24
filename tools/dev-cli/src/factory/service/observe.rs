@@ -268,7 +268,8 @@ impl Service {
                 }
                 if failed_review(&t, &binding) {
                     client.read(binding.thread()).map(|after| {
-                        let failed = failed_review(&after, &binding);
+                        let failed =
+                            failed_review(&after, &binding) && consistent_failure(&t, &after);
                         (after, false, failed)
                     })
                 } else if stopped(&t, &binding) {
@@ -612,6 +613,20 @@ fn quiet(turn: &Value) -> bool {
         })
 }
 
+// A loaded thread can stay in systemError after a provider safety stop.
+// Require a stable, full terminal turn across both reads before releasing
+// a verifier. Never use this state for a successful result or a writer.
+fn consistent_failure(first: &Value, second: &Value) -> bool {
+    if first["status"]["type"] == "systemError" || second["status"]["type"] == "systemError" {
+        fn latest(s: &Value) -> Option<&Value> {
+            s["turns"].as_array()?.last()
+        }
+        first["status"] == second["status"] && latest(first) == latest(second)
+    } else {
+        true
+    }
+}
+
 // Provider-declared failure of the exact latest turn, never inferred from
 // silence or from notLoaded alone. No retry and no successful receipt.
 fn failed_review(snapshot: &Value, binding: &Binding) -> bool {
@@ -619,10 +634,15 @@ fn failed_review(snapshot: &Value, binding: &Binding) -> bool {
         return false;
     };
     snapshot["id"] == binding.thread()
-        && matches!(
-            snapshot["status"]["type"].as_str(),
-            Some("notLoaded" | "idle")
-        )
+        && match snapshot["status"]["type"].as_str() {
+            Some("notLoaded" | "idle") => true,
+            Some("systemError") => {
+                matches!((t["startedAt"].as_u64(), t["completedAt"].as_u64()),
+                    (Some(start), Some(end)) if start > 0 && start <= end)
+                    && t["items"].as_array().is_some_and(|items| !items.is_empty())
+            }
+            _ => false,
+        }
         && snapshot["status"].get("activeFlags").is_none()
         && t["id"] == binding.turn()
         && !older.iter().any(|v| v["id"] == binding.turn())
@@ -638,6 +658,13 @@ fn failed_read_only_requires_full_bound_terminal_failure() {
     let b = Binding::new(1, "thread".into(), "turn".into()).unwrap();
     let s = json!({"id":"thread","status":{"type":"notLoaded"},"turns":[{"id":"turn","status":"failed","itemsView":"full","error":{"message":"This content was flagged for possible cybersecurity risk."},"items":[{"type":"commandExecution","status":"completed"}]}]});
     assert!(failed_review(&s, &b));
+    let mut loaded = s.clone();
+    loaded["status"]["type"] = json!("idle");
+    assert!(consistent_failure(&s, &loaded));
+    assert!(!consistent_failure(
+        &s,
+        &json!({"status":{"type":"systemError"}})
+    ));
     for (path, v) in [
         ("/status/type", json!("active")),
         ("/turns/0/id", json!("other")),
@@ -919,6 +946,110 @@ mod tests {
             ));
         }
     }
+    fn flagged_turn() -> Value {
+        json!({
+            "id":"thread","status":{"type":"systemError"},
+            "turns":[{"id":"turn","status":"failed","itemsView":"full",
+                "startedAt":20,"completedAt":38,
+                "error":{"message":"This content was flagged for possible cybersecurity risk."},
+                "items":[{"type":"commandExecution","status":"completed"},
+                         {"type":"commandExecution","status":"failed"}]}]
+        })
+    }
+
+    #[test]
+    fn failed_system_error_requires_exact_quiet_dated_safety_stop() {
+        let b = binding(2);
+        let s = flagged_turn();
+        assert!(failed_review(&s, &b));
+        for (path, value) in [
+            ("/id", json!("different")),
+            ("/status/type", json!("active")),
+            ("/turns/0/id", json!("prior")),
+            ("/turns/0/status", json!("completed")),
+            ("/turns/0/error/message", json!("unrelated failure")),
+            ("/turns/0/itemsView", json!("summary")),
+            ("/turns/0/items", json!([])),
+            ("/turns/0/items/1/status", json!("inProgress")),
+            ("/turns/0/startedAt", json!(0)),
+            ("/turns/0/completedAt", json!(19)),
+            ("/turns/0/completedAt", Value::Null),
+        ] {
+            let mut other = s.clone();
+            *other.pointer_mut(path).unwrap() = value;
+            assert!(!failed_review(&other, &b), "{path}");
+        }
+        let mut active = s.clone();
+        active["status"]["activeFlags"] = json!(["waitingOnApproval"]);
+        assert!(!failed_review(&active, &b));
+        let mut ambiguous = s.clone();
+        ambiguous["turns"] = json!([s["turns"][0], s["turns"][0]]);
+        assert!(!failed_review(&ambiguous, &b));
+        assert!(!stopped(&s, &b));
+    }
+
+    #[test]
+    fn system_error_only_blocks_a_verifier_after_two_matching_reads() {
+        use crate::factory::{fixtures, Status};
+        for (kind, change, blocked) in [
+            (Kind::Check, "", true),
+            (Kind::Code, "", false),
+            (Kind::Check, "busy", false),
+            (Kind::Check, "different", false),
+            (Kind::Check, "other-status", false),
+        ] {
+            let dir = tempdir().unwrap();
+            let mut svc = host(dir.path());
+            let (key, _) = svc.db.service_claim().unwrap().unwrap();
+            let planner = Binding::new(1, "planner".into(), "plan".into()).unwrap();
+            svc.db.bind(&key, &json!(planner).to_string()).unwrap();
+            svc.report(1, planner.started(Model::Sol)).unwrap();
+            let mut graph = fixtures::plan();
+            graph.tasks[0].kind = kind;
+            if kind == Kind::Check {
+                graph.tasks[0].paths.clear();
+            }
+            svc.report(1, Report::Plan(graph)).unwrap();
+            let (key, _) = svc.db.service_claim().unwrap().unwrap();
+            let b = binding(2);
+            svc.db.bind(&key, &json!(b).to_string()).unwrap();
+            for report in [b.started(Model::Luna), Report::Unknown, Report::Escalate] {
+                svc.report(2, report).unwrap();
+            }
+            let first = flagged_turn();
+            let mut second = first.clone();
+            match change {
+                "busy" => second["turns"][0]["items"][0]["status"] = json!("inProgress"),
+                "different" => second["turns"][0]["completedAt"] = json!(39),
+                "other-status" => second["status"]["type"] = json!("idle"),
+                _ => {}
+            }
+            let (socket, server) = codex::socket::tests::terminal_reads(vec![first, second]);
+            svc.socket = Some(socket);
+            svc.observe().unwrap();
+            let s = svc.db.snapshot().unwrap();
+            assert_eq!(s.runs[&2].stopped.is_some(), blocked, "{change}");
+            assert_eq!(s.claims().len(), usize::from(!blocked));
+            assert_eq!(s.runs.len(), 2);
+            assert_eq!(s.issues[&1].tasks["a"].retries, 0);
+            assert_eq!(s.issues[&1].tasks["a"].repairs, 0);
+            assert!(!s.proofs.contains_key(&2));
+            let question = svc.db.question(2).unwrap();
+            if blocked {
+                assert_eq!(
+                    s.issues[&1].tasks["a"].status,
+                    Status::Blocked("Provider safety flag".into())
+                );
+                assert!(question.unwrap().contains("Do not automatically retry"));
+            } else {
+                assert!(question.is_none());
+                assert_eq!(s.runs[&2].phase, RunPhase::Escalated);
+            }
+            svc.db.verify_replay().unwrap();
+            server.join().unwrap();
+        }
+    }
+
     #[test]
     fn completed_timer_releases_escalated_writer_only_after_two_quiet_reads() {
         for busy in [false, true] {
