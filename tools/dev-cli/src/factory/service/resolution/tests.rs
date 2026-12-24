@@ -415,3 +415,159 @@ fn exhausted_evidence_submission_gets_one_worker_assessment_only_after_host_conf
         assert!(attempt(&v, true).is_none());
     }
 }
+
+#[test]
+fn fresh_planner_retains_scope_limits_across_a_reset_and_automatic_retry() {
+    let mut s = plan();
+    for (n, note) in [
+        (1, "Only examine the two agreed sources."),
+        (2, "Proposal only. No implementation."),
+        (3, "Reassess the blocker."),
+    ] {
+        let guide = Envelope {
+            id: format!("guide-{n}"),
+            expected: Some(s.version),
+            command: Command::RecoverTask {
+                issue: 1,
+                key: "plan".into(),
+                run: n,
+                action: Recovery::Guide {
+                    rationale: note.into(),
+                    options: None,
+                },
+            },
+            ..agree(1)
+        };
+        s = decide(&s, &guide, &policy()).unwrap().state;
+        let binding = Binding::new(n + 1, "planner".into(), format!("turn-{n}")).unwrap();
+        s.observe(&policy(), n + 1, binding.started(policy().planner.model))
+            .unwrap();
+        s.observe(
+            &policy(),
+            n + 1,
+            Report::Blocked("Planner requires intervention".into()),
+        )
+        .unwrap();
+    }
+    let retry = select(&s, "Can the existing implementation handle this?").unwrap();
+    let next = decide(&s, &retry, &policy()).unwrap().state;
+    let packet = |state: &Snapshot, run| {
+        let mut packet = json!({"task":{"kind":"Planning"}});
+        attach(state, run, &mut packet);
+        packet
+    };
+    let expected = json!([
+        {"run":1, "guidance":"Only examine the two agreed sources."},
+        {"run":2, "guidance":"Proposal only. No implementation."},
+        {"run":3, "guidance":"Reassess the blocker."}
+    ]);
+    assert_eq!(packet(&next, 5)["prior_planner_guidance"], expected);
+    assert_eq!(
+        packet(&next, 4)["prior_planner_guidance"],
+        json!(&expected.as_array().unwrap()[..2])
+    );
+    assert_eq!(next.issues[&1].intent, s.issues[&1].intent);
+    assert!(!next.feedback[&4].contains("multi-source imports"));
+    for change in [
+        |r: &mut Run| r.issue += 1,
+        |r: &mut Run| r.key = "sibling".into(),
+        |r: &mut Run| r.revision += 1,
+        |r: &mut Run| r.parent = Some(3),
+    ] {
+        let mut other = next.clone();
+        change(other.runs.get_mut(&3).unwrap());
+        let prior = packet(&other, 5);
+        assert!(prior["prior_planner_guidance"]
+            .as_array()
+            .is_none_or(|rows| rows.len() <= 1));
+    }
+    assert!(packet(&next, 99).get("prior_planner_guidance").is_none());
+    let mut unbound = next.clone();
+    unbound.runs.remove(&3);
+    assert!(packet(&unbound, 5).get("prior_planner_guidance").is_none());
+    let mut automated = next.clone();
+    automated.feedback.insert(3, next.feedback[&4].clone());
+    assert_eq!(
+        packet(&automated, 5)["prior_planner_guidance"],
+        json!(&expected.as_array().unwrap()[..2])
+    );
+    let mut ordinary = json!({"task":{"kind":"Code"}});
+    attach(&next, 5, &mut ordinary);
+    assert!(ordinary.get("prior_planner_guidance").is_none());
+}
+
+#[test]
+fn cancelled_and_held_planners_survive_migration_and_automatic_recovery() {
+    let agents =
+        Agents::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../factory/agents.toml"))
+            .unwrap();
+    for control in [
+        Command::Cancel(1),
+        Command::Hold {
+            issue: 1,
+            reason: "owner hold".into(),
+        },
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("project.db");
+        let mut db = Store::open(&path, policy()).unwrap();
+        let mut agreed = agree(1);
+        if let Command::Agree { head, .. } = &mut agreed.command {
+            *head = "a".repeat(40);
+        }
+        db.apply(&agreed).unwrap();
+        db.claim_runtime().unwrap().unwrap();
+        let b = Binding::new(1, "planner".into(), "turn".into()).unwrap();
+        for (id, report) in [
+            ("started", b.started(policy().planner.model)),
+            (
+                "blocked",
+                Report::Blocked("Planner requires intervention".into()),
+            ),
+        ] {
+            db.apply(&Envelope {
+                id: id.into(),
+                actor: Actor::Provider,
+                command: Command::Observe { run: 1, report },
+                ..agree(1)
+            })
+            .unwrap();
+        }
+        let blocked = db.snapshot().unwrap();
+        let mut retry = select(&blocked, "How can the worker resolve this?").unwrap();
+        assert!(blocked.execution.is_none());
+        let cancelled = matches!(control, Command::Cancel(_));
+        let protected = db
+            .apply(&Envelope {
+                id: "owner-stop".into(),
+                expected: Some(blocked.version),
+                command: control,
+                ..agree(1)
+            })
+            .unwrap()
+            .state;
+        assert_eq!(protected.issues[&1].phase == Phase::Cancelled, cancelled);
+        assert_eq!(protected.paused.contains(&1), !cancelled);
+        assert!(db.apply(&retry).is_err());
+        drop(db);
+        let mut db = Store::open_existing(&path, policy()).unwrap();
+        for at in [10, 11] {
+            let state = runtime::recover_current(&mut db, at, &agents)
+                .unwrap()
+                .state;
+            assert!(state.execution.is_some());
+            assert_eq!(state.issues, protected.issues);
+            assert_eq!(state.paused, protected.paused);
+            assert_eq!(state.runs, blocked.runs);
+            assert!(state.pending.is_empty());
+            assert!(state.stopped_recovery(1, "plan", 1).is_none());
+            assert!(select(&state, "How can the worker resolve this?").is_none());
+            retry.id = format!("reset-{at}");
+            retry.expected = Some(state.version);
+            retry.at = at;
+            assert!(db.apply(&retry).is_err());
+            assert_eq!(db.snapshot().unwrap(), state);
+        }
+        db.verify_replay().unwrap();
+    }
+}
