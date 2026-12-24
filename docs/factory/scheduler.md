@@ -180,6 +180,8 @@ For a finding recorded before structured evidence was available, the local opera
 
 Only the original Review task can start. The reviewer receives the outstanding report as feedback and the earlier candidate's failure as the regression to check. A new repair requires their independent finding with verified progress, including evidence that the earlier failure is fixed. All previous decisions and charges remain recorded. The one-time owner override retains its original limits.
 
+The executor starts a fresh verifier thread after a finding. The assignment carries the exact observation keys in `finding_format` for each eligible target. Earlier versions could resume a thread that still expected an empty observation list. For that specific failure, use `RecoverTask` with `CompleteFinding`, source `operator-complete-finding` and the same fields as above, naming the incomplete review. The operator may request the missing review evidence once. The host checks that the old thread returned an empty report on the original reassessment, the candidate and dependencies match, all usage is counted, and the previous publication and review are still current. The original report remains in the journal. Only a verifier can run. A typed stop or another missing report cannot use this path.
+
 On restart, the executor reads each bound thread and rejoins an exact active turn to receive subsequent usage events. Rejoining sends only the thread ID and a request to omit history. It supplies no user input, permissions or instructions. A turn that ends while disconnected may lack a final reading. Keep that usage unknown and stop before another paid repair.
 
 ### Foreman routing

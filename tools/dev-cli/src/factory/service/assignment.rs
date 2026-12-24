@@ -265,11 +265,16 @@ mod tests {
                 .insert(1, "Finding from plan: previous regression".into());
             let mut current = s.runs[&1].clone();
             current.deps.insert("a".into(), 3);
+            current.parent = Some(2);
             s.runs.insert(4, current);
+            assert!(result::fresh_verifier(&s, 4));
+            assert!(!result::fresh_verifier(&s, 1));
             let mut p = json!({"task":{}});
             result::assignment(&s, 4, &mut p);
             prepare(&s, 4, &mut p, &mut String::new());
             assert_eq!(p["repair_targets"], json!(["a"]));
+            assert_eq!(p["finding_format"]["a"]["defect"], "defect");
+            assert_eq!(p["finding_format"]["a"]["verified_prior_fix"], "fixed:2");
             assert_eq!(
                 p["repair_history"],
                 json!({"a":{

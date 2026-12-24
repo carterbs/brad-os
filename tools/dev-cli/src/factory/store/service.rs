@@ -252,7 +252,9 @@ impl Store {
                 input.command,
                 Command::ProjectConflict(_)
                     | Command::RecoverTask {
-                        action: Recovery::ReviewOnce(_) | Recovery::RecheckFinding(_),
+                        action: Recovery::ReviewOnce(_)
+                            | Recovery::RecheckFinding(_)
+                            | Recovery::CompleteFinding(_),
                         ..
                     }
                     | Command::RetireUnbound(_)
