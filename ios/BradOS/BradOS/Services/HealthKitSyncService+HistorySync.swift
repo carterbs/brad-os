@@ -225,7 +225,7 @@ extension HealthKitSyncService {
     // MARK: - Helpers
 
     private func backfillState(for key: String, days: Int?) -> HistoryBackfillState {
-        let done = UserDefaults.standard.bool(forKey: key)
+        let done = userDefaults.bool(forKey: key)
         return HistoryBackfillState(
             key: key,
             done: done,
@@ -341,7 +341,7 @@ extension HealthKitSyncService {
 
     private func markBackfillComplete(forKey key: String, done: Bool, shouldMark: Bool) {
         if shouldMark && !done {
-            UserDefaults.standard.set(true, forKey: key)
+            userDefaults.set(true, forKey: key)
         }
     }
 

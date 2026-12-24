@@ -1,6 +1,38 @@
 import SwiftUI
 import BradOSCore
 
+struct ReadinessRecoveryLoadResult {
+    let recovery: RecoveryData?
+    let status: HealthDataLoadStatus
+}
+
+@MainActor
+enum ReadinessRecoveryLoader {
+    static func load(
+        previousRecovery: RecoveryData?,
+        synchronize: @MainActor () async -> Void,
+        fetch: @MainActor () async throws -> RecoveryData?
+    ) async -> ReadinessRecoveryLoadResult {
+        await synchronize()
+
+        do {
+            let recovery = try await fetch()
+            return ReadinessRecoveryLoadResult(
+                recovery: recovery,
+                status: recovery == nil ? .empty : .loaded
+            )
+        } catch let error as APIError where error.isNotFoundError {
+            return ReadinessRecoveryLoadResult(recovery: nil, status: .empty)
+        } catch {
+            DebugLogger.error(
+                "Failed to load recovery from API: \(error)",
+                attributes: ["source": "ReadinessCard"]
+            )
+            return ReadinessRecoveryLoadResult(recovery: previousRecovery, status: .failed)
+        }
+    }
+}
+
 /// Dashboard card displaying recovery/readiness status from Firebase.
 ///
 /// Architecture: HealthKit → Firebase → App
@@ -79,23 +111,16 @@ struct ReadinessCard: View {
         loadStatus = .loading
         defer { isLoading = false }
 
-        // Sync HealthKit to Firebase first (ensures fresh data)
-        await syncService.sync()
-
-        // Fetch the latest recovery snapshot from Firebase
-        do {
-            let snapshot = try await DefaultAPIClient.concrete.getLatestRecovery()
-            recovery = snapshot?.toRecoveryData()
-            loadStatus = recovery == nil ? .empty : .loaded
-        } catch {
-            if let apiError = error as? APIError, apiError.isNotFoundError {
-                recovery = nil
-                loadStatus = .empty
-                return
+        let result = await ReadinessRecoveryLoader.load(
+            previousRecovery: recovery,
+            synchronize: { await syncService.sync() },
+            fetch: {
+                let snapshot = try await DefaultAPIClient.concrete.getLatestRecovery()
+                return snapshot?.toRecoveryData()
             }
-            DebugLogger.error("Failed to load recovery from API: \(error)", attributes: ["source": "ReadinessCard"])
-            loadStatus = .failed
-        }
+        )
+        recovery = result.recovery
+        loadStatus = result.status
     }
 
     // MARK: - Loading State

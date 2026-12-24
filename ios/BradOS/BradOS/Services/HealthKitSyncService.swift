@@ -20,7 +20,25 @@ class HealthKitSyncService: ObservableObject {
     // MARK: - Private Properties
 
     let healthKitManager: HealthKitManager
+    let userDefaults: UserDefaults
     private let minimumSyncInterval: TimeInterval = 3600 // 1 hour
+    private let syntheticQAEnabled: Bool
+    private let recoveryDataLoader: (@MainActor (Bool) async throws -> (RecoveryData, RecoveryBaseline?))?
+    private let historySyncRunner: (@MainActor (Bool) async -> HealthSyncReport)?
+    private let recoveryUploader: (@MainActor (RecoveryData, RecoveryBaseline?) async throws -> Void)?
+
+    private enum SyncFlightKind {
+        case full
+        case metric
+    }
+
+    private struct SyncFlight {
+        let id: UUID
+        let kind: SyncFlightKind
+        let task: Task<Void, Never>
+    }
+
+    private var activeSyncFlight: SyncFlight?
 
     /// UserDefaults key for persisting last sync date
     private let lastSyncKey = "healthkit_last_sync_date"
@@ -32,11 +50,23 @@ class HealthKitSyncService: ObservableObject {
 
     // MARK: - Initialization
 
-    init(healthKitManager: HealthKitManager) {
+    init(
+        healthKitManager: HealthKitManager,
+        userDefaults: UserDefaults = .standard,
+        syntheticQAEnabled: Bool = SyntheticQAConfiguration.isEnabled,
+        recoveryDataLoader: (@MainActor (Bool) async throws -> (RecoveryData, RecoveryBaseline?))? = nil,
+        historySyncRunner: (@MainActor (Bool) async -> HealthSyncReport)? = nil,
+        recoveryUploader: (@MainActor (RecoveryData, RecoveryBaseline?) async throws -> Void)? = nil
+    ) {
         self.healthKitManager = healthKitManager
-        guard !SyntheticQAConfiguration.isEnabled else { return }
+        self.userDefaults = userDefaults
+        self.syntheticQAEnabled = syntheticQAEnabled
+        self.recoveryDataLoader = recoveryDataLoader
+        self.historySyncRunner = historySyncRunner
+        self.recoveryUploader = recoveryUploader
+        guard !syntheticQAEnabled else { return }
         // Load persisted last sync date
-        if let storedDate = UserDefaults.standard.object(forKey: lastSyncKey) as? Date {
+        if let storedDate = userDefaults.object(forKey: lastSyncKey) as? Date {
             lastSyncDate = storedDate
         }
     }
@@ -53,7 +83,7 @@ class HealthKitSyncService: ObservableObject {
 
     /// Sync only if enough time has passed since last sync
     func syncIfNeeded() async {
-        guard !SyntheticQAConfiguration.isEnabled else { return }
+        guard !syntheticQAEnabled else { return }
         guard needsSync else {
             DebugLogger.warn("Skipping sync — last sync was \(Int(Date().timeIntervalSince(lastSyncDate ?? .distantPast)))s ago", attributes: ["source": "HealthKitSyncService"])
             return
@@ -63,7 +93,7 @@ class HealthKitSyncService: ObservableObject {
 
     /// Performs a recent-only sync suitable for a short HealthKit background wake.
     func syncForBackground() async {
-        guard !SyntheticQAConfiguration.isEnabled else { return }
+        guard !syntheticQAEnabled else { return }
         // HealthKit already coalesces observer delivery to the requested hourly cadence.
         // Do not acknowledge a newly delivered sample solely because foreground sync ran recently.
         await performSync(mode: .background)
@@ -71,7 +101,7 @@ class HealthKitSyncService: ObservableObject {
 
     /// Force a sync regardless of timing
     func sync() async {
-        guard !SyntheticQAConfiguration.isEnabled else { return }
+        guard !syntheticQAEnabled else { return }
         await performSync(mode: .foreground)
     }
 
@@ -83,14 +113,41 @@ class HealthKitSyncService: ObservableObject {
     }
 
     private func performSync(mode: SyncMode) async {
-        guard !isSyncing else {
-            DebugLogger.warn("Already syncing, skipping", attributes: ["source": "HealthKitSyncService"])
-            HealthKitBackgroundLogger.info("Observer joined an in-progress health sync")
+        if let activeSyncFlight {
+            DebugLogger.info("Waiting for in-progress sync", attributes: ["source": "HealthKitSyncService"])
+            if mode == .background {
+                HealthKitBackgroundLogger.info("Observer joined an in-progress health sync")
+            }
+            await activeSyncFlight.task.value
+            if activeSyncFlight.kind == .metric {
+                await performSync(mode: mode)
+            }
             return
         }
 
-        isSyncing = true
-        defer { isSyncing = false }
+        await runInSyncFlight(kind: .full) { await self.runSync(mode: mode) }
+    }
+
+    private func runInSyncFlight(
+        kind: SyncFlightKind,
+        operation: @escaping @MainActor () async -> Void
+    ) async {
+        let id = UUID()
+        let task = Task { @MainActor [self] in
+            isSyncing = true
+            defer {
+                isSyncing = false
+                if activeSyncFlight?.id == id {
+                    activeSyncFlight = nil
+                }
+            }
+            await operation()
+        }
+        activeSyncFlight = SyncFlight(id: id, kind: kind, task: task)
+        await task.value
+    }
+
+    private func runSync(mode: SyncMode) async {
 
         if let setupIssue = await setupIssue(for: mode) {
             latestReport = setupReport(for: setupIssue)
@@ -113,7 +170,7 @@ class HealthKitSyncService: ObservableObject {
 
         if latestReport.canAdvanceLastSync {
             lastSyncDate = Date()
-            UserDefaults.standard.set(lastSyncDate, forKey: lastSyncKey)
+            userDefaults.set(lastSyncDate, forKey: lastSyncKey)
         }
         DebugLogger.info(
             "Sync completed: \(latestReport.summary)",
@@ -145,10 +202,14 @@ class HealthKitSyncService: ObservableObject {
         }
 
         do {
-            try await sendSyncRequest(
-                recovery: recoveryResult.recovery,
-                baseline: recoveryResult.baseline
-            )
+            if let recoveryUploader {
+                try await recoveryUploader(recoveryResult.recovery, recoveryResult.baseline)
+            } else {
+                try await sendSyncRequest(
+                    recovery: recoveryResult.recovery,
+                    baseline: recoveryResult.baseline
+                )
+            }
             return .synced(count: 1)
         } catch {
             DebugLogger.error(
@@ -163,6 +224,10 @@ class HealthKitSyncService: ObservableObject {
         recovery: RecoveryData,
         baseline: RecoveryBaseline?
     ) {
+        if let recoveryDataLoader {
+            return try await recoveryDataLoader(mode == .background)
+        }
+
         switch mode {
         case .foreground:
             let recovery = try await healthKitManager.calculateRecoveryScore()
@@ -174,6 +239,10 @@ class HealthKitSyncService: ObservableObject {
     }
 
     private func syncHistory(for mode: SyncMode) async -> HealthSyncReport {
+        if let historySyncRunner {
+            return await historySyncRunner(mode == .background)
+        }
+
         switch mode {
         case .foreground:
             async let weightSync = syncWeightHistory()
@@ -210,33 +279,33 @@ class HealthKitSyncService: ObservableObject {
 
     /// Force sync only weight data from HealthKit to Firebase
     func forceSyncWeight() async {
-        guard !SyntheticQAConfiguration.isEnabled else { return }
-        await performSingleMetricSync(.weight) { await syncWeightHistory() }
+        guard !syntheticQAEnabled else { return }
+        await performSingleMetricSync(.weight) { await self.syncWeightHistory() }
     }
 
     /// Force sync only HRV data from HealthKit to Firebase
     func forceSyncHRV() async {
-        guard !SyntheticQAConfiguration.isEnabled else { return }
-        await performSingleMetricSync(.hrv) { await syncHRVHistory() }
+        guard !syntheticQAEnabled else { return }
+        await performSingleMetricSync(.hrv) { await self.syncHRVHistory() }
     }
 
     /// Force sync only RHR data from HealthKit to Firebase
     func forceSyncRHR() async {
-        guard !SyntheticQAConfiguration.isEnabled else { return }
-        await performSingleMetricSync(.rhr) { await syncRHRHistory() }
+        guard !syntheticQAEnabled else { return }
+        await performSingleMetricSync(.rhr) { await self.syncRHRHistory() }
     }
 
     /// Force sync only sleep data from HealthKit to Firebase
     func forceSyncSleep() async {
-        guard !SyntheticQAConfiguration.isEnabled else { return }
-        await performSingleMetricSync(.sleep) { await syncSleepHistory() }
+        guard !syntheticQAEnabled else { return }
+        await performSingleMetricSync(.sleep) { await self.syncSleepHistory() }
     }
 
     /// Force sync recovery snapshot to Firebase
     func forceSyncRecovery() async {
-        guard !SyntheticQAConfiguration.isEnabled else { return }
+        guard !syntheticQAEnabled else { return }
         await performSingleMetricSync(.recovery) {
-            await syncRecovery(for: .foreground)
+            await self.syncRecovery(for: .foreground)
         }
     }
 
@@ -263,11 +332,18 @@ class HealthKitSyncService: ObservableObject {
 
     private func performSingleMetricSync(
         _ metric: HealthSyncMetric,
+        operation: @escaping () async -> HealthSyncOutcome
+    ) async {
+        guard activeSyncFlight == nil else { return }
+        await runInSyncFlight(kind: .metric) {
+            await self.runSingleMetricSync(metric, operation: operation)
+        }
+    }
+
+    private func runSingleMetricSync(
+        _ metric: HealthSyncMetric,
         operation: () async -> HealthSyncOutcome
     ) async {
-        guard !isSyncing else { return }
-        isSyncing = true
-        defer { isSyncing = false }
 
         if let setupIssue = await setupIssue(for: .foreground) {
             latestReport = setupReport(for: setupIssue, metrics: [metric])
@@ -291,10 +367,10 @@ class HealthKitSyncService: ObservableObject {
 
     /// Reset backfill flags so next sync does a full 10-year backfill for all types
     func resetBackfill() {
-        guard !SyntheticQAConfiguration.isEnabled else { return }
-        UserDefaults.standard.removeObject(forKey: hrvBackfillCompleteKey)
-        UserDefaults.standard.removeObject(forKey: rhrBackfillCompleteKey)
-        UserDefaults.standard.removeObject(forKey: sleepBackfillCompleteKey)
+        guard !syntheticQAEnabled else { return }
+        userDefaults.removeObject(forKey: hrvBackfillCompleteKey)
+        userDefaults.removeObject(forKey: rhrBackfillCompleteKey)
+        userDefaults.removeObject(forKey: sleepBackfillCompleteKey)
         DebugLogger.info("Backfill flags reset — next sync will do full backfill", attributes: ["source": "HealthKitSyncService"])
     }
 
