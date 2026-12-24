@@ -451,8 +451,20 @@ impl Service {
                             outcome = special;
                         }
                     }
+                    let mut handoff = None;
+                    if let Some((report, note)) = resolution::verification::review(
+                        &state, run, &outcome,
+                        |commit, tree| {
+                            resolution::verification::receipt(
+                                &vm::supervisor::pool(), &state, run, commit, tree,
+                            )
+                        },
+                    ) {
+                        outcome = report;
+                        handoff = note;
+                    }
                     if !review && matches!(outcome, Report::Blocked(_)) {
-                        if let Some(question) = proof.or_else(|| foreman_question(text)) {
+                        if let Some(question) = handoff.or(proof).or_else(|| foreman_question(text)) {
                             if let Some(special) = decisions::report(&question) {
                                 outcome = special;
                             } else if issue.tasks[&attempt.key].spec.contract.is_none()

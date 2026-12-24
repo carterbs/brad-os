@@ -62,3 +62,30 @@ pub(super) fn verify(
         integration,
     })
 }
+
+// Read-only continuation also fences an unexpected issue update or a
+// possible publication by the stopped attempt. Never infer absence from 404.
+pub(in crate::factory) fn verification(
+    issue: u64,
+    recorded: &str,
+    number: &str,
+    run: u64,
+    mut fetch: impl FnMut(&str) -> Option<Value>,
+) -> Option<TrackedMerge> {
+    let merged = verify(issue, recorded, number, &mut fetch)?;
+    let mut api = Api {
+        repo: BRADOS,
+        base: INTEGRATION,
+        fetch,
+    };
+    (!merged.exact_head
+        && api
+            .read(&format!(
+                "git/matching-refs/heads/factory/task-{issue}-{run}"
+            ))?
+            .as_array()?
+            .is_empty()
+        && api.tip(&format!("factory/issue-{issue}"))? == merged.pr_head
+        && api.tip(INTEGRATION)? == merged.integration)
+        .then_some(merged)
+}
