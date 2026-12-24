@@ -137,7 +137,9 @@ impl Service {
         if self.db.bind(&e.key, &json!(binding).to_string()).is_err() {
             return Ok(false);
         }
-        self.report(run, binding.started(state.runs[&run].model))?;
+        // The two correlated reads establish the turn; restore ownership only
+        // through the settings-aware gate used by an ordinary live observation.
+        self.confirm_started(run, &binding)?;
         Ok(true)
     }
 }

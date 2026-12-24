@@ -499,6 +499,13 @@ struct ProviderFixture {
     interrupt_count: usize,
     resume_count: usize,
     resumed_turn_start_count: usize,
+    lose_successor_start_reply: bool,
+    successor_start_reply_dropped: bool,
+    successor_start_tag: Option<String>,
+    successor_start_input: Option<String>,
+    successor_turn: Option<String>,
+    recovery_read_count: usize,
+    interrupts: Vec<(String, String)>,
     ambiguous_interrupt: bool,
     missing_checkpoint_transcript: bool,
     resume_loses_checkpoint: bool,
@@ -563,6 +570,7 @@ fn serve_provider_connection(stream: TcpStream, state: &Arc<Mutex<ProviderFixtur
         }
         state.lock().unwrap().methods.push(method.to_owned());
         let params = &request["params"];
+        let mut drop_reply = false;
         let result = match method {
             "initialize" => json!({"userAgent":format!(
                 "codex/{} synthetic-loopback",
@@ -616,7 +624,15 @@ fn serve_provider_connection(stream: TcpStream, state: &Arc<Mutex<ProviderFixtur
                     assert_eq!(prompt["task"]["key"], "a");
                     fixture.resumed_turn_start_count += 1;
                     fixture.successor_started = true;
+                    let input = params["input"][0]["text"].as_str().unwrap().to_owned();
+                    let tag = params["clientUserMessageId"].as_str().unwrap().to_owned();
                     fixture.resumed_prompt = Some(prompt);
+                    fixture.successor_start_input = Some(input);
+                    fixture.successor_start_tag = Some(tag);
+                    fixture.successor_turn = Some("astra-turn".into());
+                    drop_reply = fixture.lose_successor_start_reply
+                        && !fixture.successor_start_reply_dropped;
+                    fixture.successor_start_reply_dropped |= drop_reply;
                     fixture.turns.insert(thread_id.into(), "astra-turn".into());
                     json!({"turn":{"id":"astra-turn"}})
                 } else {
@@ -633,12 +649,13 @@ fn serve_provider_connection(stream: TcpStream, state: &Arc<Mutex<ProviderFixtur
                 }
             }
             "turn/interrupt" => {
-                assert_eq!(params["threadId"], "luna-thread");
-                assert_eq!(params["turnId"], "luna-turn");
+                let thread_id = params["threadId"].as_str().unwrap().to_owned();
+                let turn_id = params["turnId"].as_str().unwrap().to_owned();
                 let mut fixture = state.lock().unwrap();
+                fixture.interrupts.push((thread_id.clone(), turn_id));
                 fixture.interrupt_count += 1;
-                let ambiguous = fixture.ambiguous_interrupt;
-                if !ambiguous {
+                let ambiguous = thread_id == "luna-thread" && fixture.ambiguous_interrupt;
+                if !ambiguous && thread_id == "luna-thread" {
                     fixture.interrupted = true;
                 }
                 drop(fixture);
@@ -684,7 +701,22 @@ fn serve_provider_connection(stream: TcpStream, state: &Arc<Mutex<ProviderFixtur
                         ]
                     })
                 };
-                let history = if thread_id == "luna-thread"
+                let history = if thread_id == "luna-thread" && fixture.successor_start_reply_dropped
+                {
+                    fixture.recovery_read_count += 1;
+                    fixture.retained_transcript_seen = true;
+                    let current_turn = fixture.successor_turn.as_ref().unwrap();
+                    let input = fixture.successor_start_input.as_ref().unwrap();
+                    let tag = fixture.successor_start_tag.as_ref().unwrap();
+                    json!([
+                        retained,
+                        {"id":current_turn,"status":"inProgress","error":null,"itemsView":"full",
+                         "items":[
+                            {"type":"userMessage","clientId":tag,"content":[{"type":"text","text":input}]},
+                            {"type":"commandExecution","status":"inProgress"}
+                         ]}
+                    ])
+                } else if thread_id == "luna-thread"
                     && fixture.resumed
                     && !fixture.successor_started
                     && fixture.resume_loses_checkpoint
@@ -719,6 +751,9 @@ fn serve_provider_connection(stream: TcpStream, state: &Arc<Mutex<ProviderFixtur
             }
             other => panic!("unexpected App Server method: {other}"),
         };
+        if drop_reply {
+            return;
+        }
         respond(&mut ws, &request, result);
     }
 }
@@ -729,6 +764,7 @@ enum HandoffScenario {
     MissingTranscript,
     ResumeUnsupported,
     ResumeLosesCheckpoint,
+    LostTurnStartReply,
 }
 
 #[test]
@@ -749,6 +785,11 @@ fn model_override_blocks_when_runner_cannot_resume_checkpoint() {
 #[test]
 fn model_override_blocks_when_resumed_thread_loses_verified_checkpoint() {
     run_model_override_scenario(HandoffScenario::ResumeLosesCheckpoint);
+}
+
+#[test]
+fn model_override_recovers_dropped_successor_turn_start_after_restart() {
+    run_model_override_scenario(HandoffScenario::LostTurnStartReply);
 }
 
 fn run_model_override_scenario(scenario: HandoffScenario) {
@@ -809,6 +850,7 @@ fn run_model_override_scenario(scenario: HandoffScenario) {
         ambiguous_interrupt: true,
         missing_checkpoint_transcript: scenario == HandoffScenario::MissingTranscript,
         resume_loses_checkpoint: scenario == HandoffScenario::ResumeLosesCheckpoint,
+        lose_successor_start_reply: scenario == HandoffScenario::LostTurnStartReply,
         ..ProviderFixture::default()
     }));
     let stop_provider = Arc::new(AtomicBool::new(false));
@@ -966,7 +1008,9 @@ fn run_model_override_scenario(scenario: HandoffScenario) {
                 assert!(snapshot.runs[&2].checkpoint_digest.is_some());
                 assert!(snapshot.issues[&1].tasks["a"].settings_override.is_some());
             }
-            HandoffScenario::Success | HandoffScenario::ResumeLosesCheckpoint => unreachable!(),
+            HandoffScenario::Success
+            | HandoffScenario::ResumeLosesCheckpoint
+            | HandoffScenario::LostTurnStartReply => unreachable!(),
         }
         service.step().unwrap();
         let unchanged = Store::open_existing(&db_path, policy.clone())
@@ -1026,6 +1070,75 @@ fn run_model_override_scenario(scenario: HandoffScenario) {
         assert_eq!(actual["override"]["handoff"]["successor_run"], 5);
         assert_eq!(actual["override"]["actual"]["tier"], Value::Null);
         drop((service, client, after_restart));
+        stop_provider.store(true, Ordering::SeqCst);
+        provider_thread.join().unwrap();
+        return;
+    }
+    if scenario == HandoffScenario::LostTurnStartReply {
+        {
+            let snapshot = Store::open_existing(&db_path, policy.clone())
+                .unwrap()
+                .snapshot()
+                .unwrap();
+            assert!(snapshot.runs[&2].stopped.is_some());
+            assert!(snapshot.runs[&2].checkpoint_digest.is_some());
+            assert_eq!(snapshot.runs[&5].parent, Some(2));
+            assert_ne!(snapshot.runs[&5].phase, RunPhase::Running);
+            assert!(snapshot.runs[&5].session.is_none());
+            assert_eq!(snapshot.runs[&4].phase, RunPhase::Running);
+            assert_eq!(snapshot.claims().len(), 2);
+        }
+        drop(service);
+        service =
+            Service::open(&db_path, policy.clone(), agents.clone(), &repo, None, false).unwrap();
+        service.step().unwrap();
+        let snapshot = Store::open_existing(&db_path, policy.clone())
+            .unwrap()
+            .snapshot()
+            .unwrap();
+        assert_eq!(snapshot.runs[&5].phase, RunPhase::Running);
+        assert!(snapshot.runs[&5].quarantine.is_none());
+        assert!(snapshot.runs[&5].session.is_some());
+        assert_eq!(
+            snapshot.runs[&5].actual_provider_model.as_deref(),
+            Some("gpt-5.4")
+        );
+        assert_eq!(snapshot.runs[&5].actual_effort.as_deref(), Some("high"));
+        assert_eq!(snapshot.runs[&4].phase, RunPhase::Running);
+        assert_eq!(snapshot.claims().len(), 2);
+        assert_eq!(
+            snapshot.overrides["restart-handoff"].status,
+            OverrideStatus::SuccessorRunning
+        );
+        let actual = client.call(
+            4,
+            "live_get_request",
+            json!({"request_id":"restart-handoff"}),
+        );
+        assert_eq!(actual["override"]["actual"]["tier"], "Astra");
+        assert_eq!(actual["override"]["actual"]["provider_model"], "gpt-5.4");
+        assert_eq!(actual["override"]["actual"]["effort"], "high");
+        assert_eq!(actual["override"]["handoff"]["status"], "successor_running");
+        let provider = provider_state.lock().unwrap();
+        assert!(provider.successor_start_reply_dropped);
+        assert_eq!(provider.resume_count, 1);
+        assert_eq!(provider.resumed_turn_start_count, 1);
+        assert!(provider.retained_transcript_seen);
+        assert_eq!(provider.recovery_read_count, 2);
+        assert_eq!(provider.interrupt_count, 1);
+        assert_eq!(
+            provider.interrupts,
+            vec![("luna-thread".into(), "luna-turn".into())]
+        );
+        let input = provider.successor_start_input.as_ref().unwrap();
+        let prompt: Value = serde_json::from_str(input).unwrap();
+        assert_eq!(prompt["run"], 5);
+        assert_eq!(prompt["issue"], 1);
+        assert_eq!(prompt["task"]["key"], "a");
+        assert!(!provider.successor_start_tag.as_ref().unwrap().is_empty());
+        assert_eq!(provider.successor_turn.as_deref(), Some("astra-turn"));
+        drop(provider);
+        drop((service, client));
         stop_provider.store(true, Ordering::SeqCst);
         provider_thread.join().unwrap();
         return;
