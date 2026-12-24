@@ -2,6 +2,8 @@
 
 The live adapter applies the compiled Mac instructions to ordinary work. New Code tasks carry the Worker QA v1 rationale. Their commits must record tests, self-review, UI observations or a justified non-UI exclusion, and the exact Git tree. The observer reads the task commit directly. It rejects missing, duplicate or stale fields. These are worker reports. The host cannot infer visual correctness from a commit message. Private artifacts, existing task graphs, active turns and held work retain their original contracts.
 
+The worker decides what to test and whether the evidence supports the change. Explain the risks, tests, exclusions and limits against each criterion. Preserve explicitly assigned checks, repository requirements, independent reviews, CI and the release process. A lease makes simulator testing available. Incidental words in the task description do not require a guest. For example, a Codex App Server protocol change can be tested with a loopback provider.
+
 The worker owns repairs and repeat verification. An Inspector is optional for an identified exceptional risk. Branch protection remains mandatory. The Integration node keeps its existing dependencies, durable claim and recovery behavior. On a current base the trusted service reconciles all PR history for the issue ref, uses the scoped PR grant at most once and lets the existing observer verify the exact PR and checks. A divergent base gets a read-profile validation turn for the existing clean refresh protocol. A conflict, uncertain write or closed PR needs reconciliation. Never recreate or discard an old candidate. Only the protected merge executor can request inclusion.
 
 ## Five workers and two local Macs
@@ -49,8 +51,9 @@ the previous selection. The host checks the requested phone, Watch and hosted te
 summaries for positive counts, matching destinations and zero failures or skips.
 It decodes the screenshots, checks that an initial launch image alone cannot pass,
 and compares the received archive against an independent export of the candidate's
-Git tree. The worker's evidence directory cannot supply this proof. A non-native
-Code change that made no VM request can still use a justified `QA-UI: N/A ...`.
+Git tree. The worker's evidence directory cannot supply this proof. When UI testing does not apply, the Code worker records a reason after `QA-UI: N/A`. Ordinary punctuation before the explanation is accepted. A bare exclusion, conflicting entries, failed request or unverified claim of a guest pass cannot supply that evidence.
+
+A worker may reuse a verified submission for the identical tree, assigned source, task, revision and dependency results. The host checks the original run and session against the original transcript and independently exported archive. The newest attempt takes precedence even if its result is pending or invalid. Dedicated native checks and explicit rechecks still require fresh evidence.
 
 These checks establish what the guest reported for the supplied inputs. They do
 not interpret the pixels, prove that the assertions cover the requirement, or

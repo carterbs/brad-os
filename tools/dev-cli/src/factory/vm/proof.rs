@@ -148,6 +148,35 @@ fn load(dir: &Path, id: u64, session: &str, tree: &str) -> io::Result<(String, b
     Ok((t.archive, core))
 }
 
+// A receipt belongs to the run that produced it. Recheck its own binding and
+// archive, without copying it to the retry. A new request, even one which
+// failed, takes precedence over any earlier success.
+fn evidence_run(root: &Path, s: &Snapshot, run: u64) -> Result<u64, String> {
+    let mut id = run;
+    loop {
+        if path(root, id)
+            .join("latest")
+            .try_exists()
+            .map_err(|_| "inaccessible VM evidence")?
+        {
+            return Ok(id);
+        }
+        let Some(previous) = crate::factory::github::prior_submission(s, id) else {
+            return Ok(run);
+        };
+        id = previous;
+    }
+}
+
+fn excluded(s: &str) -> bool {
+    let Some(reason) = s.trim().strip_prefix("N/A") else {
+        return false;
+    };
+    reason
+        .starts_with(|c: char| c.is_whitespace() || matches!(c, ':' | ';' | '-' | '–' | '—' | ','))
+        && reason.chars().any(char::is_alphanumeric)
+}
+
 fn verify_git(
     dir: &Path,
     id: u64,
@@ -187,10 +216,7 @@ fn verify_git(
             .map_err(|_| "inaccessible VM evidence")?
     {
         let mut ui = message.lines().filter_map(|l| l.strip_prefix("QA-UI: "));
-        return Ok(ui
-            .next()
-            .is_some_and(|s| s.starts_with("N/A ") && !s[4..].trim().is_empty())
-            && ui.next().is_none());
+        return Ok(ui.next().is_some_and(excluded) && ui.next().is_none());
     }
     let Ok((archive, core)) = load(dir, id, session, tree) else {
         return Ok(false);
@@ -202,30 +228,39 @@ pub(in crate::factory) fn verified(s: &Snapshot, id: u64, sha: &str) -> Result<b
     if s.project != "brados-live" {
         return Ok(true);
     }
-    let dir = path(&supervisor::pool(), id);
+    verified_at(
+        s,
+        id,
+        sha,
+        &supervisor::pool(),
+        "git@github.com:carterbs/brad-os.git",
+    )
+}
+
+fn verified_at(
+    s: &Snapshot,
+    id: u64,
+    sha: &str,
+    root: &Path,
+    remote: &str,
+) -> Result<bool, String> {
+    let dir = path(root, id);
     if !dir.try_exists().map_err(|_| "inaccessible VM enrollment")? {
         return Ok(true);
     }
     let r = s.runs.get(&id).ok_or("missing VM run")?;
-    let session = r.session.as_deref().ok_or("unbound VM run")?;
     let spec = &s.issues[&r.issue].tasks[&r.key].spec;
-    let optional = spec.kind == Kind::Code
-        && !spec
-            .paths
-            .iter()
-            .any(|p| p == "ios" || p.starts_with("ios/"))
-        && ![&spec.objective, &spec.evidence]
-            .into_iter()
-            .chain(&spec.criteria)
-            .any(|v| crate::factory::service::native_requirement(v));
-    verify_git(
-        &dir,
-        id,
-        session,
-        sha,
-        "git@github.com:carterbs/brad-os.git",
-        optional,
-    )
+    // The worker assesses applicability. A native Check or a dedicated
+    // recheck still requires its own fresh broker evidence.
+    let code = spec.kind == Kind::Code
+        && spec.contract.is_some()
+        && !crate::factory::service::resolution::dedicated_verification(s, id)
+        && !s.recheck_parent(r.parent);
+    let owner = if code { evidence_run(root, s, id)? } else { id };
+    let dir = path(root, owner);
+    let session = s.runs[&owner].session.as_deref().ok_or("unbound VM run")?;
+    let optional = code && owner == id;
+    verify_git(&dir, owner, session, sha, remote, optional)
 }
 
 #[cfg(test)]
@@ -293,6 +328,66 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn only_the_latest_request_for_the_same_verified_source_can_supply_evidence() {
+        use crate::factory::{
+            codex::Binding,
+            github::tests::{attach_proof, check},
+            RunPhase,
+        };
+        let mut s = check();
+        attach_proof(&mut s);
+        let mut run = s.runs[&2].clone();
+        run.phase = RunPhase::Stopped("Submitted".into());
+        run.session = Some(
+            serde_json::to_string(&Binding::new(2, "first".into(), "first".into()).unwrap())
+                .unwrap(),
+        );
+        s.runs.insert(2, run.clone());
+        run.parent = Some(2);
+        run.session = Some(
+            serde_json::to_string(&Binding::new(3, "next".into(), "next".into()).unwrap()).unwrap(),
+        );
+        run.phase = RunPhase::Stopped("Continue".into());
+        s.runs.insert(3, run.clone());
+        run.parent = Some(3);
+        s.runs.insert(4, run);
+        s.proofs.insert(4, s.proofs[&2].clone());
+        for id in [3, 4] {
+            s.assigned_sources.insert(id, "a".repeat(40));
+        }
+        let root = tempfile::tempdir().unwrap();
+        let source = |s: &Snapshot| evidence_run(root.path(), s, 4).unwrap();
+        assert_eq!(source(&s), 4);
+        for id in [2, 4] {
+            fs::create_dir_all(path(root.path(), id)).unwrap();
+        }
+        let old = path(root.path(), 2).join("latest");
+        fs::write(&old, "original").unwrap();
+        assert_eq!(source(&s), 2);
+        for change in [
+            |s: &mut Snapshot| {
+                s.runs.get_mut(&3).unwrap().phase = RunPhase::Stopped("blocked".into())
+            },
+            |s: &mut Snapshot| s.runs.get_mut(&3).unwrap().issue = 9,
+            |s: &mut Snapshot| {
+                s.runs.get_mut(&2).unwrap().deps.insert("changed".into(), 6);
+            },
+            |s: &mut Snapshot| s.proofs.get_mut(&4).unwrap().tree = Some("d".repeat(40)),
+            |s: &mut Snapshot| {
+                s.paused.insert(1);
+            },
+            |s: &mut Snapshot| s.issues.get_mut(&1).unwrap().revision += 1,
+        ] {
+            let mut invalid = s.clone();
+            change(&mut invalid);
+            assert_eq!(source(&invalid), 4);
+        }
+        begin(root.path(), 4).unwrap();
+        assert_eq!(source(&s), 4);
+        assert_eq!(fs::read_to_string(old).unwrap(), "original");
+    }
+
+    #[test]
     fn receipt_requires_exact_independently_fetched_source_and_unmodified_result() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -332,6 +427,20 @@ pub(super) mod tests {
                 .trim()
                 .to_owned()
         };
+        let exclude = |label: &str| {
+            git(&[
+                "-c",
+                "user.name=fixture",
+                "-c",
+                "user.email=fixture@example.org",
+                "commit",
+                "--allow-empty",
+                "-m",
+                label,
+            ]);
+            let id = String::from_utf8(git(&["rev-parse", "HEAD"])).unwrap();
+            verify_git(&dir, 5, "session", id.trim(), repo.to_str().unwrap(), true).unwrap()
+        };
         let sha = commit();
         let tree = String::from_utf8(git(&["write-tree"]))
             .unwrap()
@@ -344,9 +453,51 @@ pub(super) mod tests {
         body.extend(git(&archive_args(&tree, false)));
         let result = serde_json::to_vec(&reply()).unwrap();
         let submit = |body: &[u8]| record(root, 5, "session", &tree, body, &result).unwrap();
+        for reason in [
+            "N/A: scheduler",
+            "N/A; MCP only",
+            "N/A - storage logic",
+            "N/A for docs",
+        ] {
+            assert!(exclude(&format!("QA-UI: {reason}")), "{reason}");
+        }
+        let mut state = crate::factory::github::tests::check();
+        crate::factory::github::tests::attach_proof(&mut state);
+        let mut next = state.runs[&2].clone();
+        next.session = Some("session".into());
+        state.runs.insert(5, next);
+        let genuine = |s: &Snapshot, commit: &str| {
+            verified_at(s, 5, commit, root, repo.to_str().unwrap()).unwrap()
+        };
+        let tip = String::from_utf8(git(&["rev-parse", "HEAD"])).unwrap();
+        assert!(genuine(&state, tip.trim()));
+        let mut mandatory = state.clone();
+        mandatory
+            .issues
+            .get_mut(&1)
+            .unwrap()
+            .tasks
+            .get_mut("a")
+            .unwrap()
+            .spec
+            .kind = Kind::Check;
+        assert!(!genuine(&mandatory, tip.trim()));
+        for bad in [
+            "N/A",
+            "N/A:  ",
+            "N/Anything",
+            "N/A; --",
+            "N/A: CLI\nQA-UI: N/A: test",
+            "passed",
+        ] {
+            assert!(!exclude(&format!("QA-UI: {bad}")), "{bad}");
+        }
         begin(root, 5).unwrap();
+        assert!(!exclude("QA-UI: N/A: no UI"));
         submit(&body);
         assert!(check(&sha));
+        assert!(genuine(&state, &sha));
+        assert!(genuine(&mandatory, &sha));
         assert!(!check("bad"));
         assert!(load(&dir, 6, "session", &tree).is_err());
         assert!(load(&dir, 5, "other", &tree).is_err());

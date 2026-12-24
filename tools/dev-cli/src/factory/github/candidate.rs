@@ -221,20 +221,12 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
         if (self.repo == BRADOS || t.spec.rationale == WORKER_QA) && qa_record(&commit).is_none() {
             return fail("missing worker QA evidence for published tree");
         }
-        let parents = commit["parents"].as_array()?;
+        let origin = self.origin(s, run, parent, &sha, commit)?;
+        let parents = origin.commit["parents"].as_array()?;
         let Some(actual) = parents.first().and_then(|v| oid(&v["sha"])) else {
             return fail("expected a candidate with an issue parent");
         };
-        let retained = if actual != parent
-            && parents.len() == 2
-            && crate::factory::service::resolution::pins(s, run)
-                .is_some_and(|(_, tip, _)| tip == actual)
-        {
-            self.retained_parent(s, run, actual, oid(&parents[1]["sha"])?)?
-        } else {
-            false
-        };
-        if actual != parent && !retained {
+        if actual != parent && !origin.retained {
             // A sibling can already have published before its own check
             // was consumed. Only that specific publication can unblock us.
             for sibling in i.tasks.values() {
@@ -256,16 +248,16 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
             return fail("issue head diverged from the assigned source");
         }
         let publication = match parents.as_slice() {
-            [_] => self.publication(p, s, run, &sha)?,
+            [_] => self.publication(p, s, run, &origin.sha)?,
             [_, second] => {
-                if resolution_evidence(&commit).is_none() {
+                if resolution_evidence(&origin.commit).is_none() {
                     return fail("missing combined tree verification or resolution evidence");
                 }
                 // Compare both histories from the verified first parent. The
                 // assigned source and the issue remain unchanged until Publish.
-                let mut origin = i.clone();
-                origin.head = actual.into();
-                if !self.verified_merge(&origin, t, oid(&second["sha"])?, &sha)? {
+                let mut original = i.clone();
+                original.head = actual.into();
+                if !self.verified_merge(&original, t, oid(&second["sha"])?, &origin.sha)? {
                     return fail("verify both merge parents and preserve the approved delta against protected integration");
                 }
                 Receipt::Published(sha.clone())
@@ -276,6 +268,14 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
             return Some(publication);
         }
         let issue_tip = self.tip(&issue_ref)?;
+        if !origin.refs.is_empty() && issue_tip != sha {
+            return fail("resubmitted candidate is no longer the issue tip");
+        }
+        for (name, original) in &origin.refs {
+            if self.tip(name)? != *original {
+                return None;
+            }
+        }
         if issue_tip == parent || issue_tip == actual {
             return fail("task branch exists but issue head did not advance");
         }

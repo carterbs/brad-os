@@ -23,7 +23,9 @@ pub(super) const CHECKS: [&str; 5] = [
 ];
 
 mod candidate;
+mod resubmission;
 mod retained;
+pub(super) use resubmission::{prior_submission, verified_submission};
 pub(super) use retained::resolution_target;
 pub(super) mod cutover;
 mod history;
@@ -1256,7 +1258,7 @@ pub(super) mod tests {
         inspect("org/name", "main", &policy(), s, only(s), f).unwrap()
     }
 
-    pub(super) fn attach_proof(s: &mut Snapshot) {
+    pub(in crate::factory) fn attach_proof(s: &mut Snapshot) {
         let spec = &mut s
             .issues
             .get_mut(&1)

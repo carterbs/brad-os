@@ -68,6 +68,8 @@ pub(super) fn prepare(s: &Snapshot, run: u64, prompt: &mut Value, instructions: 
         let guidance = vm.lines()
             .filter(|line| !line.starts_with("Only for Code before first publication,") && !line.starts_with("DOT: WAIT_FOR "))
             .collect::<Vec<_>>().join("\n")
+            .replace("For this Code turn use the factory-vm command below for simulator verification.",
+                "You decide if this change needs simulator testing. Keep all explicitly required QA. If no UI test applies, explain why in QA-UI with N/A followed by your reason. If required or chosen, follow the factory-vm instructions below. A lease is not a requirement to run a guest.")
             .replace("Report the exact assigned head, tested tree, observations, unrun cases and private evidence references using the Check result schema.",
                 "Keep the tested tree, unrun cases and private evidence references in HANDOFF.md. Submit observations with the assigned head and an empty tree.")
             .replace("Report blocked with the run number, git write-tree, completed checks and missing checks.",
@@ -163,6 +165,7 @@ mod tests {
         ] {
             assert!(vm.contains(keep), "{keep}");
         }
+        assert!(vm.contains("You decide if this change needs simulator testing"));
         assert!(!vm.contains("WAIT_FOR") && !vm.contains("Report blocked"));
         for keep in [
             "Private network restriction",
@@ -233,6 +236,9 @@ mod tests {
             assert!(text.contains("If a sibling advanced the issue"));
             assert!(text.contains("A changed tree requires renewed verification"));
             assert!(text.contains("GitHub checks mergeability"));
+            assert!(text.contains("You decide which additional tests are necessary"));
+            assert!(text.contains("Do not create an empty commit"));
+            assert!(text.contains("escalate to the foreman"));
         }
     }
 
