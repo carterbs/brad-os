@@ -392,6 +392,7 @@ impl Service {
                             result::parse(text, &assigned, &issue.tasks[&attempt.key].spec);
                         match answer {
                             Report::Finding { ref task, .. }
+                            | Report::ReviewedFinding(ReviewedFinding { ref task, .. })
                                 if !state.repair_targets(run).contains(task) =>
                             {
                                 Report::Blocked("Invalid repair target".into())

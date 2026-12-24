@@ -41,7 +41,9 @@ fn receipt(db: &mut Store, result: Receipt) {
     apply(db, Command::Receipt { key, result });
 }
 
-fn journal(db: &mut Store, skip: u64) -> (Snapshot, Envelope) {
+mod progress;
+
+fn planned(db: &mut Store, skip: u64) {
     db.service_init("reviewed-repair").unwrap();
     let mut initial = agree(1);
     if let Command::Agree { head, .. } = &mut initial.command {
@@ -81,6 +83,10 @@ fn journal(db: &mut Store, skip: u64) -> (Snapshot, Envelope) {
             report: Report::Plan(graph),
         },
     );
+}
+
+fn journal(db: &mut Store, skip: u64) -> (Snapshot, Envelope) {
+    planned(db, skip);
     for run in 2..=4 {
         start(db, run, skip);
         let proof = TaskProof {

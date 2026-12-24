@@ -213,6 +213,7 @@ impl Snapshot {
                         && matches!(report, Report::Finding { .. }))),
             "invalid handoff owner",
         )?;
+        let mut decision = review_progress::Decision::Ordinary;
         let (status, feedback, finding) = match report {
             Report::Continue(reason) => {
                 require(safe_note(&reason), "invalid checkpoint")?;
@@ -238,6 +239,26 @@ impl Snapshot {
                     Status::Waiting
                 };
                 (status, text, None)
+            }
+            Report::ReviewedFinding(f) => {
+                require(
+                    safe_note(&f.reason)
+                        && self.repair_targets(id).contains(&f.task)
+                        && matches!(t.spec.kind, Kind::Review | Kind::Check)
+                        && f.defect.len() <= 96
+                        && f.retest.len() <= 2048,
+                    "invalid review finding",
+                )?;
+                decision = self.assess_finding(id, &f);
+                self.feedback.insert(
+                    id,
+                    serde_json::to_string(&f).map_err(|_| "invalid review record")?,
+                );
+                (
+                    Status::Waiting,
+                    format!("Finding from {key}: {}", f.reason),
+                    Some(f.task),
+                )
             }
             Report::Finding { task, reason } => {
                 require(
@@ -275,7 +296,7 @@ impl Snapshot {
                 original.status = Status::Satisfied(n);
                 require(self.checked_proof(n).is_some(), "stale gate diagnosis")?;
             }
-            self.repair(p, issue, target, feedback)?;
+            self.repair_after_review(p, issue, target, feedback, decision)?;
             self.events
                 .push(format!("run {id} requested scoped repair"));
         } else {

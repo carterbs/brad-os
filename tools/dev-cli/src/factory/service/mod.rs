@@ -662,6 +662,9 @@ impl Service {
             return Ok(());
         }
         let attempt = &state.runs[&run];
+        if let Some(reason) = state.repair_launch_stop(run) {
+            return self.report(run, Report::Blocked(reason.into()));
+        }
         let role = Role::for_kind(spec.kind);
         let agent = &self.agents.roles[&role];
         let mut authorized = (*spec).clone();

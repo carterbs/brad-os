@@ -155,6 +155,18 @@ impl Snapshot {
         key: String,
         reason: String,
     ) -> Result<(), String> {
+        self.repair_after_review(p, id, key, reason, review_progress::Decision::Ordinary)
+    }
+
+    pub(super) fn repair_after_review(
+        &mut self,
+        p: &Policy,
+        id: u64,
+        key: String,
+        reason: String,
+        decision: review_progress::Decision,
+    ) -> Result<(), String> {
+        use review_progress::Decision;
         require(
             nonempty(&reason) && !self.writing(id),
             "findings required and outstanding writes must be reconciled",
@@ -188,12 +200,23 @@ impl Snapshot {
             i.tasks.get_mut(&k).unwrap().status = Status::Waiting;
         }
         let t = i.tasks.get_mut(&key).unwrap();
-        if t.repairs >= p.repair_limit {
+        if let Decision::Stop(why) = decision {
+            t.status = Status::Blocked(format!("Repair stopped ({why}). {reason}"));
+            self.events
+                .push(format!("Dot: issue {id} task {key} stopped: {why}"));
+        } else if p.repair_limit == 0
+            || (t.repairs >= p.repair_limit && decision != Decision::Progress)
+        {
             t.status = Status::Blocked(reason.clone());
             self.events
                 .push(format!("Dot: issue {id} task {key} repair limit"));
         } else {
-            t.repairs += 1;
+            t.repairs = t.repairs.checked_add(1).ok_or("repair count overflow")?;
+            if decision == Decision::Progress {
+                self.events.push(format!(
+                    "issue {id} task {key} previous fix independently verified"
+                ));
+            }
         }
         self.feedback.insert(run, reason);
         Ok(())
