@@ -25,7 +25,7 @@ impl MacBuildConfig {
     }
 }
 
-fn load_export_options(path: &Path) -> Result<serde_json::Value, String> {
+pub(super) fn load_export_options(path: &Path) -> Result<serde_json::Value, String> {
     #[cfg(target_os = "macos")]
     {
         let output = Command::new("/usr/bin/plutil")
@@ -399,6 +399,33 @@ impl LocalMacQa {
         if !passed || git::verify_clean_worktree(root, &checkout, merge_sha).is_err() {
             return Err("post-merge Mac simulator QA failed; see the private QA artifact".into());
         }
+        let ipa = self.archive(root, merge_sha, version, build_number, config)?;
+        Ok(BuiltRelease {
+            source_sha: merge_sha.into(),
+            version: version.into(),
+            build_number: build_number.into(),
+            ipa_path: ipa,
+            qa_report: report,
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn archive(
+        &self,
+        root: &Path,
+        merge_sha: &str,
+        version: &str,
+        build_number: &str,
+        config: &MacBuildConfig,
+    ) -> Result<PathBuf, String> {
+        config.validate()?;
+        if !git::valid_sha(merge_sha)
+            || build_number.parse::<u64>().is_err()
+            || build_number.starts_with('0')
+            || version != config.testflight.version
+        {
+            return Err("invalid release source or version".into());
+        }
         // Never sign from the simulator worktree. It contains the synthetic
         // plist, untracked build outputs and a QA-specific generated project.
         let attempt = tempfile::Builder::new()
@@ -436,16 +463,6 @@ impl LocalMacQa {
                 "-archivePath",
                 &archive_path,
                 "-allowProvisioningUpdates",
-                "-authenticationKeyPath",
-                config
-                    .testflight
-                    .private_key_path
-                    .to_str()
-                    .ok_or("invalid signing key path")?,
-                "-authenticationKeyID",
-                &config.testflight.key_id,
-                "-authenticationKeyIssuerID",
-                &config.testflight.issuer_id,
                 &version_arg,
                 &build_arg,
                 "archive",
@@ -472,16 +489,6 @@ impl LocalMacQa {
                 "-archivePath",
                 &archive_arg,
                 "-allowProvisioningUpdates",
-                "-authenticationKeyPath",
-                config
-                    .testflight
-                    .private_key_path
-                    .to_str()
-                    .ok_or("invalid signing key path")?,
-                "-authenticationKeyID",
-                &config.testflight.key_id,
-                "-authenticationKeyIssuerID",
-                &config.testflight.issuer_id,
                 "-exportOptionsPlist",
                 &options,
                 "-exportPath",
@@ -489,14 +496,7 @@ impl LocalMacQa {
             ],
             &export_log,
         )?;
-        let ipa = exported_ipa(&export_dir)?;
-        Ok(BuiltRelease {
-            source_sha: merge_sha.into(),
-            version: version.into(),
-            build_number: build_number.into(),
-            ipa_path: ipa,
-            qa_report: report,
-        })
+        exported_ipa(&export_dir)
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -826,6 +826,9 @@ mod tests {
                 version: "1.2.3".into(),
                 initial_build_number: 42,
                 internal_group: "BradOS Internal".into(),
+                app_id: "app-1".into(),
+                group_id: "group-1".into(),
+                tester_id: "tester-1".into(),
                 key_id: "TESTKEY".into(),
                 issuer_id: "TESTISSUER".into(),
                 private_key_path: key,
@@ -868,6 +871,9 @@ mod tests {
                 version: "1.0".into(),
                 initial_build_number: 1,
                 internal_group: "Internal".into(),
+                app_id: "app-1".into(),
+                group_id: "group-1".into(),
+                tester_id: "tester-1".into(),
                 key_id: "KEY".into(),
                 issuer_id: "ISSUER".into(),
                 private_key_path: directory.path().join("missing.p8"),
@@ -994,6 +1000,9 @@ mod tests {
         assert!(release.qa_report.contains("qa-factory-promotion-"));
         let recorded = calls.lock().unwrap();
         assert_eq!(recorded.len(), 4);
+        for (_, args) in &recorded[2..] {
+            assert!(!args.iter().any(|arg| arg.starts_with("-authenticationKey")));
+        }
         assert_eq!(recorded[0].0, "npm");
         assert_eq!(recorded[1].0, "npm");
         assert_eq!(recorded[2].1.last().map(String::as_str), Some("archive"));

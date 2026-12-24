@@ -17,6 +17,9 @@ pub struct TestFlightConfig {
     pub version: String,
     pub initial_build_number: u64,
     pub internal_group: String,
+    pub app_id: String,
+    pub group_id: String,
+    pub tester_id: String,
     pub key_id: String,
     pub issuer_id: String,
     pub private_key_path: PathBuf,
@@ -36,6 +39,11 @@ impl TestFlightConfig {
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'.')
             || self.version.is_empty()
             || self.initial_build_number == 0
+            || [&self.app_id, &self.group_id, &self.tester_id]
+                .iter()
+                .any(|id| {
+                    id.is_empty() || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                })
             || self.internal_group.trim().is_empty()
             || self.internal_group.chars().any(char::is_control)
             || self.key_id.is_empty()
@@ -223,24 +231,22 @@ impl AscTransport for SystemTransport {
             Some(path) => path,
             None => return WriteOutcome::NotSent,
         };
-        let key_directory = match config.private_key_path.parent().and_then(Path::to_str) {
-            Some(path) => path,
-            None => return WriteOutcome::NotSent,
+        let Some(key) = config.private_key_path.to_str() else {
+            return WriteOutcome::NotSent;
         };
         let mut child = match Command::new(&self.xcrun)
             .args([
                 "altool",
                 "--upload-app",
-                "--type",
-                "ios",
-                "--file",
+                "-f",
                 file,
-                "--apiKey",
+                "--api-key",
                 api_key,
-                "--apiIssuer",
+                "--api-issuer",
                 issuer,
+                "--p8-file-path",
+                key,
             ])
-            .env("API_PRIVATE_KEYS_DIR", key_directory)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -346,12 +352,16 @@ impl AppStoreConnect {
         if matches.len() != 1 {
             return Err("App Store Connect app identity is missing or ambiguous".into());
         }
-        data_id(matches[0], "apps")
+        let id = data_id(matches[0], "apps")?;
+        if id != self.config.app_id {
+            return Err("App Store Connect app ID changed".into());
+        }
+        Ok(id)
     }
 
     fn internal_group_id(&self, app: &str, group_name: &str) -> Result<String, String> {
         let rows = self.pages(&format!(
-            "/v1/apps/{app}/betaGroups?limit=200&fields%5BbetaGroups%5D=name,isInternalGroup,publicLinkEnabled"
+            "/v1/apps/{app}/betaGroups?limit=200&fields%5BbetaGroups%5D=name,isInternalGroup,publicLinkEnabled,publicLinkId,publicLink,hasAccessToAllBuilds"
         ))?;
         let matches = rows
             .iter()
@@ -359,21 +369,44 @@ impl AppStoreConnect {
                 row.pointer("/attributes/name").and_then(Value::as_str) == Some(group_name)
             })
             .collect::<Vec<_>>();
-        if matches.len() != 1
-            || matches[0].pointer("/attributes/isInternalGroup") != Some(&Value::Bool(true))
-            || matches[0].pointer("/attributes/publicLinkEnabled") != Some(&Value::Bool(false))
+        let [group] = matches.as_slice() else {
+            return Err("missing or ambiguous TestFlight group".into());
+        };
+        let id = data_id(group, "betaGroups")?;
+        let a = &group["attributes"];
+        // Apple returns explicit nulls for unused public links on internal groups.
+        // A missing attribute is not evidence. Require all three link fields,
+        // the immutable destination IDs, explicit assignment and exact membership.
+        if id != self.config.group_id
+            || group_name != self.config.internal_group
+            || a["isInternalGroup"] != true
+            || a["hasAccessToAllBuilds"] != false
+            || !matches!(
+                a.get("publicLinkEnabled"),
+                Some(Value::Bool(false) | Value::Null)
+            )
+            || a.get("publicLinkId") != Some(&Value::Null)
+            || a.get("publicLink") != Some(&Value::Null)
+            || rows
+                .iter()
+                .any(|row| row["attributes"]["hasAccessToAllBuilds"] != false)
         {
             return Err(
-                "the configured existing group is not a unique internal TestFlight group".into(),
+                "expected the pinned private internal group with explicit distribution".into(),
             );
         }
-        data_id(matches[0], "betaGroups")
+        let testers = self.pages(&format!(
+            "/v1/betaGroups/{id}/relationships/betaTesters?limit=200"
+        ))?;
+        if testers.len() != 1 || data_id(&testers[0], "betaTesters")? != self.config.tester_id {
+            return Err("internal TestFlight tester membership changed".into());
+        }
+        Ok(id)
     }
 
     fn version_id(&self, app: &str) -> Result<Option<String>, String> {
         let rows = self.pages(&format!(
-            "/v1/apps/{app}/preReleaseVersions?filter%5Bversion%5D={}&filter%5Bplatform%5D=IOS&limit=200&fields%5BpreReleaseVersions%5D=version,platform",
-            encode(&self.config.version)
+            "/v1/apps/{app}/preReleaseVersions?limit=200&fields%5BpreReleaseVersions%5D=version,platform"
         ))?;
         let matches = rows
             .iter()
@@ -415,6 +448,23 @@ impl AppStoreConnect {
         }
         let _ = version;
         Ok(matches.into_iter().next())
+    }
+
+    fn testing(&self, build: &str) -> Result<bool, String> {
+        let (status,body)=self.request("GET",&format!("/v1/builds/{build}/buildBetaDetail?fields%5BbuildBetaDetails%5D=internalBuildState"),None)?;
+        if status != 200 || body["data"]["type"] != "buildBetaDetails" {
+            return Err("missing internal TestFlight status".into());
+        }
+        match body["data"]["attributes"]["internalBuildState"].as_str() {
+            Some("IN_BETA_TESTING") => Ok(true),
+            Some("READY_FOR_BETA_TESTING" | "PROCESSING" | "IN_EXPORT_COMPLIANCE_REVIEW") => {
+                Ok(false)
+            }
+            Some("MISSING_EXPORT_COMPLIANCE") => {
+                Err("Apple requires export compliance before internal testing".into())
+            }
+            _ => Err("Apple has not confirmed availability for internal testing".into()),
+        }
     }
 
     fn group_contains(&self, group_id: &str, build_id: &str) -> Result<bool, String> {
@@ -495,7 +545,7 @@ fn parse_build_row(value: &Value, group_assigned: bool) -> Result<BuildLookup, S
         .ok_or("App Store Connect omitted build processing state")?;
     match state {
         "PROCESSING" => Ok(BuildLookup::Processing { id }),
-        "VALID" if value.pointer("/attributes/expired") != Some(&Value::Bool(true)) => {
+        "VALID" if value.pointer("/attributes/expired") == Some(&Value::Bool(false)) => {
             Ok(BuildLookup::Valid { id, group_assigned })
         }
         "FAILED" | "INVALID" => Ok(BuildLookup::Failed { id }),
@@ -586,7 +636,18 @@ impl TestFlightProvider for LiveTestFlight {
             .api
             .internal_group_id(&self.api.app_id()?, &self.api.config.internal_group)?;
         let assigned = self.api.group_contains(&group, &id)?;
-        parse_build_row(&row, assigned)
+        let status = parse_build_row(&row, assigned)?;
+        if matches!(
+            status,
+            BuildLookup::Valid {
+                group_assigned: true,
+                ..
+            }
+        ) && !self.api.testing(&id)?
+        {
+            return Ok(BuildLookup::Processing { id });
+        }
+        Ok(status)
     }
 
     fn upload(&mut self, ipa_path: &Path, build_number: &str) -> WriteOutcome<()> {
@@ -604,6 +665,9 @@ impl TestFlightProvider for LiveTestFlight {
     ) -> Result<GroupLookup, String> {
         let (group_id, _) = self.exact_group_and_build(build_id, group)?;
         if self.api.group_contains(&group_id, build_id)? {
+            if !self.api.testing(build_id)? {
+                return Ok(GroupLookup::Pending);
+            }
             return Ok(GroupLookup::Confirmed(format!(
                 "TestFlight build {build_id} is assigned to existing internal group {group_id}"
             )));
@@ -712,6 +776,9 @@ mod tests {
             version: "1.0.0".into(),
             initial_build_number: 42,
             internal_group: "Internal".into(),
+            app_id: "app-1".into(),
+            group_id: "group-1".into(),
+            tester_id: "tester-1".into(),
             key_id: "KEY123".into(),
             issuer_id: "ISSUER123".into(),
             private_key_path: key,
@@ -723,7 +790,7 @@ mod tests {
     }
 
     fn test_group() -> Value {
-        json!({"data":[{"type":"betaGroups","id":"group-1","attributes":{"name":"Internal","isInternalGroup":true,"publicLinkEnabled":false}}]})
+        json!({"data":[{"type":"betaGroups","id":"group-1","attributes":{"name":"Internal","isInternalGroup":true,"publicLinkEnabled":null,"publicLink":null,"publicLinkId":null,"hasAccessToAllBuilds":false}}]})
     }
 
     fn test_version() -> Value {
@@ -735,11 +802,11 @@ mod tests {
     }
 
     fn group_path() -> String {
-        "/v1/apps/app-1/betaGroups?limit=200&fields%5BbetaGroups%5D=name,isInternalGroup,publicLinkEnabled".into()
+        "/v1/apps/app-1/betaGroups?limit=200&fields%5BbetaGroups%5D=name,isInternalGroup,publicLinkEnabled,publicLinkId,publicLink,hasAccessToAllBuilds".into()
     }
 
     fn version_path() -> String {
-        "/v1/apps/app-1/preReleaseVersions?filter%5Bversion%5D=1.0.0&filter%5Bplatform%5D=IOS&limit=200&fields%5BpreReleaseVersions%5D=version,platform".into()
+        "/v1/apps/app-1/preReleaseVersions?limit=200&fields%5BpreReleaseVersions%5D=version,platform".into()
     }
 
     fn builds_path() -> String {
@@ -749,6 +816,12 @@ mod tests {
     fn set_catalog(mock: &MockTransport) {
         mock.response("GET", &app_path(), 200, test_app());
         mock.response("GET", &group_path(), 200, test_group());
+        mock.response(
+            "GET",
+            "/v1/betaGroups/group-1/relationships/betaTesters?limit=200",
+            200,
+            json!({"data":[{"id":"tester-1","type":"betaTesters"}]}),
+        );
         mock.response("GET", &version_path(), 200, test_version());
     }
 
@@ -773,6 +846,9 @@ mod tests {
             version: "1.0.0".into(),
             initial_build_number: 1,
             internal_group: "Internal".into(),
+            app_id: "app-1".into(),
+            group_id: "group-1".into(),
+            tester_id: "tester-1".into(),
             key_id: "KEY123".into(),
             issuer_id: "ISSUER123".into(),
             private_key_path: key,
@@ -837,6 +913,10 @@ mod tests {
             json!({"data":[{"type":"builds","id":"build-9"}]}),
         );
         let mut provider = LiveTestFlight::with_transport(config, mock.clone());
+        let beta = |state: &str| {
+            mock.response("GET","/v1/builds/build-9/buildBetaDetail?fields%5BbuildBetaDetails%5D=internalBuildState",200,json!({"data":{"type":"buildBetaDetails","id":"detail","attributes":{"internalBuildState":state}}}))
+        };
+        beta("IN_BETA_TESTING");
         assert_eq!(provider.next_build_number("1.0.0").unwrap(), "10");
         assert!(provider.next_build_number("2.0.0").is_err());
         assert_eq!(
@@ -848,7 +928,36 @@ mod tests {
         );
         assert!(provider.find_build("2.0.0", "9").is_err());
         assert!(provider.find_build("1.0.0", "09").is_err());
-        assert_eq!(mock.0.borrow().requests.len(), 9);
+        assert_eq!(mock.0.borrow().requests.len(), 11);
+        let confirm = |p: &mut LiveTestFlight| {
+            p.confirm_internal_group("build-9", "Internal", &WriteState::Confirmed)
+        };
+        assert!(matches!(
+            confirm(&mut provider),
+            Ok(GroupLookup::Confirmed(_))
+        ));
+        for state in [
+            "MISSING_EXPORT_COMPLIANCE",
+            "EXPIRED",
+            "PROCESSING_EXCEPTION",
+            "unexpected",
+        ] {
+            beta(state);
+            assert!(provider.find_build("1.0.0", "9").is_err());
+            assert!(confirm(&mut provider).is_err());
+        }
+        for state in [
+            "READY_FOR_BETA_TESTING",
+            "PROCESSING",
+            "IN_EXPORT_COMPLIANCE_REVIEW",
+        ] {
+            beta(state);
+            assert!(matches!(
+                provider.find_build("1.0.0", "9"),
+                Ok(BuildLookup::Processing { .. })
+            ));
+            assert_eq!(confirm(&mut provider).unwrap(), GroupLookup::Pending);
+        }
     }
 
     #[test]
@@ -886,6 +995,74 @@ mod tests {
     }
 
     #[test]
+    fn apple_internal_only_group_requires_pinned_membership_and_no_link() {
+        let d = tempfile::tempdir().unwrap();
+        let mock = MockTransport::default();
+        set_catalog(&mock);
+        let mut provider = LiveTestFlight::with_transport(test_config(d.path()), mock.clone());
+        let verify = |p: &mut LiveTestFlight| p.verify_internal_destination("Internal");
+        verify(&mut provider).unwrap();
+        for (key, bad) in [
+            ("publicLinkEnabled", json!(true)),
+            ("publicLinkEnabled", json!("false")),
+            ("publicLink", json!("url")),
+            ("publicLinkId", json!("id")),
+            ("isInternalGroup", json!(false)),
+            ("hasAccessToAllBuilds", json!(true)),
+        ] {
+            let mut g = test_group();
+            let a = &mut g["data"][0]["attributes"];
+            a[key] = bad;
+            mock.response("GET", &group_path(), 200, g.clone());
+            assert!(verify(&mut provider).is_err(), "{key}");
+            g["data"][0]["attributes"]
+                .as_object_mut()
+                .unwrap()
+                .remove(key);
+            mock.response("GET", &group_path(), 200, g);
+            assert!(verify(&mut provider).is_err(), "{key}");
+        }
+        let mut g = test_group();
+        g["data"][0]["attributes"]["publicLinkEnabled"] = json!(false);
+        mock.response("GET", &group_path(), 200, g.clone());
+        verify(&mut provider).unwrap();
+        g["data"][0]["id"] = json!("other");
+        mock.response("GET", &group_path(), 200, g);
+        assert!(verify(&mut provider).is_err());
+        set_catalog(&mock);
+        for members in [
+            json!([]),
+            json!([{"type":"betaTesters","id":"other"}]),
+            json!([{"type":"betaTesters","id":"tester-1"},{"type":"betaTesters","id":"other"}]),
+        ] {
+            mock.response(
+                "GET",
+                "/v1/betaGroups/group-1/relationships/betaTesters?limit=200",
+                200,
+                json!({"data":members}),
+            );
+            assert!(verify(&mut provider).is_err());
+        }
+        assert!(mock.0.borrow().requests.iter().all(|r| r.0 == "GET"));
+    }
+
+    #[test]
+    fn versions_are_filtered_locally_for_the_first_ios_build() {
+        let d = tempfile::tempdir().unwrap();
+        let mock = MockTransport::default();
+        set_catalog(&mock);
+        mock.response("GET",&version_path(),200,json!({"data":[{"type":"preReleaseVersions","id":"v","attributes":{"version":"1.0.0","platform":"TV_OS"}},{"type":"preReleaseVersions","id":"w","attributes":{"version":"2","platform":"IOS"}}]}));
+        let mut p = LiveTestFlight::with_transport(test_config(d.path()), mock.clone());
+        assert_eq!(p.next_build_number("1.0.0").unwrap(), "42");
+        assert!(mock
+            .0
+            .borrow()
+            .requests
+            .iter()
+            .all(|r| !r.1.contains("filter%5Bversion") && !r.1.contains("filter%5Bplatform")));
+    }
+
+    #[test]
     fn upload_preflight_requires_the_exact_app_and_internal_group() {
         let directory = tempfile::tempdir().unwrap();
         let config = test_config(directory.path());
@@ -893,7 +1070,7 @@ mod tests {
         set_catalog(&mock);
         let mut provider = LiveTestFlight::with_transport(config, mock.clone());
         assert!(provider.verify_internal_destination("Internal").is_ok());
-        assert_eq!(mock.0.borrow().requests.len(), 2);
+        assert_eq!(mock.0.borrow().requests.len(), 3);
 
         let config = test_config(directory.path());
         let public = MockTransport::default();
@@ -1017,7 +1194,7 @@ mod tests {
         let ipa = directory.path().join("BradOS.ipa");
         std::fs::write(&ipa, b"synthetic IPA").unwrap();
         let uploader = directory.path().join("mock-xcrun");
-        std::fs::write(&uploader, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::write(&uploader, "#!/bin/sh\n[ \"$1 $2 $3 $5 $7 $9\" = 'altool --upload-app -f --api-key --api-issuer --p8-file-path' ] && [ -f \"$4\" ] && [ -f \"${10}\" ]\n").unwrap();
         std::fs::set_permissions(&uploader, std::fs::Permissions::from_mode(0o700)).unwrap();
         system.xcrun = uploader;
         assert_eq!(system.upload(&config, &ipa), WriteOutcome::Accepted(()));
