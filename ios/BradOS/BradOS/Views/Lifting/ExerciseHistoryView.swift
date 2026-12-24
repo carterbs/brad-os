@@ -82,7 +82,7 @@ struct ExerciseHistoryView: View {
         HStack(spacing: Theme.Spacing.space2) {
             GenericBadge(text: "PR", color: Theme.warning)
 
-            Text("\(Int(pr.weight)) lbs x \(pr.reps) reps")
+            Text("\(LiftingWeightFormatter.format(pr.weight)) lbs x \(pr.reps) reps")
                 .font(.headline)
                 .foregroundColor(Theme.textPrimary)
                 .monospacedDigit()
@@ -131,7 +131,7 @@ struct ExerciseHistoryView: View {
             )
             .foregroundStyle(Theme.interactivePrimary)
             .annotation(position: .top) {
-                Text("\(Int(point.weight))")
+                Text(LiftingWeightFormatter.format(point.weight))
                     .font(.caption2)
                     .foregroundColor(Theme.textSecondary)
                     .monospacedDigit()
@@ -154,7 +154,7 @@ struct ExerciseHistoryView: View {
         let point = viewModel.chartData[0]
         HStack {
             VStack(alignment: .leading) {
-                Text("\(Int(point.weight)) lbs")
+                Text("\(LiftingWeightFormatter.format(point.weight)) lbs")
                     .font(.title2)
                     .fontWeight(.bold)
                     .foregroundColor(Theme.interactivePrimary)
@@ -205,7 +205,7 @@ struct ExerciseHistoryView: View {
                         )
                     )
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    Text("\(Int(entry.bestWeight)) lbs")
+                    Text("\(LiftingWeightFormatter.format(entry.bestWeight)) lbs")
                         .frame(width: 70, alignment: .trailing)
                         .monospacedDigit()
                     Text("\(entry.bestSetReps)")

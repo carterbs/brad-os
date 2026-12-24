@@ -109,7 +109,7 @@ struct StretchView: View {
             .task {
                 await dataService.loadRegions()
             }
-            .alert("End Session?", isPresented: $showCancelConfirmation) {
+            .alert("End Session?" as LocalizedStringKey, isPresented: $showCancelConfirmation) {
                 Button("Continue Stretching", role: .cancel) {}
                 Button("End Session", role: .destructive) {
                     sessionStorage.clear()
@@ -118,7 +118,7 @@ struct StretchView: View {
             } message: {
                 Text("Are you sure you want to end this stretch session?")
             }
-            .alert("Resume Session?", isPresented: $showRecoveryPrompt) {
+            .alert("Resume Session?" as LocalizedStringKey, isPresented: $showRecoveryPrompt) {
                 Button("Resume", role: nil) {
                     resumeSession()
                 }

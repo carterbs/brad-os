@@ -14,11 +14,7 @@ use graph::{Graph, View};
 
 const TASKS: [&str; 3] = ["A", "B", "C"];
 fn issue(i: usize) -> u64 {
-    if i == 2 {
-        2
-    } else {
-        1
-    }
+    if i == 2 { 2 } else { 1 }
 }
 
 #[derive(Clone, Default)]
@@ -265,7 +261,7 @@ fn execute(w: &mut World, p: &Policy, v: View, next: View) -> Result<(), String>
             w.apply(
                 p,
                 Actor::Provider,
-                Command::Restart { unsent: w.unsent() },
+                Command::Restart { unsent: w.unsent(), execution: None },
                 0,
             )?;
         }
@@ -504,17 +500,18 @@ fn explore(g: &Graph, capacity: u32) -> Result<(usize, usize, usize), String> {
     Ok((seen.len(), arcs, stutters))
 }
 
-pub fn verify(root: &Path, jar: &Path) -> Result<(), Box<dyn Error>> {
+pub fn verify(root: &Path, jar: &Path) -> Result<String, Box<dyn Error>> {
+    let mut summaries = Vec::new();
     for capacity in 0..=2 {
         let graph = graph::load(root, jar, capacity)?;
         let counts = explore(&graph, capacity)?;
         if counts != [(8, 16, 4), (4416, 20869, 10682), (23846, 133932, 59830)][capacity as usize] {
             return Err(format!("Queue{capacity} refinement coverage changed: {counts:?}").into());
         }
-        println!(
+        summaries.push(format!(
             "Queue{capacity} refinement: {} states, {} transitions, {} stutters",
             counts.0, counts.1, counts.2
-        );
+        ));
     }
-    Ok(())
+    Ok(summaries.join("\n"))
 }

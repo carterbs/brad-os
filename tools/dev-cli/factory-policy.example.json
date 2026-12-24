@@ -5,13 +5,13 @@
   "runners": {
     "local": {
       "limit": 2,
-      "models": ["Luna", "Sol"],
-      "efforts": ["medium"],
+      "models": ["Luna", "Sol", "Astra"],
+      "efforts": ["low", "medium", "high", "xhigh", "max"],
       "resume": true
     }
   },
   "paths": ["src"],
-  "resources": ["simulator"],
+  "resources": [],
   "planner": {
     "key": "plan",
     "kind": "Planning",

@@ -2,6 +2,7 @@ use super::*;
 
 pub fn spec() -> Spec {
     Spec {
+        contract: None,
         key: "a".into(),
         kind: Kind::Code,
         objective: "Add filter".into(),
@@ -70,6 +71,7 @@ pub fn agree(id: u32) -> Envelope {
         at: 0,
         schema: 1,
         command: Command::Agree {
+            routing: Default::default(),
             issue: id.into(),
             digest: hash(&intent),
             intent,

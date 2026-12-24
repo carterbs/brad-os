@@ -6,24 +6,27 @@ import BradOSCore
 extension WorkoutView {
 
     func loadWorkout() async {
+        restTimer.reconcile(forWorkoutId: workoutId)
         isLoading = true
         error = nil
 
         do {
             workout = try await apiClient.getWorkout(id: workoutId)
+            let storedState = stateManager.loadState(for: workoutId)
 
             // Handle state based on workout status
             if let workout = workout {
                 if workout.status == .inProgress {
-                    // Restore local state if available and matches this workout
-                    if let state = stateManager.loadState(), state.workoutId == workoutId {
-                        restoreLocalState(from: state)
+                    if let storedState {
+                        restoreLocalState(from: storedState)
                         // Sync with server - remove edits for already-completed sets
                         syncStateWithServer()
                     } else {
                         // No local state but workout is in progress - initialize fresh
                         stateManager.initializeForWorkout(workoutId: workoutId)
                     }
+
+                    watchWorkoutController.sendWorkoutElapsedState(from: workout)
 
                     // Resync Watch with in-progress workout context
                     if watchWorkoutController.canSendToWatch {
@@ -34,10 +37,9 @@ extension WorkoutView {
                     }
                 } else if workout.status == .completed || workout.status == .skipped {
                     // Workout is finished - clear any stale local state
-                    if stateManager.hasStateForWorkout(workoutId: workoutId) {
-                        stateManager.clearState()
-                        restTimer.dismiss()
-                    }
+                    watchWorkoutController.sendWorkoutElapsedState(from: workout)
+                    dismissRestTimer()
+                    stateManager.clearState(for: workoutId)
                 }
             }
         } catch {
@@ -49,24 +51,20 @@ extension WorkoutView {
     }
 
     func restoreLocalState(from state: StoredWorkoutState) {
-        // Restore pending edits
-        for (setId, edit) in state.pendingEdits {
-            localSetEdits[setId] = SetEditState(
-                weight: edit.weight ?? 0,
-                reps: Double(edit.reps ?? 0)
-            )
-        }
+        guard let exercises = workout?.exercises else { return }
+        let pendingSets = Dictionary(
+            uniqueKeysWithValues: exercises.flatMap { $0.sets }
+                .filter { $0.status == .pending }
+                .map { ($0.id, $0) }
+        )
 
-        // Restore timer if still valid
-        if let timerState = state.activeTimer {
-            let elapsed = Int(Date().timeIntervalSince(timerState.startedAt))
-            // Only restore if within 5 minutes of target
-            if elapsed < timerState.targetSeconds + 300 {
-                restTimer.restore(
-                    startedAt: timerState.startedAt,
-                    targetSeconds: timerState.targetSeconds
-                )
-            }
+        // Restore edits only for sets that still exist and are pending on the server.
+        for (setId, edit) in state.pendingEdits where pendingSets[setId] != nil {
+            guard let set = pendingSets[setId] else { continue }
+            localSetEdits[setId] = SetEditState(
+                weight: edit.weight ?? set.targetWeight,
+                reps: Double(edit.reps ?? set.targetReps)
+            )
         }
     }
 
@@ -75,12 +73,19 @@ extension WorkoutView {
         guard let workout = workout,
               let exercises = workout.exercises else { return }
 
-        // Server is source of truth for completed sets
-        // Remove local edits for sets that are already completed/skipped on server
-        for exercise in exercises {
-            for set in exercise.sets where set.status == .completed || set.status == .skipped {
-                localSetEdits.removeValue(forKey: set.id)
-                stateManager.removePendingEdit(setId: set.id)
+        let pendingSetIds = Set(
+            exercises.flatMap { $0.sets }
+                .filter { $0.status == .pending }
+                .map(\.id)
+        )
+
+        // The server is authoritative; discard local edits for completed, skipped, or removed sets.
+        for setId in Array(localSetEdits.keys) where !pendingSetIds.contains(setId) {
+            localSetEdits.removeValue(forKey: setId)
+        }
+        if let storedState = stateManager.currentState {
+            for setId in Array(storedState.pendingEdits.keys) where !pendingSetIds.contains(setId) {
+                stateManager.removePendingEdit(setId: setId)
             }
         }
     }
@@ -112,22 +117,28 @@ extension WorkoutView {
     }
 
     func completeWorkout() async {
+        guard !isCompleting, !isSkipping,
+              let currentWorkout = workout,
+              currentWorkout.id == workoutId,
+              currentWorkout.status == .inProgress else { return }
+
         isCompleting = true
 
         do {
             // Preserve planDayName since the complete API doesn't return it
-            let existingPlanDayName = workout?.planDayName
+            let existingPlanDayName = currentWorkout.planDayName
             var completedWorkout = try await apiClient.completeWorkout(id: workoutId)
             completedWorkout.planDayName = existingPlanDayName
             workout = completedWorkout
+            watchWorkoutController.sendWorkoutElapsedState(from: completedWorkout)
 
             // End Watch workout
             if watchWorkoutController.isWorkoutActive {
                 try? await watchWorkoutController.endWorkout()
             }
 
-            stateManager.clearState()
             dismissRestTimer()
+            stateManager.clearState(for: workoutId)
             showingStretchPrompt = true
         } catch {
             DebugLogger.error("Failed to complete workout: \(error)", attributes: ["source": "WorkoutView"])
@@ -137,6 +148,7 @@ extension WorkoutView {
     }
 
     func skipWorkout() async {
+        guard !isSkipping, !isCompleting else { return }
         isSkipping = true
 
         do {
@@ -145,12 +157,13 @@ extension WorkoutView {
             var skippedWorkout = try await apiClient.skipWorkout(id: workoutId)
             skippedWorkout.planDayName = existingPlanDayName
             workout = skippedWorkout
+            watchWorkoutController.sendWorkoutElapsedState(from: skippedWorkout)
 
             // Cancel Watch workout
             watchWorkoutController.cancelWorkout()
 
-            stateManager.clearState()
             dismissRestTimer()
+            stateManager.clearState(for: workoutId)
         } catch {
             DebugLogger.error("Failed to skip workout: \(error)", attributes: ["source": "WorkoutView"])
         }
@@ -169,6 +182,7 @@ extension WorkoutView {
         updateSetInWorkout(setId: set.id, status: .completed, actualWeight: weight, actualReps: reps)
 
         // Persist to state manager
+        stateManager.updateCurrentExercise(exerciseId: exercise.exerciseId)
         stateManager.updateSet(setId: set.id, reps: reps, weight: weight, status: .completed)
 
         // Start rest timer
@@ -181,7 +195,7 @@ extension WorkoutView {
             stateManager.removePendingEdit(setId: set.id)
 
             // Send update to Watch
-            watchWorkoutController.sendExerciseUpdate(WatchExerciseUpdate())
+            sendWatchExerciseUpdate(set, status: .completed)
         } catch {
             // Rollback on failure
             updateSetInWorkout(setId: set.id, status: .pending, actualWeight: nil, actualReps: nil)
@@ -195,6 +209,7 @@ extension WorkoutView {
 
         do {
             _ = try await apiClient.unlogSet(id: set.id)
+            sendWatchExerciseUpdate(set, status: .pending)
         } catch {
             // Rollback
             updateSetInWorkout(
@@ -208,11 +223,13 @@ extension WorkoutView {
     }
 
     func skipSet(_ set: WorkoutSet) async {
+        stateManager.updateCurrentExercise(exerciseId: set.exerciseId)
         // Optimistic update
         updateSetInWorkout(setId: set.id, status: .skipped, actualWeight: nil, actualReps: nil)
 
         do {
             _ = try await apiClient.skipSet(id: set.id)
+            sendWatchExerciseUpdate(set, status: .skipped)
         } catch {
             // Rollback
             updateSetInWorkout(setId: set.id, status: .pending, actualWeight: nil, actualReps: nil)

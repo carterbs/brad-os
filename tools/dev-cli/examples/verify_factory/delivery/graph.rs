@@ -52,8 +52,11 @@ pub fn load(root: &Path, jar: &Path) -> Result<Graph> {
     for file in ["Delivery.tla", "Delivery.cfg"] {
         fs::copy(root.join(file), dir.path().join(file))?;
     }
+    let java_temp = dir.path().join("java-tmp");
+    fs::create_dir(&java_temp)?;
     let out = Command::new("java")
         .current_dir(dir.path())
+        .arg(format!("-Djava.io.tmpdir={}", java_temp.display()))
         .args(["-XX:+UseParallelGC", "-Xmx512m", "-cp"])
         .arg(jar.canonicalize()?)
         .args([

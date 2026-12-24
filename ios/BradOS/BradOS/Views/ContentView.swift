@@ -9,15 +9,16 @@ struct ContentView: View {
             // Aurora Glass Level 0 background
             AuroraBackground()
 
-            if appState.isShowingLiftingContext {
-                LiftingTabView()
-            } else if appState.isShowingStretch {
+            switch appState.rootDestination {
+            case .stretch:
                 StretchView()
-            } else if appState.isShowingMeditation {
+            case .meditation:
                 MeditationView()
-            } else if appState.isShowingMealPlan {
+            case .mealPlan:
                 MealPlanView()
-            } else {
+            case .lifting:
+                LiftingTabView()
+            case .mainTabs:
                 MainTabView()
             }
         }

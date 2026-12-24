@@ -318,7 +318,10 @@ extension MeditationActiveView {
     }
 
     func completeSession(fully: Bool) {
+        guard displayTimer?.isValid == true else { return }
+
         displayTimer?.invalidate()
+        displayTimer = nil
         breathingTimer?.invalidate()
         cancelPauseTimeout()
 
@@ -329,9 +332,6 @@ extension MeditationActiveView {
 
         // Clear now playing
         nowPlaying.clear()
-
-        // Clear saved state
-        storage.clearMeditationState()
 
         // Haptic feedback for completion
         if fully {
@@ -361,6 +361,8 @@ extension MeditationActiveView {
     // MARK: - State Persistence
 
     func saveSessionState() {
+        guard displayTimer?.isValid == true else { return }
+
         let state = MeditationSessionPersisted(
             status: isPaused ? .paused : .active,
             durationMinutes: duration.rawValue,

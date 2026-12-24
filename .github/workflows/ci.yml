@@ -12,33 +12,74 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  factory-verification:
-    name: Factory safety (TLC and Rust)
+  # Only factory-runtime writes the compatible Rust cache. Each mutation
+  # shard has an isolated checkout, target directory and baseline.
+  factory-models:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Check specification and implementation bindings
-        run: cargo test --locked -p dev-cli --test factory_contract
+        with:
+          shared-key: factory-verification
+          save-if: 'false'
       - name: Verify queue, recovery, merge and release models
         run: |
           curl --fail --location --retry 3 https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar -o "$RUNNER_TEMP/tla2tools.jar"
           cargo run --locked -p dev-cli --example verify_factory -- "$RUNNER_TEMP/tla2tools.jar" "$RUNNER_TEMP/admission.dump"
+
+  factory-runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: factory-verification
       - name: Exercise scheduler and durable host
         env:
           PROPTEST_RNG_SEED: "6182026"
         run: |
-          cargo test --locked -p dev-cli --lib factory
-          cargo test --locked -p factory-mcp
-          cargo test --locked -p dev-cli --test factory_scheduler
-          cargo test --locked -p dev-cli --bin factory-worktree-check
+          # The entire library runs once. Tooling covers the remaining targets.
+          cargo test --locked -p dev-cli --lib --bin factory-worktree-check
+      - name: Exercise batch recovery with the synthetic simulator broker
+        run: |
+          cargo test --locked -p dev-cli --lib factory::service::batch:: -- --ignored --test-threads=1
 
+  factory-protocol:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: factory-verification
+          save-if: 'false'
+      - name: Check factory dashboard projections
+        run: python3 -B -m unittest discover -s factory/dashboard
+      - name: Check specification and implementation bindings
+        env:
+          PROPTEST_RNG_SEED: "6182026"
+        run: cargo test --locked -p dev-cli --test factory_contract --test factory_scheduler
       - name: Check pinned Codex App Server schema and worker signals
         run: |
           version="$(cat tools/dev-cli/src/factory/codex/CODEX_VERSION)"
@@ -49,13 +90,89 @@ jobs:
 
       - name: Run the two-task recovery smoke test
         run: cargo run --locked -p dev-cli --example factory_smoke -- "$RUNNER_TEMP/smoke.db"
-      - name: Reject unsafe production mutations
-        run: cargo run --locked -p dev-cli --example factory_mutations -- "$RUNNER_TEMP/admission.dump"
+      - name: Test verification and mutation runner contracts
+        run: cargo test --locked -p dev-cli --example verify_factory --example factory_mutations
+
+  factory-proofs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: factory-verification
+          save-if: 'false'
+      - name: Test the factory MCP
+        env:
+          PROPTEST_RNG_SEED: "6182026"
+        run: cargo test --locked -p factory-mcp
       - name: Prove the production admission predicates with Kani
         run: |
           cargo install --locked --version 0.68.0 kani-verifier
           kani setup
           kani tools/dev-cli/src/factory/admission_kani.rs --output-format terse
+
+  factory-mutants:
+    runs-on: ubuntu-latest
+    env:
+      FACTORY_SEED_DEPENDENCIES: "1"
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        if: matrix.shard == 0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: factory-verification
+          save-if: 'false'
+      - name: Generate and independently check fresh admission decisions
+        if: matrix.shard == 0
+        run: |
+          curl --fail --location --retry 3 https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar -o "$RUNNER_TEMP/tla2tools.jar"
+          cargo run --locked -p dev-cli --example verify_factory -- "$RUNNER_TEMP/tla2tools.jar" "$RUNNER_TEMP/admission.dump" --admission-only
+      - name: Reject over-admission against the same TLC decisions
+        if: matrix.shard == 0
+        run: cargo run --locked -p dev-cli --example factory_mutations -- --shard 0 "$RUNNER_TEMP/admission.dump"
+      - name: Reject unsafe production mutations
+        if: matrix.shard != 0
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: cargo run --locked -p dev-cli --example factory_mutations -- --shard "$SHARD"
+
+  factory-verification:
+    name: Factory safety (TLC and Rust)
+    needs: [factory-models, factory-runtime, factory-protocol, factory-proofs, factory-mutants]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require every factory job and mutation shard
+        env:
+          ALL_PASSED: >-
+            ${{ needs.factory-models.result == 'success' &&
+                needs.factory-runtime.result == 'success' &&
+                needs.factory-protocol.result == 'success' &&
+                needs.factory-proofs.result == 'success' &&
+                needs.factory-mutants.result == 'success' }}
+        run: test "$ALL_PASSED" = true
 
   validate:
     name: Validate (typecheck + lint + test + architecture)
@@ -75,7 +192,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --prefer-offline
 
       - name: Run validation
         run: npm run validate
@@ -101,7 +218,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Test development tools and architecture guardrails
-        run: cargo test -p dev-cli -p arch-lint
+        run: |
+          # factory-runtime runs all dev-cli library tests in parallel.
+          cargo test --locked -p arch-lint
+          cargo test --locked -p dev-cli --bins --examples --test '*'
+          cargo test --locked -p dev-cli --doc
 
   cloud-run-container:
     name: Production Cloud Run container
@@ -143,10 +264,12 @@ jobs:
           path: ~/.cache/firebase/emulators
           key: firebase-emulators-ubuntu-cli-15.4.0
       - name: Install Firebase CLI
-        run: npm install --global firebase-tools@15.4.0
+        run: npm install --global --prefer-offline firebase-tools@15.4.0
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --prefer-offline
       - name: Test disposable emulator
         env:
+          # Only the disposable emulator's Rust launcher uses this profile.
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
           BRAD_IT_EMULATOR_PROJECT: demo-brad-os
         run: npm run test:integration:emulator

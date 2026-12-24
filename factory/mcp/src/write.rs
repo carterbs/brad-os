@@ -1,5 +1,7 @@
 //! Legacy approvals and a separately enabled, trusted foreman port.
 mod accept;
+pub mod included;
+pub mod qa;
 mod recover;
 pub use accept::Port;
 use dev_cli::factory::{hash, store::Store, Actor, Command, Envelope, Intent};
@@ -53,6 +55,12 @@ fn string(args: &mut Value, name: &str, identifier: bool) -> Result<String, Stri
 }
 fn number(args: &mut Value, name: &str) -> Result<u64, String> {
     take(args, name)?.as_u64().ok_or_else(|| INVALID.into())
+}
+fn routing(args: &mut Value) -> Result<dev_cli::factory::Routing, String> {
+    if args.get("routing").is_none() {
+        return Ok(Default::default());
+    }
+    serde_json::from_value(take(args, "routing")?).map_err(|_| INVALID.into())
 }
 fn end(args: Value) -> Result<(), String> {
     if args == json!({}) {
@@ -109,13 +117,18 @@ impl Registry {
         .map_err(|_| UNAVAILABLE.into())
     }
 
-    // Only expose references for current, unadopted proposals to this authenticated foreman.
-    pub fn available(&self, view: &Value) -> Vec<Value> {
-        self.decisions.iter().filter_map(|d|{
-            let key=d.proposal.as_ref()?;
-            if view["proposals"].get(key).is_none() || view["links"].get(key).is_some(){return None}
-            Some(json!({"proposal":key,"decision":d.decision,"issue":d.issue,"intent":d.intent,"head":d.head}))
-        }).collect()
+    pub fn available(&self, db: &Store, version: u64) -> Result<Vec<Value>, String> {
+        let pending = db
+            .pending_decisions(
+                version,
+                self.decisions
+                    .iter()
+                    .map(|d| (d.issue, d.decision.as_str(), d.proposal.as_deref())),
+            )
+            .map_err(|_| UNAVAILABLE)?;
+        Ok(self.decisions.iter().filter(|d|pending.contains(&d.decision)).map(|d|
+            json!({"proposal":d.proposal,"decision":d.decision,"issue":d.issue,"intent":d.intent,"head":d.head})
+        ).collect())
     }
     pub fn submit(&self, db: &mut Store, name: &str, mut args: Value) -> Result<Value, String> {
         let key = string(&mut args, "request_id", true)?;
@@ -133,6 +146,7 @@ impl Registry {
                     .find(|d| d.decision == decision)
                     .ok_or("no registered owner agreement")?;
                 Command::Agree {
+                    routing: routing(&mut args)?,
                     issue: d.issue,
                     intent: d.intent.clone(),
                     digest: hash(&d.intent),
@@ -146,6 +160,19 @@ impl Registry {
                 issue: number(&mut args, "issue")?,
                 run: number(&mut args, "run")?,
                 reason: string(&mut args, "reason", false)?,
+            },
+            "set_task_model" => Command::SetTaskModel {
+                issue: number(&mut args, "issue")?,
+                key: string(&mut args, "task", true)?,
+                route: dev_cli::factory::Route {
+                    model: serde_json::from_value(take(&mut args, "model")?)
+                        .map_err(|_| INVALID)?,
+                    effort: if args.get("effort").is_some() {
+                        Some(string(&mut args, "effort", true)?)
+                    } else {
+                        None
+                    },
+                },
             },
             "hold_issue" => Command::Hold {
                 issue: number(&mut args, "issue")?,
@@ -171,7 +198,11 @@ fn enqueue(db: &mut Store, key: String, version: u64, command: Command) -> Resul
     let request = Envelope {
         source: SOURCE.into(),
         id: key.clone(),
-        actor: Actor::Dot,
+        actor: if matches!(command, Command::Feedback { .. }) {
+            Actor::Provider
+        } else {
+            Actor::Dot
+        },
         expected: Some(version),
         schema: 1,
         at: SystemTime::now()
@@ -374,12 +405,34 @@ mod tests {
 #[test]
 fn registered_proposals_only() {
     let registry=Registry::load(json!({"project":"demo","decisions":[{"decision":"only","proposal":"key","issue":1,"priority":1,"head":"a".repeat(40),"intent":{"outcome":"test","criteria":["ok"],"constraints":"local"}}]}).to_string().as_bytes(),"demo").unwrap();
-    assert!(registry.available(&json!({"proposals":{}})).is_empty());
-    assert!(registry
-        .available(&json!({"proposals":{"key":"ok"},"links":{"key":1}}))
-        .is_empty());
-    assert_eq!(
-        registry.available(&json!({"proposals":{"key":"ok"},"links":{}}))[0]["decision"],
-        "only"
-    );
+    let mut db = Store::open(
+        std::path::Path::new(":memory:"),
+        serde_json::from_str(include_str!(
+            "../../../tools/dev-cli/factory-policy.example.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    db.service_init("fixture").unwrap();
+    assert!(registry.available(&db, 0).unwrap().is_empty());
+    registry
+        .submit(
+            &mut db,
+            "propose_issue",
+            json!({"key":"key","text":"ok","request_id":"proposal","expected_version":0}),
+        )
+        .unwrap();
+    db.consume().unwrap();
+    assert!(registry.available(&db, 0).is_err());
+    assert_eq!(registry.available(&db, 1).unwrap()[0]["decision"], "only");
+    registry
+        .submit(
+            &mut db,
+            "approve_issue",
+            json!({"decision":"only","request_id":"adopt","expected_version":1}),
+        )
+        .unwrap();
+    assert!(registry.available(&db, 1).unwrap().is_empty());
+    db.consume().unwrap();
+    assert!(registry.available(&db, 2).unwrap().is_empty());
 }

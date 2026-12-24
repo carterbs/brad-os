@@ -34,7 +34,13 @@ public struct ShoppingListItem: Identifiable, Hashable, Sendable {
 
     private static func formatQuantity(_ qty: Double) -> String {
         if qty == qty.rounded() {
-            return String(Int(qty))
+            if let integer = Int(exactly: qty) {
+                return String(integer)
+            }
+            return String(format: "%.0f", qty)
+        }
+        if abs(qty) < 0.1 {
+            return String(format: "%.2f", qty)
         }
         return String(format: "%.1f", qty)
     }

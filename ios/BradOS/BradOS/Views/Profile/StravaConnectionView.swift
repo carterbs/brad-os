@@ -9,6 +9,8 @@ struct StravaConnectionView: View {
     @State var isSyncing = false
     @State var syncResult: SyncResult?
     @State var syncError: String?
+    @State var syncStatus: CyclingSyncStatus?
+    @State var syncStatusRefreshFailed = false
 
     #if DEBUG
     @State private var showDebugTokenEntry = false
@@ -54,6 +56,11 @@ struct StravaConnectionView: View {
         .navigationTitle("Strava")
         .navigationBarTitleDisplayMode(.large)
         .toolbarBackground(.hidden, for: .navigationBar)
+        .task(id: stravaAuth.isConnected) {
+            if stravaAuth.isConnected {
+                await refreshSyncStatus()
+            }
+        }
     }
 
     func syncHistoricalActivities() async {
@@ -70,7 +77,28 @@ struct StravaConnectionView: View {
             syncError = error.localizedDescription
         }
 
+        await refreshSyncStatus()
         isSyncing = false
+    }
+
+    func refreshSyncStatus() async {
+        do {
+            syncStatus = try await DefaultAPIClient.concrete.getCyclingSyncStatus()
+            syncStatusRefreshFailed = false
+        } catch {
+            // Keep the last successfully loaded status visible when refresh fails.
+            syncStatusRefreshFailed = true
+        }
+    }
+
+    func formatSyncTimestamp(_ value: String?) -> String {
+        guard let value else { return "Never" }
+
+        let fractionalFormatter = ISO8601DateFormatter()
+        fractionalFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let date = fractionalFormatter.date(from: value)
+            ?? ISO8601DateFormatter().date(from: value)
+        return date?.formatted(date: .abbreviated, time: .shortened) ?? value
     }
 
     func syncStravaActivities() async throws -> (

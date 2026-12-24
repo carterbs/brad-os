@@ -13,6 +13,8 @@ import {
   updateCyclingProfileSchema,
   createCyclingActivitySchema,
   type CyclingActivity,
+  type CyclingActivityImport,
+  type StravaSyncErrorCode,
 } from '../shared.js';
 import { validate } from '../middleware/validate.js';
 import { errorHandler, NotFoundError } from '../middleware/error-handler.js';
@@ -28,6 +30,27 @@ import {
   estimateVO2MaxFromFTP,
   categorizeVO2Max,
 } from '../services/vo2max.service.js';
+
+function getStravaSyncErrorCode(error: unknown): StravaSyncErrorCode {
+  if (error instanceof TypeError) {
+    return 'unavailable';
+  }
+
+  if (typeof error === 'object' && error !== null && 'statusCode' in error) {
+    const statusCode = error.statusCode;
+    if (statusCode === 401 || statusCode === 403) {
+      return 'authorization_failed';
+    }
+    if (statusCode === 429) {
+      return 'rate_limited';
+    }
+    if (typeof statusCode === 'number' && statusCode >= 500) {
+      return 'unavailable';
+    }
+  }
+
+  return 'failed';
+}
 
 const app = createBaseApp('cycling');
 const BACKFILL_DELAY_MS = process.env['NODE_ENV'] === 'test' ? 0 : 1000;
@@ -113,8 +136,16 @@ app.post(
     let failed = 0;
 
     for (const activity of activities) {
+      if (activity.source !== 'strava' || activity.stravaId === undefined) {
+        skipped++;
+        continue;
+      }
+
       // Check if streams already exist
-      const existing = await cyclingService.getActivityStreams(userId, activity.id);
+      const existing = await cyclingService.getActivityStreams(
+        userId,
+        activity.id
+      );
       if (existing !== null) {
         skipped++;
         continue;
@@ -127,10 +158,11 @@ app.post(
           ['watts', 'heartrate', 'time', 'cadence']
         );
 
-        const sampleCount = streams.time?.data.length
-          ?? streams.watts?.data.length
-          ?? streams.heartrate?.data.length
-          ?? 0;
+        const sampleCount =
+          streams.time?.data.length ??
+          streams.watts?.data.length ??
+          streams.heartrate?.data.length ??
+          0;
 
         if (sampleCount > 0) {
           await cyclingService.saveActivityStreams(userId, activity.id, {
@@ -149,14 +181,22 @@ app.post(
 
         // Rate limit Strava requests in production; tests run with zero delay.
         if (BACKFILL_DELAY_MS > 0) {
-          await new Promise((resolve) => setTimeout(resolve, BACKFILL_DELAY_MS));
+          await new Promise((resolve) =>
+            setTimeout(resolve, BACKFILL_DELAY_MS)
+          );
         }
       } catch {
         failed++;
       }
     }
 
-    info('[Cycling] POST /activities/backfill-streams complete', { userId, backfilled, skipped, failed, elapsedMs: Date.now() - backfillStart });
+    info('[Cycling] POST /activities/backfill-streams complete', {
+      userId,
+      backfilled,
+      skipped,
+      failed,
+      elapsedMs: Date.now() - backfillStart,
+    });
     res.json({
       success: true,
       data: { backfilled, skipped, failed },
@@ -198,7 +238,10 @@ app.get(
     if (streams === null) {
       res.status(404).json({
         success: false,
-        error: { code: 'NOT_FOUND', message: `Streams for activity ${id} not found` },
+        error: {
+          code: 'NOT_FOUND',
+          message: `Streams for activity ${id} not found`,
+        },
       });
       return;
     }
@@ -213,10 +256,10 @@ app.post(
   validate(createCyclingActivitySchema),
   asyncHandler(async (req: Request, res: Response, _next: NextFunction) => {
     const userId = getUserId(req);
-    const body = req.body as Omit<CyclingActivity, 'id'>;
+    const body = req.body as CyclingActivityImport;
 
     // Ensure userId is set correctly
-    const activityData: Omit<CyclingActivity, 'id'> = {
+    const activityData: CyclingActivityImport = {
       ...body,
       userId,
     };
@@ -323,7 +366,11 @@ app.post(
   validate(createFTPEntrySchema),
   asyncHandler(async (req: Request, res: Response, _next: NextFunction) => {
     const userId = getUserId(req);
-    const body = req.body as { value: number; date: string; source: 'manual' | 'test' };
+    const body = req.body as {
+      value: number;
+      date: string;
+      source: 'manual' | 'test';
+    };
 
     const ftp = await cyclingService.createFTPEntry(userId, body);
 
@@ -366,6 +413,17 @@ app.post(
 
 // ============ Strava Sync ============
 
+// GET /cycling/sync
+// Return safe per-user sync status without exposing Strava credentials.
+app.get(
+  '/sync',
+  asyncHandler(async (req: Request, res: Response, _next: NextFunction) => {
+    const userId = getUserId(req);
+    const status = await cyclingService.getStravaSyncStatus(userId);
+    res.json({ success: true, data: status });
+  })
+);
+
 // POST /cycling/sync
 // Sync historical activities from Strava
 app.post(
@@ -375,145 +433,233 @@ app.post(
     const userId = getUserId(req);
     info('[Cycling Sync] Manual sync started', { userId });
 
-    // Get user's Strava tokens
-    const tokens = await cyclingService.getStravaTokens(userId);
-    if (tokens === null) {
-      warn('[Cycling Sync] No Strava tokens', { userId });
-      res.status(400).json({
-        success: false,
-        error: 'Strava not connected. Please connect Strava first.',
-      });
-      return;
-    }
-    info('[Cycling Sync] Tokens found', {
-      athleteId: tokens.athleteId,
-      expiresAt: tokens.expiresAt,
-      expiresAtISO: new Date(tokens.expiresAt * 1000).toISOString(),
-    });
-
-    // Get user's current FTP for TSS calculation
-    const ftpEntry = await cyclingService.getCurrentFTP(userId);
-    const ftp = ftpEntry?.value ?? 200;
-    info('[Cycling Sync] FTP', { ftp, source: ftpEntry ? 'history' : 'default' });
-
-    // Refresh tokens if needed
-    let accessToken = tokens.accessToken;
-    if (stravaService.areTokensExpired(tokens)) {
-      info('[Cycling Sync] Tokens expired, refreshing...');
-      const clientId = process.env['STRAVA_CLIENT_ID'] ?? '';
-      const clientSecret = process.env['STRAVA_CLIENT_SECRET'] ?? '';
-
-      if (!clientId || !clientSecret) {
-        logError('[Cycling Sync] Missing Strava credentials', {
-          clientIdSet: Boolean(clientId),
-          clientSecretSet: Boolean(clientSecret),
+    try {
+      // Get user's Strava tokens
+      const tokens = await cyclingService.getStravaTokens(userId);
+      if (tokens === null) {
+        warn('[Cycling Sync] No Strava tokens', { userId });
+        const message =
+          cyclingService.getStravaSyncErrorMessage('not_connected');
+        await cyclingService.recordStravaSyncCompletion(userId, {
+          outcome: 'failure',
+          errorCode: 'not_connected',
         });
-        res.status(500).json({
+        res.status(400).json({
           success: false,
-          error: 'Strava credentials not configured on server.',
+          error: message,
         });
         return;
       }
-
-      const refreshStart = Date.now();
-      const newTokens = await stravaService.refreshStravaTokens(
-        clientId,
-        clientSecret,
-        tokens.refreshToken
-      );
-      info('[Cycling Sync] Tokens refreshed', { elapsedMs: Date.now() - refreshStart });
-      await cyclingService.setStravaTokens(userId, newTokens);
-      accessToken = newTokens.accessToken;
-    } else {
-      info('[Cycling Sync] Tokens still valid');
-    }
-
-    // Fetch activities (up to 200 per page, get 2 pages = 400 activities)
-    const allActivities: stravaService.StravaActivity[] = [];
-    for (let page = 1; page <= 2; page++) {
-      info('[Cycling Sync] Fetching page from Strava', { page });
-      const fetchStart = Date.now();
-      const activities = await stravaService.fetchStravaActivities(
-        accessToken,
-        page,
-        200
-      );
-      info('[Cycling Sync] Fetched page', {
-        page,
-        count: activities.length,
-        elapsedMs: Date.now() - fetchStart,
+      info('[Cycling Sync] Tokens found', {
+        athleteId: tokens.athleteId,
+        expiresAt: tokens.expiresAt,
+        expiresAtISO: new Date(tokens.expiresAt * 1000).toISOString(),
       });
-      if (activities.length === 0) break;
-      allActivities.push(...activities);
-    }
 
-    // Filter to cycling activities only
-    const cyclingActivities = stravaService.filterCyclingActivities(allActivities);
-    info('[Cycling Sync] Filtered activities', {
-      cycling: cyclingActivities.length,
-      total: allActivities.length,
-    });
-
-    // Get existing activity Strava IDs to avoid duplicates
-    const existingActivities = await cyclingService.getCyclingActivities(userId);
-    const existingStravaIds = new Set(existingActivities.map((a) => a.stravaId));
-    info('[Cycling Sync] Existing activities in DB', { count: existingActivities.length });
-
-    // Process and save new activities
-    let imported = 0;
-    let skipped = 0;
-    let skippedNoPower = 0;
-
-    for (const stravaActivity of cyclingActivities) {
-      if (existingStravaIds.has(stravaActivity.id)) {
-        skipped++;
-        continue;
-      }
-
-      // Only process activities with power data
-      const hasWeightedPower = stravaActivity.weighted_average_watts !== undefined && stravaActivity.weighted_average_watts !== null && stravaActivity.weighted_average_watts > 0;
-      const hasAvgPower = stravaActivity.average_watts !== undefined && stravaActivity.average_watts !== null && stravaActivity.average_watts > 0;
-      if (!hasWeightedPower && !hasAvgPower) {
-        skippedNoPower++;
-        skipped++;
-        continue;
-      }
-
-      const processedActivity = stravaService.processStravaActivity(
-        stravaActivity,
+      // Get user's current FTP for TSS calculation
+      const ftpEntry = await cyclingService.getCurrentFTP(userId);
+      const ftp = ftpEntry?.value ?? 200;
+      info('[Cycling Sync] FTP', {
         ftp,
-        userId
-      );
-
-      await cyclingService.createCyclingActivity(userId, processedActivity);
-      info('[Cycling Sync] Imported activity', {
-        stravaId: stravaActivity.id,
-        type: stravaActivity.type,
-        date: stravaActivity.start_date,
-        tss: processedActivity.tss,
-        intensityFactor: processedActivity.intensityFactor,
+        source: ftpEntry ? 'history' : 'default',
       });
-      imported++;
-    }
 
-    const elapsedMs = Date.now() - syncStart;
-    info('[Cycling Sync] Sync complete', {
-      elapsedMs,
-      imported,
-      skipped,
-      skippedNoPower,
-      skippedAlreadyExist: skipped - skippedNoPower,
-    });
+      // Refresh tokens if needed
+      let accessToken = tokens.accessToken;
+      if (stravaService.areTokensExpired(tokens)) {
+        info('[Cycling Sync] Tokens expired, refreshing...');
+        const clientId = process.env['STRAVA_CLIENT_ID'] ?? '';
+        const clientSecret = process.env['STRAVA_CLIENT_SECRET'] ?? '';
 
-    res.json({
-      success: true,
-      data: {
-        total: cyclingActivities.length,
+        if (!clientId || !clientSecret) {
+          logError('[Cycling Sync] Missing Strava credentials', {
+            clientIdSet: Boolean(clientId),
+            clientSecretSet: Boolean(clientSecret),
+          });
+          const message = cyclingService.getStravaSyncErrorMessage(
+            'credentials_missing'
+          );
+          await cyclingService.recordStravaSyncCompletion(userId, {
+            outcome: 'failure',
+            errorCode: 'credentials_missing',
+          });
+          res.status(500).json({
+            success: false,
+            error: message,
+          });
+          return;
+        }
+
+        const refreshStart = Date.now();
+        const newTokens = await stravaService.refreshStravaTokens(
+          clientId,
+          clientSecret,
+          tokens.refreshToken
+        );
+        info('[Cycling Sync] Tokens refreshed', {
+          elapsedMs: Date.now() - refreshStart,
+        });
+        await cyclingService.setStravaTokens(userId, newTokens);
+        accessToken = newTokens.accessToken;
+      } else {
+        info('[Cycling Sync] Tokens still valid');
+      }
+
+      // Fetch activities (up to 200 per page, get 2 pages = 400 activities)
+      const allActivities: stravaService.StravaActivity[] = [];
+      for (let page = 1; page <= 2; page++) {
+        info('[Cycling Sync] Fetching page from Strava', { page });
+        const fetchStart = Date.now();
+        const activities = await stravaService.fetchStravaActivities(
+          accessToken,
+          page,
+          200
+        );
+        info('[Cycling Sync] Fetched page', {
+          page,
+          count: activities.length,
+          elapsedMs: Date.now() - fetchStart,
+        });
+        if (activities.length === 0) break;
+        allActivities.push(...activities);
+      }
+
+      // Filter to cycling activities only
+      const cyclingActivities =
+        stravaService.filterCyclingActivities(allActivities);
+      info('[Cycling Sync] Filtered activities', {
+        cycling: cyclingActivities.length,
+        total: allActivities.length,
+      });
+
+      // Existing Strava records still pass through the repository when older
+      // records lack complete identity evidence. Newer imports remain a no-op.
+      const existingActivities =
+        await cyclingService.getCyclingActivities(userId);
+      const existingStravaActivities = new Map<number, CyclingActivity>();
+      for (const activity of existingActivities) {
+        if (activity.stravaId !== undefined) {
+          existingStravaActivities.set(activity.stravaId, activity);
+        }
+      }
+      info('[Cycling Sync] Existing activities in DB', {
+        count: existingActivities.length,
+      });
+
+      let imported = 0;
+      let skipped = 0;
+      let skippedNoPower = 0;
+
+      for (const stravaActivity of cyclingActivities) {
+        const existingActivity = existingStravaActivities.get(stravaActivity.id);
+        const existingEvidence = existingActivity?.identityEvidence;
+        const hasCompleteStoredEvidence =
+          existingEvidence?.startTime !== undefined &&
+          existingEvidence.elapsedSeconds !== undefined &&
+          existingEvidence.distanceMeters !== undefined &&
+          existingEvidence.totalWorkKilojoules !== undefined;
+        const hasCompleteIncomingEvidence =
+          Number.isFinite(Date.parse(stravaActivity.start_date)) &&
+          Number.isFinite(stravaActivity.elapsed_time) &&
+          stravaActivity.elapsed_time > 0 &&
+          stravaActivity.distance !== undefined &&
+          stravaActivity.distance > 0 &&
+          stravaActivity.kilojoules !== undefined &&
+          stravaActivity.kilojoules > 0;
+        const alreadyImported = existingActivity !== undefined;
+
+        if (
+          alreadyImported &&
+          (hasCompleteStoredEvidence || !hasCompleteIncomingEvidence)
+        ) {
+          skipped++;
+          continue;
+        }
+
+        const hasWeightedPower =
+          stravaActivity.weighted_average_watts !== undefined &&
+          stravaActivity.weighted_average_watts !== null &&
+          stravaActivity.weighted_average_watts > 0;
+        const hasAvgPower =
+          stravaActivity.average_watts !== undefined &&
+          stravaActivity.average_watts !== null &&
+          stravaActivity.average_watts > 0;
+        if (!alreadyImported && !hasWeightedPower && !hasAvgPower) {
+          skippedNoPower++;
+          skipped++;
+          continue;
+        }
+
+        const processedActivity = stravaService.processStravaActivity(
+          stravaActivity,
+          ftp,
+          userId
+        );
+        const savedActivity = await cyclingService.createCyclingActivity(
+          userId,
+          processedActivity
+        );
+        existingStravaActivities.set(stravaActivity.id, savedActivity);
+
+        if (alreadyImported) {
+          // The import service backfilled source identity and evidence without
+          // increasing the durable activity count.
+          skipped++;
+          continue;
+        }
+
+        info('[Cycling Sync] Imported activity', {
+          stravaId: stravaActivity.id,
+          type: stravaActivity.type,
+          date: stravaActivity.start_date,
+          tss: processedActivity.tss,
+          intensityFactor: processedActivity.intensityFactor,
+        });
+        imported++;
+      }
+
+      const elapsedMs = Date.now() - syncStart;
+      info('[Cycling Sync] Sync complete', {
+        elapsedMs,
         imported,
         skipped,
-        message: `Imported ${imported} activities, skipped ${skipped} (already synced or no power data).`,
-      },
-    });
+        skippedNoPower,
+        skippedAlreadyExist: skipped - skippedNoPower,
+      });
+
+      await cyclingService.recordStravaSyncCompletion(userId, {
+        outcome: 'success',
+        imported: imported > 0,
+        historyState:
+          existingActivities.length > 0 || imported > 0 ? 'available' : 'empty',
+      });
+
+      res.json({
+        success: true,
+        data: {
+          total: cyclingActivities.length,
+          imported,
+          skipped,
+          message: `Imported ${imported} activities, skipped ${skipped} (already synced or no power data).`,
+        },
+      });
+    } catch (syncError: unknown) {
+      const errorCode = getStravaSyncErrorCode(syncError);
+      const message = cyclingService.getStravaSyncErrorMessage(errorCode);
+      logError('[Cycling Sync] Manual sync failed', {
+        userId,
+        errorCode,
+        elapsedMs: Date.now() - syncStart,
+      });
+      await cyclingService.recordStravaSyncCompletion(userId, {
+        outcome: 'failure',
+        errorCode,
+      });
+      res.status(errorCode === 'unavailable' ? 503 : 502).json({
+        success: false,
+        error: message,
+      });
+    }
   })
 );
 
@@ -612,7 +758,11 @@ app.put(
   validate(updateCyclingProfileSchema),
   asyncHandler(async (req: Request, res: Response, _next: NextFunction) => {
     const userId = getUserId(req);
-    const body = req.body as { weightKg: number; maxHR?: number; restingHR?: number };
+    const body = req.body as {
+      weightKg: number;
+      maxHR?: number;
+      restingHR?: number;
+    };
 
     const profile = await cyclingService.setCyclingProfile(userId, body);
 

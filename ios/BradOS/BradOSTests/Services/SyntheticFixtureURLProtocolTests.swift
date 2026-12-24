@@ -1,0 +1,216 @@
+import Foundation
+import Testing
+import BradOSCore
+@testable import Brad_OS
+
+@Suite("Synthetic API fixtures", .serialized)
+struct SyntheticFixtureURLProtocolTests {
+    private func makeClient() -> APIClient {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [SyntheticFixtureURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        let apiConfiguration = APIConfiguration.resolveDefault(
+            environment: ["BRAD_OS_API_URL": "https://brad-os.web.app/api/prod"],
+            isPhysicalDevice: true,
+            syntheticQAEnabled: true
+        )
+        return APIClient(configuration: apiConfiguration, session: session)
+    }
+
+    @Test("Today and workout detail decode the same partial lift")
+    func workoutEndpointsShareFixtureState() async throws {
+        SyntheticFixtureStore.shared.reset()
+        let client = makeClient()
+
+        let today = try #require(try await client.getTodaysWorkout())
+        let detail = try await client.getWorkout(id: today.id)
+        let todaySets = try #require(today.exercises?.first?.sets)
+        let detailSets = try #require(detail.exercises?.first?.sets)
+
+        #expect(today.id == SyntheticFixtureStore.workoutID)
+        #expect(detail.id == today.id)
+        #expect(today.status == .inProgress)
+        #expect(todaySets.map(\.status) == [.completed, .completed, .pending])
+        #expect(detailSets.map(\.id) == todaySets.map(\.id))
+        #expect(detailSets.map(\.status) == todaySets.map(\.status))
+    }
+
+    @Test("logging a set refreshes Today and workout detail from shared state")
+    func loggingSetUpdatesSharedWorkoutReads() async throws {
+        SyntheticFixtureStore.shared.reset()
+        let client = makeClient()
+        _ = try #require(try await client.getTodaysWorkout())
+
+        let logged = try await client.logSet(id: "synthetic-set-3", actualReps: 9, actualWeight: 142.5)
+        #expect(logged.actualReps == 9)
+        #expect(logged.actualWeight == 142.5)
+
+        let today = try #require(try await client.getTodaysWorkout())
+        let detail = try await client.getWorkout(id: today.id)
+        let todaySets = try #require(today.exercises?.first?.sets)
+        let detailSets = try #require(detail.exercises?.first?.sets)
+
+        #expect(today.id == SyntheticFixtureStore.workoutID)
+        #expect(detail.id == today.id)
+        #expect(todaySets.map(\.status) == [.completed, .completed, .completed])
+        #expect(todaySets.map(\.actualReps) == [10, 8, 9])
+        #expect(todaySets.last == logged)
+        #expect(detailSets.last == logged)
+        #expect(detailSets.map(\.status) == todaySets.map(\.status))
+    }
+
+    @Test("the fixture reads both inline and streamed workout updates", arguments: [false, true])
+    func workoutRequestBodies(streamed: Bool) async throws {
+        SyntheticFixtureStore.shared.reset()
+        let url = try #require(URL(string: "https://synthetic.invalid/api/dev/workout-sets/synthetic-set-3/log"))
+        var request = URLRequest(url: url)
+        request.httpMethod = "PUT"
+        let body = Data(#"{"actual_reps":7,"actual_weight":117.5}"#.utf8)
+        if streamed {
+            request.httpBodyStream = InputStream(data: body)
+        } else {
+            request.httpBody = body
+        }
+        _ = try SyntheticFixtureStore.shared.response(for: request)
+        let workout = try await makeClient().getWorkout(id: SyntheticFixtureStore.workoutID)
+        let set = try #require(workout.exercises?.first?.sets.last)
+        #expect(set.actualReps == 7)
+        #expect(set.actualWeight == 117.5)
+    }
+
+    @Test("a meal swap is shared by session and latest-plan reads")
+    func mealSwapUpdatesBothReads() async throws {
+        SyntheticFixtureStore.shared.reset()
+        let client = makeClient()
+        let todayIndex = MealPlanDateContext(instant: Date()).dayIndex
+        let before = try #require(try await client.getLatestMealPlanSession())
+
+        let response = try await client.critiqueMealPlan(
+            sessionId: before.id,
+            critique: "Swap today's dinner (Chickpea Curry) for something different."
+        )
+        let session = try await client.getMealPlanSession(id: before.id)
+        let latest = try #require(try await client.getLatestMealPlanSession())
+        let selectedSlot = session.plan.first {
+            $0.dayIndex == todayIndex && $0.mealTrack == .family && $0.mealType == .dinner
+        }
+
+        #expect(response.operations.count == 1)
+        #expect(selectedSlot?.mealId == SyntheticFixtureStore.swappedDinnerID)
+        #expect(selectedSlot?.mealName == "Lentil Tomato Pasta")
+        #expect(latest.plan == session.plan)
+        #expect(latest.history.count == 2)
+    }
+
+    @Test("queued Monday dinner critique updates the selected slot")
+    func queuedDinnerCritiqueUpdatesSelectedSlot() async throws {
+        SyntheticFixtureStore.shared.reset()
+        let client = makeClient()
+        let session = try #require(try await client.getLatestMealPlanSession())
+
+        let response = try await client.critiqueMealPlan(
+            sessionId: session.id,
+            critique: "Swap Monday dinner (Chickpea Curry) for something different."
+        )
+        let mondayDinner = response.plan.first {
+            $0.dayIndex == 0 && $0.mealTrack == .family && $0.mealType == .dinner
+        }
+
+        #expect(response.operations.count == 1)
+        #expect(mondayDinner?.mealId == SyntheticFixtureStore.swappedDinnerID)
+        #expect(mondayDinner?.mealName == "Lentil Tomato Pasta")
+    }
+
+    @Test("meal recipes resolve every original and swapped fixture slot")
+    func mealRecipesResolveFixtureIngredients() async throws {
+        SyntheticFixtureStore.shared.reset()
+        let client = makeClient()
+        let ingredients = try await client.getIngredients()
+        let recipes = try await client.getRecipes()
+        let ingredientIDs = Set(ingredients.map(\.id))
+
+        #expect(Set(recipes.map(\.mealId)) == Set([
+            "synthetic-breakfast",
+            "synthetic-lunch",
+            SyntheticFixtureStore.originalDinnerID,
+            SyntheticFixtureStore.swappedDinnerID,
+        ]))
+        #expect(recipes.allSatisfy { !$0.ingredients.isEmpty })
+        #expect(recipes.flatMap(\.ingredients).allSatisfy { ingredientIDs.contains($0.ingredientId) })
+    }
+
+    @Test("health fixtures preserve date gaps and an empty metric")
+    func sparseHealthHistoryDecodes() async throws {
+        SyntheticFixtureStore.shared.reset()
+        let client = makeClient()
+
+        let hrv = try await client.getHRVHistory(days: 30)
+        let rhr = try await client.getRHRHistory(days: 30)
+        let sleep = try await client.getSleepHistory(days: 30)
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar.current
+        formatter.timeZone = Calendar.current.timeZone
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        let hrvDates = hrv.compactMap { formatter.date(from: $0.date) }.sorted()
+        let missingDays = hrvDates.count == 2
+            ? Calendar.current.dateComponents([.day], from: hrvDates[0], to: hrvDates[1]).day
+            : nil
+
+        #expect(hrv.count == 2)
+        #expect(missingDays == 3)
+        #expect(rhr.isEmpty)
+        #expect(sleep.count == 1)
+        #expect(sleep[0].totalSleepMinutes == 406)
+    }
+
+    @Test("the test host honors the embedded simulator mode")
+    func embeddedSimulatorMode() throws {
+        let mode = try #require(Bundle.main.object(forInfoDictionaryKey: "SyntheticQAMode") as? String)
+        #expect(mode == "YES" || mode == "NO")
+        #if DEBUG && targetEnvironment(simulator)
+        #expect(SyntheticQAConfiguration.isEnabled == (mode == "YES"))
+        #else
+        #expect(!SyntheticQAConfiguration.isEnabled)
+        #endif
+    }
+
+    @Test("synthetic configuration ignores hosted URL overrides")
+    func syntheticConfigurationCannotBeRedirected() {
+        let configuration = APIConfiguration.resolveDefault(
+            environment: ["BRAD_OS_API_URL": "https://brad-os.web.app/api/prod"],
+            isPhysicalDevice: true,
+            syntheticQAEnabled: true
+        )
+
+        #expect(configuration.baseURL.host == "synthetic.invalid")
+        #expect(configuration.baseURL.path == "/api/dev")
+    }
+
+    @Test("unsupported routes fail locally and fixture state resets")
+    func fixtureFailsClosedAndResets() async throws {
+        SyntheticFixtureStore.shared.reset()
+        let client = makeClient()
+
+        do {
+            let _: [String] = try await client.get("/unsupported")
+            Issue.record("Unsupported synthetic request unexpectedly succeeded")
+        } catch let error as APIError {
+            #expect(error.isNetworkError)
+        }
+
+        _ = try await client.critiqueMealPlan(
+            sessionId: SyntheticFixtureStore.sessionID,
+            critique: "Swap today's dinner for something different."
+        )
+        SyntheticFixtureStore.shared.reset()
+        let restored = try #require(try await client.getLatestMealPlanSession())
+        let todayIndex = MealPlanDateContext(instant: Date()).dayIndex
+        let originalDinner = restored.plan.first {
+            $0.dayIndex == todayIndex && $0.mealType == .dinner
+        }
+
+        #expect(originalDinner?.mealId == SyntheticFixtureStore.originalDinnerID)
+        #expect(restored.history.isEmpty)
+    }
+}

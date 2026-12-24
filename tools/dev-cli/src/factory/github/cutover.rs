@@ -25,7 +25,7 @@ pub(in crate::factory) fn checked_base(fetch: impl FnMut(&str) -> Option<Value>)
         base: INTEGRATION,
         fetch,
     };
-    let (_, protection_digest) = protection::pair(&mut api.fetch)?;
+    let protection_digest = protection::cutover_digest(&mut api.fetch)?;
     let main = api.tip("main")?;
     let integration = api.tip(INTEGRATION)?;
     if !api.contains(&main, BASELINE) || !api.contains(&integration, &main) {

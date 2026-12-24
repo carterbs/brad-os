@@ -15,7 +15,7 @@ packages:
     version: 11.0.0
   SwiftLintPlugins:
     url: https://github.com/SimplyDanny/SwiftLintPlugins
-    from: 0.63.2
+    revision: ef7d692fc6706e8f5628e26bcafaefa445c58a97 # 0.65.1
   OpenTelemetry:
     url: https://github.com/open-telemetry/opentelemetry-swift-core
     from: 2.3.0
@@ -24,6 +24,7 @@ settings:
   base:
     SWIFT_VERSION: "5.9"
     ADULT_BREAKFAST_ENABLED: "NO"
+    BRAD_OS_SYNTHETIC_QA: "NO"
     TARGETED_DEVICE_FAMILY: "1,4"
     INFOPLIST_FILE: BradOS/Info.plist
     ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -41,12 +42,9 @@ targets:
         excludes:
           - "*.xcassets"
           - "Resources/Audio"
-          - "GoogleService-Info.plist"
       - path: BradOS/Assets.xcassets
       - path: BradOS/Resources/Audio
         type: folder
-        buildPhase: resources
-      - path: BradOS/GoogleService-Info.plist
         buildPhase: resources
     dependencies:
       - package: BradOSCore
@@ -70,10 +68,15 @@ targets:
         GENERATE_INFOPLIST_FILE: false
         INFOPLIST_FILE: BradOS/Info.plist
         CODE_SIGN_ENTITLEMENTS: BradOS/BradOS.entitlements
+      configs:
+        Debug:
+          "BRAD_OS_SYNTHETIC_QA[sdk=iphonesimulator*]": "YES"
     info:
       path: BradOS/Info.plist
       properties:
+        ITSAppUsesNonExemptEncryption: false
         AdultBreakfastEnabled: "$(ADULT_BREAKFAST_ENABLED)"
+        SyntheticQAMode: "$(BRAD_OS_SYNTHETIC_QA)"
         UILaunchScreen:
           UIColorName: LaunchBackground
         UIUserInterfaceStyle: Light
@@ -81,6 +84,11 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         UIBackgroundModes:
           - audio
         LSApplicationQueriesSchemes:
@@ -141,9 +149,12 @@ targets:
     type: application
     platform: watchOS
     sources:
+      - path: BradOS/Assets.xcassets
       - path: BradOSWatch
         excludes:
           - "*.entitlements"
+      - path: BradOSCore/Sources/BradOSCore/Services/RestTimerState.swift
+      - path: BradOSCore/Sources/BradOSCore/Services/WorkoutElapsedState.swift
     buildToolPlugins:
       - plugin: SwiftLintBuildToolPlugin
         package: SwiftLintPlugins
@@ -162,6 +173,7 @@ targets:
     info:
       path: BradOSWatch/Info.plist
       properties:
+        ITSAppUsesNonExemptEncryption: false
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         WKCompanionAppBundleIdentifier: com.bradcarter.brad-os

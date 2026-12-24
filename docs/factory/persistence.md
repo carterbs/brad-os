@@ -2,6 +2,12 @@
 
 Companion to the [Rust scheduler](scheduler.md). The [local service](../../tools/dev-cli/factory-service.md) holds a sibling `.executor.lock` for exclusive execution. It drains a durable mailbox before recovery. Enqueue confirms storage. Inspect events and state for the decision. SQLite is authoritative for scheduling decisions. Git, CI, Codex and TestFlight remain authoritative for effects that actually occurred.
 
+## Executor restart
+
+The authenticated service supplies one set of role defaults from its verified manifest. The store records these defaults in the internal restart observation alongside the unsent launch IDs determined in the same transaction. Mailbox clients cannot submit this observation. Replay uses the recorded inputs and never reads today's manifest. Recovery without a new configuration retains the active settings.
+
+An upgrade only withdraws a launch when its outbox record proves it was never sent. Keep the old run as history, without charging a retry. An uncertain launch, a bound turn or an unresolved write retains its identity. Resolve those operations before changing the affected graph. Held issues remain held. Leave completed issues and historical receipts intact.
+
 ## Records and keys
 
 The table describes logical records. The [SQLite store](../../tools/dev-cli/src/factory/store.rs) keeps one project per database, a serialized snapshot, ordered inbox and responses, events, live claims and a transactional outbox. It checks invariants before exposing effects and quarantines unsafe state. Service initialization pins the canonical workspace, resolved role and prompt digest, Codex version, optional rates and protected merge setting.
@@ -12,7 +18,7 @@ Use project-scoped foreign keys and immutable IDs. Store UTC times, event sequen
 | --- | --- |
 | projects, policies | Repository identity, trusted base, schema and resolved policy versions, model allowlist, limits, routing, release settings |
 | proposals, agreements | Proposal source and disposition, immutable intent digest, acceptance criteria, constraints, actor, decision evidence, unique agreement ID |
-| issues, plans | One issue per initial agreement, current approved revision, priority, state, issue branch, unique PR identity, merge SHA. Immutable graph per issue and revision. |
+| issues, plans | One issue per initial agreement, current approved revision, priority, state, issue branch, unique PR identity, merge SHA. Approved work and dependencies per revision. The task specifications and graph digest are a rebuildable execution view. |
 | tasks, edges | Unique plan and task key, stable task identity across revisions, kind, rank, readiness sequence, evidence requirements, resource claims. Edge endpoints in same plan. |
 | runs, claims | Attempt number, parent, assignment revision, worker, generation, phase, environment, session and provider ID, deadlines, outcome. At most one unreleased claim per task and per capacity slot. |
 | evidence, integrations | Task, artifact hashes, source and base commits, candidate tree, check versions, reviewer findings, verified ref and merge receipt |
@@ -69,3 +75,62 @@ Roll up by task, issue, release, project, model and task kind. Show completeness
 ## Restart checklist
 
 Acquire exclusive writer ownership, verify database and policy versions, replay pending inputs and reconcile in-flight effects. Compare worker handles, worktrees, remote refs, PR state, CI evidence, frozen builds and delivery receipts. Resume only confirmed eligible work. Deduplicate callbacks. Retry safe reads and identified effects independently. Preserve unresolved claims and surface discrepancies to Dot. A sleeping Mac can delay processing while remote sessions finish. Reconciliation precedes refill on wake.
+
+## Worker recovery and delivery measurements
+
+Before starting a live Code or Check turn the executor records the run, issue,
+task, revision and private job directory in `private/checkpoints/<run>.json`.
+Keep the job directories while the assignment is open. They survive a service
+restart but macOS can purge temporary storage. A replacement gets pointers to
+stopped ancestors and eligible test setups. It must verify the current refs
+and inspect the retained changes as untrusted data. A missing workspace leaves
+the journal and verified Git refs available. Neither a pointer nor an interrupted
+provider response can satisfy a task.
+
+A private first-publication worker can report
+`DOT: WAIT_FOR <issue> <40-character SHA> <reason>`. The scheduler waits for
+the journaled merge and checks ancestry through protected integration before
+reassessment and before a new writer. Uncertain ownership retains the slot.
+
+Run `factory-scheduler metrics DB POLICY.json EXECUTOR_LOG` for a local summary.
+The delivery section also appears in `get_usage`. It counts approved issues with
+operator events between agreement and merge, excluding automated service,
+reconciliation and recovery sources. External help is invisible. The rate uses
+all approved issues, including open ones. Approval-to-merge percentiles use
+completed jobs. The optional executor log supplies paired simulator attempts
+and execution time for failed attempts after subtracting queue time. An
+unmatched start or finish contributes only to the unpaired count.
+
+## Cargo output retention
+
+The pinned BradOS executor checks stopped attempts after recording the provider
+result and releasing VM leases. It rereads state after private refill. The
+exclusive executor lock serializes cleanup with launch, retry and recovery.
+This maintenance step produces no scheduler command, journal transition,
+claim release or provider action. A crash can leave a partial cache. The
+first cycle and subsequent 30-second passes revisit up to eight run IDs in
+descending order, plus one recent stop per cycle. A restart resets the cursor.
+No directory listing of the temporary root or age threshold grants ownership.
+
+Only a private checkpoint with matching run, task, revision, issue, device and
+inode qualifies. Imported path-only records and unregistered historical jobs
+stay untouched. Within worktree/target only debug and release deps are
+eligible. The host checks Cargo's tag, locks the profile and dependency
+directory, checks owner, device, links, binary header and the exact rustc
+dep-info output path. It uses descriptor-relative operations and never runs
+retained code. Keep evidence outside target. Incremental state, build scripts,
+hard links, alternate trees and all recovery material remain. An active or
+uncertain claim on the issue, pending work on the run, VM lease, failed
+process inventory or job reference in ps or lsof defers cleanup.
+
+Deploy the reviewed service through the normal pinned cutover with
+BRAD_FACTORY_CACHE_MODE unset. Inspect cargo-cache JSON on service stderr
+through a full cursor rotation. Compare allocated_before with allocated_after
+and check deferred reasons. To enable deletion set BRAD_FACTORY_CACHE_MODE=apply
+on the sole executor and restart through the same controlled procedure.
+Unset it and restart to revert to preview. No separate sweeper should run.
+Counters use 512-byte allocated blocks of eligible files with confirmed unlink.
+APFS clones, snapshots and open handles can change actual volume savings.
+An interrupted pass may have no final log. Retry uses remaining files only.
+Process inventory is a snapshot. Keep unrelated writers and manual builds
+out of retained jobs. The executor lock does not fence external operators.

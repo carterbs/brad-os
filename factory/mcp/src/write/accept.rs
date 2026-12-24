@@ -106,11 +106,13 @@ impl Registry {
         let proposal = string(&mut args, "proposal", true)?;
         let digest = string(&mut args, "digest", true)?;
         let decision = string(&mut args, "decision", true)?;
+        let routing = routing(&mut args)?;
         end(args)?;
         // On replay the integration SHA and allocator may have advanced. Match only
         // the immutable client inputs before consulting current state or Git.
         if let Some((old, status)) = db.mailbox_status(SOURCE, &request_id)? {
             if let Command::Agree {
+                routing: saved,
                 proposal: Some(k),
                 digest: d,
                 decision: r,
@@ -118,7 +120,12 @@ impl Registry {
                 ..
             } = old.command
             {
-                if old.expected == Some(version) && k == proposal && d == digest && r == decision {
+                if old.expected == Some(version)
+                    && k == proposal
+                    && d == digest
+                    && r == decision
+                    && saved == routing
+                {
                     return Ok(json!({"request_id":request_id,"status":status,"issue":issue}));
                 }
             }
@@ -134,9 +141,7 @@ impl Registry {
                 .decisions
                 .iter()
                 .any(|d| d.proposal.as_ref() == Some(&proposal) || d.decision == decision)
-            || s.issues
-                .values()
-                .any(|i| i.decision == decision || i.previous_decisions.contains(&decision))
+            || s.consumed(&decision)
         {
             return Err("proposal or decision unavailable".into());
         }
@@ -154,6 +159,7 @@ impl Registry {
             .checked_add(1)
             .ok_or("issue overflow")?;
         let command = Command::Agree {
+            routing,
             issue,
             intent: approved,
             digest,

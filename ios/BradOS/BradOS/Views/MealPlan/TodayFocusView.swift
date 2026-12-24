@@ -1,25 +1,61 @@
 import SwiftUI
 import BradOSCore
 
+struct MealPlanDaySelection: Equatable {
+    let deliveryId: UUID
+    let dayIndex: Int
+    let todayDayIndex: Int
+}
+
 /// Layout B: Today's meals in a large focus card + horizontal day chips below
 /// Tap a chip to swap it into the focus card with animation.
 struct TodayFocusView: View {
     let plan: [MealPlanEntry]
     let changedSlots: Set<String>
     var prepAheadMealIds: Set<String> = []
+    let widgetSelection: MealPlanDaySelection?
+    let recipeCache: RecipeCacheService
 
-    @State private var selectedDayIndex: Int
+    @State private var selectedMeal: MealPlanEntry?
+    @State private var selection: TodayFocusSelectionState
 
-    private let dayNames = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-    private let fullDayNames = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+    private let dateContext: MealPlanDateContext
+    let dayNames: [String]
+    let fullDayNames: [String]
 
-    init(plan: [MealPlanEntry], changedSlots: Set<String>, prepAheadMealIds: Set<String> = []) {
+    init(
+        plan: [MealPlanEntry],
+        changedSlots: Set<String>,
+        prepAheadMealIds: Set<String> = [],
+        widgetSelection: MealPlanDaySelection? = nil,
+        recipeCache: RecipeCacheService = .shared,
+        now: Date = Date(),
+        calendar: Calendar = .current,
+        locale: Locale = .current
+    ) {
         self.plan = plan
         self.changedSlots = changedSlots
         self.prepAheadMealIds = prepAheadMealIds
-        // Default to today
-        let weekday = Calendar.current.component(.weekday, from: Date())
-        _selectedDayIndex = State(initialValue: (weekday + 5) % 7)
+        self.widgetSelection = widgetSelection
+        self.recipeCache = recipeCache
+        let dateContext = MealPlanDateContext(instant: now, calendar: calendar, locale: locale)
+        self.dateContext = dateContext
+        self.dayNames = dateContext.weekdayNames(abbreviated: true)
+        self.fullDayNames = dateContext.weekdayNames()
+        _selection = State(
+            initialValue: TodayFocusSelectionState(
+                todayDayIndex: widgetSelection?.todayDayIndex ?? dateContext.dayIndex,
+                selectedDayIndex: widgetSelection?.dayIndex
+            )
+        )
+    }
+
+    var selectedDayIndex: Int {
+        selection.selectedDayIndex
+    }
+
+    var todayDayIndex: Int {
+        selection.todayDayIndex
     }
 
     var body: some View {
@@ -27,6 +63,9 @@ struct TodayFocusView: View {
             focusCard
 
             dayChipScroller
+        }
+        .sheet(item: $selectedMeal) { entry in
+            recipePreview(for: entry)
         }
     }
 
@@ -40,12 +79,15 @@ struct TodayFocusView: View {
             dayName: fullDayNames[selectedDayIndex],
             meals: entries,
             changedSlots: changedSlots,
-            prepAheadMealIds: prepAheadMealIds
+            prepAheadMealIds: prepAheadMealIds,
+            onMealTap: { selectedMeal = $0 }
         )
         .frame(maxWidth: .infinity, alignment: .leading)
         .daymarkSection()
         .auroraGlow(Theme.mealPlan, intensity: .primary)
         .animation(.easeInOut(duration: 0.25), value: selectedDayIndex)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("meal-plan-focused-day")
     }
 
     // MARK: - Day Chip Scroller
@@ -60,7 +102,7 @@ struct TodayFocusView: View {
                             .id(dayIndex)
                             .onTapGesture {
                                 withAnimation(.easeInOut(duration: 0.25)) {
-                                    selectedDayIndex = dayIndex
+                                    selection.select(dayIndex: dayIndex)
                                 }
                             }
                     }
@@ -68,7 +110,24 @@ struct TodayFocusView: View {
                 .padding(.horizontal, 2)
             }
             .onAppear {
-                proxy.scrollTo(currentDayIndex, anchor: .center)
+                proxy.scrollTo(selectedDayIndex, anchor: .center)
+            }
+            .onChange(of: selectedDayIndex) { _, dayIndex in
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    proxy.scrollTo(dayIndex, anchor: .center)
+                }
+            }
+            .onChange(of: widgetSelection) { _, newSelection in
+                guard let newSelection else { return }
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    selection.applyWidgetSelection(
+                        dayIndex: newSelection.dayIndex,
+                        todayDayIndex: newSelection.todayDayIndex
+                    )
+                }
+            }
+            .onChange(of: dateContext.dayIndex) { _, todayDayIndex in
+                selection.refreshToday(dayIndex: todayDayIndex)
             }
         }
     }
@@ -77,7 +136,7 @@ struct TodayFocusView: View {
     private func dayChip(_ dayIndex: Int) -> some View {
         let entries = entriesForDay(dayIndex)
         let isSelected = dayIndex == selectedDayIndex
-        let isToday = dayIndex == currentDayIndex
+        let marksToday = isToday(dayIndex)
 
         VStack(alignment: .leading, spacing: 4) {
             HStack {
@@ -85,7 +144,7 @@ struct TodayFocusView: View {
                     .font(.caption)
                     .fontWeight(.semibold)
                     .foregroundColor(isSelected ? Theme.mealPlan : Theme.textPrimary)
-                if isToday {
+                if marksToday {
                     Circle()
                         .fill(Theme.mealPlan)
                         .frame(width: Theme.Dimensions.dotSM, height: Theme.Dimensions.dotSM)
@@ -116,18 +175,60 @@ struct TodayFocusView: View {
                     lineWidth: 1
                 )
         )
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("meal-plan-day-chip-\(dayIndex)")
     }
 
     // MARK: - Helpers
 
-    private func entriesForDay(_ dayIndex: Int) -> [MealPlanEntry] {
-        MealPlanFeatureFlags.current.visibleEntries(in: plan).filter { $0.dayIndex == dayIndex }
-            .sorted { $0.slotSortOrder < $1.slotSortOrder }
+    func entriesForDay(_ dayIndex: Int) -> [MealPlanEntry] {
+        dateContext.visibleEntries(on: dayIndex, from: plan)
     }
 
-    private var currentDayIndex: Int {
-        let weekday = Calendar.current.component(.weekday, from: Date())
-        return (weekday + 5) % 7
+    func isToday(_ dayIndex: Int) -> Bool {
+        selection.isToday(dayIndex)
+    }
+    @ViewBuilder
+    private func recipePreview(for entry: MealPlanEntry) -> some View {
+        if let mealId = entry.mealId {
+            RecipeServingPreviewView(
+                mealId: mealId,
+                mealName: entry.mealName ?? "Recipe",
+                recipeCache: recipeCache
+            )
+        }
+    }
+}
+
+struct TodayFocusSelectionState {
+    private(set) var todayDayIndex: Int
+    private(set) var selectedDayIndex: Int
+
+    init(todayDayIndex: Int, selectedDayIndex: Int? = nil) {
+        self.todayDayIndex = todayDayIndex
+        self.selectedDayIndex = Self.validDayIndex(selectedDayIndex) ?? todayDayIndex
+    }
+
+    mutating func select(dayIndex: Int) {
+        selectedDayIndex = Self.validDayIndex(dayIndex) ?? todayDayIndex
+    }
+
+    mutating func applyWidgetSelection(dayIndex: Int, todayDayIndex: Int) {
+        self.todayDayIndex = Self.validDayIndex(todayDayIndex) ?? self.todayDayIndex
+        selectedDayIndex = Self.validDayIndex(dayIndex) ?? self.todayDayIndex
+    }
+
+    mutating func refreshToday(dayIndex: Int) {
+        todayDayIndex = Self.validDayIndex(dayIndex) ?? todayDayIndex
+    }
+
+    func isToday(_ dayIndex: Int) -> Bool {
+        dayIndex == todayDayIndex
+    }
+
+    private static func validDayIndex(_ dayIndex: Int?) -> Int? {
+        guard let dayIndex, (0..<7).contains(dayIndex) else { return nil }
+        return dayIndex
     }
 }
 

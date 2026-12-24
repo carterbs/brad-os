@@ -1,0 +1,443 @@
+use super::*;
+use std::{
+    io::{BufRead, BufReader},
+    net::{TcpListener, TcpStream},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    thread,
+};
+#[derive(Clone)]
+pub(super) struct Permit(pub(super) Arc<AtomicBool>, Option<Instant>);
+impl Permit {
+    pub(super) fn new() -> Self {
+        Self(Arc::new(AtomicBool::new(true)), None)
+    }
+    pub(super) fn active(&self) -> bool {
+        self.0.load(Ordering::Acquire) && self.1.is_none_or(|end| Instant::now() < end)
+    }
+}
+pub(crate) struct Lease {
+    pub(super) credential: String,
+    permit: Permit,
+    pub(in crate::factory) binding: String,
+    pub(super) until: Instant,
+    pub(super) durable: bool,
+    suspended: Arc<AtomicBool>,
+}
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.permit.0.store(false, Ordering::Release);
+    }
+}
+fn read(stream: impl Read, token: &str) -> io::Result<(Vec<u8>, Option<String>)> {
+    let mut reader = BufReader::new(stream);
+    let mut headers = String::new();
+    loop {
+        let mut line = String::new();
+        let size = reader.by_ref().take(8192).read_line(&mut line)?;
+        require(
+            size > 0 && line.ends_with("\r\n") && headers.len() + size <= 8192,
+            "bad request",
+        )?;
+        if line == "\r\n" {
+            break;
+        }
+        headers.push_str(&line);
+    }
+    let mut lines = headers.lines();
+    require(lines.next() == Some("POST /qa HTTP/1.1"), "bad operation")?;
+    let mut length = None;
+    let mut auth = false;
+    let mut tree = None;
+    for line in lines {
+        let (key, value) = line.split_once(':').ok_or(Error::other("invalid header"))?;
+        match key.to_ascii_lowercase().as_str() {
+            "x-factory-tree" => {
+                require(
+                    tree.is_none() && crate::factory::github::valid_sha(value.trim()),
+                    "bad tree",
+                )?;
+                tree = Some(value.trim().to_owned());
+            }
+            "authorization" => {
+                require(!auth && value.trim() == format!("Bearer {token}"), "denied")?;
+                auth = true;
+            }
+            "content-length" => {
+                require(length.is_none(), "duplicate length")?;
+                length = Some(value.trim().parse::<usize>().map_err(Error::other)?);
+            }
+            "transfer-encoding" => return Err(Error::other("unsupported framing")),
+            _ => {}
+        }
+    }
+    let len = length.unwrap_or(0);
+    require(
+        auth && (6..=MAX_TEST + MAX_SOURCE + 4).contains(&len),
+        "unauthorized or oversized",
+    )?;
+    let mut bytes = vec![0; len];
+    reader.read_exact(&mut bytes)?;
+    unpack(&bytes)?;
+    Ok((bytes, tree))
+}
+fn respond(mut socket: TcpStream, status: &str, body: &[u8]) -> io::Result<()> {
+    write!(socket,"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len())?;
+    socket.write_all(body)
+}
+// 20 min execution, 90s clone, 10 x 23s boot, cleanup and checkpoint.
+// Queue time is extra. Recheck before creating a disposable guest.
+const JOB: Duration = Duration::from_secs(1800);
+const CHECKPOINT: Duration = Duration::from_secs(120);
+
+fn stop_reason(
+    permit: &Permit,
+    until: Instant,
+    now: Instant,
+    admission: bool,
+) -> Option<&'static str> {
+    if now >= until {
+        Some("vm_expired")
+    } else if !permit.0.load(Ordering::Acquire) {
+        Some("vm_revoked")
+    } else if until - now <= CHECKPOINT {
+        Some("vm_checkpoint")
+    } else if admission && until - now < JOB {
+        Some("vm_budget")
+    } else {
+        None
+    }
+}
+
+fn reject(stream: TcpStream, run: u64, reason: &str, until: Instant) {
+    let remaining = until.saturating_duration_since(Instant::now()).as_secs();
+    eprintln!("VM QA run={run} reason={reason} remaining_s={remaining}");
+    let message = serde_json::json!({"reason":reason,"run":run,"remaining_s":remaining});
+    let _ = respond(stream, "409 Conflict", message.to_string().as_bytes());
+}
+
+impl Lease {
+    pub(super) fn proxy(credential: String, binding: String) -> Self {
+        Self {
+            credential,
+            binding,
+            permit: Permit::new(),
+            until: Instant::now() + Duration::from_secs(7200),
+            durable: true,
+            suspended: Arc::new(AtomicBool::new(false)),
+        }
+    }
+    pub(super) fn suspend(&self, value: bool) {
+        self.suspended.store(value, Ordering::Release);
+    }
+    pub(crate) fn reserve() -> io::Result<(Self, TcpListener)> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        listener.set_nonblocking(true)?;
+        let mut key = [0; 32];
+        File::open("/dev/urandom")?.read_exact(&mut key)?;
+        let credential = format!("{}.{}", listener.local_addr()?.port(), hex(&key));
+        Ok((
+            Self {
+                credential,
+                permit: Permit::new(),
+                binding: String::new(),
+                suspended: Arc::new(AtomicBool::new(false)),
+                durable: false,
+                until: Instant::now() + Duration::from_secs(7200),
+            },
+            listener,
+        ))
+    }
+    pub(crate) fn credential(&self) -> &str {
+        &self.credential
+    }
+    pub(crate) fn current(&self, run: &crate::factory::Run) -> bool {
+        self.until > Instant::now()
+            && run.phase == crate::factory::RunPhase::Running
+            && run.quarantine.is_none()
+            && run.session.as_ref() == Some(&self.binding)
+    }
+    pub(crate) fn bind(&mut self, listener: TcpListener, binding: String, root: PathBuf, run: u64) {
+        self.start(listener, binding, root, true, run);
+    }
+    #[cfg(test)]
+    pub(super) fn lab(&mut self, listener: TcpListener, binding: String, root: PathBuf) {
+        self.start(listener, binding, root, false, 0);
+    }
+    fn start(
+        &mut self,
+        listener: TcpListener,
+        binding: String,
+        root: PathBuf,
+        production: bool,
+        run: u64,
+    ) {
+        self.binding = binding;
+        let token = self.credential.split_once('.').unwrap().1.to_owned();
+        let durable = self.durable;
+        let suspended = self.suspended.clone();
+        let session = self.binding.clone();
+        let permit = self.permit.clone();
+        let until = self.until;
+        thread::spawn(move || {
+            while permit.active() && Instant::now() < until {
+                let (stream, _) = match listener.accept() {
+                    Ok(pair) => pair,
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(100));
+                        continue;
+                    }
+                    Err(_) => break,
+                };
+                if stream.set_nonblocking(false).is_err() {
+                    continue;
+                }
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(20)));
+                let Ok((body, tree)) = read(&stream, &token) else {
+                    let _ = respond(stream, "403 Forbidden", b"");
+                    continue;
+                };
+                if let Some(reason) = stop_reason(&permit, until, Instant::now(), true) {
+                    reject(stream, run, reason, until);
+                    continue;
+                }
+                let ready = || {
+                    while suspended.load(Ordering::Acquire)
+                        && permit.active()
+                        && Instant::now() < until - CHECKPOINT
+                    {
+                        thread::sleep(Duration::from_millis(100));
+                    }
+                    require(
+                        permit.active()
+                            && !suspended.load(Ordering::Acquire)
+                            && Instant::now() < until - CHECKPOINT,
+                        "lease unavailable",
+                    )
+                };
+                let started = Instant::now();
+                let check = || {
+                    ready()?;
+                    require(!durable || tree.is_some(), "missing staged tree")?;
+                    require(
+                        !production || qualified(&root),
+                        "guest requires qualification",
+                    )
+                };
+                let job = Permit(permit.0.clone(), Some(until - CHECKPOINT));
+                let mut queued_out = false;
+                let result = check()
+                    .and_then(|_| {
+                        if durable {
+                            proof::begin(&root, run)?;
+                        }
+                        host::run(&root, &job, &body, || {
+                            ready()?;
+                            queued_out = until.saturating_duration_since(Instant::now()) < JOB;
+                            require(!queued_out && job.active(), "VM admission closed")
+                        })
+                    })
+                    .and_then(|data| {
+                        check()?;
+                        if durable {
+                            proof::record(
+                                &root,
+                                run,
+                                &session,
+                                tree.as_deref().unwrap(),
+                                &body,
+                                &data,
+                            )?;
+                            check()?;
+                        }
+                        Ok(data)
+                    });
+                finish(stream, run, &permit, until, queued_out, started, result);
+            }
+        });
+    }
+}
+
+fn finish(
+    stream: TcpStream,
+    run: u64,
+    permit: &Permit,
+    until: Instant,
+    queued_out: bool,
+    started: Instant,
+    result: io::Result<Vec<u8>>,
+) {
+    if let Some(reason) = stop_reason(permit, until, Instant::now(), queued_out) {
+        reject(stream, run, reason, until);
+        return;
+    }
+    match result {
+        Ok(data) => {
+            eprintln!("VM QA returned in {}s", started.elapsed().as_secs());
+            let _ = respond(stream, "200 OK", &data);
+        }
+        Err(error) => {
+            eprintln!("VM QA unavailable ({error})");
+            let _ = respond(stream, "503 Unavailable", b"");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejects_ambiguous_bodies_and_wrong_credentials() {
+        let request = |headers: &str| {
+            read(
+                format!("POST /qa HTTP/1.1\r\n{headers}\r\n\r\n\0\0\0\x01st").as_bytes(),
+                "correct",
+            )
+        };
+        let valid = "Authorization: Bearer correct\r\nContent-Length: 6";
+        assert_eq!(request(valid).unwrap().0, b"\0\0\0\x01st");
+        for header in [
+            "authorization: Bearer other\r\ncontent-length: 6",
+            "Content-length: 6",
+            "Authorization: Bearer correct",
+            "bad",
+        ] {
+            assert!(request(header).is_err());
+        }
+        for extra in [
+            "Transfer-Encoding: chunked",
+            "Content-length: 6",
+            "Authorization: Bearer correct",
+        ] {
+            assert!(request(&format!("{valid}\r\n{extra}")).is_err());
+        }
+        for length in ["5", "7", "999999999999", "x"] {
+            assert!(request(&valid.replace('6', length)).is_err());
+        }
+        assert!(read(b"GET /qa HTTP/1.1\r\n\r\n".as_slice(), "").is_err());
+        assert!(read(&vec![b'a'; 8193][..], "").is_err());
+    }
+    #[test]
+    fn bound_generation_only() {
+        use crate::factory::{decide, fixtures, RunPhase, Snapshot};
+        let s = decide(
+            &Snapshot::default(),
+            &fixtures::agree(1),
+            &fixtures::policy(),
+        )
+        .unwrap()
+        .state;
+        let mut run = s.runs[&1].clone();
+        let mut lease = Lease {
+            credential: "protected".into(),
+            suspended: Arc::new(AtomicBool::new(false)),
+            durable: false,
+            binding: "session".into(),
+            until: Instant::now() + Duration::from_secs(5),
+            permit: Permit::new(),
+        };
+        assert!(!lease.current(&run));
+        run.phase = RunPhase::Running;
+        run.session = Some("session".into());
+        assert!(lease.current(&run));
+        run.quarantine = Some("hold".into());
+        assert!(!lease.current(&run));
+        run.quarantine = None;
+        run.session = Some("next turn".into());
+        assert!(!lease.current(&run));
+        run.session = Some("session".into());
+        lease.until = Instant::now();
+        assert!(!lease.current(&run));
+        let permit = lease.permit.clone();
+        drop(lease);
+        assert!(!permit.active());
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    #[test]
+    fn near_deadline_request_stops_before_host_and_replays_safely() {
+        let root = tempfile::tempdir().unwrap();
+        let body = root.path().join("body");
+        fs::write(&body, b"\0\0\0\x01st").unwrap();
+        let (mut lease, listener) = Lease::reserve().unwrap();
+        lease.until = Instant::now() + Duration::from_secs(170);
+        lease.start(
+            listener,
+            "private-session".into(),
+            root.path().into(),
+            false,
+            289,
+        );
+        for _ in 0..2 {
+            let msg = request(lease.credential(), &body).unwrap_err().to_string();
+            assert!(
+                msg.contains("vm_budget") && msg.contains("289") && msg.contains("checkpoint"),
+                "{msg}"
+            );
+            assert!(!msg.contains(lease.credential()) && !msg.contains("private-session"));
+            assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
+    fn expired_or_revoked_job_cannot_return_evidence() {
+        for expired in [true, false] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (stream, _) = listener.accept().unwrap();
+            let permit = Permit::new();
+            let now = Instant::now();
+            let until = if expired {
+                now
+            } else {
+                permit.0.store(false, Ordering::Release);
+                now + JOB
+            };
+            let job = Permit(permit.0.clone(), Some(until - CHECKPOINT));
+            assert!(!job.active());
+            finish(
+                stream,
+                289,
+                &permit,
+                until,
+                false,
+                now,
+                Ok(b"private-result".to_vec()),
+            );
+            let mut reply = String::new();
+            client.read_to_string(&mut reply).unwrap();
+            assert!(reply.starts_with("HTTP/1.1 409"));
+            assert!(reply.contains(if expired { "vm_expired" } else { "vm_revoked" }));
+            assert!(!reply.contains("private-result"));
+        }
+    }
+
+    #[test]
+    fn late_success_is_discarded_and_revocation_is_distinct() {
+        let now = Instant::now();
+        let permit = Permit::new();
+        assert_eq!(stop_reason(&permit, now, now, false), Some("vm_expired"));
+        assert_eq!(stop_reason(&permit, now + JOB, now, true), None);
+        assert_eq!(
+            stop_reason(&permit, now + CHECKPOINT, now, false),
+            Some("vm_checkpoint")
+        );
+        assert_eq!(
+            stop_reason(&permit, now + JOB - Duration::from_secs(1), now, true),
+            Some("vm_budget")
+        );
+        permit.0.store(false, Ordering::Release);
+        assert_eq!(
+            stop_reason(&permit, now + JOB, now, false),
+            Some("vm_revoked")
+        );
+        assert!(Permit::new().active());
+    }
+}

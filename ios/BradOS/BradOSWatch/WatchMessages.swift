@@ -7,6 +7,7 @@ enum WCMessageKey {
     static let workoutContext = "workoutContext"
     static let exerciseUpdate = "exerciseUpdate"
     static let restTimerEvent = "restTimerEvent"
+    static let applicationState = "workoutApplicationState"
     static let setLogRequest = "setLogRequest"
 }
 
@@ -14,8 +15,22 @@ enum WCMessageKey {
 
 /// Complete workout snapshot sent when a workout starts on iPhone
 struct WatchWorkoutContext: Codable {
+    var workoutId: String?
     let dayName: String
     var exercises: [WatchExerciseInfo]
+    var elapsedState: WorkoutElapsedState?
+
+    init(
+        workoutId: String? = nil,
+        dayName: String,
+        exercises: [WatchExerciseInfo],
+        elapsedState: WorkoutElapsedState? = nil
+    ) {
+        self.workoutId = workoutId
+        self.dayName = dayName
+        self.exercises = exercises
+        self.elapsedState = elapsedState
+    }
 }
 
 /// Exercise info for Watch display
@@ -49,18 +64,10 @@ struct WatchExerciseUpdate: Codable {
     let completedSets: Int
 }
 
-// MARK: - iPhone → Watch: Rest Timer Event
-
-/// Sent when rest timer starts or is dismissed on iPhone
-struct WatchRestTimerEvent: Codable {
-    let action: String // "start" or "dismiss"
-    let targetSeconds: Int?
-    let exerciseName: String?
-}
-
 // MARK: - Watch → iPhone: Set Log Request
 
 /// Sent when user taps "Log Set" on Watch
 struct WatchSetLogRequest: Codable {
     let setId: String
+    let exerciseId: String
 }

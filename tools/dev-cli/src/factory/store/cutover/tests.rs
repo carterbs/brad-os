@@ -21,7 +21,7 @@ fn manifest() -> Agents {
     Agents::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../factory/agents.toml")).unwrap()
 }
 fn accepts(branch: &str, direct: bool, change: impl Fn(&mut serde_json::Value)) -> bool {
-    github::protection::pair(|path| {
+    github::protection::cutover_digest(|path| {
         let mut response = github::fixture_protection(path)?;
         if path.contains(branch) && path.ends_with("/required_pull_request_reviews") == direct {
             change(&mut response);
@@ -32,10 +32,18 @@ fn accepts(branch: &str, direct: bool, change: impl Fn(&mut serde_json::Value)) 
 }
 #[test]
 fn exact_classic_protection() {
-    assert!(github::protection::pair(github::fixture_protection).is_some());
+    assert!(github::protection::cutover_digest(github::fixture_protection).is_some());
+    for branch in ["main", "integration"] {
+        assert_eq!(
+            accepts(branch, false, |p| p["required_status_checks"]["strict"] =
+                json!(false)),
+            branch == "integration"
+        );
+    }
     for (pointer, bad) in [
         ("/url", json!("wrong")),
-        ("/required_status_checks/strict", json!(false)),
+        ("/required_status_checks/strict", json!(null)),
+        ("/required_status_checks/strict", json!("false")),
         ("/required_status_checks/checks/0/app_id", json!(42)),
         ("/required_status_checks/checks/1/context", json!("unknown")),
         ("/required_status_checks/contexts/0", json!("extra")),
@@ -193,6 +201,10 @@ fn missing_protection_never_claims_a_launch_or_accepts_drift() {
     assert!(db.guarded_claim(|| panic!("no launch")).unwrap().is_none());
     db.apply(&agree(1)).unwrap();
     assert!(db.guarded_claim(|| false).unwrap().is_none());
+    // Without the service schema the evidence write fails. Roll back sent too.
+    assert!(db.guarded_claim(|| true).is_err());
+    assert!(db.sent().unwrap().is_empty());
+    db.service_init("fixture").unwrap();
     assert!(db.sent().unwrap().is_empty());
     assert!(matches!(
         db.guarded_claim(|| true).unwrap(),
@@ -332,7 +344,7 @@ fn paired_review_policy_and_capabilities() {
             ["required_pull_request_reviews"] =
             json!({"required_approving_review_count":2})));
         for direct in [false, true] {
-            assert!(github::protection::pair(|path| {
+            assert!(github::protection::cutover_digest(|path| {
                 if path.contains(branch)
                     && path.ends_with("/required_pull_request_reviews") == direct
                 {

@@ -3,7 +3,7 @@ EXTENDS Naturals, Sequences, FiniteSets
 
 \* Each issue can incorporate two distinct patches. A revision is its
 \* position on the append-only issue branch (0 is the initial base).
-\* Main is a separate first-parent log. Its length is the tested base.
+\* Main is a separate first-parent log. Its length is the observed base.
 Issues == 1..2
 Patches == 1..2
 Threshold == 2
@@ -46,8 +46,9 @@ Publish(i, patch, parent) ==
     /\ refs' = [refs EXCEPT ![i] = Append(@, [patch |-> patch, parent |-> parent])]
     /\ UNCHANGED <<agreed, evidence, main, confirmed, release>>
 
-\* A subsequent publish or another issue's merge leaves stale evidence
-\* in place. The authoritative merge must check both values atomically.
+\* Review records the protected PR gate, including GitHub mergeability.
+\* After an append, GitHub evaluates a clean merge against the new tip.
+\* This does not rerun worker QA or change the checked issue head.
 Review(i) ==
     /\ Open(i)
     /\ IssueHead(i) > 0
