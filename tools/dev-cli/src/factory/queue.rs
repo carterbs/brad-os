@@ -484,6 +484,27 @@ impl Snapshot {
                     && p.runners[&runner].resume;
                 can_resume.then(|| r.session.clone()).flatten()
             });
+            let checkpoint_requires_resume = parent
+                .and_then(|prior| self.runs.get(&prior))
+                .is_some_and(|prior| prior.checkpoint_digest.is_some());
+            if checkpoint_requires_resume && resume.is_none() {
+                let request_id = task
+                    .settings_override
+                    .as_ref()
+                    .map(|settings| settings.request_id.clone());
+                issue.tasks.get_mut(&key).ok_or("missing task")?.status =
+                    Status::Blocked("runner cannot resume the verified checkpoint".into());
+                if let Some(request_id) = request_id {
+                    if let Some(request) = self.overrides.get_mut(&request_id) {
+                        request.status = OverrideStatus::Blocked;
+                    }
+                }
+                self.events.push(format!(
+                    "task {}:{} blocked because its runner cannot resume the verified checkpoint",
+                    id, key
+                ));
+                continue;
+            }
             let deps = spec
                 .deps
                 .iter()
@@ -1574,6 +1595,36 @@ mod tests {
             None,
         )
         .unwrap();
+        let mut no_resume_policy = policy.clone();
+        no_resume_policy.runners.get_mut("local").unwrap().resume = false;
+        let no_resume = apply_as(
+            &state,
+            &no_resume_policy,
+            "checkpoint-no-resume",
+            Actor::Provider,
+            Command::Observe {
+                run: code_run,
+                report: Report::Checkpointed {
+                    session: code_session.clone(),
+                    digest: "b".repeat(64),
+                },
+            },
+            None,
+        )
+        .unwrap();
+        assert!(no_resume.runs[&code_run].checkpoint_digest.is_some());
+        assert!(no_resume.overrides["override-live"].checkpoint_digest.is_some());
+        assert_eq!(no_resume.overrides["override-live"].status, OverrideStatus::Blocked);
+        assert!(no_resume.overrides["override-live"].successor_run.is_none());
+        assert!(matches!(
+            no_resume.issues[&1].tasks["a"].status,
+            Status::Blocked(ref reason) if reason.contains("cannot resume")
+        ));
+        assert!(no_resume.pending.values().all(|effect| !matches!(
+            effect,
+            Effect::Launch { run, .. } if *run != 2
+        )));
+        assert_eq!(no_resume.claims().len(), 1);
         let digest = "a".repeat(64);
         state = apply_as(
             &state,

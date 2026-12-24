@@ -19,8 +19,13 @@ thread and turn to the run. On resume, the new run needs its own turn.
 Notifications only wake observation. The service reads the bound thread,
 checks that the latest turn matches uniquely, that the thread is idle and
 that known tool calls have stopped, then reads again for the result.
-Both reads must confirm quiescence. This relies on exclusive App Server
-ownership. These observations cannot prove that detached OS processes
+Both reads must confirm quiescence. For an override checkpoint, the service
+also requires an explicit full, nonempty transcript with no provider error;
+matching quiet stop reads by themselves cannot prove that work was retained.
+Before admitting the successor it checks that the chosen runner supports
+resuming that exact saved thread. If not, the verified checkpoint remains
+stored and the task is blocked without a successor. These checks rely on
+exclusive App Server ownership. They cannot prove that detached OS processes
 have stopped. Enforce isolation and process containment on the host.
 
 [Artifact assignments](../../docs/factory/artifacts.md) use the factory-artifact profile and a compiled [delivery instruction](../../factory/prompts/artifact.md). The worker returns a sha256 field in addition to normal evidence. Empty sha256 is required when blocked.

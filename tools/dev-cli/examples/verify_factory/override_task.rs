@@ -13,7 +13,7 @@ mod fixtures;
 
 type Projection = Vec<String>;
 
-fn tlc_states(path: &Path) -> Result<BTreeSet<Projection>, Box<dyn Error>> {
+fn projections(path: &Path) -> Result<BTreeSet<Projection>, Box<dyn Error>> {
     let dump = fs::read_to_string(path)?;
     let mut states = BTreeSet::new();
     for block in dump.split("State ").skip(1) {
@@ -31,10 +31,15 @@ fn tlc_states(path: &Path) -> Result<BTreeSet<Projection>, Box<dyn Error>> {
                     .replace("FALSE", "false")
             })
             .collect::<Vec<_>>();
-        if fields.len() != 15 || !states.insert(fields) {
+        if fields.len() != 17 || !states.insert(fields) {
             return Err("duplicate or malformed override vector".into());
         }
     }
+    Ok(states)
+}
+
+fn tlc_states(path: &Path) -> Result<BTreeSet<Projection>, Box<dyn Error>> {
+    let states = projections(path)?;
     if states.len() != 42 {
         return Err(format!("incomplete override state space: {}", states.len()).into());
     }
@@ -148,6 +153,8 @@ fn projection(
             "None"
         }
         .into(),
+        "true".into(),
+        "true".into(),
     ]
 }
 
@@ -294,7 +301,45 @@ pub(super) fn verify(path: &Path) -> Result<(), Box<dyn Error>> {
     {
         return Err("unrelated claim or successor ancestry differs from the model".into());
     }
-    println!("All 42 TaskOverride states checked; active handoff matches reducer reservations and effective settings");
+    println!("All 42 TaskOverride states checked; active handoff matches reducer reservations, checkpoint evidence and effective settings");
+    Ok(())
+}
+
+pub(super) fn verify_missing_checkpoint_evidence(path: &Path) -> Result<(), Box<dyn Error>> {
+    let states = projections(path)?;
+    if !states.iter().any(|state| {
+        state[0] == "Active"
+            && state[1] == "Blocked"
+            && state[2] == "None"
+            && state[3] == "Blocked"
+            && state[5] == "true"
+            && state[6] == "0"
+            && state[13] == "None"
+            && state[15] == "false"
+            && state[16] == "true"
+    }) {
+        return Err("missing checkpoint evidence did not block handoff without a successor".into());
+    }
+    println!("Missing checkpoint transcript blocks admission after stop proof");
+    Ok(())
+}
+
+pub(super) fn verify_unsupported_resume(path: &Path) -> Result<(), Box<dyn Error>> {
+    let states = projections(path)?;
+    if !states.iter().any(|state| {
+        state[0] == "Active"
+            && state[1] == "Blocked"
+            && state[2] == "None"
+            && state[3] == "Blocked"
+            && state[5] == "true"
+            && state[6] == "0"
+            && state[13] == "Verified"
+            && state[15] == "true"
+            && state[16] == "false"
+    }) {
+        return Err("unsupported resume did not block the verified checkpoint handoff".into());
+    }
+    println!("Verified checkpoint remains unlaunched when the runner cannot resume it");
     Ok(())
 }
 

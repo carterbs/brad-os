@@ -102,6 +102,8 @@ const CASES: &[TlcCase] = &[
     tlc_case!("UnsafePromptRotation", 0),
     tlc_case!("IssueGate", 43),
     tlc_case!("TaskOverride", 42),
+    tlc_case!("TaskOverrideMissingEvidence", 36),
+    tlc_case!("TaskOverrideNoResume", 38),
     tlc_case!("CodexRead", 2880),
     tlc_case!("CodexSignals", 316),
     tlc_case!("OwnershipDeadline", 123),
@@ -243,7 +245,9 @@ fn spec_for(case: &str) -> &'static str {
         "FactoryService" | "UnsafeService" => "FactoryService.tla",
         "PromptRotation" | "UnsafePromptRotation" => "PromptRotation.tla",
         "IssueGate" => "IssueGate.tla",
-        "TaskOverride" => "TaskOverride.tla",
+        "TaskOverride" | "TaskOverrideMissingEvidence" | "TaskOverrideNoResume" => {
+            "TaskOverride.tla"
+        }
         "CodexRead" => "CodexRead.tla",
         "CodexSignals" => "CodexSignals.tla",
         "OwnershipDeadline" | "MissedDeadline" => "OwnershipDeadline.tla",
@@ -372,7 +376,8 @@ fn case_passes(case: TlcCase, status: &ExitStatus, log: &str) -> bool {
         status.code() == Some(12)
             && log.contains("Invariant Safety is violated.")
             && log.contains("State 2:")
-            && (log.contains("mode = \"Unverified\"") || log.contains("mode = \"UnverifiedProjection\"")
+            && (log.contains("mode = \"Unverified\"")
+                || log.contains("mode = \"UnverifiedProjection\"")
                 || log.contains("mode = \"UnverifiedCarry\"")
                 || log.contains("mode = \"UnverifiedQA\"")
                 || log.contains("mode = \"UnverifiedContinuation\""))
@@ -555,6 +560,10 @@ fn verify_case_output(
         "FactoryService" => service::verify(&vectors)?,
         "IssueGate" => issue_gate::verify(&vectors)?,
         "TaskOverride" => override_task::verify(&vectors)?,
+        "TaskOverrideMissingEvidence" => {
+            override_task::verify_missing_checkpoint_evidence(&vectors)?
+        }
+        "TaskOverrideNoResume" => override_task::verify_unsupported_resume(&vectors)?,
         "CodexRead" => codex::verify_reads(&vectors)?,
         "CodexSignals" => codex::verify(&vectors)?,
         _ => {}

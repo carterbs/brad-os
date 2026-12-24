@@ -318,6 +318,16 @@ impl Service {
             let matches = turn["id"] == binding.turn();
             let draining = attempt.phase == RunPhase::Draining;
             let confirmed = previously_stopped && stopped(&snapshot, &binding);
+            let checkpoint_pending = state.overrides.values().any(|request| {
+                request.previous_run == Some(run)
+                    && request.target == (OverrideTarget::Running { run })
+                    && matches!(
+                        request.status,
+                        OverrideStatus::CheckpointRequested
+                            | OverrideStatus::CheckpointSending
+                            | OverrideStatus::CheckpointSent
+                    )
+            });
             let signal = if confirmed && snapshot["status"]["type"] == "notLoaded" {
                 archived_result(turn)
             } else {
@@ -392,33 +402,27 @@ impl Service {
                     continue;
                 }
                 _ if draining && confirmed => Report::Cancelled,
-                _ if !draining
-                    && confirmed
-                    && state.overrides.values().any(|request| {
-                        request.previous_run == Some(run)
-                            && request.target == (OverrideTarget::Running { run })
-                            && matches!(
-                                request.status,
-                                OverrideStatus::CheckpointRequested
-                                    | OverrideStatus::CheckpointSending
-                                    | OverrideStatus::CheckpointSent
-                            )
-                    }) =>
-                {
-                    let session = attempt
-                        .session
-                        .clone()
-                        .ok_or("checkpoint has no bound session")?;
-                    let digest = hash(&(
-                        attempt.issue,
-                        &attempt.key,
-                        attempt.revision,
-                        run,
-                        binding.thread(),
-                        binding.turn(),
-                        &snapshot,
-                    ));
-                    Report::Checkpointed { session, digest }
+                _ if !draining && confirmed && checkpoint_pending => {
+                    if !checkpoint_evidence(&snapshot, &binding) {
+                        Report::Blocked(
+                            "confirmed stop did not include complete checkpoint evidence".into(),
+                        )
+                    } else {
+                        let session = attempt
+                            .session
+                            .clone()
+                            .ok_or("checkpoint has no bound session")?;
+                        let digest = hash(&(
+                            attempt.issue,
+                            &attempt.key,
+                            attempt.revision,
+                            run,
+                            binding.thread(),
+                            binding.turn(),
+                            &snapshot,
+                        ));
+                        Report::Checkpointed { session, digest }
+                    }
                 }
                 Ok(text) if !draining && confirmed => {
                     let issue = &state.issues[&attempt.issue];
@@ -747,6 +751,26 @@ pub(super) fn stopped(snapshot: &Value, binding: &Binding) -> bool {
         && quiet(turn)
 }
 
+// A quiet terminal read establishes that the provider stopped. A checkpoint
+// additionally needs an explicitly complete, nonempty transcript so a
+// successor can prove it received the retained work.
+fn checkpoint_evidence(snapshot: &Value, binding: &Binding) -> bool {
+    let Some((turn, prior)) = snapshot["turns"]
+        .as_array()
+        .and_then(|turns| turns.split_last())
+    else {
+        return false;
+    };
+    snapshot["id"] == binding.thread()
+        && turn["id"] == binding.turn()
+        && prior.iter().all(|old| old["id"] != binding.turn())
+        && matches!(turn["status"].as_str(), Some("completed" | "interrupted"))
+        && turn["itemsView"] == "full"
+        && turn.get("error") == Some(&Value::Null)
+        && turn["items"].as_array().is_some_and(|items| !items.is_empty())
+        && quiet(turn)
+}
+
 // Only an explicitly addressed, validated terminal question may cross the
 // foreman boundary. Provider errors and approval dialogs are never forwarded.
 fn foreman_question(text: &str) -> Option<String> {
@@ -850,6 +874,33 @@ mod tests {
         let mut completed = snapshot["turns"][0].clone();
         completed["status"] = json!("completed");
         assert_eq!(archived_result(&completed).unwrap(), "ok");
+    }
+
+    #[test]
+    fn checkpoint_evidence_requires_a_full_nonempty_bound_transcript_in_addition_to_stop() {
+        let b = binding(1);
+        let snapshot = json!({"id":"thread","status":{"type":"idle"},
+            "turns":[{"id":"turn","status":"interrupted","error":null,
+                "itemsView":"full","items":[{"type":"userMessage","text":"work"},
+                    {"type":"agentMessage","text":"retained progress"}]}]});
+        assert!(stopped(&snapshot, &b));
+        assert!(checkpoint_evidence(&snapshot, &b));
+
+        let missing_transcript = json!({"id":"thread","status":{"type":"idle"},
+            "turns":[{"id":"turn","status":"interrupted","items":[]}]});
+        assert!(stopped(&missing_transcript, &b));
+        assert!(!checkpoint_evidence(&missing_transcript, &b));
+
+        for (path, value) in [
+            ("/turns/0/itemsView", json!("summary")),
+            ("/turns/0/error", json!({"message":"unavailable"})),
+            ("/turns/0/items", json!([])),
+            ("/turns/0/id", json!("other")),
+        ] {
+            let mut incomplete = snapshot.clone();
+            *incomplete.pointer_mut(path).unwrap() = value;
+            assert!(!checkpoint_evidence(&incomplete, &b), "{path}");
+        }
     }
 
     #[test]

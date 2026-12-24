@@ -1,12 +1,13 @@
 ------------------------ MODULE TaskOverride ------------------------
 EXTENDS Naturals, Contract
 
-CONSTANT Unsafe
+CONSTANT Unsafe, CheckpointEvidence, ResumeEnabled
 
 \* state is a finite scheduler projection:
 \* <<target, phase, owner, requestStatus, overlay, stopProof, successors,
 \*   actualSettings, version, unrelatedBindingIntact, boundSession,
-\*   requestSeen, restarted, checkpoint, requestedSettings>>
+\*   requestSeen, restarted, checkpoint, requestedSettings,
+\*   checkpointEvidence, resumeEnabled>>
 VARIABLE state
 
 Init ==
@@ -17,7 +18,8 @@ Init ==
               [] OTHER -> "Stopped",
             IF target = "Active" THEN "Old" ELSE "None",
             "None", FALSE, target = "Stopped", 0, "Unknown", 0, TRUE,
-            target # "Queued", FALSE, FALSE, "None", "None">>
+            target # "Queued", FALSE, FALSE, "None", "None",
+            CheckpointEvidence, ResumeEnabled>>
 
 Request ==
     /\ state[4] = "None"
@@ -61,6 +63,7 @@ VerifyCheckpoint ==
     /\ state[4] \in {"CheckpointRequested", "CheckpointSending", "CheckpointSent"}
     /\ state[6]
     /\ state[11]
+    /\ state[16]
     /\ state' = [state EXCEPT
           ![2] = "CheckpointVerified",
           ![3] = "None",
@@ -68,13 +71,29 @@ VerifyCheckpoint ==
           ![5] = TRUE,
           ![14] = "Verified"]
 
+BlockMissingCheckpointEvidence ==
+    /\ state[1] = "Active"
+    /\ state[3] = "Old"
+    /\ state[4] \in {"CheckpointRequested", "CheckpointSending", "CheckpointSent"}
+    /\ state[6]
+    /\ ~state[16]
+    /\ state' = [state EXCEPT ![2] = "Blocked", ![3] = "None", ![4] = "Blocked"]
+
+BlockUnsupportedResume ==
+    /\ state[1] = "Active"
+    /\ state[3] = "None"
+    /\ state[4] = "CheckpointVerified"
+    /\ state[14] = "Verified"
+    /\ ~state[17]
+    /\ state' = [state EXCEPT ![2] = "Blocked", ![4] = "Blocked"]
+
 LaunchSuccessor ==
     /\ state[3] = "None"
     /\ state[7] = 0
     /\ state[5]
     /\ state[12]
     /\ IF state[1] = "Active"
-          THEN state[4] = "CheckpointVerified" /\ state[14] = "Verified"
+          THEN state[4] = "CheckpointVerified" /\ state[14] = "Verified" /\ state[17]
           ELSE state[4] = "Queued"
     /\ state' = [state EXCEPT
           ![2] = "SuccessorLaunching",
@@ -123,6 +142,8 @@ Next ==
     \/ CheckpointSent
     \/ ProviderStopped
     \/ VerifyCheckpoint
+    \/ BlockMissingCheckpointEvidence
+    \/ BlockUnsupportedResume
     \/ LaunchSuccessor
     \/ VerifyEffectiveSettings
     \/ MismatchedEffectiveSettings
@@ -140,7 +161,7 @@ Safety ==
           THEN state[1] = "Active" /\ state[3] = "Old" /\ state[7] = 0
           ELSE TRUE
     /\ IF state[4] = "CheckpointVerified"
-          THEN state[3] = "None" /\ state[6] /\ state[11]
+          THEN state[3] = "None" /\ state[6] /\ state[11] /\ state[16]
           ELSE TRUE
     /\ IF state[4] \in {"SuccessorLaunching", "SuccessorRunning"}
           THEN state[3] = "Successor" /\ state[5] /\ state[7] = 1
@@ -148,7 +169,7 @@ Safety ==
     /\ IF state[4] = "SuccessorRunning" THEN state[8] = "AstraHigh" ELSE TRUE
     /\ IF state[8] = "Mismatch" THEN state[4] = "Blocked" ELSE TRUE
     /\ IF state[1] = "Active" /\ state[3] = "Successor"
-          THEN state[14] = "Verified"
+          THEN state[14] = "Verified" /\ state[16] /\ state[17]
           ELSE TRUE
 
 Spec == Init /\ [][Next]_state
