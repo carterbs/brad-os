@@ -410,6 +410,12 @@ impl Service {
                 return refill::refill(&self.policy, &mut self.db, s, at, false);
             }
             self.health.clear("vm-qualification", at)?;
+            if self.host_delivery() && self.db.ingress_count()? == 0 {
+                if let Some(request) = resolution::live(s, &self.policy, &self.db, at, github::get)
+                {
+                    return self.db.enqueue(&request);
+                }
+            }
             return refill::refill(&self.policy, &mut self.db, s, at, true);
         }
         let path = Path::new(identity::ROOT).join("private/recovery-batch.json");

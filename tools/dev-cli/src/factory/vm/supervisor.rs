@@ -110,7 +110,10 @@ fn control(
 }
 
 fn exchange(root: &Path, id: u64, create: bool) -> io::Result<String> {
-    let mut conn = UnixStream::connect(root.join("qa.sock"))?;
+    request(UnixStream::connect(root.join("qa.sock"))?, id, create)
+}
+
+fn request(mut conn: UnixStream, id: u64, create: bool) -> io::Result<String> {
     conn.set_read_timeout(Some(Duration::from_secs(4)))?;
     conn.set_write_timeout(Some(Duration::from_secs(2)))?;
     conn.write_all(&[u8::from(create)])?;
@@ -128,7 +131,10 @@ pub(in crate::factory) fn reserve(
     if !root.join("receipts").try_exists()? {
         return Lease::reserve().map(|(l, s)| (l, Some(s)));
     }
-    let token = exchange(root, id, true)?;
+    proxy_lease(exchange(root, id, true)?)
+}
+
+fn proxy_lease(token: String) -> io::Result<(Lease, Option<TcpListener>)> {
     require(
         token.split_once('.').is_some_and(|(p, k)| {
             p.parse::<u16>().is_ok_and(|n| n != 0)
@@ -141,6 +147,15 @@ pub(in crate::factory) fn reserve(
 }
 
 pub(in crate::factory) fn restore(root: &Path, s: &Snapshot, leases: &mut BTreeMap<u64, Lease>) {
+    restore_with(root, s, leases, |id| exchange(root, id, false));
+}
+
+fn restore_with(
+    root: &Path,
+    s: &Snapshot,
+    leases: &mut BTreeMap<u64, Lease>,
+    status: impl Fn(u64) -> io::Result<String>,
+) {
     for (&id, r) in &s.runs {
         if r.phase != RunPhase::Running
             || leases.contains_key(&id)
@@ -149,7 +164,7 @@ pub(in crate::factory) fn restore(root: &Path, s: &Snapshot, leases: &mut BTreeM
             continue;
         }
         if let Some(session) = &r.session {
-            if exchange(root, id, false).is_ok_and(|v| v == hex(session.as_bytes())) {
+            if status(id).is_ok_and(|v| v == hex(session.as_bytes())) {
                 leases.insert(id, Lease::proxy(String::new(), session.clone()));
             }
         }
@@ -209,13 +224,22 @@ fn serve_at(
     }
     let socket = UnixListener::bind(path)?;
     socket.set_nonblocking(true)?;
+    serve_connections(root, snapshot, running, || match socket.accept() {
+        Ok((conn, _)) => Ok(Some(conn)),
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(None),
+        Err(e) => Err(e),
+    })
+}
+
+fn serve_connections(
+    root: &Path,
+    snapshot: impl Fn() -> io::Result<Snapshot>,
+    running: impl Fn() -> bool,
+    accept: impl Fn() -> io::Result<Option<UnixStream>>,
+) -> io::Result<()> {
     let mut slots = BTreeMap::<u64, Slot>::new();
     while running() {
-        let pending = match socket.accept() {
-            Ok((conn, _)) => Some(conn),
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => None,
-            Err(e) => return Err(e),
-        };
+        let pending = accept()?;
         if !slots.is_empty() || pending.is_some() {
             let s = snapshot()?;
             slots.retain(|&id, slot| slot.observe(&s, root, id, Instant::now()));
@@ -299,6 +323,15 @@ mod tests {
 
     #[test]
     fn executor_disconnect_and_recovery_keep_the_same_socket_without_reissuing_the_token() {
+        recovery_exercise(false);
+    }
+
+    #[test]
+    fn restart_uses_real_control_frames_when_the_worker_cannot_bind_socket_paths() {
+        recovery_exercise(true);
+    }
+
+    fn recovery_exercise(paired: bool) {
         let dir = tempfile::tempdir_in("/tmp").unwrap();
         let root = dir.path();
         fs::create_dir(root.join("receipts")).unwrap();
@@ -321,10 +354,28 @@ mod tests {
             serde_json::to_vec(&proof::tests::reply()).unwrap(),
         )
         .unwrap();
+        // A worker may have loopback access but no filesystem socket permission.
+        // Never skip the exchange, suspension or guest assertions in that case.
+        let paired = paired
+            || match UnixListener::bind(root.join("probe.sock")) {
+                Ok(_) => false,
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => true,
+                Err(e) => panic!("socket preflight failed: {e}"),
+            };
         let running = AtomicBool::new(true);
         let state = Mutex::new(initial());
         thread::scope(|scope| {
-            let server = scope.spawn(|| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (state, running) = (&state, &running);
+            let server = scope.spawn(move || {
+                if paired {
+                    return serve_connections(
+                        root,
+                        || Ok(state.lock().unwrap().clone()),
+                        || running.load(Ordering::Acquire),
+                        || Ok(rx.try_recv().ok()),
+                    );
+                }
                 serve_at(
                     root,
                     root,
@@ -338,14 +389,26 @@ mod tests {
                     self.0.store(false, Ordering::Release);
                 }
             }
-            let _stop = Stop(&running);
+            let _stop = Stop(running);
+            let exchange = |root: &Path, id, create| {
+                if !paired {
+                    return super::exchange(root, id, create);
+                }
+                let (client, server) = UnixStream::pair()?;
+                tx.send(server).unwrap();
+                request(client, id, create)
+            };
             for _ in 0..200 {
-                if root.join("qa.sock").exists() {
+                if paired || root.join("qa.sock").exists() {
                     break;
                 }
                 thread::sleep(Duration::from_millis(10));
             }
-            let (proxy, socket) = reserve(root, 1).unwrap();
+            let (proxy, socket) = if paired {
+                proxy_lease(exchange(root, 1, true).unwrap()).unwrap()
+            } else {
+                reserve(root, 1).unwrap()
+            };
             assert!(socket.is_none());
             let port = proxy
                 .credential()
@@ -390,7 +453,11 @@ mod tests {
             start(&mut state.lock().unwrap(), "original");
             let s = state.lock().unwrap().clone();
             let mut leases = BTreeMap::new();
-            restore(root, &s, &mut leases);
+            if paired {
+                restore_with(root, &s, &mut leases, |id| exchange(root, id, false));
+            } else {
+                restore(root, &s, &mut leases);
+            }
             assert!(leases[&1].current(&s.runs[&1]));
             assert!(leases[&1].credential().is_empty());
             assert_eq!(exchange(root, 1, false).unwrap(), status);

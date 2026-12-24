@@ -245,7 +245,7 @@ fn recover_if(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::factory::fixtures::*;
 
@@ -274,7 +274,7 @@ mod tests {
         .state
     }
 
-    fn stopped(kind: Kind, bound: bool) -> Snapshot {
+    pub(in crate::factory::service) fn stopped(kind: Kind, bound: bool) -> Snapshot {
         let mut request = agree(1);
         if let Command::Agree { head, .. } = &mut request.command {
             *head = "a".repeat(40);
