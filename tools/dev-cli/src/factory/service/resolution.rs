@@ -98,7 +98,7 @@ fn reassess(
 }
 
 const PREFIX: &str = "Worker resolution ";
-const PLAN: &str = "Work from the approved outcome and current repository in a fresh context. Leave implementation choices to the worker. A missing optional external integration is not a prerequisite. For multi-source imports that leave providers unspecified, plan actual source-neutral production ingestion through the existing persistence boundary with distinct, explicitly identified source inputs. Verify it using independently identified synthetic records through that path, including durable counts after a replay, provenance and conflict cases. Do not require live third-party connections to test a behavior-only agreement. Choose a solution within scope. Keep the full acceptance criteria, including distinct identities and ambiguous input when required. Do not treat two deliveries from one provider as two independent providers. Do not add permissions, import personal data, invent approvals or implement unrelated prerequisites. If an external decision really is required, give the precise remaining decision and stop.";
+const PLAN: &str = "Reassess the blocker against the approved outcome and current repository. Choose the implementation and tests within the agreed scope. Preserve earlier restrictions. A retry does not grant permission, change a required input, or authorize a prerequisite. If a product decision or new access is still needed, identify it and stop.";
 const MERGE: &str = "You own reconciliation and publication. Re-fetch and verify both tips, prior work and the absent task ref. Preserve the issue history and integrate the pinned integration commit into it privately. Resolve conflicts yourself within allowed_paths, preserving current behavior. Compare the entire final delta to that commit. Keep root Cargo.lock identical to that commit if outside scope. Verify the combined tree. A clean advance of integration alone requires no repeat validation. Keep the same tested tree and parents. Publish exactly one tested two-parent merge under the current assignment rules. An old instruction to wait for a host bundle, a separate reconciliation receipt or a second single-parent commit is superseded. The protected review and proof gates still apply. Never rewrite history, publish an empty change or bypass a test.";
 const SUITE: &str = " The protected base includes the broker test with anonymous control sockets. Run the full suite there under ordinary worker permissions. Keep all restart assertions and record the results.";
 
@@ -135,6 +135,37 @@ pub(super) fn attach(s: &Snapshot, run: u64, packet: &mut Value) {
     if let Some((stopped, tip, base)) = pins(s, run) {
         packet["worker_resolution"] =
             json!({"stopped_run":stopped,"issue_tip":tip,"integration":base});
+    }
+    if packet["task"]["kind"] != "Planning" {
+        return;
+    }
+    // A fresh planner cannot read the prior conversation. The immediate
+    // parent's feedback is already in the packet. Keep older guidance on
+    // this exact planning lineage, without replaying automated retry text.
+    let Some(current) = s.runs.get(&run) else {
+        return;
+    };
+    let mut history = Vec::new();
+    let mut child = run;
+    while let Some(id) = s.runs[&child].parent.filter(|id| *id < child) {
+        let Some(prior) = s.runs.get(&id) else { break };
+        if prior.issue != current.issue
+            || prior.revision != current.revision
+            || prior.key != current.key
+        {
+            break;
+        }
+        if child != run && matches!(&prior.phase, RunPhase::Stopped(reason) if reason == "blocked")
+        {
+            if let Some(note) = s.feedback.get(&id).filter(|note| !note.starts_with(PREFIX)) {
+                history.push(json!({"run":id, "guidance":note}));
+            }
+        }
+        child = id;
+    }
+    if !history.is_empty() {
+        history.reverse();
+        packet["prior_planner_guidance"] = Value::Array(history);
     }
 }
 

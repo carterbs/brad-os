@@ -37,6 +37,12 @@ The project must match the pinned policy. An absolute local Git path also works 
 
 Before preparing each idea batch, call `live_list_rejections` and use its exact ideas, concise rationales, UTC decision dates and stable references to avoid repeating declined work. After an explicit owner rejection, call `live_reject_idea` with exactly one of the stored `proposal` key or exact pre-submission `idea` text, plus a concise `rationale`, stable `decision` reference, `request_id` and current `expected_version`. The operation records a terminal decision without creating a proposal, issue, task, claim, public event or wake signal. Reconcile it with `live_get_request` and read it back from `live_list_rejections`. A material revision must be a fresh proposal and receive fresh owner approval; cite the earlier decision reference when useful. Store no chat transcripts.
 
+## Dropping an accepted issue
+
+An accepted issue remains eligible for recovery while it is merely blocked. If the owner explicitly drops it, exclude it from bulk retries and tell the trusted operator the exact project and issue. The connected Dot client cannot cancel it. The trusted local foreman can use its existing `cancel_issue` operation with the verified issue, current version and a stable request ID. Check the applied receipt and read back `Cancelled` on that issue. During `Cancelling`, wait for outstanding work to drain. Report any missing authority, stale state or unresolved receipt immediately. Never claim that a chat acknowledgment stopped the scheduler.
+
+A hold is temporary. Rejection records an idea before acceptance. Retiring a proposal key prevents a new submission on that port. None cancels a linked issue. Once merged, preserve the record and escalate any product or release decision separately.
+
 ## Stopped-task recovery
 
 Add `--recovery` after `--dot APPROVALS.json --accept PORT.json` only on the trusted foreman launcher. Use matching scheduler, service and MCP builds before enabling it. All callers of that launcher have these powers. A decision reference records the foreman's attestation of a separate owner agreement. The server does not read chat or verify a human signature. Keep this port inaccessible to workers. No control changes project policy, Git credentials, capacity or merge checks.
