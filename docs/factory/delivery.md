@@ -108,6 +108,23 @@ The preview fetches refs and creates local Git objects. It leaves the branch and
 
 After checking the preview and existing holds, repeat the command with `--publish "$plan"` using the returned plan digest. The service checks the old branch tip and verifies the new one on the same PR. Retry the identical request after uncertain publication. The controller reconciles the remote head against the saved receipt and manifest before considering newer tooling. If the retry returns a reconciled commit and a new plan, verify the updated preview before publishing that plan. The prior digest cannot authorize another push. The previous batch retains its evidence. The replacement needs fresh checks, integration tests, independent UI evidence and review. This command cannot merge main or start distribution.
 
+## Replacing a closed batch on demand
+
+For an explicitly requested full integration snapshot, first check all intervening
+changes, reconcile any release-only fixes and close the unmerged promotion.
+Pin its observed head, its active batch ID, current main and current integration.
+Run on the trusted Mac with the private configuration.
+
+```sh
+factory-promotion replace --config FILE --pr NUMBER --batch ID --previous CLOSED_HEAD --base MAIN --through INTEGRATION
+```
+
+The controller verifies the closed PR and requires main ancestry, the existing
+receipt prefix and a fresh branch. It archives the previous state and keeps all
+prior evidence. A hold, pending decision or merge attempt blocks replacement.
+The ordinary cycle opens a new PR and requires fresh evidence. Later integration
+work stays out of the snapshot. The normal threshold applies again after delivery.
+
 ## Expanding a held batch
 
 Use this operation only when an approved dependency cannot be replayed on the existing product. Obtain the active batch identity and the ordered, comma-separated issue IDs from the private release and queue readouts. Include every approved issue from the original cutoff through the selected merge, in first-parent order.

@@ -2,6 +2,8 @@
 use super::{git::*, *};
 #[path = "repair.rs"]
 pub(super) mod repair;
+#[path = "replace.rs"]
+pub(super) mod replace;
 #[path = "supersede.rs"]
 pub(super) mod supersede;
 use crate::factory::{
@@ -363,7 +365,7 @@ pub(super) fn with_provider<G: GitHubProvider>(
     let dir = cfg.directory.join(p.identity());
     fs::create_dir_all(&dir).map_err(|_| "cannot create batch directory")?;
     let mut github = provider(p.branch());
-    let cutoff = supersede::cutoff(&dir, &state, count)?;
+    let cutoff = replace::cutoff(&dir, &state, count)?;
     let count = state.issues.len();
     if state.sync_pr != 0 || state.repository != "carterbs/brad-os" {
         return Err("invalid active batch".into());
