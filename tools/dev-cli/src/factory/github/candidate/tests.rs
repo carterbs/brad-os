@@ -439,3 +439,206 @@ fn cancellation_consumes_a_rejected_in_flight_publication_without_repair() {
     assert_eq!(s.issues[&1].tasks["a"].repairs, 0);
     assert!(s.pending.is_empty());
 }
+
+fn retained(s: &mut Snapshot) {
+    // A recorded submission precedes a later worker, while the journal still
+    // names the original source. No grant to rewrite either history.
+    let mut previous = s.runs[&2].clone();
+    previous.phase = RunPhase::Stopped("Submitted".into());
+    previous.stopped = Some(2);
+    let mut blocked = previous.clone();
+    blocked.phase = RunPhase::Stopped("blocked".into());
+    blocked.parent = Some(0);
+    s.runs.insert(0, previous);
+    s.runs.insert(1, blocked);
+    s.feedback
+        .insert(1, format!("Worker resolution {} {}\n", sha('8'), sha('d')));
+    s.runs.get_mut(&2).unwrap().parent = Some(1);
+}
+
+fn observed(path: &str, fault: &str) -> Option<Value> {
+    use base64::Engine;
+    let suffix = path.strip_prefix("repos/carterbs/brad-os/")?;
+    if suffix == "git/ref/heads/factory/issue-1" && fault != "verify" {
+        let tip = if fault == "same" { 'a' } else { '8' };
+        return Some(
+            json!({"ref":"refs/heads/factory/issue-1","object":{"type":"commit","sha":sha(tip)}}),
+        );
+    }
+    if suffix == "git/ref/heads/factory/task-1-0" {
+        let old = if fault == "foreign-ref" { 'f' } else { '8' };
+        return Some(
+            json!({"ref":"refs/heads/factory/task-1-0","object":{"type":"commit","sha":sha(old)}}),
+        );
+    }
+    if suffix.starts_with("pulls?") || suffix.starts_with("git/matching-refs/") {
+        return Some(if fault == "published" {
+            json!([{}])
+        } else {
+            json!([])
+        });
+    }
+    if suffix.starts_with("contents/") {
+        let bytes = if fault == "old-test" {
+            b"other".as_slice()
+        } else {
+            include_bytes!("../../vm/supervisor.rs").as_slice()
+        };
+        return Some(
+            json!({"type":"file","encoding":"base64","content":base64::engine::general_purpose::STANDARD.encode(bytes)}),
+        );
+    }
+    if suffix == format!("git/commits/{}", sha('8')) {
+        let parent = if fault == "direct" { 'a' } else { '7' };
+        return Some(json!({"sha":sha('8'),"parents":[{"sha":sha(parent)}]}));
+    }
+    if suffix == format!("git/commits/{}", sha('7')) {
+        let parent = if fault == "wrong-root" { '9' } else { 'a' };
+        return Some(json!({"sha":sha('7'),"parents":[{"sha":sha(parent)},{"sha":sha('6')}]}));
+    }
+    let compare = |a, b| suffix == format!("compare/{}...{}", sha(a), sha(b));
+    if compare('6', 'd') || compare('a', '8') {
+        let owner = if compare('6', 'd') { '6' } else { 'a' };
+        return Some(comparison(
+            if fault == "orphan" {
+                "diverged"
+            } else {
+                "ahead"
+            },
+            owner,
+            "src/file",
+        ));
+    }
+    if compare('8', 'd') || compare('d', '8') {
+        let mut diff = comparison("diverged", '9', "src/app.rs");
+        if compare('d', '8') {
+            diff["files"].as_array_mut()?.push(file("Cargo.lock"));
+        }
+        return Some(diff);
+    }
+    if compare('8', 'b') {
+        return Some(comparison("ahead", '8', "src/app.rs"));
+    }
+    if suffix == format!("git/commits/{}", sha('b')) {
+        let mut result = fixture(path, fault)?;
+        result["parents"][0]["sha"] = json!(sha('8'));
+        return Some(result);
+    }
+    fixture(path, fault)
+}
+
+#[test]
+fn recovery_pins_the_actual_stopped_submission_and_a_new_protected_base() {
+    let mut s = sample(false);
+    retained(&mut s);
+    let inspect = |fault| resolution_target(&s, 2, false, true, |p| observed(p, fault));
+    for fault in ["", "direct", "same"] {
+        assert_eq!(
+            inspect(fault),
+            Some((sha(if fault == "same" { 'a' } else { '8' }), sha('d'))),
+            "{fault}"
+        );
+    }
+    for fault in [
+        "foreign-ref",
+        "old-test",
+        "orphan",
+        "wrong-root",
+        "published",
+        "unprotected",
+    ] {
+        assert_eq!(inspect(fault), None, "{fault}");
+    }
+    for change in [
+        |s: &mut Snapshot| {
+            s.paused.insert(1);
+        },
+        |s: &mut Snapshot| s.runs.get_mut(&1).unwrap().parent = None,
+        |s: &mut Snapshot| s.runs.get_mut(&1).unwrap().phase = RunPhase::Running,
+        |s: &mut Snapshot| s.runs.get_mut(&0).unwrap().quarantine = Some("uncertain".into()),
+    ] {
+        let mut changed = s.clone();
+        change(&mut changed);
+        assert!(resolution_target(&changed, 2, false, false, |p| observed(p, "")).is_none());
+    }
+    s.runs.get_mut(&1).unwrap().revision += 1;
+    assert_eq!(
+        resolution_target(&s, 2, false, false, |p| observed(p, "")),
+        None
+    );
+    let plan = |path: &str| {
+        if path.contains("compare/") {
+            Some(comparison("ahead", 'a', "fixture"))
+        } else {
+            observed(path, "")
+        }
+    };
+    assert_eq!(
+        resolution_target(&s, 2, true, false, plan),
+        Some((sha('a'), sha('d')))
+    );
+}
+
+#[test]
+fn both_publication_gates_require_a_verified_retained_parent_and_complete_final_delta() {
+    for publish in [false, true] {
+        let mut s = sample(publish);
+        retained(&mut s);
+        s.get(1)
+            .unwrap()
+            .tasks
+            .get_mut("a")
+            .unwrap()
+            .spec
+            .paths
+            .insert("factory/mcp".into());
+        for fault in [
+            "verify",
+            "scope",
+            "partial",
+            "rename",
+            "foreign-ref",
+            "unprotected",
+            "log",
+            "ui",
+            "root",
+            "old-lock",
+            "unrelated",
+        ] {
+            let result = inspect(
+                BRADOS,
+                INTEGRATION,
+                &policy(),
+                &s,
+                s.pending.values().next().unwrap(),
+                |path| {
+                    let mut value = if path.ends_with("heads/factory/issue-1") {
+                        fixture(path, "")?
+                    } else {
+                        observed(path, fault)?
+                    };
+                    if fault == "old-lock"
+                        && path.ends_with(&format!("{}...{}", sha('d'), sha('b')))
+                    {
+                        value["files"].as_array_mut()?.push(file("Cargo.lock"));
+                    }
+                    if fault == "unrelated"
+                        && path.ends_with(&format!("{}...{}", sha('d'), sha('8')))
+                    {
+                        value["files"].as_array_mut()?.push(file("unapproved"));
+                    }
+                    Some(value)
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                matches!(
+                    result,
+                    Some(Receipt::Verified { .. } | Receipt::Published(_))
+                ),
+                fault == "verify",
+                "{fault}: {result:?}"
+            );
+        }
+    }
+}

@@ -96,6 +96,18 @@ Same-issue dependencies use task keys. Cross-issue inputs name the issue, plan r
 
 The [assignment](../../factory/prompts/assignment.md) leaves work sequencing, private rebase, implementation, local testing, self-review and in-scope conflict resolution to the worker. An unpublished checkpoint can request another turn. A repeated checkpoint or eighth consecutive continuation blocks the task. A finding identifies an eligible writer and reopens that writer's dependents. A diagnosing writer can pass a CI failure to a sibling while preserving its own previously accepted publication. An unchanged PR is reused. Approval, protected delivery and distribution authority stay with their existing owners.
 
+### Worker resolution
+
+When an approved task hits a routine obstacle, its worker owns the repair, tests and publication. Use `continue` to preserve private progress. A planner may choose an implementation that satisfies the entire agreed outcome with existing permissions. A missing external producer, new data access or incompatible intent still needs a decision.
+
+With automatic recovery enabled, the executor can return a stopped task to its worker once per task revision under the existing agreement. It checks the recorded launch, exact stopped binding, available capacity, previous feedback, held issues, pending effects and conflicting owners. A diagnostic identifies what to verify. It supplies no authority and is never copied into the durable recovery request.
+
+- A planner can reassess an assumed prerequisite after the protected base advances. Its assignment remains read-only. The resulting graph must pass the existing agreement and input checks.
+- A sole Code worker facing integration conflicts can reconcile a diverged issue branch before publication. If a previous submission advanced that branch, its exact task ref and ancestry must still match a stopped submission of the same task and revision. A different first parent, missing proof, an existing PR or an unresolved write stops recovery.
+- A broker test blocked by filesystem socket permissions can run after the host verifies that the protected branch contains the deployed socket-pair test. Both transports exercise the real control protocol, original guest lease, suspended ownership, evidence and reconnect checks.
+
+The host records a versioned guidance request and keeps the original assigned source. The worker refetches both inputs, resolves the merge, reruns verification and publishes a tested two-parent commit. The host verifies the actual retained parent at both publication gates. A legacy change to the unowned workspace lockfile must leave it identical to protected integration. Other unauthorized paths, changes to a sibling, stale ownership, incomplete comparisons and missing review remain blocked. A second stop leaves the task available for diagnosis without another automatic reset.
+
 ### Task and run
 
 | Task state | Transition |

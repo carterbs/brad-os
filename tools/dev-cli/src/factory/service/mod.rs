@@ -45,6 +45,7 @@ mod planner;
 mod qa_route;
 pub(super) mod refill;
 mod reports;
+pub(in crate::factory) mod resolution;
 mod result;
 #[doc(hidden)]
 pub use refill::replay_refresh;
@@ -1010,6 +1011,7 @@ impl Service {
         }
         if !refresh {
             result::assignment(&state, run, &mut prompt);
+            resolution::attach(&state, run, &mut prompt);
             if contracted {
                 prompt["task"]["criteria"] = json!(spec.criteria);
                 assignment::prepare(&state, run, &mut prompt, &mut instructions);

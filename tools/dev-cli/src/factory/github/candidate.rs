@@ -47,7 +47,7 @@ fn preserved(
     incoming: &Value,
     first_parent: &Value,
 ) -> bool {
-    let unchanged = |diff: &Value| {
+    let unchanged = |diff: &Value, original: bool| {
         let mut independent = BTreeMap::new();
         let mut seen = BTreeSet::new();
         for f in files(diff)? {
@@ -57,6 +57,26 @@ fn preserved(
             }
             let owns = |t: &Task| within(t, path) && previous.is_none_or(|v| within(t, v));
             if owns(owner) {
+                continue;
+            }
+            // A pre-migration writer could include the generated workspace
+            // lock despite having scope only for the package. It may take the
+            // protected lock verbatim. Any change or rename in the final
+            // delta must still have its own owner. Never drop sibling work.
+            if original
+                && path == "Cargo.lock"
+                && previous.is_none()
+                && f["status"] == "modified"
+                && within(owner, "factory/mcp/Cargo.toml")
+                && i.tasks
+                    .values()
+                    .filter(|t| t.spec.kind == Kind::Code)
+                    .count()
+                    == 1
+                && !files(new)?.iter().any(|edit| {
+                    edit["filename"] == "Cargo.lock" || edit["previous_filename"] == "Cargo.lock"
+                })
+            {
                 continue;
             }
             if !i.tasks.values().any(|t| {
@@ -87,7 +107,7 @@ fn preserved(
         }
         Some(independent)
     };
-    let (Some(before), Some(after)) = (unchanged(old), unchanged(new)) else {
+    let (Some(before), Some(after)) = (unchanged(old, true), unchanged(new, false)) else {
         return false;
     };
     before == after && files(new).is_some_and(|rows| rows.len() > after.len())
@@ -205,7 +225,16 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
         let Some(actual) = parents.first().and_then(|v| oid(&v["sha"])) else {
             return fail("expected a candidate with an issue parent");
         };
-        if actual != parent {
+        let retained = if actual != parent
+            && parents.len() == 2
+            && crate::factory::service::resolution::pins(s, run)
+                .is_some_and(|(_, tip, _)| tip == actual)
+        {
+            self.retained_parent(s, run, actual, oid(&parents[1]["sha"])?)?
+        } else {
+            false
+        };
+        if actual != parent && !retained {
             // A sibling can already have published before its own check
             // was consumed. Only that specific publication can unblock us.
             for sibling in i.tasks.values() {
@@ -232,7 +261,11 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
                 if resolution_evidence(&commit).is_none() {
                     return fail("missing combined tree verification or resolution evidence");
                 }
-                if !self.verified_merge(i, t, oid(&second["sha"])?, &sha)? {
+                // Compare both histories from the verified first parent. The
+                // assigned source and the issue remain unchanged until Publish.
+                let mut origin = i.clone();
+                origin.head = actual.into();
+                if !self.verified_merge(&origin, t, oid(&second["sha"])?, &sha)? {
                     return fail("verify both merge parents and preserve the approved delta against protected integration");
                 }
                 Receipt::Published(sha.clone())
@@ -243,7 +276,7 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
             return Some(publication);
         }
         let issue_tip = self.tip(&issue_ref)?;
-        if issue_tip == parent {
+        if issue_tip == parent || issue_tip == actual {
             return fail("task branch exists but issue head did not advance");
         }
         let included = self.relation(&sha, &issue_tip)?;

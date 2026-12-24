@@ -23,6 +23,8 @@ pub(super) const CHECKS: [&str; 5] = [
 ];
 
 mod candidate;
+mod retained;
+pub(super) use retained::resolution_target;
 pub(super) mod cutover;
 mod history;
 pub(in crate::factory) mod stale;
