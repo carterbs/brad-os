@@ -2,9 +2,13 @@
 //! Never interpret a live question as a terminal provider observation.
 use super::*;
 
+mod review;
+pub use review::ReviewedRepair;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Recovery {
+    ReviewOnce(ReviewedRepair),
     RetryOnce {
         revision: u64,
         digest: String,
@@ -88,18 +92,21 @@ impl Snapshot {
         run: u64,
         action: &Recovery,
     ) -> Result<Command, String> {
-        self.confirm_stop(
-            issue,
-            key,
-            run,
-            matches!(action, Recovery::RetryOnce { .. }),
-        )?;
+        if !matches!(action, Recovery::ReviewOnce(_)) {
+            self.confirm_stop(
+                issue,
+                key,
+                run,
+                matches!(action, Recovery::RetryOnce { .. }),
+            )?;
+        }
         require(
             !self.paused.contains(&issue),
             "requires the current confirmed stopped blocked attempt",
         )?;
-        let i = &self.issues[&issue];
+        let i = self.issues.get(&issue).ok_or("unknown issue")?;
         match action {
+            Recovery::ReviewOnce(request) => request.resolve(self, issue, key, run),
             Recovery::RetryOnce {
                 revision,
                 digest,

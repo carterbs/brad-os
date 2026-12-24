@@ -236,7 +236,7 @@ mod projection;
 pub use projection::ProjectConflict;
 mod retirement;
 pub use retirement::OwnerRetirement;
-pub use recovery::Recovery;
+pub use recovery::{Recovery, ReviewedRepair};
 #[cfg(test)]
 mod model;
 #[cfg(test)]
@@ -922,8 +922,21 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
             action,
         } => {
             let control = s.recovery_command(issue, &key, run, &action)?;
-            if matches!(action, Recovery::RetryOnce { .. }) {
-                // Keep both budgets intact. A second transient blocks immediately.
+            if let Recovery::ReviewOnce(request) = &action {
+                require(
+                    input.source == "operator-reviewed-repair"
+                        && input.at == state.now
+                        && p.repair_limit > 0
+                        && s.issues[&issue].tasks[&key].repairs == p.repair_limit,
+                    "requires explicit authorization at the repair limit",
+                )?;
+                s.events.push(format!(
+                    "issue {issue} authorized one repair of run {run} after review {}",
+                    request.review
+                ));
+            }
+            if matches!(action, Recovery::RetryOnce { .. } | Recovery::ReviewOnce(_)) {
+                // Neither one-time authorization resets any budget.
                 let Command::Resolve { reason, .. } = control else {
                     return Err("invalid retry".into());
                 };
@@ -933,9 +946,11 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
                     .ok_or("missing retry task")?
                     .status = Status::Waiting;
                 s.feedback.insert(run, reason);
-                s.events.push(format!(
-                    "issue {issue} authorized one retry after run {run}"
-                ));
+                if matches!(action, Recovery::RetryOnce { .. }) {
+                    s.events.push(format!(
+                        "issue {issue} authorized one retry after run {run}"
+                    ));
+                }
             } else {
                 s.control(p, control)?;
             }
@@ -1008,6 +1023,27 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
         s.emit(Effect::Release(e));
     }
     s.events.extend(events);
+    if let RecoverTask {
+        issue,
+        key,
+        run,
+        action: Recovery::ReviewOnce(_),
+    } = &input.command
+    {
+        require(
+            matches!(s.issues[issue].tasks[key].status, Status::Assigned(n)
+            if !state.runs.contains_key(&n) && s.runs[&n].parent == Some(*run)
+                && s.assigned_sources.get(&n) == Some(&state.issues[issue].head))
+                && s.runs.len() == state.runs.len() + 1
+                && s.ledger.active == state.ledger.active
+                && s.pending.len() == state.pending.len() + 1
+                && state
+                    .pending
+                    .iter()
+                    .all(|(k, e)| s.pending.get(k) == Some(e)),
+            "requires capacity for exactly the reviewed worker",
+        )?;
+    }
     require(s.ordinal < u32::MAX, "too many effects")?;
     let events = std::mem::take(&mut s.events);
     Ok(Transition { state: s, events })

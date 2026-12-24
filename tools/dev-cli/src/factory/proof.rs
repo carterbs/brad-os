@@ -102,7 +102,7 @@ impl TaskProof {
 }
 
 impl Snapshot {
-    fn proof_owner(&self, run: u64) -> Option<&Task> {
+    pub(super) fn proof_owner(&self, run: u64) -> Option<&Task> {
         let r = self.runs.get(&run)?;
         let i = self.issues.get(&r.issue)?;
         let t = i.tasks.get(&r.key)?;

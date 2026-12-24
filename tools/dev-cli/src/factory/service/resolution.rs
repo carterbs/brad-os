@@ -207,7 +207,7 @@ pub(super) fn live(
     })
 }
 
-fn settled(s: &Snapshot, id: u64) -> bool {
+pub(in crate::factory) fn settled(s: &Snapshot, id: u64) -> bool {
     !s.paused.contains(&id)
         && !s.runs.iter().any(|(n, r)| {
             r.issue == id

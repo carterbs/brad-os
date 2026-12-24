@@ -67,6 +67,39 @@ pub(super) fn fixture_protection(path: &str) -> Option<Value> {
     )
 }
 
+// A review can authorize only the already-published tree. Re-read both
+// refs, never trust a commit id from the operator's guidance.
+pub(super) fn reviewed_candidate(
+    s: &Snapshot,
+    run: u64,
+    mut fetch: impl FnMut(&str) -> Option<Value>,
+) -> Option<()> {
+    let id = s.runs.get(&run)?.issue;
+    let head = &s.issues.get(&id)?.head;
+    let task = format!("factory/task-{id}-{run}");
+    protection::integration(&mut fetch)?;
+    let mut api = Api {
+        repo: BRADOS,
+        base: INTEGRATION,
+        fetch: &mut fetch,
+    };
+    let candidate = api.tip(&task)?;
+    if &candidate != head || api.tip(&format!("factory/issue-{id}"))? != candidate {
+        return None;
+    }
+    let commit = api.read(&format!("git/commits/{candidate}"))?;
+    qa_record(&commit)?;
+    let [parent] = commit["parents"].as_array()?.as_slice() else {
+        return None;
+    };
+    (commit["sha"] == candidate
+        && parent["sha"] == *s.assigned_sources.get(&run)?
+        && commit["tree"]["sha"] == *s.proofs.get(&run)?.tree.as_ref()?
+        && api.tip(&task)? == candidate
+        && pr_needed(id, head, None, fetch) == Some(true))
+    .then_some(())
+}
+
 pub(super) fn integration_ready(policy: &Policy) -> bool {
     let deadline = Instant::now() + Duration::from_secs(15);
     supported_checks(&policy.checks)
