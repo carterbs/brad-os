@@ -19,4 +19,5 @@ if ! command -v node >/dev/null 2>&1; then
 fi
 
 node scripts/check-node-version.js
+export BRAD_FACTORY_WORKER_TEST=1
 exec "$@"

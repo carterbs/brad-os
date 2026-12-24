@@ -273,3 +273,12 @@ jobs:
           CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
           BRAD_IT_EMULATOR_PROJECT: demo-brad-os
         run: npm run test:integration:emulator
+      - name: Verify offline worker fixture lifecycle
+        env:
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
+          CARGO_NET_OFFLINE: "true"
+        run: |
+          git status --porcelain=v1 > "$RUNNER_TEMP/before-worker"
+          scripts/factory-worker-test npm run test:integration:emulator
+          git status --porcelain=v1 > "$RUNNER_TEMP/after-worker"
+          diff -u "$RUNNER_TEMP/before-worker" "$RUNNER_TEMP/after-worker"
