@@ -120,6 +120,24 @@ fn valid_path(path: &str) -> bool {
 }
 
 impl Intent {
+    /// Interpret exact proposal text using the scheduler's canonical rules.
+    pub fn from_proposal(text: &str) -> Result<Self, String> {
+        let value = if text.trim_start().starts_with('{') {
+            serde_json::from_str::<Intent>(text).map_err(|_| "invalid structured proposal")?
+        } else {
+            Intent {
+                outcome: text.into(),
+                constraints: "Stay within the approved proposal.".into(),
+                criteria: BTreeSet::from([
+                    "Verify every requirement in the approved outcome.".into()
+                ]),
+                artifact: None,
+            }
+        };
+        value.validate()?;
+        Ok(value)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if blank(&self.outcome)
             || self.criteria.is_empty()

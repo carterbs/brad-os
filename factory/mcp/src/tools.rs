@@ -85,6 +85,29 @@ pub fn accept_proposal() -> Value {
         &["proposal","digest","decision"])
 }
 
+pub fn reject_idea() -> Value {
+    command(
+        "reject_idea",
+        "Record Dot's owner-confirmed rejection of one exact stored proposal or pre-submission idea. This is terminal for the original idea and creates no work. Reconcile by request_id.",
+        json!({
+            "proposal":identifier(),
+            "idea":text(),
+            "rationale":{"type":"string","minLength":1,"maxLength":1024,"description":"Concise rationale, up to 1024 UTF-8 bytes."},
+            "decision":identifier()
+        }),
+        &["rationale", "decision"],
+    )
+}
+
+pub fn list_rejections() -> Value {
+    tool(
+        "list_rejections",
+        "Read Dot's durable rejection history: exact idea text, concise rationale, UTC decision date and stable decision reference. Use it when preparing idea batches.",
+        json!({}),
+        &[],
+    )
+}
+
 pub fn tools(write: bool) -> Value {
     let mut entries = vec![
         tool(
@@ -269,6 +292,40 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn rejection_tools_are_strict_and_not_part_of_shared_discovery() {
+        for shared in [tools(false), tools(true)] {
+            assert!(!shared.as_array().unwrap().iter().any(|entry| {
+                matches!(
+                    entry["name"].as_str(),
+                    Some("reject_idea" | "list_rejections")
+                )
+            }));
+        }
+        let reject = reject_idea();
+        assert_eq!(reject["name"], "reject_idea");
+        assert_eq!(reject["annotations"]["readOnlyHint"], false);
+        assert_eq!(reject["inputSchema"]["additionalProperties"], false);
+        assert_eq!(
+            reject["inputSchema"]["required"],
+            json!(["request_id", "expected_version", "rationale", "decision"])
+        );
+        assert_eq!(
+            reject["inputSchema"]["properties"]["idea"]["maxLength"],
+            4096
+        );
+        assert_eq!(
+            reject["inputSchema"]["properties"]["rationale"]["maxLength"],
+            1024
+        );
+
+        let history = list_rejections();
+        assert_eq!(history["name"], "list_rejections");
+        assert_eq!(history["annotations"]["readOnlyHint"], true);
+        assert_eq!(history["inputSchema"]["additionalProperties"], false);
+        assert_eq!(history["inputSchema"]["properties"], json!({}));
     }
 }
 pub fn qa() -> [Value; 3] {

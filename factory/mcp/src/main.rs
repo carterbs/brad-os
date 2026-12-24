@@ -97,6 +97,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .as_array_mut()
             .unwrap()
             .push(tools::accept_proposal());
+        listed.as_array_mut().unwrap().push(tools::reject_idea());
+        listed
+            .as_array_mut()
+            .unwrap()
+            .push(tools::list_rejections());
     }
     if recovery {
         listed
@@ -226,6 +231,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     port.as_ref().ok_or("approval port disabled")?,
                     args,
                 ),
+                "reject_idea" if dot => {
+                    if port.is_none() {
+                        return Err("rejection port disabled".into());
+                    }
+                    current_registry()?.reject(&mut db, args)
+                }
+                "list_rejections" if dot && port.is_some() => read::rejection_history(&db, args),
                 "approve_issue" if dot => current_registry()?
                     .active(port.as_ref())
                     .submit(&mut db, name, args),
@@ -233,7 +245,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let mut view = read::read(&db, name, args)?;
                     let current = current_registry()?.active(port.as_ref());
                     if let Some(p) = &port {
-                        view["reviewable"] = current.review(p, &view)?;
+                        view["reviewable"] = current.review(p, &db, &view)?;
                     }
                     view["registered_decisions"] = json!(current
                         .available(&db, view["version"].as_u64().ok_or("missing version")?)?);

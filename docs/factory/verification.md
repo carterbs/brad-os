@@ -34,9 +34,9 @@ TLC 2.19 (5a47802), OpenJDK 21.0.13, breadth-first exploration with one worker p
 | TaskRecovery | 12,288 | 6,144 | 1 | Rejection, same-task recovery and fresh planning matched |
 | WorkerRecovery | 654 | 327 | 4 | 25 recovery routes and 64 protected promotion gate combinations matched |
 | Adoption | 705 | 353 | 5 | Held publication safety and conditional progress |
-| Reconcile | 9,306 | 4,648 | 5 | Publication safety for retained work, projected conflicts and verified carry QA |
-| Foreman | 256 | 128 | 1 | Dot admission matched the Rust reducer |
-| Wake | 92,160 | 46,080 | 1 | Every modeled wake decision matched the scheduler |
+| Reconcile | 11,372 | 5,680 | 5 | Publication safety for retained work, projected conflicts and verified carry QA |
+| Foreman | 4,096 | 2,048 | 1 | Dot acceptance and rejection matched the Rust reducer across all modeled actors |
+| Wake | 184,320 | 92,160 | 1 | Every modeled wake decision, including rejected approvals, matched the scheduler |
 | FactoryService | 168 | 84 | 12 | SQLite trace replay and restart matched |
 | IssueGate | 86 | 43 | 1 | All evidence combinations and issue outcomes matched |
 | CodexRead | 5,760 | 2,880 | 1 | Production classifier matched |
@@ -76,9 +76,9 @@ cargo test --locked -p dev-cli --test factory_scheduler
 
 [TaskRecovery](../../formal/factory/TaskRecovery.tla) crosses actors, provider phases, version, target, blocker, binding, outstanding input, action and decision freshness. The [comparison](../../tools/dev-cli/examples/verify_factory/recovery.rs) checks the reducer and successor identity. The standalone fixture `recovery_through_real_stdio` drives the MCP binary through a disposable database and verifies the resumed thread, new turn and feedback with a fake provider. It never calls a model or live factory.
 
-[Foreman](../../formal/factory/Foreman.tla) checks four actors across fresh or stale versions, present or missing proposals, intact or incorrect intent digests, spent decisions and existing links. The [comparison](../../tools/dev-cli/examples/verify_factory/foreman.rs) uses inert reducer inputs and verifies one planning task on acceptance. This does not authenticate the client, compare conversation text to an intent, or prove the new MCP operation exists.
+[Foreman](../../formal/factory/Foreman.tla) checks four actors across acceptance, rejection, Amend and blocked-issue revision, fresh or stale versions, proposal or pre-submission sources, exactness, spent references, existing links and prior rejections. The [comparison](../../tools/dev-cli/examples/verify_factory/foreman.rs) verifies accepted decisions create one planning task, rejected decisions leave issue, run, claim, outbox, release and event state unchanged, and revisions reject previously rejected material or references while allowing fresh material with a fresh agreement. This does not authenticate the client or compare conversation text to an owner decision.
 
-[Wake](../../formal/factory/Wake.tla) checks when Dot may stop polling. The [verifier](../../tools/dev-cli/examples/verify_factory/wake.rs) compares every vector with the [scheduler decision](../../tools/dev-cli/src/factory/wake.rs) called by MCP. It crosses nine issue phases, eight task states, five approval cases and seven flags, including another actionable issue. The invariant independently lists quiet states. A durable matching submission ends the need for Dot to submit, even before a worker starts. Only current assignments can raise a worker wait. SQLite fact extraction, registry freshness and MCP transport are outside this bounded model. A failed read must surface as an error.
+[Wake](../../formal/factory/Wake.tla) checks when Dot may stop polling. The [verifier](../../tools/dev-cli/examples/verify_factory/wake.rs) compares every vector with the [scheduler decision](../../tools/dev-cli/src/factory/wake.rs) called by MCP. It crosses nine issue phases, eight task states, five approval cases and eight flags, including another actionable issue and a durable or pending rejection. The invariant independently lists quiet states. A durable matching submission or rejection ends the need for Dot to act on that entry, even before a worker starts. Only current assignments can raise a worker wait. SQLite fact extraction, registry freshness and MCP transport are outside this bounded model. A failed read must surface as an error.
 
 [Attention](../../formal/factory/Attention.tla) checks two generations with and without an existing wait against ten provider or control inputs. The [production comparison](../../tools/dev-cli/examples/verify_factory/attention.rs) checks slot identity, notification edges, phase and rejection of stale or unauthorized observations. Only a confirmed stop releases the claim. A recovered or uncertain session needs a fresh observation. A live wait and a stopped blocker have distinct resolution paths.
 
@@ -239,6 +239,8 @@ Use a controlled clock and deterministic fake runtime. Check invariants after ev
 | Scenario | Required observation |
 | --- | --- |
 | Proposal repeated, no agreement | Zero issues and launches. A repeated authenticated agreement creates one issue and one planning task. |
+| Explicit rejection of a proposal or pre-submission idea | Exact text, rationale, UTC date and reference survive MCP and SQLite restart. Same-request replay has one receipt. No issue, planning task, run, claim, outbox effect, public event or wake eligibility appears. |
+| Rejection conflicts with an approval | Stale or conflicting writes preserve the existing decision. Both ingress orderings permit only one terminal outcome. Direct and registered approvals cannot submit a rejected idea. A materially revised fresh proposal remains inert until separately approved. |
 | Cycle, unknown predecessor, duplicate key or unauthorized runner | Entire plan rejected. No partial dispatch. |
 | Two SQLite connections race for the last slot | Exactly one committed claim. Losing writer recomputes after version change. |
 | Five occupied slots, one verified completion | One eligible replacement starts without waiting for the other four. Unknown stop frees none. |

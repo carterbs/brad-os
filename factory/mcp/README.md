@@ -35,6 +35,8 @@ The project must match the pinned policy. An absolute local Git path also works 
 2. After adoption read `live_list_issues.reviewable`. Show the owner the intent. On agreement call `live_accept_proposal` with `proposal`, its `digest`, a unique stable `decision` reference, `request_id` and `expected_version`. No registry write is needed. The host resolves refs/heads/integration with Git, uses priority 1 and selects the next issue number above the registry and scheduler high-water marks.
 3. Reconcile through `live_get_request` and `live_list_issues.links`. The returned issue number is provisional until applied. Replaying identical inputs resolves the prior receipt even if Git is offline. Concurrent commands can race on a version. After rejection refresh state, check the link and digest, then resubmit only if still needed with a fresh request ID.
 
+Before preparing each idea batch, call `live_list_rejections` and use its exact ideas, concise rationales, UTC decision dates and stable references to avoid repeating declined work. After an explicit owner rejection, call `live_reject_idea` with exactly one of the stored `proposal` key or exact pre-submission `idea` text, plus a concise `rationale`, stable `decision` reference, `request_id` and current `expected_version`. The operation records a terminal decision without creating a proposal, issue, task, claim, public event or wake signal. Reconcile it with `live_get_request` and read it back from `live_list_rejections`. A material revision must be a fresh proposal and receive fresh owner approval; cite the earlier decision reference when useful. Store no chat transcripts.
+
 ## Stopped-task recovery
 
 Add `--recovery` after `--dot APPROVALS.json --accept PORT.json` only on the trusted foreman launcher. Use matching scheduler, service and MCP builds before enabling it. All callers of that launcher have these powers. A decision reference records the foreman's attestation of a separate owner agreement. The server does not read chat or verify a human signature. Keep this port inaccessible to workers. No control changes project policy, Git credentials, capacity or merge checks.
@@ -87,7 +89,7 @@ An approval is a capability to submit that exact decision. Revoking it requires 
 
 | Read tool | Arguments |
 | --- | --- |
-| list_issues | Empty object. Includes inert proposals and the current version |
+| list_issues | Empty object. Includes unrejected inert proposals and the current version |
 | get_issue | issue. Only foremen receive an artifacts array of review metadata without file contents |
 | get_artifact | Foreman only. issue, run, optional byte offset (default 0). Returns one private chunk |
 | needs_attention | Empty object. Returns a bare JSON boolean. No version, project, reasons or identifiers |
@@ -95,6 +97,7 @@ An approval is a capability to submit that exact decision. Revoking it requires 
 | get_usage | Optional issue |
 | get_request | request_id. Returns not_found, queued, applied or rejected |
 | list_events | after, limit from 1 through 100 |
+| list_rejections | Dot only. Empty object. Returns exact ideas, concise rationales, UTC decision dates and stable references |
 
 All writes also require a unique stable request_id and the expected_version returned by a fresh snapshot read. Use case-sensitive ASCII identifiers up to 128 bytes with letters, digits, dots, hyphens or underscores. Text and resolution reasons must be nonblank and at most 4096 UTF-8 bytes.
 
@@ -102,6 +105,7 @@ All writes also require a unique stable request_id and the expected_version retu
 | --- | --- |
 | propose_issue | key, text |
 | approve_issue | decision |
+| reject_idea | Dot only. Exactly one of proposal or exact idea text, plus rationale and stable decision reference |
 | continue_artifact | issue, run, reason. Request a revision of the current verified artifact under the same approved intent |
 | hold_issue | issue, reason |
 | resolve_blocker | issue, reason, optional task key named key |

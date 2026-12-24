@@ -20,6 +20,7 @@ As of 23 December 2026. These numbers follow the design conversation. Keep super
 | 14 | Principle accepted, transport proposed | A durable event log records facts. Dot decides what deserves attention. Prefer MCP Events with Secure MCP Tunnel if supported together. |
 | 15 | Accepted | Anyone working for the factory may submit a proposal. Dot curates and deduplicates. Only the owner's explicit agreement promotes it into an issue. |
 | 16 | Accepted | Dot interprets the owner's answer in their conversation. One authenticated foreman action records agreement and submits the exact proposal for planning. No operator registration, copied chat or second owner confirmation. See [foreman agreement](scheduler.md#foreman-agreement). |
+| 17 | Accepted | Dot records explicit owner rejections as durable, private history containing exact idea text, concise rationale, UTC decision date and a stable reference. Rejection never creates runnable work or wakes Dot. Revisit only a material revision as a fresh proposal with fresh owner approval; keep transcripts out of storage. See [foreman agreement](scheduler.md#foreman-agreement). |
 
 ## Open decisions
 

@@ -81,8 +81,19 @@ pub struct Snapshot {
     pub pending: BTreeMap<String, Effect>,
     pub ledger: Ledger,
     pub proposals: BTreeMap<String, String>,
+    /// Durable owner rejection decisions, keyed by their stable reference.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rejections: BTreeMap<String, Rejection>,
     #[serde(skip)]
     events: Vec<String>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rejection {
+    pub idea: String,
+    pub rationale: String,
+    /// UTC calendar date derived from the original durable decision timestamp.
+    pub decided_on: String,
+    pub proposal: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Issue {
@@ -284,6 +295,12 @@ pub enum Command {
         key: String,
         text: String,
     },
+    Reject {
+        decision: String,
+        proposal: Option<String>,
+        idea: String,
+        rationale: String,
+    },
     SetTaskModel {
         issue: u64,
         key: String,
@@ -401,6 +418,30 @@ fn require(ok: bool, msg: &str) -> Result<(), String> {
 fn nonempty(s: &str) -> bool {
     !s.trim().is_empty()
 }
+fn valid_reference(s: &str) -> bool {
+    (1..=128).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+fn utc_date(seconds: u64) -> Result<String, String> {
+    let days = i64::try_from(seconds / 86_400).map_err(|_| "decision date out of range")?;
+    let z = days
+        .checked_add(719_468)
+        .ok_or("decision date out of range")?;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = mp + if mp < 10 { 3 } else { -9 };
+    year += if month <= 2 { 1 } else { 0 };
+    if !(1..=9999).contains(&year) {
+        return Err("decision date out of range".into());
+    }
+    Ok(format!("{year:04}-{month:02}-{day:02}"))
+}
 
 impl Task {
     fn new(spec: Spec) -> Self {
@@ -458,6 +499,50 @@ impl Snapshot {
                     .revision_carry
                     .as_ref()
                     .is_some_and(|carry| carry.owner_decision == decision)
+            })
+    }
+    pub fn rejects_idea(&self, idea: &str) -> bool {
+        let intent = Intent::from_proposal(idea).ok();
+        self.rejections.values().any(|rejection| {
+            rejection.idea == idea
+                || intent.as_ref().is_some_and(|intent| {
+                    Intent::from_proposal(&rejection.idea).is_ok_and(|rejected| rejected == *intent)
+                })
+        })
+    }
+    pub fn rejection_conflicts(&self, decision: &str, proposal: Option<&str>) -> bool {
+        self.rejections.contains_key(decision)
+            || self.issues.values().any(|issue| {
+                issue.decision == decision || issue.previous_decisions.contains(decision)
+            })
+            || proposal.is_some_and(|key| {
+                self.rejections
+                    .values()
+                    .any(|rejection| rejection.proposal.as_deref() == Some(key))
+            })
+    }
+    pub fn rejects_proposal(&self, key: &str, idea: &str) -> bool {
+        self.rejections
+            .values()
+            .any(|rejection| rejection.proposal.as_deref() == Some(key))
+            || self.rejects_idea(idea)
+    }
+    pub fn rejects_decision(
+        &self,
+        decision: &str,
+        proposal: Option<&str>,
+        intent: &Intent,
+    ) -> bool {
+        self.rejections.contains_key(decision)
+            || self.rejections.values().any(|rejection| {
+                rejection
+                    .proposal
+                    .as_deref()
+                    .is_some_and(|key| proposal == Some(key))
+                    || proposal
+                        .and_then(|key| self.proposals.get(key))
+                        .is_some_and(|text| text == &rejection.idea)
+                    || Intent::from_proposal(&rejection.idea).is_ok_and(|old| old == *intent)
             })
     }
     fn get(&mut self, id: u64) -> Result<&mut Issue, String> {
@@ -533,6 +618,7 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
         Propose { .. } => false,
         Amend { .. } | ContinueArtifact { .. } => true,
         Agree { .. }
+        | Reject { .. }
         | SetTaskModel { .. }
         | Revise { .. }
         | Hold { .. }
@@ -567,6 +653,71 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
         || privileged && !matches!(input.command, Agree { .. })
     {
         require(input.expected.is_some(), "expected version required")?;
+    }
+    if let Reject {
+        decision,
+        proposal,
+        idea,
+        rationale,
+    } = &input.command
+    {
+        require(
+            valid_reference(decision)
+                && proposal.as_ref().is_none_or(|key| valid_reference(key))
+                && nonempty(idea)
+                && idea.len() <= 4096
+                && nonempty(rationale)
+                && rationale.len() <= 1024,
+            "invalid rejection",
+        )?;
+        require(
+            !state.consumed(decision) && !state.rejections.contains_key(decision),
+            "decision reference already used",
+        )?;
+        let proposed_intent = Intent::from_proposal(idea).ok();
+        require(!state.rejects_idea(idea), "idea already rejected")?;
+        require(
+            !proposed_intent
+                .as_ref()
+                .is_some_and(|intent| state.issues.values().any(|issue| issue.intent == *intent)),
+            "idea is already approved",
+        )?;
+        if let Some(key) = proposal {
+            require(
+                !state.links.contains_key(key)
+                    && state.proposals.get(key) == Some(idea)
+                    && !state
+                        .rejections
+                        .values()
+                        .any(|old| old.proposal.as_deref() == Some(key)),
+                "proposal is unavailable or changed",
+            )?;
+        } else {
+            require(
+                !state.proposals.values().any(|text| text == idea),
+                "existing proposal must be rejected by key",
+            )?;
+        }
+        let mut next = state.clone();
+        next.project = p.project.clone();
+        next.version = state.version.checked_add(1).ok_or("version overflow")?;
+        next.ordinal = 0;
+        next.now = state.now.max(input.at);
+        next.rejections.insert(
+            decision.clone(),
+            Rejection {
+                idea: idea.clone(),
+                rationale: rationale.clone(),
+                decided_on: utc_date(input.at)?,
+                proposal: proposal.clone(),
+            },
+        );
+        // Rejections are durable facts. They deliberately produce no public
+        // event, scheduler refill, outbox effect, or release transition.
+        return Ok(Transition {
+            state: next,
+            events: Vec::new(),
+        });
     }
     let mut s = state.clone();
     s.project = p.project.clone();
@@ -647,6 +798,7 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
         }
         Propose { key, text } => {
             require(nonempty(&key) && nonempty(&text), "empty proposal")?;
+            require(!s.rejects_proposal(&key, &text), "proposal was rejected")?;
             if !s.proposals.contains_key(&key) {
                 s.events.push(format!("proposal {key} submitted"));
             }
@@ -673,6 +825,10 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
             require(
                 nonempty(&decision) && nonempty(&head) && priority <= 3 && hash(&intent) == digest,
                 "invalid agreement",
+            )?;
+            require(
+                !s.rejects_decision(&decision, proposal.as_deref(), &intent),
+                "agreement was rejected",
             )?;
             if let Some(k) = proposal {
                 require(

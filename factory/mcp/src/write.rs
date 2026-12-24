@@ -108,11 +108,14 @@ impl Registry {
         Ok(registry)
     }
     pub fn needs_attention(&self, db: &Store) -> Result<Value, String> {
-        db.foreman_needs_attention(
-            self.decisions
-                .iter()
-                .map(|d| (d.issue, d.decision.as_str(), d.proposal.as_deref())),
-        )
+        db.foreman_needs_attention(self.decisions.iter().map(|d| {
+            (
+                d.issue,
+                d.decision.as_str(),
+                d.proposal.as_deref(),
+                &d.intent,
+            )
+        }))
         .map(Value::Bool)
         .map_err(|_| UNAVAILABLE.into())
     }
@@ -121,14 +124,30 @@ impl Registry {
         let pending = db
             .pending_decisions(
                 version,
-                self.decisions
-                    .iter()
-                    .map(|d| (d.issue, d.decision.as_str(), d.proposal.as_deref())),
+                self.decisions.iter().map(|d| {
+                    (
+                        d.issue,
+                        d.decision.as_str(),
+                        d.proposal.as_deref(),
+                        &d.intent,
+                    )
+                }),
             )
             .map_err(|_| UNAVAILABLE)?;
-        Ok(self.decisions.iter().filter(|d|pending.contains(&d.decision)).map(|d|
-            json!({"proposal":d.proposal,"decision":d.decision,"issue":d.issue,"intent":d.intent,"head":d.head})
-        ).collect())
+        Ok(self
+            .decisions
+            .iter()
+            .filter(|decision| pending.contains(&decision.decision))
+            .map(|decision| {
+                json!({
+                    "proposal": decision.proposal,
+                    "decision": decision.decision,
+                    "issue": decision.issue,
+                    "intent": decision.intent,
+                    "head": decision.head
+                })
+            })
+            .collect())
     }
     pub fn submit(&self, db: &mut Store, name: &str, mut args: Value) -> Result<Value, String> {
         let key = string(&mut args, "request_id", true)?;
@@ -145,6 +164,13 @@ impl Registry {
                     .iter()
                     .find(|d| d.decision == decision)
                     .ok_or("no registered owner agreement")?;
+                if db.snapshot().map_err(|_| UNAVAILABLE)?.rejects_decision(
+                    &d.decision,
+                    d.proposal.as_deref(),
+                    &d.intent,
+                ) {
+                    return Err("decision or proposal was rejected".into());
+                }
                 Command::Agree {
                     routing: routing(&mut args)?,
                     issue: d.issue,
@@ -434,5 +460,57 @@ fn registered_proposals_only() {
         .unwrap();
     assert!(registry.available(&db, 1).unwrap().is_empty());
     db.consume().unwrap();
+    assert!(registry.available(&db, 2).unwrap().is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn registered_approval_disappears_when_matching_rejection_is_queued_and_durable() {
+    let idea = json!({
+        "outcome":"test",
+        "criteria":["ok"],
+        "constraints":"local"
+    })
+    .to_string();
+    let registry = Registry::load(
+        json!({"project":"demo","decisions":[{"decision":"approval","proposal":"key","issue":1,"priority":1,"head":"a".repeat(40),"intent":{"outcome":"test","criteria":["ok"],"constraints":"local"}}]})
+            .to_string()
+            .as_bytes(),
+        "demo",
+    )
+    .unwrap();
+    let mut db = Store::open(
+        std::path::Path::new(":memory:"),
+        serde_json::from_str(include_str!(
+            "../../../tools/dev-cli/factory-policy.example.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    db.service_init("fixture").unwrap();
+    registry
+        .submit(
+            &mut db,
+            "propose_issue",
+            json!({"key":"key","text":idea,"request_id":"proposal","expected_version":0}),
+        )
+        .unwrap();
+    assert!(db.consume().unwrap());
+    assert_eq!(registry.available(&db, 1).unwrap().len(), 1);
+
+    registry
+        .reject(
+            &mut db,
+            json!({
+                "proposal":"key",
+                "request_id":"rejection",
+                "expected_version":1,
+                "rationale":"Keep the current scope",
+                "decision":"declined"
+            }),
+        )
+        .unwrap();
+    assert!(registry.available(&db, 1).unwrap().is_empty());
+    assert!(db.consume().unwrap());
     assert!(registry.available(&db, 2).unwrap().is_empty());
 }

@@ -378,6 +378,170 @@ fn keyed_invalid_plan_resolution_reopens_planning_with_feedback() {
     assert_eq!(resumed.feedback[&1], "dependency restored");
 }
 
+fn rejection(text: &str, decision: &str, proposal: Option<&str>) -> Command {
+    Command::Reject {
+        decision: decision.into(),
+        proposal: proposal.map(str::to_owned),
+        idea: text.into(),
+        rationale: "Outside the agreed product scope".into(),
+    }
+}
+
+fn agreement(text: &str, decision: &str, proposal: Option<&str>) -> Command {
+    let intent = Intent::from_proposal(text).unwrap();
+    Command::Agree {
+        routing: Default::default(),
+        issue: 1,
+        digest: hash(&intent),
+        intent,
+        decision: decision.into(),
+        priority: 1,
+        head: "main".into(),
+        proposal: proposal.map(str::to_owned),
+    }
+}
+
+#[test]
+fn rejection_is_private_durable_history_without_scheduling_or_release_effects() {
+    let text = serde_json::to_string(&fixtures::intent()).unwrap();
+    let proposal = Command::Propose {
+        key: "pilot".into(),
+        text: text.clone(),
+    };
+    let proposed = apply(&Snapshot::default(), Actor::Worker, proposal).unwrap();
+    let before = proposed.clone();
+    let mut envelope = input(
+        &proposed,
+        Actor::Dot,
+        rejection(&text, "declined-1", Some("pilot")),
+    );
+    envelope.at = 951_782_400;
+    let transition = decide(&proposed, &envelope, &policy()).unwrap();
+    let rejected = transition.state;
+    assert_eq!(rejected.version, before.version + 1);
+    assert_eq!(rejected.issues, before.issues);
+    assert_eq!(rejected.runs, before.runs);
+    assert_eq!(rejected.claims(), before.claims());
+    assert_eq!(rejected.pending, before.pending);
+    assert_eq!(rejected.links, before.links);
+    assert_eq!(rejected.ledger, before.ledger);
+    assert_eq!(rejected.proposals, before.proposals);
+    assert!(transition.events.is_empty());
+    assert_eq!(rejected.rejections.len(), 1);
+    assert_eq!(rejected.rejections["declined-1"].idea, text);
+    assert_eq!(
+        rejected.rejections["declined-1"].rationale,
+        "Outside the agreed product scope"
+    );
+    assert_eq!(rejected.rejections["declined-1"].decided_on, "2000-02-29");
+    assert_eq!(
+        rejected.rejections["declined-1"].proposal.as_deref(),
+        Some("pilot")
+    );
+    assert!(apply(
+        &rejected,
+        Actor::Dot,
+        agreement(
+            &rejected.rejections["declined-1"].idea,
+            "fresh-ref",
+            Some("pilot")
+        )
+    )
+    .is_err());
+    assert!(apply(
+        &rejected,
+        Actor::Dot,
+        Command::Propose {
+            key: "new-key".into(),
+            text: text.clone(),
+        }
+    )
+    .is_err());
+}
+
+#[test]
+fn rejection_requires_current_dot_decision_and_exact_unlinked_proposal() {
+    let text = serde_json::to_string(&fixtures::intent()).unwrap();
+    let proposed = apply(
+        &Snapshot::default(),
+        Actor::Worker,
+        Command::Propose {
+            key: "pilot".into(),
+            text: text.clone(),
+        },
+    )
+    .unwrap();
+    let command = rejection(&text, "declined-2", Some("pilot"));
+    assert!(apply(&proposed, Actor::Worker, command.clone()).is_err());
+    let mut stale = input(&proposed, Actor::Dot, command.clone());
+    stale.expected = Some(0);
+    assert!(decide(&proposed, &stale, &policy()).is_err());
+    assert!(apply(
+        &proposed,
+        Actor::Dot,
+        rejection("changed proposal text", "declined-2", Some("pilot"))
+    )
+    .is_err());
+    let linked = apply(
+        &proposed,
+        Actor::Dot,
+        agreement(&text, "approved", Some("pilot")),
+    )
+    .unwrap();
+    assert!(apply(&linked, Actor::Dot, command).is_err());
+    assert!(apply(
+        &linked,
+        Actor::Dot,
+        rejection(&text, "approved", Some("pilot"))
+    )
+    .is_err());
+    for seconds in [u64::MAX, 0] {
+        let result = utc_date(seconds);
+        if seconds == 0 {
+            assert_eq!(result.unwrap(), "1970-01-01");
+        } else {
+            assert!(result.is_err());
+        }
+    }
+}
+
+#[test]
+fn approval_and_rejection_races_have_one_terminal_winner() {
+    let text = serde_json::to_string(&fixtures::intent()).unwrap();
+    let proposed = apply(
+        &Snapshot::default(),
+        Actor::Worker,
+        Command::Propose {
+            key: "pilot".into(),
+            text: text.clone(),
+        },
+    )
+    .unwrap();
+    let accept = agreement(&text, "approved-race", Some("pilot"));
+    let reject = rejection(&text, "declined-race", Some("pilot"));
+
+    let rejected_first = apply(&proposed, Actor::Dot, reject.clone()).unwrap();
+    assert!(decide(
+        &rejected_first,
+        &input(&proposed, Actor::Dot, accept.clone()),
+        &policy()
+    )
+    .is_err());
+    assert!(apply(&rejected_first, Actor::Dot, accept.clone()).is_err());
+    assert!(rejected_first.issues.is_empty() && rejected_first.runs.is_empty());
+
+    let approved_first = apply(&proposed, Actor::Dot, accept).unwrap();
+    assert!(decide(
+        &approved_first,
+        &input(&proposed, Actor::Dot, reject.clone()),
+        &policy()
+    )
+    .is_err());
+    assert!(apply(&approved_first, Actor::Dot, reject).is_err());
+    assert_eq!(approved_first.issues.len(), 1);
+    assert!(approved_first.rejections.is_empty());
+}
+
 #[test]
 fn scoped_revision_replaces_the_graph_and_fences_old_results() {
     let mut graph = plan();

@@ -264,15 +264,29 @@ impl Store {
     fn approval<'a>(
         tx: &'a Connection,
         state: &Snapshot,
-        (id, decision, key): (u64, &'a str, Option<&str>),
+        (id, decision, key, intent): (u64, &'a str, Option<&str>, &'a Intent),
+        pending_rejections: &[(String, Option<String>, String)],
+        has_ingress: bool,
     ) -> (wake::Approval, impl FnOnce() -> Result<bool, String> + 'a) {
+        let rejected = state.rejects_decision(decision, key, intent)
+            || pending_rejections
+                .iter()
+                .any(|(reference, proposal, idea)| {
+                    reference == decision
+                        || key.is_some_and(|key| proposal.as_deref() == Some(key))
+                        || Intent::from_proposal(idea).is_ok_and(|old| old == *intent)
+                });
         let facts = wake::Approval {
             adopted: state.issues.contains_key(&id),
             consumed: state.consumed(decision),
+            rejected,
             proposal: key.map(|k| (state.proposals.contains_key(k), state.links.contains_key(k))),
         };
         let db = tx;
         (facts, move || {
+            if !has_ingress {
+                return Ok(false);
+            }
             db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM service_ingress WHERE consumed=0
                  AND json_extract(request,'$.command.Agree.decision')=?
@@ -284,18 +298,59 @@ impl Store {
         })
     }
 
+    fn pending_rejections(
+        tx: &Connection,
+        has_ingress: bool,
+    ) -> Result<Vec<(String, Option<String>, String)>, String> {
+        if !has_ingress {
+            return Ok(Vec::new());
+        }
+        let mut pending = Vec::new();
+        let mut statement = tx
+            .prepare("SELECT request FROM service_ingress WHERE consumed=0")
+            .map_err(error)?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(error)?;
+        for row in rows {
+            let request: Envelope = serde_json::from_str(&row.map_err(error)?).map_err(error)?;
+            if let Command::Reject {
+                decision,
+                proposal,
+                idea,
+                ..
+            } = request.command
+            {
+                pending.push((decision, proposal, idea));
+            }
+        }
+        Ok(pending)
+    }
+
+    fn has_service_ingress(tx: &Connection) -> Result<bool, String> {
+        tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='service_ingress')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(error)
+    }
+
     /// Project the same unclaimed decisions that can wake the foreman.
     pub fn pending_decisions<'a>(
         &self,
         version: u64,
-        approvals: impl Iterator<Item = (u64, &'a str, Option<&'a str>)>,
+        approvals: impl Iterator<Item = (u64, &'a str, Option<&'a str>, &'a Intent)>,
     ) -> Result<BTreeSet<String>, String> {
         let tx = self.conn.unchecked_transaction().map_err(error)?;
         let state = read(&tx)?;
         require(state.version == version, "refresh issue list")?;
+        let has_ingress = Self::has_service_ingress(&tx)?;
+        let pending_rejections = Self::pending_rejections(&tx, has_ingress)?;
         let mut pending = BTreeSet::new();
         for item in approvals {
-            let (approval, queued) = Self::approval(&tx, &state, item);
+            let (approval, queued) =
+                Self::approval(&tx, &state, item, &pending_rejections, has_ingress);
             if approval.pending(queued)? {
                 pending.insert(item.1.to_owned());
             }
@@ -303,21 +358,22 @@ impl Store {
         Ok(pending)
     }
 
-    /// Only the trusted launcher supplies (issue, decision, optional proposal).
-    /// A durable handoff is already owned by the scheduler, even before adoption.
+    /// Only the trusted launcher supplies registered agreements. Durable
+    /// handoffs and rejected decisions suppress duplicate foreman wake-ups.
     pub fn foreman_needs_attention<'a>(
         &self,
-        approvals: impl Iterator<Item = (u64, &'a str, Option<&'a str>)>,
+        approvals: impl Iterator<Item = (u64, &'a str, Option<&'a str>, &'a Intent)>,
     ) -> Result<bool, String> {
         let tx = self.conn.unchecked_transaction().map_err(error)?;
         let quarantined = guard::quarantined(&tx)?;
-        // A quarantined snapshot may itself be unreadable.
-        let state = if quarantined {
-            Snapshot::default()
-        } else {
-            read(&tx)?
-        };
-        let approvals = approvals.map(|item| Self::approval(&tx, &state, item));
+        if quarantined {
+            return Ok(true);
+        }
+        let state = read(&tx)?;
+        let has_ingress = Self::has_service_ingress(&tx)?;
+        let pending_rejections = Self::pending_rejections(&tx, has_ingress)?;
+        let approvals = approvals
+            .map(|item| Self::approval(&tx, &state, item, &pending_rejections, has_ingress));
         let issues = state.issues.iter().map(|(id, issue)| {
             let tasks = issue.tasks.values().map(|task| {
                 let waiting =
@@ -1084,6 +1140,118 @@ mod tests {
             .execute_batch("UPDATE inbox SET response='{}'")
             .unwrap();
         assert!(restored.verify_replay().is_err());
+    }
+
+    #[test]
+    fn amendment_rejects_rejected_material_and_reference_atomically() {
+        use crate::factory::{fixtures::intent, Actor, Command, Intent};
+
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("rejection-amend.db");
+        let mut db = Store::open(&path, policy()).unwrap();
+        let mut rejected = intent();
+        rejected.outcome = "Rejected scope".into();
+        let rejected_text = serde_json::to_string(&rejected).unwrap();
+        let rejection = Envelope {
+            source: "dot".into(),
+            id: "record-rejection".into(),
+            expected: Some(0),
+            actor: Actor::Dot,
+            at: 0,
+            schema: 1,
+            command: Command::Reject {
+                decision: "spent-rejection-ref".into(),
+                proposal: None,
+                idea: rejected_text.clone(),
+                rationale: "Keep the agreed scope".into(),
+            },
+        };
+        db.apply(&rejection).unwrap();
+        db.apply(&agree(1)).unwrap();
+        let before = db.snapshot().unwrap();
+        let amendment = |id: &str, expected, intent: Intent, decision: &str| Envelope {
+            source: "dot".into(),
+            id: id.into(),
+            expected: Some(expected),
+            actor: Actor::Dot,
+            at: 0,
+            schema: 1,
+            command: Command::Amend {
+                issue: 1,
+                digest: hash(&intent),
+                intent,
+                decision: decision.into(),
+            },
+        };
+
+        let exact = amendment(
+            "amend-rejected-material",
+            before.version,
+            rejected.clone(),
+            "fresh-exact-ref",
+        );
+        let exact_error = db.apply(&exact).unwrap_err();
+        assert_eq!(db.apply(&exact).unwrap_err(), exact_error);
+        assert_eq!(db.snapshot().unwrap(), before);
+
+        let mut fresh = intent();
+        fresh.outcome = "Freshly approved scope".into();
+        let reused = amendment(
+            "amend-reused-rejection-ref",
+            before.version,
+            fresh.clone(),
+            "spent-rejection-ref",
+        );
+        assert!(db.apply(&reused).is_err());
+        assert_eq!(db.snapshot().unwrap(), before);
+
+        let stale = amendment(
+            "amend-stale-version",
+            before.version.saturating_sub(1),
+            fresh.clone(),
+            "fresh-stale-ref",
+        );
+        assert!(db.apply(&stale).is_err());
+        assert_eq!(db.snapshot().unwrap(), before);
+        let mut conflict = stale.clone();
+        conflict.command = Command::Amend {
+            issue: 1,
+            digest: hash(&rejected),
+            intent: rejected,
+            decision: "different-payload".into(),
+        };
+        assert!(db
+            .apply(&conflict)
+            .unwrap_err()
+            .contains("conflicting input identity"));
+        assert_eq!(db.snapshot().unwrap(), before);
+
+        drop(db);
+        let mut db = Store::open_existing(&path, policy()).unwrap();
+        assert_eq!(db.snapshot().unwrap(), before);
+        assert_eq!(
+            db.snapshot().unwrap().rejections["spent-rejection-ref"].idea,
+            rejected_text
+        );
+
+        let accepted = amendment(
+            "amend-fresh-material",
+            before.version,
+            fresh.clone(),
+            "fresh-owner-approval",
+        );
+        let revised = db.apply(&accepted).unwrap();
+        assert_eq!(revised.state.issues[&1].intent, fresh);
+        assert_eq!(revised.state.issues[&1].decision, "fresh-owner-approval");
+        assert!(revised.state.issues[&1]
+            .previous_decisions
+            .contains("decision-1"));
+        assert_eq!(db.apply(&accepted).unwrap(), revised);
+        drop(db);
+
+        let db = Store::open_existing(&path, policy()).unwrap();
+        assert_eq!(db.snapshot().unwrap(), revised.state);
+        db.verify_replay().unwrap();
     }
 
     #[test]

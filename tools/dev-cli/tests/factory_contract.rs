@@ -48,6 +48,7 @@ fn protocol_alphabet_matches_specification() {
             Recover,
             Restart,
             Propose,
+            Reject,
             SetTaskModel,
             Agree,
             Amend,
