@@ -57,6 +57,20 @@ The reducer tracks release state after merge. Separate executors must supply ver
 
 Example with N = 10. Issues 1–10 freeze at main commit M10. While QA runs, 11–13 merge. A duplicate callback for issue 10 changes nothing. Availability of M10 advances the cursor only through M10. If the queue then drains, idle can trigger a three-issue release. Never move the tested boundary to M13 because it is now the latest commit.
 
+## Deliver a GitHub tag to internal TestFlight
+
+Run `factory-release TAG` on the trusted build host. This command authorizes delivery of the real phone and Watch app to the configured internal group. Pushing a tag starts CI only. Review the tagged source before invoking the command. Build scripts run on the signing host.
+
+The command resolves the exact remote tag, waits for required checks on its commit, archives from a clean detached checkout and verifies the signed phone and embedded Watch package. It rechecks the tag and CI before upload and group assignment, then waits for Apple to confirm internal access. The receipt records acceptance QA as `not_run`. It makes no branch, PR, independent review, backend or App Store submission changes.
+
+Use `factory-release --status TAG` to see the local receipt. Repeat the original command to resume polling. A moved tag or changed audience requires a fresh tag. An ambiguous upload needs investigation before any further send. Preserve the receipts when moving the service.
+
+### Host setup
+
+Install the release binary in `bin/` and create `private/tag-release.json` under the same installation root. Restrict both directories and the binary to the operator, and the file to mode 0600. Keep the configuration, artifacts and Apple access outside all checkouts and worker environments. Run `factory-release --check` to validate local settings without contacting providers.
+
+The JSON object takes `repository` (GitHub owner/repo), `checks` (an array of required check names and numeric GitHub App IDs, for example `[{"name":"CI","app_id":1}]`), and the `root`, `directory` and `build` fields from the example below. Use the actual required checks for this repository. Use the same private directory for jobs sharing the distribution lock. The tag command uses neither the scheduler database nor its policy. Use the host Xcode account for provisioning and the App Store Connect key for the existing internal destination. Each release host needs Git, authenticated GitHub CLI, Xcode and XcodeGen.
+
 ## On-demand integration promotion
 
 BradOS issue PRs target integration. The trusted Mac runs a separate release controller with a private checkout and state directory (mode 0700). It reads a single verified scheduler snapshot, counts distinct issue receipts on the integration first-parent history outside main, and freezes the policy threshold. An eleventh issue cannot change the tenth candidate. A revert or duplicate receipt stops the batch for reconciliation. When necessary a two-parent commit brings protected main into the frozen candidate. A one-time resolved_head must have those exact parents, take the product from the frozen commit and keep main’s tooling.
@@ -83,6 +97,9 @@ Keep the configuration outside the checkout. Omit build while provisioning the s
       "bundle_id": "com.bradcarter.brad-os",
       "version": "1.0.0",
       "initial_build_number": 1,
+      "app_id": "APP-ID",
+      "group_id": "GROUP-ID",
+      "tester_id": "TESTER-ID",
       "internal_group": "BradOS Internal",
       "key_id": "LOCAL_KEY_ID",
       "issuer_id": "LOCAL_ISSUER_ID",

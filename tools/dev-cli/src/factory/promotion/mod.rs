@@ -9,9 +9,11 @@ pub mod cli;
 pub mod git;
 pub mod github;
 pub(in crate::factory) mod locked_mac;
+mod package;
 pub mod qa;
 pub mod simulation;
 pub mod state;
+pub mod tag;
 pub mod testflight;
 
 use crate::factory::{Policy, ReleaseAction, ReleaseEffect, ReleaseInput, ReleaseStatus};

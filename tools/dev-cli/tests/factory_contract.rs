@@ -157,6 +157,7 @@ fn verified_sources_are_regular_files_without_symlinks() {
         "tools/dev-cli/src/bin/factory-vm.rs",
         "tools/dev-cli/src/bin/factory-integration-cutover.rs",
         "tools/dev-cli/src/bin/factory-promotion.rs",
+        "tools/dev-cli/src/bin/factory-release.rs",
         "tools/dev-cli/src/bin/factory-worktree-check.rs",
         "hooks/pre-commit",
         "tools/dev-cli/examples/verify_factory",

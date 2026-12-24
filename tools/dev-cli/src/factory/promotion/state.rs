@@ -32,6 +32,13 @@ impl StateFile {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => return Err("could not inspect local promotion state".into()),
         }
+        let mut store = Self::exclusive(path)?;
+        let value = store.read()?;
+        Ok((store, value))
+    }
+
+    // Tag delivery shares the distribution lock without reading or changing a batch.
+    pub(super) fn exclusive(path: PathBuf) -> Result<Self, String> {
         let lock_path = path.with_extension("lock");
         if fs::symlink_metadata(&lock_path).is_ok_and(|m| !m.is_file()) {
             return Err("invalid promotion lock".into());
@@ -47,9 +54,7 @@ impl StateFile {
         lock.try_lock()
             .map_err(|_| "promotion state is already locked")?;
         set_private(&lock_path)?;
-        let mut store = Self { path, _lock: lock };
-        let value = store.read()?;
-        Ok((store, value))
+        Ok(Self { path, _lock: lock })
     }
 
     pub fn save(&mut self, state: &PromotionState) -> Result<(), String> {
