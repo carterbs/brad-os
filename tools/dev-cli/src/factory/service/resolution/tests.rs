@@ -67,6 +67,10 @@ fn a_single_fresh_worker_owns_the_resolution_without_approving_scope() {
         );
         assert!(decide(&next, &request, &policy()).is_err());
         assert!(next.feedback[&parent].starts_with(PREFIX));
+        if next.runs[&n].key != "plan" {
+            assert!(next.feedback[&parent].contains("pinned integration commit"));
+            assert!(next.feedback[&parent].contains("no repeat validation"));
+        }
         let mut packet = json!({});
         attach(&next, n, &mut packet);
         assert_eq!(packet["worker_resolution"]["integration"], "b".repeat(40));

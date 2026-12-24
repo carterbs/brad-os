@@ -580,6 +580,53 @@ fn recovery_pins_the_actual_stopped_submission_and_a_new_protected_base() {
 }
 
 #[test]
+fn clean_advance_between_check_and_publish_preserves_retained_work_and_proof() {
+    let mut s = sample(false);
+    retained(&mut s);
+    s.get(1)
+        .unwrap()
+        .tasks
+        .get_mut("a")
+        .unwrap()
+        .spec
+        .paths
+        .insert("factory/mcp".into());
+    let prior = s.proofs[&2].clone();
+    let count = s.runs.len();
+    for advanced in [false, true] {
+        let (key, effect) = s.pending.first_key_value().unwrap();
+        let receipt = inspect(BRADOS, INTEGRATION, &policy(), &s, effect, |path| {
+            // The candidate b was tested with retained first parent 8 and
+            // protected second parent d. Only integration moves from d to f.
+            if advanced && path.ends_with(&format!("compare/{}...{}", sha('f'), sha('8'))) {
+                return Some(comparison("diverged", '9', "src/app.rs"));
+            }
+            if path.ends_with("heads/factory/issue-1") {
+                return fixture(path, "");
+            }
+            observed(path, if advanced { "advanced" } else { "verify" })
+        })
+        .unwrap()
+        .unwrap();
+        if advanced {
+            assert_eq!(receipt, Receipt::Published(sha('b')));
+        } else {
+            assert_eq!(
+                receipt,
+                Receipt::Verified {
+                    candidate: Some(sha('b'))
+                }
+            );
+        }
+        s.receive(&policy(), key.clone(), receipt).unwrap();
+        assert_eq!(s.proofs[&2], prior);
+        assert_eq!(s.runs.len(), count);
+    }
+    assert_eq!(s.issues[&1].head, sha('b'));
+    assert_eq!(s.issues[&1].tasks["a"].status, Status::Satisfied(2));
+}
+
+#[test]
 fn both_publication_gates_require_a_verified_retained_parent_and_complete_final_delta() {
     for publish in [false, true] {
         let mut s = sample(publish);

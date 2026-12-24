@@ -195,6 +195,48 @@ mod tests {
     }
 
     #[test]
+    fn clean_advance_keeps_the_tested_candidate_in_writer_and_recovery_instructions() {
+        use crate::factory::github::tests::sha;
+        for repair in [false, true] {
+            let mut s = state(Kind::Code);
+            let mut p = json!({"task":{"kind":"Code"},"base":"integration"});
+            let run = if repair {
+                let mut next = s.runs[&1].clone();
+                next.parent = Some(1);
+                s.runs.insert(2, next);
+                s.runs.get_mut(&1).unwrap().phase = RunPhase::Stopped("blocked".into());
+                s.feedback.insert(
+                    1,
+                    format!(
+                        "Worker resolution {} {}\n{}",
+                        sha('1'),
+                        sha('2'),
+                        "Re-run every required check on the combined tree."
+                    ),
+                );
+                2
+            } else {
+                1
+            };
+            resolution::attach(&s, run, &mut p);
+            let mut text = WORKER.to_owned();
+            prepare(&s, run, &mut p, &mut text);
+            if repair {
+                assert_eq!(p["worker_resolution"]["integration"], sha('2'));
+                assert_eq!(p["feedback"], s.feedback[&1]);
+            }
+            assert!(!text.contains("refresh it and verify the new combined tree"));
+            assert!(
+                text.contains("keep the tested tree, its original parents and passing evidence")
+            );
+            assert!(text.contains("Do not rebase, merge the newer tip, repeat validation"));
+            assert!(text.contains("If a sibling advanced the issue"));
+            assert!(text.contains("A changed tree requires renewed verification"));
+            assert!(text.contains("GitHub checks mergeability"));
+        }
+    }
+
+    #[test]
     fn read_only_task_has_no_publication_guidance_or_writable_scope() {
         for kind in [Kind::Check, Kind::Review] {
             let mut p = json!({"allowed_paths":["src"],"task":{},"scope":"write","publication":"old",
@@ -213,6 +255,8 @@ mod tests {
             assert!(p.get("publication").is_none() && p.get("scope").is_none());
             assert!(instructions.contains("under 2048 UTF-8 bytes"));
             assert!(instructions.contains("read-only"));
+            assert!(instructions
+                .contains("Never restart verification just to follow a newer integration tip"));
             assert!(instructions.contains("finding"));
             assert!(!instructions.contains("BRAD_FACTORY_BRANCH"));
             assert!(!instructions.contains("in `evidence`"));
