@@ -5,6 +5,13 @@ use super::*;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Recovery {
+    RetryOnce {
+        revision: u64,
+        digest: String,
+        head: String,
+        readiness: String,
+        rationale: String,
+    },
     Guide {
         rationale: String,
         options: Option<[String; 2]>,
@@ -18,6 +25,61 @@ pub enum Recovery {
 }
 
 impl Snapshot {
+    pub(super) fn confirm_blocked(&self, issue: u64, key: &str, run: u64) -> Result<(), String> {
+        self.confirm_stop(issue, key, run, false)
+    }
+
+    fn confirm_stop(&self, issue: u64, key: &str, run: u64, retry: bool) -> Result<(), String> {
+        let i = self.issues.get(&issue).ok_or("unknown issue")?;
+        let t = i.tasks.get(key).ok_or("unknown task")?;
+        let r = self.runs.get(&run).ok_or("unknown run")?;
+        require(
+            matches!(i.phase, Phase::Planning | Phase::Active)
+                && matches!(t.status, Status::Blocked(_))
+                && t.last == Some(run)
+                && r.issue == issue
+                && r.key == key
+                && r.revision == i.revision
+                && r.stopped.is_some()
+                && r.quarantine.is_none()
+                && (if retry {
+                    i.phase == Phase::Active && t.spec.kind == Kind::Code
+                    && i.intent.artifact.is_none()
+                    && t.retries == 2
+                    && matches!(&t.status,Status::Blocked(reason) if reason=="retry budget exhausted")
+                    && matches!(&r.phase,RunPhase::Stopped(reason) if reason=="Transient")
+                    // Automatic backoff never writes feedback. A successor of
+                    // a manually released exhaustion cannot buy another retry.
+                    && r.parent.is_some_and(|n| !self.feedback.contains_key(&n))
+                } else {
+                    matches!(&r.phase,RunPhase::Stopped(reason) if reason=="blocked")
+                })
+                && match (r.started, r.session.as_deref()) {
+                    (None, None) => retry,
+                    (Some(_), Some(s)) => codex::Binding::restore(s).is_ok_and(|b| b.run() == run),
+                    _ => false,
+                }
+                && !self.attention.contains(&run)
+                && !self.recovering.contains(&run)
+                && !self.runs.values().any(|other| {
+                    other.issue == issue && other.key == key && other.stopped.is_none()
+                }),
+            "requires the current confirmed stopped blocked attempt",
+        )
+    }
+    /// Eligibility only. No authority or readiness is inferred from this view.
+    pub fn stopped_recovery(&self, issue: u64, key: &str, run: u64) -> Option<&'static str> {
+        if self.paused.contains(&issue) {
+            return None;
+        }
+        if self.confirm_blocked(issue, key, run).is_ok() {
+            return Some("guidance");
+        }
+        self.confirm_stop(issue, key, run, true)
+            .ok()
+            .map(|_| "retry_once")
+    }
+
     /// Read-only preflight. The reducer repeats this on the transaction snapshot.
     pub fn recovery_command(
         &self,
@@ -26,33 +88,41 @@ impl Snapshot {
         run: u64,
         action: &Recovery,
     ) -> Result<Command, String> {
-        let i = self.issues.get(&issue).ok_or("unknown issue")?;
-        let t = i.tasks.get(key).ok_or("unknown task")?;
-        let r = self.runs.get(&run).ok_or("unknown run")?;
+        self.confirm_stop(
+            issue,
+            key,
+            run,
+            matches!(action, Recovery::RetryOnce { .. }),
+        )?;
         require(
-            matches!(i.phase, Phase::Planning | Phase::Active)
-                && !self.paused.contains(&issue)
-                && matches!(t.status, Status::Blocked(_))
-                && t.last == Some(run)
-                && r.issue == issue
-                && r.key == key
-                && r.revision == i.revision
-                && matches!(&r.phase,RunPhase::Stopped(reason) if reason=="blocked")
-                && r.started.is_some()
-                && r.stopped.is_some()
-                && r.quarantine.is_none()
-                && r.session
-                    .as_deref()
-                    .and_then(|s| codex::Binding::restore(s).ok())
-                    .is_some_and(|b| b.run() == run)
-                && !self.attention.contains(&run)
-                && !self.recovering.contains(&run)
-                && !self.runs.values().any(|other| {
-                    other.issue == issue && other.key == key && other.stopped.is_none()
-                }),
+            !self.paused.contains(&issue),
             "requires the current confirmed stopped blocked attempt",
         )?;
+        let i = &self.issues[&issue];
         match action {
+            Recovery::RetryOnce {
+                revision,
+                digest,
+                head,
+                readiness,
+                rationale,
+            } => {
+                require(
+                    i.revision == *revision
+                        && i.digest == *digest
+                        && i.head == *head
+                        && nonempty(readiness)
+                        && nonempty(rationale),
+                    "retry needs current scope and verified readiness",
+                )?;
+                let reason = format!("One authorized retry. Readiness: {readiness}\n{rationale}");
+                require(reason.len() <= 4096, "feedback exceeds 4096 bytes")?;
+                Ok(Command::Resolve {
+                    issue,
+                    key: Some(key.into()),
+                    reason,
+                })
+            }
             Recovery::Guide { rationale, options } => {
                 let mut reason = rationale.clone();
                 require(nonempty(rationale), "missing rationale")?;
@@ -108,5 +178,118 @@ impl Snapshot {
                 })
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{super::fixtures::*, *};
+
+    #[test]
+    fn retry_preserves_other_claims_and_never_releases_a_hold() {
+        let step = |s: &Snapshot, actor, command, at| {
+            decide(
+                s,
+                &Envelope {
+                    actor,
+                    command,
+                    at,
+                    expected: Some(s.version),
+                    ..agree(1)
+                },
+                &policy(),
+            )
+            .unwrap()
+            .state
+        };
+        let mut s = Snapshot::default();
+        // Two unrelated unbound launches stay reserved throughout recovery.
+        for id in [280, 281, 1] {
+            s = step(&s, Actor::Dot, agree(id).command, 0);
+        }
+        s = step(
+            &s,
+            Actor::Provider,
+            Command::Observe {
+                run: 3,
+                report: Report::Plan(plan()),
+            },
+            0,
+        );
+        for (run, at) in [(4, 30), (5, 150), (6, 150)] {
+            s = step(
+                &s,
+                Actor::Provider,
+                Command::Observe {
+                    run,
+                    report: Report::Transient,
+                },
+                s.now,
+            );
+            s = step(&s, Actor::Provider, Command::Tick, at);
+        }
+        let i = &s.issues[&1];
+        let action = Recovery::RetryOnce {
+            revision: i.revision,
+            digest: i.digest.clone(),
+            head: i.head.clone(),
+            readiness: "qualification passed".into(),
+            rationale: "preflight restored".into(),
+        };
+        let recover = Command::RecoverTask {
+            issue: 1,
+            key: "a".into(),
+            run: 6,
+            action: action.clone(),
+        };
+        let held = step(
+            &s,
+            Actor::Dot,
+            Command::Hold {
+                issue: 1,
+                reason: "release hold".into(),
+            },
+            150,
+        );
+        assert!(held.recovery_command(1, "a", 6, &action).is_err());
+        assert_eq!(held.stopped_recovery(1, "a", 6), None);
+        for n in [1, 2] {
+            assert!(s
+                .recovery_command(s.runs[&n].issue, "plan", n, &action)
+                .is_err());
+        }
+        for phase in [
+            RunPhase::Unknown,
+            RunPhase::Running,
+            RunPhase::Escalated,
+            RunPhase::Draining,
+            RunPhase::Stopped("blocked".into()),
+        ] {
+            let mut bad = s.clone();
+            bad.runs.get_mut(&6).unwrap().phase = phase;
+            assert!(bad.recovery_command(1, "a", 6, &action).is_err());
+        }
+        for id in [280, 281] {
+            let mut bad = s.clone();
+            bad.runs.get_mut(&6).unwrap().session = Some(
+                serde_json::to_string(
+                    &codex::Binding::new(id, "other".into(), "turn".into()).unwrap(),
+                )
+                .unwrap(),
+            );
+            assert!(bad.recovery_command(1, "a", 6, &action).is_err());
+        }
+        let next = step(&s, Actor::Dot, recover, 150);
+        for n in [1, 2, 6] {
+            assert_eq!(next.runs[&n], s.runs[&n]);
+        }
+        for id in [280, 281] {
+            assert_eq!(next.issues[&id], s.issues[&id]);
+        }
+        assert_eq!(next.ledger, s.ledger);
+        assert_eq!(next.runs[&7].parent, Some(6));
+        assert_eq!(next.issues[&1].head, i.head);
+        assert_eq!(next.issues[&1].digest, i.digest);
+        assert_eq!(next.issues[&1].graph, i.graph);
     }
 }

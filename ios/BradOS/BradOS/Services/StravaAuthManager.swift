@@ -4,6 +4,7 @@ import AuthenticationServices
 // MARK: - Strava Auth Errors
 
 enum StravaAuthError: Error, LocalizedError {
+    case syntheticQAIsolated
     case missingCredentials
     case authenticationFailed(String)
     case tokenExchangeFailed(String)
@@ -14,6 +15,8 @@ enum StravaAuthError: Error, LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case .syntheticQAIsolated:
+            return "Strava is disabled in synthetic QA mode"
         case .missingCredentials:
             return "Strava credentials not configured. Please set STRAVA_CLIENT_ID and STRAVA_CLIENT_SECRET."
         case .authenticationFailed(let message):
@@ -89,18 +92,24 @@ final class StravaAuthManager: NSObject, ObservableObject {
     // MARK: - Initialization
 
     init(keychainService: KeychainService = .shared) {
-        // Load credentials from environment or Info.plist
-        self.clientId = ProcessInfo.processInfo.environment["STRAVA_CLIENT_ID"]
-            ?? Bundle.main.object(forInfoDictionaryKey: "StravaClientID") as? String
-            ?? ""
-        self.clientSecret = ProcessInfo.processInfo.environment["STRAVA_CLIENT_SECRET"]
-            ?? Bundle.main.object(forInfoDictionaryKey: "StravaClientSecret") as? String
-            ?? ""
+        if SyntheticQAConfiguration.isEnabled {
+            self.clientId = ""
+            self.clientSecret = ""
+        } else {
+            self.clientId = ProcessInfo.processInfo.environment["STRAVA_CLIENT_ID"]
+                ?? Bundle.main.object(forInfoDictionaryKey: "StravaClientID") as? String
+                ?? ""
+            self.clientSecret = ProcessInfo.processInfo.environment["STRAVA_CLIENT_SECRET"]
+                ?? Bundle.main.object(forInfoDictionaryKey: "StravaClientSecret") as? String
+                ?? ""
+        }
         self.keychainService = keychainService
 
         super.init()
 
-        loadExistingTokens()
+        if !SyntheticQAConfiguration.isEnabled {
+            loadExistingTokens()
+        }
 
         if clientId.isEmpty || clientSecret.isEmpty {
             DebugLogger.warn("Warning: Strava credentials not configured", attributes: ["source": "StravaAuthManager"])
@@ -113,6 +122,9 @@ final class StravaAuthManager: NSObject, ObservableObject {
 
     /// Start the OAuth flow to connect to Strava
     func startOAuthFlow() async throws {
+        guard !SyntheticQAConfiguration.isEnabled else {
+            throw StravaAuthError.syntheticQAIsolated
+        }
         guard !clientId.isEmpty, !clientSecret.isEmpty else {
             throw StravaAuthError.missingCredentials
         }
@@ -159,6 +171,9 @@ final class StravaAuthManager: NSObject, ObservableObject {
 
     /// Disconnect from Strava
     func disconnect() async throws {
+        guard !SyntheticQAConfiguration.isEnabled else {
+            throw StravaAuthError.syntheticQAIsolated
+        }
         DebugLogger.info("Disconnecting from Strava", attributes: ["source": "StravaAuthManager"])
 
         // Delete tokens from keychain
@@ -174,6 +189,7 @@ final class StravaAuthManager: NSObject, ObservableObject {
 
     /// Handle callback URL from deep link
     func handleCallbackURL(_ url: URL) {
+        guard !SyntheticQAConfiguration.isEnabled else { return }
         guard url.scheme == "bradosapp", url.host == "strava-callback" else {
             DebugLogger.info("Ignoring non-Strava callback URL: \(url)", attributes: ["source": "StravaAuthManager"])
             return

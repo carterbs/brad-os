@@ -128,7 +128,33 @@ struct DayActivityCard: View {
                     .monospacedDigit()
                     .foregroundColor(Theme.textSecondary)
             }
-            if let tss = activity.summary.tss {
+            if let distanceMeters = activity.summary.distanceMeters, distanceMeters > 0 {
+                Text("\(distanceMeters / 1000, specifier: "%.1f") km")
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundColor(Theme.textSecondary)
+            }
+            if let avgPower = activity.summary.avgPower, avgPower > 0 {
+                Text("Avg power \(avgPower, specifier: "%.0f") W")
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundColor(Theme.textSecondary)
+            } else {
+                Text("Power unavailable")
+                    .font(.caption)
+                    .foregroundColor(Theme.textSecondary)
+            }
+            if let avgHeartRate = activity.summary.avgHeartRate, avgHeartRate > 0 {
+                Text("Avg heart rate \(avgHeartRate, specifier: "%.0f") bpm")
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundColor(Theme.textSecondary)
+            } else {
+                Text("Heart rate unavailable")
+                    .font(.caption)
+                    .foregroundColor(Theme.textSecondary)
+            }
+            if let tss = activity.summary.tss, tss > 0 {
                 Text("TSS \(tss)")
                     .font(.caption)
                     .monospacedDigit()

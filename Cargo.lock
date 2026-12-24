@@ -384,6 +384,7 @@ dependencies = [
  "crc32fast",
  "ctrlc",
  "owo-colors",
+ "png",
  "proptest",
  "regex",
  "rusqlite",
@@ -392,6 +393,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "time",
  "toml_edit",
  "tungstenite",
 ]
@@ -459,10 +461,10 @@ name = "factory-mcp"
 version = "0.1.0"
 dependencies = [
  "dev-cli",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
- "tungstenite",
 ]
 
 [[package]]
@@ -482,6 +484,15 @@ name = "fastrand"
 version = "2.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "37909eebbb50d72f9059c3b6d82c0463f2ff062c9e95845c43a6c9c0355411be"
+
+[[package]]
+name = "fdeflate"
+version = "0.3.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1e6853b52649d4ac5c0bd02320cddc5ba956bdb407c4b75a2c6b75bf51500f8c"
+dependencies = [
+ "simd-adler32",
+]
 
 [[package]]
 name = "find-msvc-tools"
@@ -936,6 +947,19 @@ name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
+
+[[package]]
+name = "png"
+version = "0.18.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "60769b8b31b2a9f263dae2776c37b1b28ae246943cf719eb6946a1db05128a61"
+dependencies = [
+ "bitflags",
+ "crc32fast",
+ "fdeflate",
+ "flate2",
+ "miniz_oxide",
+]
 
 [[package]]
 name = "potential_utf"

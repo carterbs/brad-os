@@ -10,6 +10,11 @@ pub(super) mod snapshot;
 pub mod socket;
 pub use client::Client;
 
+#[doc(hidden)]
+pub mod stdio_test_support {
+    pub use tungstenite::{accept, Error as WsError, Message, WebSocket};
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Signal {
     Running,

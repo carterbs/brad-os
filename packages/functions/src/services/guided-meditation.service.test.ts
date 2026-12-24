@@ -1,14 +1,10 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { GuidedMeditationService } from './guided-meditation.service.js';
 import { createMockGuidedMeditationRepository } from '../__tests__/utils/index.js';
 
 const mockRepository = createMockGuidedMeditationRepository();
 
 describe('GuidedMeditationService', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
   it('delegates listCategories to repository', async () => {
     const categories = [{ id: 'sleep', name: 'sleep', scriptCount: 2 }];
     mockRepository.getCategories.mockResolvedValue(categories);

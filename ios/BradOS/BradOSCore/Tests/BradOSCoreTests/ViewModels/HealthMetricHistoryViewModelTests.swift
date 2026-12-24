@@ -35,6 +35,7 @@ struct HealthMetricHistoryViewModelTests {
         #expect(vm.allSmoothedHistory.isEmpty)
         #expect(vm.isLoading == false)
         #expect(vm.error == nil)
+        #expect(vm.loadStatus == .idle)
         #expect(vm.currentValue == nil)
         #expect(vm.trendSlope == nil)
     }
@@ -52,7 +53,36 @@ struct HealthMetricHistoryViewModelTests {
 
         #expect(vm.allHistory.count == 10)
         #expect(vm.error == nil)
+        #expect(vm.loadStatus == .loaded)
         #expect(vm.isLoading == false)
+    }
+
+    @Test("successful empty response is distinct from a failed history load")
+    @MainActor
+    func emptyResponseIsNotFailure() async {
+        let mock = MockAPIClient.empty
+        mock.mockHRVHistory = []
+        let vm = HealthMetricHistoryViewModel(.hrv, apiClient: mock)
+
+        await vm.loadData()
+
+        #expect(vm.loadStatus == .empty)
+        #expect(vm.error == nil)
+        #expect(vm.allHistory.isEmpty)
+    }
+
+    @Test("successful empty RHR response is not a failure")
+    @MainActor
+    func emptyRHRResponseIsNotFailure() async {
+        let mock = MockAPIClient.empty
+        mock.mockRHRHistory = []
+        let vm = HealthMetricHistoryViewModel(.rhr, apiClient: mock)
+
+        await vm.loadData()
+
+        #expect(vm.loadStatus == .empty)
+        #expect(vm.error == nil)
+        #expect(vm.allHistory.isEmpty)
     }
 
     @Test("loadData populates allHistory from RHR API")
@@ -78,8 +108,26 @@ struct HealthMetricHistoryViewModelTests {
         await vm.loadData()
 
         #expect(vm.error != nil)
+        #expect(vm.loadStatus == .failed)
         #expect(vm.allHistory.isEmpty)
         #expect(vm.isLoading == false)
+    }
+
+    @Test("a failed refresh keeps previously available values visible")
+    @MainActor
+    func failedRefreshRetainsHistory() async {
+        let mock = MockAPIClient.empty
+        mock.mockHRVHistory = Array(HRVHistoryEntry.mockEntries.prefix(4))
+        let vm = HealthMetricHistoryViewModel(.hrv, apiClient: mock)
+        await vm.loadData()
+        let priorHistory = vm.allHistory
+
+        mock.shouldFail = true
+        await vm.loadData()
+
+        #expect(vm.loadStatus == .failed)
+        #expect(vm.error != nil)
+        #expect(vm.allHistory.count == priorHistory.count)
     }
 
     @Test("loadData calculates smoothed history via 7-day SMA")

@@ -8,24 +8,22 @@ import {
   setupFirebaseMock,
 } from '../test-utils/index.js';
 
+const firebaseTestDoubles = createFirestoreMocks();
+setupFirebaseMock(firebaseTestDoubles);
+const { MesocycleRepository } = await import('./mesocycle.repository.js');
+
 describe('MesocycleRepository', () => {
   let mockDb: Partial<Firestore>;
   let mockCollection: Partial<CollectionReference>;
   let mockDocRef: Partial<DocumentReference>;
-  let MesocycleRepository: typeof import('./mesocycle.repository.js').MesocycleRepository;
 
-  beforeEach(async () => {
-    vi.resetModules();
-
+  beforeEach(() => {
     const mocks = createFirestoreMocks();
     mockDb = mocks.mockDb;
     mockCollection = mocks.mockCollection;
+
     mockDocRef = mocks.mockDocRef;
 
-    setupFirebaseMock(mocks);
-
-    const module = await import('./mesocycle.repository.js');
-    MesocycleRepository = module.MesocycleRepository;
   });
 
   describe('create', () => {

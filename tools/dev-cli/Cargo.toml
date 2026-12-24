@@ -16,6 +16,10 @@ name = "brad-qa-start"
 path = "src/bin/qa_start.rs"
 
 [[bin]]
+name = "brad-qa-synthetic"
+path = "src/bin/qa_synthetic.rs"
+
+[[bin]]
 name = "brad-validate"
 path = "src/bin/validate.rs"
 
@@ -30,6 +34,10 @@ path = "src/bin/setup_ios_testing.rs"
 [[bin]]
 name = "brad-qa-stop"
 path = "src/bin/qa-stop.rs"
+
+[[bin]]
+name = "factory-promotion"
+path = "src/bin/factory-promotion.rs"
 
 [[bin]]
 name = "brad-deploy-cloud-run"
@@ -50,9 +58,11 @@ ctrlc = { version = "3.4.4", features = ["termination"] }
 crc32fast = "1"
 serde_json = "1"
 tempfile = "3"
+time = { version = "0.3", features = ["parsing"] }
 regex = "1"
 rusqlite = { version="0.32", features=["bundled"] }
 sha2 = "0.10"
+png = { version = "0.18", default-features = false }
 
 [dev-dependencies]
 proptest = "1"

@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import '../__tests__/supertest-loopback.setup.js';
+import { describe, it, expect, vi } from 'vitest';
 import request from 'supertest';
 import type { Response } from 'supertest';
 import { NotFoundError, ValidationError } from '../middleware/error-handler.js';
@@ -29,9 +30,6 @@ vi.mock('../services/index.js', () => ({
 import { workoutSetsApp } from './workoutSets.js';
 
 describe('WorkoutSets Handler', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
 
   describe('PUT /workout-sets/:id/log', () => {
     it('should log set with valid data', async () => {

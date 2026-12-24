@@ -1,8 +1,10 @@
 //! Synchronous transport for a dedicated, trusted loopback App Server.
 //! The durable caller owns operation keys. Never retry an ambiguous launch.
+use crate::factory::service::identity;
 use serde_json::{json, Value};
 use std::net::{Ipv4Addr, TcpStream};
 use std::time::{Duration, Instant};
+use tungstenite::client::IntoClientRequest;
 use tungstenite::{client::client_with_config, protocol::WebSocketConfig, Message, WebSocket};
 
 pub(crate) enum ArtifactAccess {
@@ -52,11 +54,19 @@ impl ArtifactAccess {
     }
 }
 const MAX_FRAME: usize = 8 * 1024 * 1024;
+// thread/read returns the entire history, including command output.
+const MAX_HISTORY: usize = 64 * 1024 * 1024;
 const MAX_BUFFER: usize = 16 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(15);
 const INVALID: &str = "invalid Codex App Server message";
 pub(in crate::factory) const RPC_REJECTED: &str = "Codex request failed";
-const TRANSPORT: &str = "Codex App Server transport failure";
+pub(in crate::factory) const HISTORY_LIMIT: &str =
+    "Codex WebSocket capacity exceeded (64 MiB receive limit)";
+pub(in crate::factory) const REQUEST_LIMIT: &str = "oversized Codex request";
+pub(in crate::factory) const EVENT_COUNT: &str = "Codex event count exceeded";
+pub(in crate::factory) const EVENT_BYTES: &str = "Codex event bytes exceeded";
+pub(in crate::factory) const RESPONSE_TIMEOUT: &str = "Codex response timeout";
+pub(in crate::factory) const TRANSPORT: &str = "Codex App Server transport failure";
 
 trait Stream: std::io::Read + std::io::Write + Send {
     fn timeout(&self, duration: Duration) -> std::io::Result<()>;
@@ -80,8 +90,33 @@ fn id(v: &Value) -> Result<&str, String> {
         .ok_or_else(|| INVALID.into())
 }
 
+fn handshake(
+    endpoint: &str,
+    load: impl FnOnce() -> Result<String, &'static str>,
+) -> Result<tungstenite::handshake::client::Request, String> {
+    let mut request = endpoint.into_client_request().map_err(|_| TRANSPORT)?;
+    if endpoint == identity::ENDPOINT {
+        let cap = load()?;
+        let cap = cap.trim();
+        if cap.is_empty() || cap.chars().any(char::is_whitespace) {
+            return Err(TRANSPORT.into());
+        }
+        let mut header = tungstenite::http::HeaderValue::from_str(&format!("Bearer {cap}"))
+            .map_err(|_| TRANSPORT)?;
+        header.set_sensitive(true);
+        request.headers_mut().insert("Authorization", header);
+    }
+    Ok(request)
+}
+
 impl Socket {
     pub fn connect(endpoint: &str) -> Result<Self, String> {
+        Self::dial(endpoint, false)
+    }
+    pub(in crate::factory) fn connect_host() -> Result<Self, String> {
+        Self::dial(identity::ENDPOINT, true)
+    }
+    fn dial(endpoint: &str, host: bool) -> Result<Self, String> {
         let port = endpoint
             .strip_prefix("ws://127.0.0.1:")
             .map(|s| s.strip_suffix('/').unwrap_or(s))
@@ -89,6 +124,9 @@ impl Socket {
             .and_then(|s| s.parse::<u16>().ok())
             .filter(|&p| p != 0)
             .ok_or("expected ws://127.0.0.1:port")?;
+        if port == 4572 && (!host || endpoint != identity::ENDPOINT) {
+            return Err(TRANSPORT.into());
+        }
         // Dial the literal address. Do not resolve names or follow redirects.
         let stream = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), TIMEOUT)
             .map_err(|_| TRANSPORT)?;
@@ -103,9 +141,12 @@ impl Socket {
 
     fn initialize(endpoint: &str, stream: Box<dyn Stream>) -> Result<Self, String> {
         let config = WebSocketConfig::default()
-            .max_message_size(Some(MAX_FRAME))
-            .max_frame_size(Some(MAX_FRAME));
-        let (ws, _) = client_with_config(endpoint, stream, Some(config)).map_err(|_| TRANSPORT)?;
+            .max_message_size(Some(MAX_HISTORY))
+            .max_frame_size(Some(MAX_HISTORY));
+        let request = handshake(endpoint, || {
+            std::fs::read_to_string(format!("{}/private/ws", identity::ROOT)).map_err(|_| TRANSPORT)
+        })?;
+        let (ws, _) = client_with_config(request, stream, Some(config)).map_err(|_| TRANSPORT)?;
         let mut client = Self {
             ws,
             seq: 0,
@@ -133,7 +174,7 @@ impl Socket {
     fn send(&mut self, frame: Value) -> Result<(), String> {
         let text = frame.to_string();
         if text.len() > MAX_FRAME {
-            return Err("oversized Codex request".into());
+            return Err(REQUEST_LIMIT.into());
         }
         self.ws
             .send(Message::text(text))
@@ -145,7 +186,7 @@ impl Socket {
         let key = format!("factory-{}", self.seq);
         self.send(json!({"id":key,"method":method,"params":params}))?;
         self.receive(Some(&key), TIMEOUT)?
-            .ok_or_else(|| "Codex response timeout".into())
+            .ok_or_else(|| RESPONSE_TIMEOUT.into())
     }
 
     fn receive(&mut self, key: Option<&str>, timeout: Duration) -> Result<Option<Value>, String> {
@@ -167,6 +208,7 @@ impl Socket {
                 {
                     return Ok(None)
                 }
+                Err(tungstenite::Error::Capacity(_)) => return Err(HISTORY_LIMIT.into()),
                 _ => return Err(TRANSPORT.into()),
             };
             let mut frame: Value = serde_json::from_str(&text).map_err(|_| INVALID)?;
@@ -185,11 +227,14 @@ impl Socket {
             }
             if let Some(method) = frame.get("method") {
                 id(method)?;
-                if frame.get("result").is_some()
-                    || self.pending.len() >= 4096
-                    || self.buffered + text.len() > MAX_BUFFER
-                {
-                    return Err("invalid or excessive Codex events".into());
+                if frame.get("result").is_some() {
+                    return Err(INVALID.into());
+                }
+                if self.pending.len() >= 4096 {
+                    return Err(EVENT_COUNT.into());
+                }
+                if self.buffered + text.len() > MAX_BUFFER {
+                    return Err(EVENT_BYTES.into());
                 }
                 // Preserve requests, including approval prompts, without replying.
                 self.buffered += text.len();
@@ -214,6 +259,8 @@ impl Socket {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn launch(
         &mut self,
+        profile: Option<&str>,
+        vm: Option<&str>,
         artifact: Option<&ArtifactAccess>,
         model: &str,
         effort: &str,
@@ -222,6 +269,7 @@ impl Socket {
         prompt: &str,
         schema: Value,
         resume: Option<&str>,
+        before_send: impl FnOnce(&str) -> Result<String, String>,
     ) -> Result<(String, String), String> {
         if !std::path::Path::new(cwd).is_absolute()
             || [model, effort, prompt].iter().any(|s| s.trim().is_empty())
@@ -235,7 +283,24 @@ impl Socket {
             "approvalPolicy":"on-request","approvalsReviewer":"user"
         });
         if let Some(access) = artifact {
+            if profile.is_some() {
+                return Err("artifact cannot use GitHub profile".into());
+            }
             access.configure(&mut params, cwd)?;
+        } else if let Some(name) = profile {
+            if !["code", "integration", "read"].contains(&name) {
+                return Err("unexpected role".into());
+            }
+            params.as_object_mut().unwrap().remove("sandbox");
+            params["config"]["default_permissions"] = json!(name);
+            params["config"]["shell_environment_policy"] = json!({"inherit":"all","set":{"GH_CONFIG_DIR":format!("{}/{name}",identity::ROOT)}});
+        }
+        if let Some(credential) = vm {
+            if !matches!(profile, Some("code" | "read")) || artifact.is_some() || resume.is_some() {
+                return Err("VM requires a fresh Code or read-only verification turn".into());
+            }
+            params["config"]["shell_environment_policy"]["set"]["BRAD_VM_LEASE"] =
+                json!(credential);
         }
         let method = if let Some(thread) = resume {
             params["threadId"] = json!(thread);
@@ -255,17 +320,23 @@ impl Socket {
                 !access.matches(&started)
             } else {
                 started["sandbox"]["type"] != "workspaceWrite"
-                    || started["sandbox"]["networkAccess"] != false
+                    || started["sandbox"]["networkAccess"] != profile.is_some()
+                    || profile.is_some_and(|name| {
+                        started["activePermissionProfile"]["id"] != name
+                            || started["activePermissionProfile"]["extends"] != ":workspace"
+                            || started["sandbox"]["writableRoots"] != json!([])
+                    })
             }
             || started["approvalPolicy"] != "on-request"
             || started["approvalsReviewer"] != "user"
         {
             return Err("unexpected Codex execution settings".into());
         }
+        let tag = before_send(thread)?;
         let turn = self.call(
             "turn/start",
             json!({
-                "threadId":thread,"input":[{"type":"text","text":prompt}],
+                "threadId":thread,"clientUserMessageId":tag,"input":[{"type":"text","text":prompt}],
                 "outputSchema":schema,"model":model,"effort":effort
             }),
         )?;
@@ -379,6 +450,82 @@ pub(in crate::factory) mod tests {
             json!({"userAgent":format!("app/{} test",include_str!("CODEX_VERSION").trim())}),
         );
         take(ws, "initialized");
+    }
+    pub(in crate::factory) fn terminal_reads(
+        reads: Vec<Value>,
+    ) -> (Socket, std::thread::JoinHandle<()>) {
+        let (socket, server) = serve(move |ws| {
+            init(ws);
+            for thread in reads {
+                let req = take(ws, "thread/read");
+                assert_eq!(req["params"]["threadId"], thread["id"]);
+                assert_eq!(req["params"]["includeTurns"], true);
+                reply(ws, &req, json!({"thread":thread}));
+            }
+        });
+        (socket.unwrap(), server)
+    }
+    pub(in crate::factory) fn early_read(recover: bool) -> (Socket, std::thread::JoinHandle<()>) {
+        let (socket, server) = serve(move |ws| {
+            init(ws);
+            for i in 0..2 {
+                let req = take(ws, "thread/read");
+                assert_eq!(req["params"]["threadId"], "new");
+                if i == 1 && recover {
+                    reply(
+                        ws,
+                        &req,
+                        json!({"thread":{"id":"new","status":{"type":"active","activeFlags":[]},
+                        "turns":[{"id":"turn1","status":"inProgress","items":[]}]}}),
+                    );
+                } else {
+                    ws.send(Message::text(json!({"id":req["id"],"error":{"code":-32600,"message":"not yet readable"}}).to_string())).unwrap();
+                }
+            }
+        });
+        (socket.unwrap(), server)
+    }
+
+    // Use a small receive budget to trigger tungstenite's real Capacity path.
+    pub(in crate::factory) fn peer_read(oversized: bool) -> (Socket, std::thread::JoinHandle<()>) {
+        let (socket, server) = serve(move |ws| {
+            init(ws);
+            let req = take(ws, "thread/read");
+            if oversized {
+                assert_eq!(req["params"]["threadId"], "bad");
+                reply(
+                    ws,
+                    &req,
+                    json!({"thread":{"id":"bad","output":"x".repeat(2048)}}),
+                );
+            } else {
+                assert_eq!(req["params"]["threadId"], "good");
+                reply(
+                    ws,
+                    &req,
+                    json!({"thread":{"id":"good","status":{"type":"active","activeFlags":[]},
+                    "turns":[{"id":"turn2","status":"inProgress","items":[]}]}}),
+                );
+            }
+        });
+        let mut socket = socket.unwrap();
+        socket
+            .ws
+            .set_config(|cfg| cfg.max_message_size = Some(1024));
+        (socket, server)
+    }
+    #[test]
+    fn notification_count_fails_without_acknowledging_or_losing_queued_events() {
+        let (socket, server) = serve(|ws| {
+            init(ws);
+            let _ = take(ws, "thread/read");
+            ws.send(Message::text(r#"{"method":"wake"}"#)).unwrap();
+        });
+        let mut s = socket.unwrap();
+        s.pending = vec![Value::Null; 4096];
+        assert_eq!(s.read("task").unwrap_err(), EVENT_COUNT);
+        assert_eq!(s.events().len(), 4096);
+        server.join().unwrap();
     }
     pub(in crate::factory) fn input_waits() -> (Socket, std::thread::JoinHandle<()>) {
         let (socket, server) = serve(|ws| {
@@ -502,12 +649,115 @@ pub(in crate::factory) mod tests {
         (socket.unwrap(), server)
     }
 
+    #[test]
+    fn private_handshake_is_pinned_and_redacted() {
+        let request = handshake(identity::ENDPOINT, || Ok("synthetic\n".into())).unwrap();
+        let field = &request.headers()["Authorization"];
+        assert!(field.is_sensitive());
+        assert!(field == "Bearer synthetic");
+        for bad in ["", " \n", "two words", "line\r\nheader"] {
+            assert!(handshake(identity::ENDPOINT, || Ok(bad.into())).is_err());
+        }
+        assert!(handshake(identity::ENDPOINT, || Err(TRANSPORT)).is_err());
+        let plain = handshake("ws://127.0.0.1:4500", || panic!()).unwrap();
+        assert!(!plain.headers().contains_key("Authorization"));
+        for endpoint in [identity::ENDPOINT, "ws://127.0.0.1:04572/"] {
+            assert!(Socket::connect(endpoint).is_err());
+        }
+    }
+
+    #[test]
+    fn lease_cannot_reach_integrator_or_resumed_thread() {
+        let (socket, server) = serve(|ws| {
+            init(ws);
+        });
+        let mut s = socket.unwrap();
+        for (profile, previous) in [
+            (None, None),
+            (Some("integration"), None),
+            (Some("read"), Some("old")),
+            (Some("code"), Some("old")),
+        ] {
+            let err = s
+                .launch(
+                    profile,
+                    Some("lab"),
+                    None,
+                    "worker",
+                    "medium",
+                    "/worker",
+                    "instructions",
+                    "prompt",
+                    json!({}),
+                    previous,
+                    |_| Ok("fixture".into()),
+                )
+                .unwrap_err();
+            assert!(err.contains("fresh Code"));
+        }
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn live_requires_exact_workspace_profile() {
+        for (name, network, extends, extra, ok) in [
+            ("read", true, ":workspace", false, true),
+            ("code", true, ":workspace", false, true),
+            ("other", true, ":workspace", false, false),
+            ("code", false, ":workspace", false, false),
+            ("code", true, ":read-only", false, false),
+            ("code", true, ":workspace", true, false),
+        ] {
+            let requested = if name == "read" { "read" } else { "code" };
+            let (socket, server) = serve(move |ws| {
+                init(ws);
+                let r = take(ws, "thread/start");
+                assert!(r["params"].get("sandbox").is_none());
+                assert_eq!(
+                    r["params"]["config"]["shell_environment_policy"]["set"]["BRAD_VM_LEASE"],
+                    "lab"
+                );
+                assert_eq!(r["params"]["config"]["default_permissions"], requested);
+                assert_eq!(
+                    r["params"]["config"]["shell_environment_policy"]["set"],
+                    json!({"GH_CONFIG_DIR":format!("{}/{requested}",identity::ROOT),"BRAD_VM_LEASE":"lab"})
+                );
+                let mut t = settings();
+                t["cwd"] = json!("/worker");
+                t["sandbox"]["networkAccess"] = json!(network);
+                t["sandbox"]["writableRoots"] = if extra { json!(["/tmp"]) } else { json!([]) };
+                t["activePermissionProfile"] = json!({"id":name,"extends":extends});
+                reply(ws, &r, t);
+                if ok {
+                    let r = take(ws, "turn/start");
+                    reply(ws, &r, json!({"turn":{"id":"turn"}}));
+                }
+            });
+            let result = socket.unwrap().launch(
+                Some(requested),
+                Some("lab"),
+                None,
+                "worker",
+                "medium",
+                "/worker",
+                "instructions",
+                "prompt",
+                json!({}),
+                None,
+                |_| Ok("fixture".into()),
+            );
+            assert_eq!(result.is_ok(), ok);
+            server.join().unwrap();
+        }
+    }
     fn settings() -> Value {
         json!({"thread":{"id":"task","status":{"type":"idle"}},"modelProvider":"openai","model":"worker","reasoningEffort":"medium","cwd":"/worker",
         "approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"workspaceWrite","networkAccess":false}})
     }
     fn launch(socket: &mut Socket, resume: Option<&str>) -> Result<(String, String), String> {
         socket.launch(
+            None,
+            None,
             None,
             "worker",
             "medium",
@@ -516,6 +766,7 @@ pub(in crate::factory) mod tests {
             "prompt",
             json!({"type":"object"}),
             resume,
+            |_| Ok("fixture".into()),
         )
     }
 
@@ -629,6 +880,27 @@ pub(in crate::factory) mod tests {
     }
 
     #[test]
+    fn history_can_exceed_outbound_frame_budget() {
+        let (socket, server) = serve(|ws| {
+            init(ws);
+            let request = take(ws, "thread/read");
+            reply(
+                ws,
+                &request,
+                json!({"thread":{"id":"large","output":"x".repeat(MAX_FRAME+1)}}),
+            );
+        });
+        assert_eq!(
+            socket.unwrap().read("large").unwrap()["output"]
+                .as_str()
+                .unwrap()
+                .len(),
+            MAX_FRAME + 1
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
     fn malformed_or_oversized_messages_fail_closed() {
         let (socket, server) = serve(|ws| {
             init(ws);
@@ -648,7 +920,7 @@ pub(in crate::factory) mod tests {
         assert_eq!(s.read("task").unwrap_err(), INVALID);
         assert!(s.read("task").is_err());
         s.buffered = MAX_BUFFER;
-        assert!(s.read("task").is_err());
+        assert_eq!(s.read("task").unwrap_err(), EVENT_BYTES);
         assert!(s.read("task").is_err());
         assert!(s.events().is_empty());
         server.join().unwrap();

@@ -15,6 +15,24 @@ describe('meditation.schema', () => {
     expect(result.success).toBe(true);
   });
 
+  it('accepts a valid optional request identifier', () => {
+    const result = createMeditationSessionSchema.safeParse({
+      ...validPayload,
+      requestId: '87f2f0bf-4b0d-4db2-bcc5-c3a929dd8a50',
+    });
+
+    expect(result.success).toBe(true);
+  });
+
+  it('rejects an invalid optional request identifier', () => {
+    const result = createMeditationSessionSchema.safeParse({
+      ...validPayload,
+      requestId: 'not-a-uuid',
+    });
+
+    expect(result.success).toBe(false);
+  });
+
   it('accepts boundary values for durations', () => {
     const minResult = createMeditationSessionSchema.safeParse({
       ...validPayload,

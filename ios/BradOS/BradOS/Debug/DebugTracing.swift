@@ -1,13 +1,17 @@
 import Foundation
-#if DEBUG
+#if DEBUG && !BRAD_OS_FACTORY_OTLP
 import OpenTelemetryApi
 #endif
 
 /// Span kind for debug tracing (mirrors OTel SpanKind without requiring OTel import at call sites).
-enum DebugSpanKind {
-    case client, server, producer, consumer, `internal`
+enum DebugSpanKind: Int {
+    case `internal` = 1
+    case server = 2
+    case client = 3
+    case producer = 4
+    case consumer = 5
 
-    #if DEBUG
+    #if DEBUG && !BRAD_OS_FACTORY_OTLP
     var otelKind: OpenTelemetryApi.SpanKind {
         switch self {
         case .client: return .client
@@ -23,9 +27,14 @@ enum DebugSpanKind {
 /// Handle to an active span. All methods are no-ops in release builds.
 struct DebugSpanHandle {
     #if DEBUG
-    private let span: OpenTelemetryApi.Span?
+    #if BRAD_OS_FACTORY_OTLP
+    typealias Span = DebugSpanExporter
+    #else
+    typealias Span = OpenTelemetryApi.Span
+    #endif
+    private let span: Span?
 
-    init(span: OpenTelemetryApi.Span?) {
+    init(span: Span?) {
         self.span = span
     }
     #else
@@ -46,7 +55,11 @@ struct DebugSpanHandle {
 
     func setError(_ error: Error) {
         #if DEBUG
+        #if BRAD_OS_FACTORY_OTLP
+        span?.setError(error)
+        #else
         span?.status = .error(description: error.localizedDescription)
+        #endif
         #endif
     }
 
@@ -65,11 +78,15 @@ enum DebugTracing {
         attributes: [String: String] = [:]
     ) -> DebugSpanHandle {
         #if DEBUG
+        #if BRAD_OS_FACTORY_OTLP
+        let span = DebugTelemetry.shared.startOTelSpan(name: name, kind: kind, attributes: attributes)
+        #else
         let span = DebugTelemetry.shared.startOTelSpan(
             name: name,
             kind: kind.otelKind,
             attributes: attributes
         )
+        #endif
         return DebugSpanHandle(span: span)
         #else
         return DebugSpanHandle()

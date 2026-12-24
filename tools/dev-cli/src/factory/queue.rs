@@ -341,6 +341,19 @@ impl Snapshot {
         Ok(live)
     }
 
+    // Use the ordinary slot, runner, model and resource checks before
+    // reopening a stopped task. The reducer repeats admission on commit.
+    pub(super) fn fits_recovery(&self, policy: &Policy, id: u64, spec: &Spec) -> bool {
+        let (Ok(p), Ok(live)) = (self.effective_policy(policy), self.occupied()) else {
+            return false;
+        };
+        !self
+            .issues
+            .get(&id)
+            .is_some_and(service::decisions::pending)
+            && live.fit(id, spec, &p, p.limit).is_ok()
+    }
+
     /// Diagnose a skipped ready task using the same admission checks as refill.
     pub fn wait_reason(&self, p: &Policy, id: u64, key: &str) -> Option<&'static str> {
         let task = self.issues.get(&id)?.tasks.get(key)?;
@@ -366,11 +379,37 @@ impl Snapshot {
         if p.aging == 0 {
             return Err("zero aging interval".into());
         }
+        self.block_stale_inputs();
         let p = &self.effective_policy(p)?;
         let mut live = self.occupied()?;
         let mut ready = Vec::new();
+        let mut resolved = BTreeMap::new();
+        for (&id, issue) in &self.issues {
+            if !matches!(issue.phase, Phase::Active)
+                || self.paused.contains(&id)
+                || self.needs_source(id)
+            {
+                continue;
+            }
+            for (key, t) in &issue.tasks {
+                if t.spec.contract.is_some()
+                    && matches!(
+                        t.status,
+                        Status::Waiting | Status::Ready { .. } | Status::Backoff(_)
+                    )
+                {
+                    if let Some(inputs) = self.resolved_inputs(id, &t.spec) {
+                        resolved.insert((id, key.clone()), inputs);
+                    }
+                }
+            }
+        }
         for (&id, issue) in &mut self.issues {
-            if self.paused.contains(&id) || !matches!(issue.phase, Phase::Planning | Phase::Active)
+            if self.paused.contains(&id)
+                || (self.execution.is_some()
+                    && issue.phase == Phase::Active
+                    && issue.tasks.values().any(|t| t.spec.contract.is_none()))
+                || !matches!(issue.phase, Phase::Planning | Phase::Active)
             {
                 continue;
             }
@@ -383,6 +422,9 @@ impl Snapshot {
                 })
                 .collect();
             for (key, task) in &mut issue.tasks {
+                if task.spec.contract.is_some() && !resolved.contains_key(&(id, key.clone())) {
+                    continue;
+                }
                 if !task.spec.deps.iter().all(|k| done.contains_key(k)) {
                     continue;
                 }
@@ -396,7 +438,11 @@ impl Snapshot {
                 }
                 if let Status::Ready { since, seq } = task.status {
                     ready.push((
-                        rank(issue.priority, since, self.now, p.aging),
+                        if self.strict_priority {
+                            u64::from(issue.priority)
+                        } else {
+                            rank(issue.priority, since, self.now, p.aging)
+                        },
                         seq,
                         id,
                         key.clone(),
@@ -407,6 +453,7 @@ impl Snapshot {
         }
         ready.sort_unstable();
         for (_, _, id, key, since) in ready {
+            let fresh = self.recheck_parent(self.issues[&id].tasks[&key].last);
             let issue = self.issues.get_mut(&id).ok_or("missing issue")?;
             let task = &issue.tasks[&key];
             let mut spec = task.spec.clone();
@@ -421,7 +468,11 @@ impl Snapshot {
             let parent = task.last;
             let resume = parent.and_then(|prior| {
                 let r = self.runs.get(&prior)?;
-                let can_resume = r.runner == runner
+                let can_resume = !fresh
+                    && (self.execution.is_none()
+                        || task.spec.kind == Kind::Planning
+                        || parent.is_some_and(|n| self.assigned_sources.contains_key(&n)))
+                    && r.runner == runner
                     && (r.model == spec.model || task.settings_override.is_some())
                     && r.revision == issue.revision
                     && r.quarantine.is_none()
@@ -493,6 +544,12 @@ impl Snapshot {
                 }
             }
             let head = issue.head.clone();
+            if let Some(inputs) = resolved.remove(&(id, key.clone())) {
+                self.assigned_sources.insert(run, head.clone());
+                if !inputs.is_empty() {
+                    self.consumed_inputs.insert(run, inputs);
+                }
+            }
             self.emit(Effect::Launch {
                 run,
                 issue: id,
@@ -512,7 +569,7 @@ impl Snapshot {
         }
     }
 
-    fn retract_worker_effects(&mut self, id: u64, stopped: bool) {
+    pub(super) fn retract_worker_effects(&mut self, id: u64, stopped: bool) {
         let keep_checkpoint = !stopped
             && self.runs.get(&id).is_some_and(|run| {
                 run.phase != RunPhase::Draining
@@ -563,13 +620,44 @@ impl Snapshot {
     }
 
     pub(super) fn observe(&mut self, p: &Policy, run: u64, report: Report) -> Result<(), String> {
-        let r = self.runs.get_mut(&run).ok_or("unknown run")?;
+        let r = self.runs.get(&run).ok_or("unknown run")?;
         if r.stopped.is_some() {
             return Ok(());
         }
         let draining = r.phase == RunPhase::Draining;
+        let report = match report {
+            Report::Continue(_) | Report::Finding { .. } if draining || r.quarantine.is_some() => {
+                Report::Cancelled
+            }
+            Report::Continue(_) | Report::Finding { .. } => return self.handoff(p, run, report),
+            Report::Proven(_) if draining || r.quarantine.is_some() => Report::Cancelled,
+            Report::Proven(proof) => {
+                self.record_proof(run, proof)?;
+                Report::Submitted
+            }
+            Report::Submitted
+                if !draining
+                    && self.assigned_sources.contains_key(&run)
+                    && self.issues[&r.issue].tasks[&r.key].spec.kind != Kind::Integration =>
+            {
+                return Err("missing criterion receipts".into())
+            }
+            other => other,
+        };
+        let r = self.runs.get_mut(&run).unwrap();
         match report {
+            Report::Escalate => {
+                if r.phase == RunPhase::Unknown {
+                    r.phase = RunPhase::Escalated;
+                    self.events
+                        .push(format!("Dot: run {run} ownership escalated"));
+                }
+                Ok(())
+            }
             Report::Unknown => {
+                if r.phase == RunPhase::Escalated {
+                    return Ok(());
+                }
                 if !draining {
                     r.phase = RunPhase::Unknown;
                 }
@@ -990,13 +1078,21 @@ mod tests {
     }
 
     #[test]
-    fn aged_task_wins_ties_over_urgent_work() {
+    fn legacy_replay_retains_original_reservations() {
+        priority_order(false);
+    }
+    #[test]
+    fn urgent_work_always_precedes_old_lower_priority_work() {
+        priority_order(true);
+    }
+    fn priority_order(strict: bool) {
         let (mut s, p) = queue(6);
         assert_eq!(
             s.wait_reason(&p, 6, "plan"),
             Some("global capacity exhausted")
         );
         assert_eq!(s.wait_reason(&p, 1, "plan"), None);
+        s.strict_priority = strict;
         s.issues.get_mut(&6).unwrap().priority = 3;
         for i in 7..10 {
             let mut urgent = agree(i);
@@ -1010,6 +1106,11 @@ mod tests {
         }
         assert_eq!(s.runs[&6].issue, 7);
         assert_eq!(s.runs[&7].issue, 8);
+        if strict {
+            assert_eq!(s.runs[&8].issue, 9);
+            assert_eq!(s.runs[&8].waited, 0);
+            return;
+        }
         assert_eq!(s.runs[&8].issue, 6);
         assert_eq!(s.runs[&8].waited, 180);
     }
@@ -1059,6 +1160,19 @@ mod tests {
         assert!(s.claims().is_empty());
     }
 
+    #[test]
+    fn escalation_survives_unknown_reads_and_holds_capacity_until_stop() {
+        let (mut s, p) = queue(6);
+        for report in [Report::Unknown, Report::Escalate, Report::Unknown] {
+            s.observe(&p, 1, report).unwrap();
+        }
+        assert_eq!(s.runs[&1].phase, RunPhase::Escalated);
+        s.refill(&p).unwrap();
+        assert_eq!(s.runs.len(), 5);
+        s.observe(&p, 1, Report::Blocked("Stopped".into())).unwrap();
+        s.refill(&p).unwrap();
+        assert_eq!(s.runs[&6].slot, s.runs[&1].slot);
+    }
     #[test]
     fn unknown_occupies_one_of_five_until_final_receipt() {
         let (mut s, p) = queue(6);

@@ -29,7 +29,12 @@ extension APIClient {
         let result: CyclingSyncResponse = try await post("/cycling/sync", body: EmptyBody())
         invalidateCache(matching: "/cycling/activities")
         invalidateCache(matching: "/cycling/training-load")
+        invalidateCache(matching: "/cycling/sync")
         return result
+    }
+
+    func getCyclingSyncStatus() async throws -> CyclingSyncStatus {
+        try await get("/cycling/sync")
     }
 
     // MARK: - Weight & Health Sync

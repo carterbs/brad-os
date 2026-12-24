@@ -422,3 +422,93 @@ fn scoped_revision_replaces_the_graph_and_fences_old_results() {
     assert_assigned(&late, "plan", 3);
     assert_eq!(late.issues[&1], next.issues[&1]);
 }
+
+#[test]
+fn foreman_routes_seed_and_stopped_task_without_replacing_graph_or_claims() {
+    let mut seed = agree(1);
+    let Command::Agree { routing, .. } = &mut seed.command else {
+        unreachable!()
+    };
+    let route = |model| Route {
+        model,
+        effort: None,
+    };
+    routing.by_kind.insert(Kind::Code, route(Model::Sol));
+    routing.by_task.insert("a".into(), route(Model::Astra));
+    let planned = decide(&Snapshot::default(), &seed, &policy())
+        .unwrap()
+        .state;
+    let running = report(&planned, 1, Report::Plan(plan()));
+    assert_eq!(running.runs[&2].model, Model::Astra);
+    let change = Command::SetTaskModel {
+        issue: 1,
+        key: "a".into(),
+        route: route(Model::Sol),
+    };
+    assert!(apply(&running, Actor::Dot, change.clone()).is_err());
+    let stopped = report(&running, 2, Report::Blocked("review".into()));
+    for actor in [Actor::Worker, Actor::Provider, Actor::Reconciler] {
+        assert!(apply(&stopped, actor, change.clone()).is_err());
+    }
+    let mut bad = input(&stopped, Actor::Dot, change.clone());
+    for version in [None, Some(0)] {
+        bad.expected = version;
+        assert!(decide(&stopped, &bad, &policy()).is_err());
+    }
+    let mut unsupported = policy();
+    unsupported
+        .runners
+        .get_mut("local")
+        .unwrap()
+        .models
+        .remove(&Model::Sol);
+    assert!(decide(
+        &stopped,
+        &input(&stopped, Actor::Dot, change.clone()),
+        &unsupported
+    )
+    .is_err());
+    let updated = dot(&stopped, change);
+    assert_eq!(updated.runs, stopped.runs);
+    assert_eq!(updated.issues[&1].revision, stopped.issues[&1].revision);
+    assert_ne!(updated.issues[&1].graph, stopped.issues[&1].graph);
+    assert_eq!(
+        updated.issues[&1].tasks["a"].status,
+        stopped.issues[&1].tasks["a"].status
+    );
+    let resumed = dot(&updated, resolve(Some("a")));
+    assert_eq!(resumed.runs[&3].model, Model::Sol);
+    assert_eq!(resumed.runs[&3].parent, Some(2));
+}
+
+#[test]
+fn bad_seeds_never_silently_fall_back() {
+    let mut seed = agree(1);
+    let Command::Agree { routing, .. } = &mut seed.command else {
+        unreachable!()
+    };
+    routing.by_task.insert(
+        "missing".into(),
+        Route {
+            model: Model::Astra,
+            effort: None,
+        },
+    );
+    let s = dot(&Snapshot::default(), seed.command.clone());
+    let blocked = report(&s, 1, Report::Plan(plan()));
+    assert!(
+        matches!(&blocked.issues[&1].phase,Phase::Blocked(reason) if reason.contains("missing"))
+    );
+    assert!(blocked.claims().is_empty());
+    let Command::Agree { routing, .. } = &mut seed.command else {
+        unreachable!()
+    };
+    routing.by_kind.insert(
+        Kind::Code,
+        Route {
+            model: Model::Sol,
+            effort: Some("bogus".into()),
+        },
+    );
+    assert!(decide(&Snapshot::default(), &seed, &policy()).is_err());
+}

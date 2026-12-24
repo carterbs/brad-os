@@ -6,10 +6,15 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::{path::Path, time::Duration};
 
 mod artifacts;
+mod launch;
 pub use artifacts::artifact_visible;
+pub mod cutover;
+mod epochs;
 mod guard;
 pub mod service;
 mod subscriptions;
+mod throughput;
+pub use throughput::simulator_metrics;
 pub use guard::Incident;
 
 const SCHEMA: &str = "
@@ -38,6 +43,37 @@ pub struct Store {
     policy: Policy,
 }
 
+impl Store {
+    pub fn next_actions(&self, s: &Snapshot) -> Vec<NextAction> {
+        s.next_actions(&self.policy)
+    }
+    pub(super) fn check_carried(&self, s:&Snapshot, run:u64, x:&reconcile::Resolution) -> Result<(),String> {
+        reconcile::carried::authenticate(&self.conn,s,run,x,false)
+    }
+
+    pub(super) fn check_intermediate(
+        &self,
+        state: &Snapshot,
+        run: u64,
+        x: &reconcile::Resolution,
+    ) -> Result<(), String> {
+        if let Some(chain) = &x.intermediate {
+            chain.authenticate(&self.conn, state, run, x, false)?;
+        }
+        Ok(())
+    }
+}
+
+fn check_pin(conn: &Connection, expected: &str) -> Result<(), String> {
+    let matches: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM service_config WHERE singleton=1 AND digest=?)",
+            [expected],
+            |row| row.get(0),
+        )
+        .map_err(error)?;
+    require(matches, "service pin mismatch")
+}
 fn error(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
@@ -209,6 +245,24 @@ impl Store {
         Ok(Self { conn, policy })
     }
 
+    /// Read one committed view without migrating the worker database or claiming work.
+    pub fn release_snapshot(path: &Path, policy: &Policy) -> Result<Snapshot, String> {
+        policy.validate()?;
+        let mut db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(error)?;
+        db.busy_timeout(Duration::from_secs(5)).map_err(error)?;
+        let tx = db.transaction().map_err(error)?;
+        let pinned: String = tx
+            .query_row("SELECT policy FROM project WHERE singleton=1", [], |r| {
+                r.get(0)
+            })
+            .map_err(error)?;
+        if pinned != serde_json::to_string(policy).map_err(error)? || guard::quarantined(&tx)? {
+            return Err("incompatible or quarantined factory".into());
+        }
+        verified(&tx)
+    }
+
     pub fn snapshot(&self) -> Result<Snapshot, String> {
         read(&self.conn)
     }
@@ -217,6 +271,48 @@ impl Store {
     /// event history or artifact contents for a routine foreman wake.
     pub fn needs_attention(&self) -> Result<bool, String> {
         self.foreman_needs_attention(std::iter::empty())
+    }
+
+    fn approval<'a>(
+        tx: &'a Connection,
+        state: &Snapshot,
+        (id, decision, key): (u64, &'a str, Option<&str>),
+    ) -> (wake::Approval, impl FnOnce() -> Result<bool, String> + 'a) {
+        let facts = wake::Approval {
+            adopted: state.issues.contains_key(&id),
+            consumed: state.consumed(decision),
+            proposal: key.map(|k| (state.proposals.contains_key(k), state.links.contains_key(k))),
+        };
+        let db = tx;
+        (facts, move || {
+            db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM service_ingress WHERE consumed=0
+                 AND json_extract(request,'$.command.Agree.decision')=?
+                 AND json_extract(request,'$.command.Agree.issue')=?)",
+                params![decision, id],
+                |r| r.get(0),
+            )
+            .map_err(error)
+        })
+    }
+
+    /// Project the same unclaimed decisions that can wake the foreman.
+    pub fn pending_decisions<'a>(
+        &self,
+        version: u64,
+        approvals: impl Iterator<Item = (u64, &'a str, Option<&'a str>)>,
+    ) -> Result<BTreeSet<String>, String> {
+        let tx = self.conn.unchecked_transaction().map_err(error)?;
+        let state = read(&tx)?;
+        require(state.version == version, "refresh issue list")?;
+        let mut pending = BTreeSet::new();
+        for item in approvals {
+            let (approval, queued) = Self::approval(&tx, &state, item);
+            if approval.pending(queued)? {
+                pending.insert(item.1.to_owned());
+            }
+        }
+        Ok(pending)
     }
 
     /// Only the trusted launcher supplies (issue, decision, optional proposal).
@@ -233,29 +329,11 @@ impl Store {
         } else {
             read(&tx)?
         };
-        let approvals = approvals.map(|(id, decision, key)| {
-            let facts = wake::Approval {
-                adopted: state.issues.contains_key(&id),
-                consumed: state.consumed(decision),
-                proposal: key
-                    .map(|k| (state.proposals.contains_key(k), state.links.contains_key(k))),
-            };
-            let db = &tx;
-            (facts, move || {
-                db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM service_ingress WHERE consumed=0
-                 AND json_extract(request,'$.command.Agree.decision')=?
-                 AND json_extract(request,'$.command.Agree.issue')=?)",
-                    params![decision, id],
-                    |r| r.get(0),
-                )
-                .map_err(error)
-            })
-        });
+        let approvals = approvals.map(|item| Self::approval(&tx, &state, item));
         let issues = state.issues.iter().map(|(id, issue)| {
             let tasks = issue.tasks.values().map(|task| {
                 let waiting =
-                    matches!(task.status, Status::Assigned(run) if state.attention.contains(&run));
+                    matches!(task.status, Status::Assigned(run) if state.attention.contains(&run) || state.runs.get(&run).is_some_and(|r|r.phase==RunPhase::Escalated));
                 (&task.status, waiting)
             });
             (&issue.phase, state.paused.contains(id), tasks)
@@ -274,10 +352,51 @@ impl Store {
 
     /// The caller authenticates and binds the actor and source before ingress.
     pub fn apply(&mut self, input: &Envelope) -> Result<Transition, String> {
+        require(
+            !matches!(input.command, Command::ReconcileIssueHead { .. })
+                && input.actor != Actor::Reconciler,
+            "reserved host operation",
+        )?;
+        self.ingest(input)
+    }
+    pub(super) fn require_pin(&self, expected: &str) -> Result<(), String> {
+        check_pin(&self.conn, expected)
+    }
+    pub(super) fn ingest(&mut self, input: &Envelope) -> Result<Transition, String> {
+        self.ingest_with_execution(input, None)
+    }
+
+    pub(super) fn ingest_with_execution(
+        &mut self,
+        input: &Envelope,
+        execution: Option<Execution>,
+    ) -> Result<Transition, String> {
+        if execution.is_some() {
+            require(
+                input.source == "runtime" && input.actor == Actor::Provider
+                    && matches!(input.command, Command::Recover),
+                "invalid executor activation",
+            )?;
+        }
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(error)?;
+        let mut retired = None;
+        if let Command::ReconcileIssueHead { request, .. } = &input.command {
+            check_pin(&tx, &request.service_pin)?;
+            if let Some(run) = request.blocked_run() {
+                let saved: String = tx.query_row(
+                    "SELECT b.session FROM service_bindings b JOIN outbox o ON b.operation=o.key
+                     WHERE o.sent=1 AND o.retired=1 AND o.launch=?
+                     AND NOT EXISTS(SELECT 1 FROM service_ingress WHERE consumed=0)",
+                    [run.to_string()], |r|r.get(0)
+                ).map_err(|_|"missing retired binding or pending mailbox")?;
+                let binding = codex::Binding::restore(&saved)?;
+                require(binding.run() == run, "wrong retired launch")?;
+                retired = Some((run, binding));
+            }
+        }
         let body = serde_json::to_string(input).map_err(error)?;
         let previous: Option<(String, String)> = tx
             .query_row(
@@ -294,6 +413,34 @@ impl Store {
             return serde_json::from_str(&response).map_err(error)?;
         }
         let (tx, old) = guard::before(tx, &self.policy, Some(input))?;
+        if let Command::ReconcileIssueHead { request, .. } = &input.command {
+            if let Some(a) = &request.resolution {
+                if let Some(chain) = &a.target.intermediate {
+                    chain.authenticate(&tx, &old, a.run, &a.target, true)?;
+                }
+                reconcile::carried::authenticate(&tx, &old, a.run, &a.target, true)?;
+                reconcile::baseline::provenance(&tx, &old, request, a)?;
+            }
+            if let Some(a) = request.adoption.as_ref().filter(|a| a.submitted.is_some()) {
+                a.check_launches(&tx, &old, request)?;
+            }
+            if let Some(a) = &request.recheck {
+                if let Some(c) = &a.correction {
+                    c.check_launches(&tx, &old, request, a)?;
+                }
+            }
+        }
+        if let Some((run, binding)) = retired {
+            let session = old
+                .runs
+                .get(&run)
+                .and_then(|r| r.session.as_deref())
+                .ok_or("missing provider session")?;
+            require(
+                codex::Binding::restore(session)? == binding,
+                "wrong stopped provider binding",
+            )?;
+        }
         if old.version > 0
             && input.at.saturating_sub(old.now) > 3600
             && !matches!(input.command, Command::Recover)
@@ -302,7 +449,7 @@ impl Store {
         }
         if let Command::Observe {
             run,
-            report: Report::Submitted,
+            report: Report::Submitted | Report::Proven(_),
         } = input.command
         {
             if old
@@ -310,14 +457,29 @@ impl Store {
                 .get(&run)
                 .is_some_and(|r| old.issues[&r.issue].intent.artifact.is_some())
             {
-                let recorded: bool = tx
+                let row: Option<String> = tx
                     .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM artifact_records WHERE run=?)",
+                        "SELECT record FROM artifact_records WHERE run=?",
                         [run],
-                        |row| row.get(0),
+                        |r| r.get(0),
                     )
+                    .optional()
                     .map_err(error)?;
-                require(recorded, "artifact missing before submission")?;
+                let row = row.ok_or("artifact missing before submission")?;
+                if let Command::Observe {
+                    report: Report::Proven(proof),
+                    ..
+                } = &input.command
+                {
+                    let meta: serde_json::Value = serde_json::from_str(&row).map_err(error)?;
+                    let r = &old.runs[&run];
+                    let i = &old.issues[&r.issue];
+                    let digest = meta["sha256"].as_str().ok_or("missing digest")?;
+                    require(
+                        *proof == TaskProof::for_artifact(&i.head, &i.tasks[&r.key].spec, digest),
+                        "artifact digest does not match capture",
+                    )?;
+                }
             }
         }
         let mut observed = input.clone();
@@ -371,11 +533,50 @@ impl Store {
                     }
                 }
                 observed.expected.get_or_insert(old.version);
-                observed.command = Command::Restart { unsent };
+                observed.command = Command::Restart { unsent, execution };
             }
             _ => {}
         }
         let result = decide(&old, &observed, &self.policy);
+        if result.is_ok() {
+            if let Command::ProjectConflict(a) = &input.command {
+                let clear: bool = tx.query_row("SELECT NOT EXISTS(SELECT 1 FROM service_ingress WHERE consumed=0)", [], |r| r.get(0)).map_err(error)?;
+                require(clear, "pending mailbox")?;
+                let issue = &old.issues[&a.issue];
+                let paths = &issue.tasks[&a.key].spec.paths;
+                if old.runs[&a.run].deps.is_empty() {
+                    reconcile::projection_preflight(a, paths)?;
+                } else {
+                    let parent = reconcile::published_preflight(Path::new("."), a, paths)?;
+                    service::retry_launch(&tx, &old, a.run, &parent)?;
+                    reconcile::baseline::published_history(&tx,&old,a)?;
+                }
+            }
+            if let Command::RetireUnbound(a) = &input.command {
+                // Serialized with bind, ingress and dispatch under BEGIN IMMEDIATE.
+                let valid: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM outbox o WHERE key=? AND launch=?
+                     AND sent=1 AND retired=1 AND json_extract(effect,'$.Launch.head')=?
+                     AND json_extract(effect,'$.Launch.issue')=?
+                     AND json_extract(effect,'$.Launch.spec.key')=?
+                     AND NOT EXISTS(SELECT 1 FROM service_bindings WHERE operation=o.key)
+                     AND NOT EXISTS(SELECT 1 FROM service_launch WHERE operation=o.key)
+                     AND NOT EXISTS(SELECT 1 FROM service_reports WHERE run=CAST(o.launch AS INTEGER))
+                     AND NOT EXISTS(SELECT 1 FROM service_questions WHERE run=CAST(o.launch AS INTEGER))
+                     AND NOT EXISTS(SELECT 1 FROM service_ingress WHERE consumed=0))",
+                    params![a.operation,a.run.to_string(),a.head,a.issue,a.key], |r|r.get(0)
+                ).map_err(error)?;
+                require(valid, "requires exact legacy launch without binding or pending ingress")?;
+            }
+            if let Command::RecoverTask {
+                run,
+                action: Recovery::RetryOnce { head, .. },
+                ..
+            } = &input.command
+            {
+                service::retry_launch(&tx, &old, *run, head)?;
+            }
+        }
         let tx = match &result {
             Ok(change) => guard::after(tx, &self.policy, &old, &observed, change)?,
             Err(_) => tx,
@@ -445,6 +646,24 @@ impl Store {
         result
     }
 
+    // Only the privileged command that actually caused this launch may
+    // select a historical comparison point. Never infer one from worker text.
+    pub(super) fn check_published_projection(&self, run: u64, worker: &Run, target: &reconcile::Resolution, pr: &str) -> Result<(), String> {
+        reconcile::baseline::published_origin(&self.conn, run, worker, target, pr)
+    }
+
+    pub(super) fn projection(&self, run: u64, worker: &Run) -> Result<Option<ProjectConflict>, String> {
+        let body: String = self.conn.query_row(
+            "SELECT i.observed FROM inbox i JOIN outbox o ON o.cause=i.seq
+             WHERE o.launch=? AND o.sent=1 AND o.retired=1",
+            [run.to_string()], |r|r.get(0)).map_err(error)?;
+        let envelope: Envelope = serde_json::from_str(&body).map_err(error)?;
+        Ok(match envelope.command {
+            Command::ProjectConflict(a) if envelope.actor == Actor::Dot && a.issue == worker.issue
+                && a.key == worker.key && a.revision == worker.revision && worker.parent == Some(a.run) => Some(a),
+            _ => None,
+        })
+    }
     /// Return the original operation key, including after launch retirement.
     /// None proves the launch was never claimed. Missing rows are an error.
     pub fn launch_key(&self, run: u64) -> Result<Option<String>, String> {
@@ -479,6 +698,14 @@ impl Store {
         &mut self,
         accept: impl Fn(&Effect) -> bool,
     ) -> Result<Option<(String, Effect)>, String> {
+        self.claim_matching_with(accept, |_, _, _, _| Ok(()))
+    }
+
+    fn claim_matching_with(
+        &mut self,
+        accept: impl Fn(&Effect) -> bool,
+        record: impl FnOnce(&Connection, &Snapshot, &str, &Effect) -> Result<(), String>,
+    ) -> Result<Option<(String, Effect)>, String> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -502,9 +729,10 @@ impl Store {
             }
             selected
         };
-        if let Some((key, _)) = &selected {
+        if let Some((key, effect)) = &selected {
             tx.execute("UPDATE outbox SET sent=1 WHERE key=?", [key])
                 .map_err(error)?;
+            record(&tx, &state, key, effect)?;
         }
         tx.commit().map_err(error)?;
         Ok(selected)
@@ -557,9 +785,95 @@ impl Store {
     /// Verify a restored database or audit a reducer upgrade offline. No effects
     /// leave this read transaction. Include rejections in replay ordering.
     pub fn verify_replay(&self) -> Result<(), String> {
+        self.verify_replay_observing(|_,_,_| {})
+    }
+
+    /// Historical path authority comes only from an accepted Code publication
+    /// and an exact journal-confirmed carried lineage. An invalidated task
+    /// has no authority unless a later confirmed reconciliation carries its
+    /// original verified head, or a new verified publication supersedes it.
+    pub(super) fn retained_revision(
+        &self, id:u64, revision:u64,
+    ) -> Result<(super::Issue,BTreeMap<String,reconcile::VerifiedRevisionProof>),String> {
+        let mut prior=None;
+        let mut proofs:BTreeMap<String,reconcile::VerifiedRevisionProof>=BTreeMap::new();
+        let mut invalidated:BTreeSet<String>=BTreeSet::new();
+        self.verify_replay_observing(|old,new,input| {
+            let Some(issue)=new.issues.get(&id).filter(|i|i.revision==revision) else {return;};
+            if let Some(before)=old.issues.get(&id).filter(|i|i.revision==revision) {
+                if before.graph!=issue.graph || before.tasks.iter().any(|(k,t)|issue.tasks.get(k).is_none_or(|x|x.spec!=t.spec)) {
+                    proofs.clear();invalidated.clear();
+                }
+                for k in proofs.keys() {
+                    if before.tasks.get(k).is_some_and(|t|matches!(t.status,Status::Satisfied(_)))
+                        && !issue.tasks.get(k).is_some_and(|t|matches!(t.status,Status::Satisfied(_))) {
+                        invalidated.insert(k.clone());
+                    }
+                }
+                if before.head!=issue.head {
+                    match &input.command {
+                        Command::ReconcileIssueHead {request, observed_base:Some(base)}
+                            if request.issue==id && request.head==before.head && request.candidate==issue.head
+                                && !base.is_empty() => {
+                            for proof in proofs.values_mut() {
+                                let proof:&mut reconcile::VerifiedRevisionProof=proof;
+                                proof.lineage.push((issue.head.clone(),Some(request.base.clone())));
+                            }
+                            invalidated.clear();
+                        }
+                        Command::Receipt {key,result:Receipt::Published(head)}
+                            if head==&issue.head => {
+                            if let Some(Effect::Publish {run,parent,candidate})=old.pending.get(key) {
+                                if let Some(r)=old.runs.get(run).filter(|r|r.issue==id && r.revision==revision) {
+                                    if parent==&before.head && candidate==head
+                                        && issue.tasks.get(&r.key).is_some_and(|t|t.spec.kind==Kind::Code && t.status==Status::Satisfied(*run)) {
+                                        // Another independent Code publication may carry prior
+                                        // paths only when its reviewed scope is disjoint.
+                                        proofs.retain(|k,proof| {
+                                            if *k==r.key || invalidated.contains(k) {return false;}
+                                            let Some(t)=issue.tasks.get(k) else{return false;};
+                                            let current=&issue.tasks[&r.key];
+                                            let disjoint=t.spec.paths.iter().all(|p|current.spec.paths.iter().all(|q| {
+                                                let a=std::path::Path::new(p);let b=std::path::Path::new(q);
+                                                !a.starts_with(b) && !b.starts_with(a)
+                                            }));
+                                            if disjoint {
+                                                let proof:&mut reconcile::VerifiedRevisionProof=proof;
+                                                proof.lineage.push((head.clone(),None));
+                                            }
+                                            disjoint
+                                        });
+                                        invalidated.retain(|k|proofs.contains_key(k));
+                                        proofs.insert(r.key.clone(),reconcile::VerifiedRevisionProof{run:*run,head:head.clone(),lineage:vec![]});
+                                        invalidated.remove(&r.key);
+                                    } else {proofs.clear();invalidated.clear();}
+                                } else {proofs.clear();invalidated.clear();}
+                            } else {proofs.clear();invalidated.clear();}
+                        }
+                        _=>{proofs.clear();invalidated.clear();}
+                    }
+                }
+            }
+            prior=Some(issue.clone());
+        })?;
+        proofs.retain(|k,_|!invalidated.contains(k));
+        prior.map(|i|(i,proofs)).ok_or_else(||"retained revision unavailable".into())
+    }
+
+    fn verify_replay_observing(&self, mut observe: impl FnMut(&Snapshot,&Snapshot,&Envelope)) -> Result<(),String> {
         let tx = self.conn.unchecked_transaction().map_err(error)?;
         require(!guard::quarantined(&tx)?, "dispatch quarantined")?;
         let mut state = Snapshot::default();
+        // A routing copy has exactly one boundary. Derive the old policy from
+        // the trusted target, never from a policy supplied by the database.
+        let boundary = epochs::routing_boundary(&tx)?;
+        let prior = if boundary.is_some() {
+            self.policy.before_task_routing()?
+        } else {
+            self.policy.clone()
+        };
+        let mut history = epochs::History::load(&tx, &prior)?;
+        let mut upgraded = false;
         let mut stmt = tx
             .prepare("SELECT seq,observed,response FROM inbox ORDER BY seq")
             .map_err(error)?;
@@ -575,18 +889,53 @@ impl Store {
         for row in rows {
             let (seq, request, response) = row.map_err(error)?;
             let input = serde_json::from_str(&request).map_err(error)?;
-            let actual = decide(&state, &input, &self.policy);
+            let actual = decide(
+                &state,
+                &input,
+                if upgraded {
+                    &self.policy
+                } else {
+                    history.policy()
+                },
+            );
             if serde_json::to_string(&actual).map_err(error)? != response {
                 return Err(format!("replay mismatch at input {seq}"));
             }
             if let Ok(change) = actual {
+                observe(&state,&change.state,&input);
                 state = change.state;
             }
+            history.after(seq, &mut state)?;
+            if boundary == Some(seq) {
+                require(
+                    history.policy() == &prior,
+                    "routing before legacy transitions",
+                )?;
+                epochs::rebind(&mut state, &self.policy);
+                upgraded = true;
+            }
         }
+        history.finish()?;
+        require(upgraded == boundary.is_some(), "unreached routing boundary")?;
         if state != verified(&tx)? {
             return Err("snapshot disagrees with replay".into());
         }
         Ok(())
+    }
+
+    // Replay-safe timer. Repeated reads and restarts never reset it. Only a
+    // confirmed Started report for this generation starts a new interval.
+    pub fn ownership_since(&self, run: u64) -> Result<Option<u64>, String> {
+        self.conn
+            .query_row(
+                "SELECT MIN(at) FROM events WHERE summary=?1 AND cause>COALESCE((
+            SELECT MAX(seq) FROM inbox WHERE json_extract(observed,'$.command.Observe.run')=?2
+            AND json_type(observed,'$.command.Observe.report.Started')='object'
+            AND substr(response,1,5)='{\"Ok\"'),0)",
+                params![format!("run {run} ownership unknown"), run],
+                |row| row.get(0),
+            )
+            .map_err(error)
     }
 
     pub fn events(&self, after: u64, limit: u32) -> Result<Vec<Event>, String> {
@@ -836,6 +1185,7 @@ mod tests {
         let mut cmd = Envelope {
             actor: Actor::Provider,
             command: Command::Restart {
+                execution: None,
                 unsent: BTreeSet::new(),
             },
             ..agree(2)

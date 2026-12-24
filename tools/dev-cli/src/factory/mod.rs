@@ -2,24 +2,67 @@
 //! Only trusted adapters may construct provider observations and Dot commands.
 //! All deadlines are seconds on the recorded logical clock.
 pub mod agents;
+pub mod backlog_report;
 pub mod codex;
 pub mod github;
 pub mod meter;
+pub mod promotion;
 pub mod runtime;
 pub mod service;
 pub mod wake;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+mod qa_repair;
+pub use qa_repair::{repair_budget, QaRepair};
+mod routing;
+pub use routing::*;
+mod contracts;
+mod execution;
+pub use execution::Execution;
+pub use contracts::*;
+mod inputs;
+pub use inputs::ResolvedInput;
+mod proof;
+pub use proof::*;
+mod progress;
+mod responsibility;
+mod source;
+pub use progress::{Action, NextAction};
 mod plan;
 pub use plan::*;
 mod delivery;
 mod queue;
+pub mod release_qa;
 pub use delivery::*;
 #[cfg(test)]
 mod fixtures;
+#[cfg(test)]
+mod simulation;
 pub mod store;
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution: Option<Execution>,
+    /// Persist the scheduler semantics at a journaled restart boundary.
+    /// Historical events must replay using the old aging rule.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strict_priority: bool,
+    // Old journals omit these fields. An accepted receipt is immutable by
+    // run id even after the owning task is repaired or its issue replanned.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub proofs: BTreeMap<u64, TaskProof>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub assigned_sources: BTreeMap<u64, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub consumed_inputs: BTreeMap<u64, Vec<ResolvedInput>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bound_revision: BTreeMap<u64, u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub gate_diagnoses: BTreeMap<u64, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub qa_repairs: BTreeMap<u64, QaRepair>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reconciliations: BTreeMap<String, reconcile::Claim>,
     pub capacity: Option<(u32, BTreeMap<String, u32>)>,
     pub usage: Usage,
     pub feedback: BTreeMap<u64, String>,
@@ -46,6 +89,8 @@ pub struct Snapshot {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Issue {
+    #[serde(default, skip_serializing_if = "Routing::is_empty")]
+    pub routing: Routing,
     /// Resolved policy used to interpret the accepted graph.
     pub policy_digest: String,
     pub previous_decisions: BTreeSet<String>,
@@ -187,6 +232,7 @@ pub enum RunPhase {
     Launching,
     Running,
     Unknown,
+    Escalated,
     Draining,
     Stopped(String),
 }
@@ -204,7 +250,11 @@ pub enum Report {
     /// The exact active turn is idle, uniquely bound and tool-quiescent.
     Checkpointed { session: String, digest: String },
     Unknown,
+    Escalate,
     Submitted,
+    Proven(TaskProof),
+    Continue(String),
+    Finding { task: String, reason: String },
     Transient,
     Blocked(String),
     Cancelled,
@@ -255,7 +305,12 @@ pub enum Effect {
 mod usage;
 pub use usage::*;
 mod integration;
+pub mod reconcile;
 mod recovery;
+mod projection;
+pub use projection::ProjectConflict;
+mod retirement;
+pub use retirement::OwnerRetirement;
 pub use recovery::Recovery;
 #[cfg(test)]
 mod model;
@@ -264,6 +319,7 @@ mod tests;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Actor {
+    Reconciler,
     Dot,
     Provider,
     Worker,
@@ -285,16 +341,43 @@ pub struct Transition {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {
+    ReconcileIssueHead {
+        request: reconcile::Request,
+        observed_base: Option<String>,
+    },
+    ResumeStopped {
+        issue: u64,
+        key: String,
+        run: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guest_loss: Option<String>,
+    },
+    BindInputs {
+        issue: u64,
+        revision: u64,
+        head: String,
+        base: String,
+        merges: BTreeSet<String>,
+    },
     Tick,
     Recover,
     Restart {
         unsent: BTreeSet<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        execution: Option<Execution>,
     },
     Propose {
         key: String,
         text: String,
     },
+    SetTaskModel {
+        issue: u64,
+        key: String,
+        route: Route,
+    },
     Agree {
+        #[serde(default, skip_serializing_if = "Routing::is_empty")]
+        routing: Routing,
         issue: u64,
         intent: Intent,
         digest: String,
@@ -317,6 +400,8 @@ pub enum Command {
         issue: u64,
         reason: String,
     },
+    ProjectConflict(ProjectConflict),
+    RetireUnbound(OwnerRetirement),
     RecoverTask {
         issue: u64,
         key: String,
@@ -388,6 +473,7 @@ pub enum Receipt {
         candidate: Option<String>,
     },
     Published(String),
+    PublishedRepair(String, QaRepair),
     LostRace,
     PullRequest(String),
     Evidence {
@@ -454,19 +540,40 @@ impl Snapshot {
         self.ordinal = self.ordinal.saturating_add(1);
         self.pending.insert(key, e);
     }
-    fn consumed(&self, decision: &str) -> bool {
+    pub fn consumed(&self, decision: &str) -> bool {
         self.issues
             .values()
             .any(|i| i.decision == decision || i.previous_decisions.contains(decision))
+            || self.reconciliations.values().any(|claim| {
+                claim
+                    .request
+                    .recheck
+                    .as_ref()
+                    .and_then(|a| a.correction.as_ref())
+                    .is_some_and(|c| c.owner_decision == decision)
+            })
+            || self.reconciliations.values().any(|claim| {
+                claim
+                    .request
+                    .revision_carry
+                    .as_ref()
+                    .is_some_and(|carry| carry.owner_decision == decision)
+            })
     }
     fn get(&mut self, id: u64) -> Result<&mut Issue, String> {
         self.issues
             .get_mut(&id)
             .ok_or_else(|| "unknown issue".into())
     }
-    fn accept(&mut self, id: u64, plan: Plan, p: &Policy) -> Result<(), String> {
+    fn accept(&mut self, id: u64, mut plan: Plan, p: &Policy) -> Result<(), String> {
+        let inputs = self.validate_inputs(id, &plan);
         let i = self.get(id)?;
-        match plan.validate(p, &i.intent) {
+        let result = i
+            .routing
+            .route_plan(&mut plan)
+            .and(inputs)
+            .and_then(|()| plan.validate(p, &i.intent));
+        match result {
             Err(reason) => {
                 i.phase = Phase::Blocked(reason.clone());
                 self.events
@@ -526,8 +633,11 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
         Propose { .. } => false,
         Amend { .. } | ContinueArtifact { .. } => true,
         Agree { .. }
+        | SetTaskModel { .. }
         | Revise { .. }
         | Hold { .. }
+        | ProjectConflict(_)
+        | RetireUnbound(_)
         | RecoverTask { .. }
         | OverrideTask { .. }
         | Resolve { .. }
@@ -537,10 +647,16 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
         Release(r) => r.privileged(),
         _ => false,
     };
+    require(
+        input.actor != Actor::Reconciler || matches!(input.command, ReconcileIssueHead { .. }),
+        "reconciler is scoped",
+    )?;
     if !matches!(input.command, Propose { .. }) {
         require(
             input.actor
-                == if privileged {
+                == if matches!(input.command, ReconcileIssueHead { .. }) {
+                    Actor::Reconciler
+                } else if privileged {
                     Actor::Dot
                 } else {
                     Actor::Provider
@@ -555,9 +671,25 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
     }
     let mut s = state.clone();
     s.project = p.project.clone();
+    if matches!(input.command, Restart { .. } | Recover)
+        && input.source == "runtime"
+        && input.id.starts_with("priority-recover/")
+    {
+        s.strict_priority = true;
+    }
     s.version = s.version.checked_add(1).ok_or("version overflow")?;
     s.ordinal = 0;
     s.now = s.now.max(input.at);
+    if let ReconcileIssueHead {
+        request,
+        observed_base,
+    } = &input.command
+    {
+        require(input.at == state.now, "host cannot advance clock")?;
+        reconcile::transition(&mut s, p, input, request, observed_base.clone())?;
+        let events = std::mem::take(&mut s.events);
+        return Ok(Transition { state: s, events });
+    }
     if !matches!(input.command, Restart { .. }) && state.version > 0 && s.now - state.now > 3600
         || matches!(input.command, Recover)
     {
@@ -565,7 +697,35 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
     }
     let mut release = None;
     match input.command.clone() {
+        ResumeStopped { issue, key, run, guest_loss } => {
+            require(
+                input.expected == Some(state.version),
+                "expected version required",
+            )?;
+            service::ownership::resume(&mut s, issue, key, run, guest_loss.as_deref())?;
+        }
+        BindInputs {
+            issue,
+            revision,
+            head,
+            base,
+            merges,
+        } => {
+            require(
+                s.ready_to_bind(issue).as_ref() == Some(&merges)
+                    && s.issues[&issue].revision == revision
+                    && s.issues[&issue].head == head
+                    && github::valid_sha(&base),
+                "stale or invalid source receipt",
+            )?;
+            s.get(issue)?.head = base;
+            s.bound_revision.insert(issue, revision);
+            s.events
+                .push(format!("issue {issue} dependencies verified"));
+        }
         Tick | Recover => {}
+        ProjectConflict(a) => a.assign(&mut s, p)?,
+        RetireUnbound(request) => request.retire(&mut s)?,
         CancelObserved { issue, unsent } => {
             s.pending.retain(|key, _| !unsent.contains(key));
             s.control(p, Cancel(issue))?;
@@ -580,7 +740,12 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
             )?;
             s.capacity = Some((limit, runners));
         }
-        Restart { unsent } => s.reconcile(p, &unsent)?,
+        Restart { unsent, execution } => {
+            if let Some(current) = execution {
+                s.activate(current, &unsent)?;
+            }
+            s.reconcile(p, &unsent)?;
+        }
         Propose { key, text } => {
             require(nonempty(&key) && nonempty(&text), "empty proposal")?;
             if !s.proposals.contains_key(&key) {
@@ -593,7 +758,9 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
                 "proposal conflict",
             )?;
         }
+        SetTaskModel { issue, key, route } => s.set_task_model(p, issue, key, route)?,
         Agree {
+            routing,
             issue,
             intent,
             digest,
@@ -603,6 +770,7 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
             proposal,
         } => {
             intent.validate()?;
+            routing.validate(p)?;
             require(
                 nonempty(&decision) && nonempty(&head) && priority <= 3 && hash(&intent) == digest,
                 "invalid agreement",
@@ -616,7 +784,7 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
             }
             if let Some(i) = s.issues.get(&issue) {
                 require(
-                    i.decision == decision && i.digest == digest,
+                    i.decision == decision && i.digest == digest && i.routing == routing,
                     "issue already exists",
                 )?;
             } else {
@@ -634,8 +802,9 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
                         phase: Phase::Planning,
                         tasks: BTreeMap::from([(
                             p.planner.key.clone(),
-                            Task::new(p.planner.clone()),
+                            Task::new(routing.planner(p)),
                         )]),
+                        routing,
                         revision: 0,
                         graph: None,
                         pr: None,
@@ -698,7 +867,23 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
             action,
         } => {
             let control = s.recovery_command(issue, &key, run, &action)?;
-            s.control(p, control)?;
+            if matches!(action, Recovery::RetryOnce { .. }) {
+                // Keep both budgets intact. A second transient blocks immediately.
+                let Command::Resolve { reason, .. } = control else {
+                    return Err("invalid retry".into());
+                };
+                s.get(issue)?
+                    .tasks
+                    .get_mut(&key)
+                    .ok_or("missing retry task")?
+                    .status = Status::Waiting;
+                s.feedback.insert(run, reason);
+                s.events.push(format!(
+                    "issue {issue} authorized one retry after run {run}"
+                ));
+            } else {
+                s.control(p, control)?;
+            }
             if let Recovery::Revise { proposal, .. } = action {
                 s.links.insert(proposal, issue);
             }
@@ -748,10 +933,24 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
         Release(r) => release = Some(r),
         cmd => s.control(p, cmd)?,
     }
+    s.project_execution(p)?;
     s.advance()?;
     if s.recovering.is_empty() {
         s.refill(p)?;
     }
+    if let ProjectConflict(a) = &input.command {
+        require(matches!(s.issues[&a.issue].tasks[&a.key].status,Status::Assigned(n)
+            if !state.runs.contains_key(&n) && s.runs[&n].parent==Some(a.run)),
+            "no fresh conflict worker available")?;
+        if !state.runs[&a.run].deps.is_empty() {
+            let i = &s.issues[&a.issue];
+            let r = &s.runs[&i.tasks[&a.key].last.ok_or("missing proposal")?];
+            require(input.source == "host-projection" && service::conflict::target(&s,r)
+                .is_some_and(|x| reconcile::baseline::eligible(&s,i,r,&x)),
+                "unverified historical check or review graph")?;
+        }
+    }
+    reconcile::fence(state, &s)?;
     let idle = s.claims().is_empty()
         && s.issues.values().all(|i| {
             matches!(
@@ -782,3 +981,4 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
 
 #[cfg(test)]
 mod control_tests;
+pub mod vm;

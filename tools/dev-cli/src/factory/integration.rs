@@ -1,7 +1,7 @@
 use super::*;
 
 impl Snapshot {
-    fn writing(&self, id: u64) -> bool {
+    pub(super) fn writing(&self, id: u64) -> bool {
         self.pending.values().any(|e| match e {
             Effect::Publish { run, .. } => self.runs[run].issue == id,
             Effect::Merge { issue, .. } | Effect::Pr { issue, .. } => *issue == id,
@@ -63,15 +63,18 @@ impl Snapshot {
                 i.previous_decisions
                     .insert(std::mem::replace(&mut i.decision, decision));
                 i.intent = intent;
+                i.routing = Routing::default();
                 i.digest = digest;
                 i.graph = None;
                 i.revision = i.revision.checked_add(1).ok_or("revision overflow")?;
                 i.phase = Phase::Planning;
-                i.tasks = BTreeMap::from([(p.planner.key.clone(), Task::new(p.planner.clone()))]);
+                i.tasks =
+                    BTreeMap::from([(p.planner.key.clone(), Task::new(i.routing.planner(p)))]);
                 self.paused.remove(&id);
                 self.events.push(format!("issue {id} intent amended"));
             }
-            Revise { plan, .. } => {
+            Revise { mut plan, .. } => {
+                i.routing.route_plan(&mut plan)?;
                 require(i.phase != Phase::Planning, "await planner")?;
                 let digest = plan.validate(p, &i.intent)?;
                 if i.graph.as_ref() == Some(&digest) {
@@ -122,7 +125,7 @@ impl Snapshot {
                             i.phase = Phase::Planning;
                             i.tasks = BTreeMap::from([(
                                 p.planner.key.clone(),
-                                Task::new(p.planner.clone()),
+                                Task::new(i.routing.planner(p)),
                             )]);
                         }
                     }
@@ -278,6 +281,22 @@ impl Snapshot {
             return Ok(());
         }
         self.pending.remove(&key);
+        let result =
+            if let (Effect::Publish { run, .. }, PublishedRepair(sha, repair)) = (&e, &result) {
+                let r = &self.runs[run];
+                let i = &self.issues[&r.issue];
+                require(
+                    r.revision == i.revision
+                        && i.tasks[&r.key].status == Status::Integrating(*run)
+                        && self.allows_repair(p, *run, repair)
+                        && !self.qa_repairs.contains_key(run),
+                    "invalid QA repair",
+                )?;
+                self.qa_repairs.insert(*run, repair.clone());
+                Published(sha.clone())
+            } else {
+                result
+            };
         match (e, result) {
             (Check { run, parent }, Verified { candidate }) => {
                 let r = &self.runs[&run];
@@ -303,10 +322,21 @@ impl Snapshot {
             }
             (Check { run, parent }, Failed(_))
                 if self.issues[&self.runs[&run].issue].head != parent => {}
+            (Publish { run, .. }, Failed(_))
+                if self.issues[&self.runs[&run].issue].phase == Phase::Cancelling =>
+            {
+                self.events.push(format!(
+                    "run {run} publication rejected during cancellation"
+                ));
+            }
             (Check { run, .. } | Publish { run, .. }, Failed(reason)) => {
                 let r = &self.runs[&run];
                 let t = &self.issues[&r.issue].tasks[&r.key];
-                let target = t.spec.review.clone().unwrap_or_else(|| r.key.clone());
+                let target = if t.spec.contract.is_some() && reason == STALE_PROOF {
+                    r.key.clone()
+                } else {
+                    t.spec.review.clone().unwrap_or_else(|| r.key.clone())
+                };
                 self.repair(p, r.issue, target, reason)?;
             }
             (
@@ -351,6 +381,16 @@ impl Snapshot {
                     verified_tasks,
                 },
             ) => {
+                if self.issues[&issue]
+                    .tasks
+                    .values()
+                    .any(|t| t.spec.contract.is_some())
+                {
+                    require(
+                        self.accepted_criteria(issue).as_ref() == Some(&acceptance),
+                        "missing criterion receipts",
+                    )?;
+                }
                 let i = self.get(issue)?;
                 require(
                     i.head == head
@@ -377,7 +417,14 @@ impl Snapshot {
                     self.events.push(format!("Dot: issue {issue} PR closed"));
                 }
             }
-            (Gate { issue, .. }, Failed(reason)) => {
+            (Gate { issue, .. }, Failed(reason))
+                if reason.starts_with(service::decisions::SCOPE) =>
+            {
+                self.get(issue)?.phase = Phase::Blocked(reason);
+                self.events
+                    .push(format!("Dot: issue {issue} conflict scope decision"));
+            }
+            (Gate { issue, head }, Failed(reason)) => {
                 let i = self.get(issue)?;
                 let key = i
                     .tasks
@@ -386,6 +433,14 @@ impl Snapshot {
                     .max_by_key(|(_, t)| t.last)
                     .map(|(k, _)| k.clone())
                     .ok_or("missing repair target")?;
+                if let Status::Satisfied(run) = i.tasks[&key].status {
+                    if i.tasks[&key].spec.contract.is_some()
+                        && i.head == head
+                        && self.checked_proof(run).is_some()
+                    {
+                        self.gate_diagnoses.insert(run, head);
+                    }
+                }
                 self.repair(p, issue, key, reason)?;
             }
             (Merge { issue, .. }, Merged(sha)) => {

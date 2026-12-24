@@ -5,6 +5,8 @@ import BradOSCore
 struct MealPlanView: View {
     @EnvironmentObject var appState: AppState
     @StateObject private var viewModel: MealPlanViewModel
+    @State private var hasFinishedInitialLoad = false
+    @State private var widgetDaySelection: MealPlanDaySelection?
 
     init(apiClient: APIClientProtocol? = nil) {
         if let apiClient = apiClient {
@@ -40,6 +42,14 @@ struct MealPlanView: View {
                     await viewModel.forceRefresh()
                 }
                 #endif
+                hasFinishedInitialLoad = true
+                if let delivery = appState.mealPlanWidgetRouteDelivery {
+                    applyMealPlanWidgetRoute(delivery)
+                }
+            }
+            .onChange(of: appState.mealPlanWidgetRouteDelivery) { _, delivery in
+                guard hasFinishedInitialLoad, let delivery else { return }
+                applyMealPlanWidgetRoute(delivery)
             }
         }
     }
@@ -182,7 +192,9 @@ struct MealPlanView: View {
                 TodayFocusView(
                     plan: viewModel.visiblePlan,
                     changedSlots: viewModel.changedSlots,
-                    prepAheadMealIds: viewModel.prepAheadMealIds
+                    prepAheadMealIds: viewModel.prepAheadMealIds,
+                    widgetSelection: widgetDaySelection,
+                    recipeCache: viewModel.recipeCache
                 )
 
                 SaveToGroceryListButton(viewModel: viewModel)
@@ -242,6 +254,15 @@ struct MealPlanView: View {
         } message: {
             Text("Are you sure? This will start a fresh meal plan.")
         }
+    }
+
+    private func applyMealPlanWidgetRoute(_ delivery: MealPlanWidgetRouteDelivery) {
+        widgetDaySelection = MealPlanDaySelection(
+            deliveryId: delivery.id,
+            dayIndex: delivery.selectedDayIndex(in: viewModel.session),
+            todayDayIndex: delivery.todayDayIndex
+        )
+        appState.consumeMealPlanWidgetRouteDelivery(id: delivery.id)
     }
 }
 

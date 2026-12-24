@@ -215,7 +215,7 @@ struct PlanDetailView: View {
                 .disabled(isDeleting)
             }
         }
-        .alert("Delete Plan?", isPresented: $showingDeleteAlert) {
+        .alert("Delete Plan?" as LocalizedStringKey, isPresented: $showingDeleteAlert) {
             Button("Cancel", role: .cancel) {}
             Button("Delete", role: .destructive) {
                 Task { await deletePlan() }
@@ -223,7 +223,7 @@ struct PlanDetailView: View {
         } message: {
             Text("This will permanently delete this plan. Any mesocycles using this plan will not be affected.")
         }
-        .alert("Coming Soon", isPresented: $showingEditComingSoon) {
+        .alert("Coming Soon" as LocalizedStringKey, isPresented: $showingEditComingSoon) {
             Button("OK", role: .cancel) {}
         } message: {
             Text("Plan editing is not yet available. This feature is coming in a future update.")

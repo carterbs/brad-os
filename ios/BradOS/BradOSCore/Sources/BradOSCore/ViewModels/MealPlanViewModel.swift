@@ -37,7 +37,7 @@ public class MealPlanViewModel: ObservableObject {
     public var visiblePlan: [MealPlanEntry] { featureFlags.visibleEntries(in: currentPlan) }
 
     private let apiClient: APIClientProtocol
-    private let recipeCache: RecipeCacheService
+    public let recipeCache: RecipeCacheService
     private let remindersService: RemindersServiceProtocol
     private let cacheService: MealPlanCacheServiceProtocol
     private let userDefaults: UserDefaultsProtocol

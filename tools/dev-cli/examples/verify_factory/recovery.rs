@@ -38,9 +38,10 @@ pub(super) fn verify(path: &Path) -> Result<(), Box<dyn Error>> {
         let (_, fields) = row.split_once("<<").ok_or("missing decision")?;
         let (tuple, _) = fields.split_once(">>").ok_or("invalid decision")?;
         let tuple = tuple.replace("TRUE", "true").replace("FALSE", "false");
-        let (a, p, fresh, exact, blocked, bound, clear, revision, approved, result): (
+        let (a, p, fresh, exact, blocked, bound, clear, revision, approved, retry, result): (
             String,
             String,
+            bool,
             bool,
             bool,
             bool,
@@ -54,15 +55,34 @@ pub(super) fn verify(path: &Path) -> Result<(), Box<dyn Error>> {
         let actor = match a.as_str() {
             "Dot" => Actor::Dot,
             "Worker" => Actor::Worker,
+            "Reconciler" => Actor::Reconciler,
             "Provider" => Actor::Provider,
             _ => return Err(a.into()),
         };
+        if retry {
+            let i = s.issues.get_mut(&1).unwrap();
+            i.phase = Phase::Active;
+            let t = i.tasks.get_mut("plan").unwrap();
+            t.spec.kind = Kind::Code;
+            t.retries = 2;
+            t.status = Status::Blocked("retry budget exhausted".into());
+            let r = s.runs.get_mut(&1).unwrap();
+            r.parent = Some(0);
+            if revision {
+                s.feedback.insert(0, "already authorized".into());
+            }
+            if !bound {
+                r.started = None;
+            }
+        }
         let run = s.runs.get_mut(&1).unwrap();
         run.phase = match p.as_str() {
             "Launching" => RunPhase::Launching,
             "Running" => RunPhase::Running,
             "Unknown" => RunPhase::Unknown,
+            "Escalated" => RunPhase::Escalated,
             "Draining" => RunPhase::Draining,
+            "Stopped" if retry => RunPhase::Stopped("Transient".into()),
             "Stopped" => RunPhase::Stopped("blocked".into()),
             _ => return Err(p.into()),
         };
@@ -84,7 +104,19 @@ pub(super) fn verify(path: &Path) -> Result<(), Box<dyn Error>> {
                 .unwrap()
                 .status = Status::Satisfied(1);
         }
-        let action = if revision {
+        let action = if retry {
+            Recovery::RetryOnce {
+                revision: s.issues[&1].revision,
+                digest: s.issues[&1].digest.clone(),
+                head: s.issues[&1].head.clone(),
+                readiness: if approved {
+                    "verified".into()
+                } else {
+                    String::new()
+                },
+                rationale: "feedback".into(),
+            }
+        } else if revision {
             Recovery::Revise {
                 proposal: "next".into(),
                 digest: hash(&changed),
@@ -117,12 +149,15 @@ pub(super) fn verify(path: &Path) -> Result<(), Box<dyn Error>> {
             Ok(t) => {
                 let after = t.state;
                 if after.claims().len() != 1
-                    || after.runs[&1] != base.runs[&1]
+                    || after.runs[&1] != s.runs[&1]
                     || after.issues.len() != 1
                 {
                     return Err("ownership mismatch".into());
                 }
                 match (after.issues[&1].revision, after.runs[&2].parent) {
+                    (0, Some(1)) if retry && after.issues[&1].tasks["plan"].retries == 2 => {
+                        "RetryOnce"
+                    }
                     (0, Some(1)) if after.feedback[&1] == "feedback" => "Resume",
                     (1, None) if after.issues[&1].intent == changed && after.links["next"] == 1 => {
                         "Replan"
@@ -133,13 +168,13 @@ pub(super) fn verify(path: &Path) -> Result<(), Box<dyn Error>> {
         };
         if actual != result
             || !seen.insert((
-                a, p, fresh, exact, blocked, bound, clear, revision, approved,
+                a, p, fresh, exact, blocked, bound, clear, revision, approved, retry,
             ))
         {
             return Err(format!("recovery mismatch {row}").into());
         }
     }
-    if seen.len() != 1920 {
+    if seen.len() != 6144 {
         return Err("incomplete recovery exploration".into());
     }
     println!(
