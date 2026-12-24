@@ -1,3 +1,4 @@
+mod job;
 use crate::runner::{
     run_live_interrupted, spawn_in_process_group, terminate_process_group, LiveRunOpts,
     ProcessGroup,
@@ -213,6 +214,7 @@ struct ManagedProcess {
     process_group: ProcessGroup,
     stop_grace: Duration,
     stopped: bool,
+    startup: Option<std::path::PathBuf>,
 }
 
 impl ManagedProcess {
@@ -223,6 +225,7 @@ impl ManagedProcess {
         environment: &HashMap<String, String>,
         clear_environment: bool,
         stop_grace: Duration,
+        startup: Option<std::path::PathBuf>,
     ) -> Result<Self, String> {
         let mut command = Command::new(program);
         command.args(args);
@@ -234,6 +237,9 @@ impl ManagedProcess {
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit());
 
+        if let Some(path) = &startup {
+            command.stdout(std::fs::File::create_new(path).map_err(|e| e.to_string())?);
+        }
         let (child, process_group) = spawn_in_process_group(&mut command)
             .map_err(|error| format!("❌ Failed to start {label}: {error}"))?;
 
@@ -243,6 +249,7 @@ impl ManagedProcess {
             process_group,
             stop_grace,
             stopped: false,
+            startup,
         };
         if let Ok(Some(status)) = managed.process.try_wait() {
             let exit_code = status.code().unwrap_or(1);
@@ -258,6 +265,12 @@ impl ManagedProcess {
 
     fn pid(&self) -> u32 {
         self.process.id()
+    }
+
+    fn announced(&self, config: &IntegrationTestConfig, api: bool) -> bool {
+        self.startup
+            .as_ref()
+            .is_none_or(|path| job::announced(path, config, api))
     }
 
     fn has_exited(&mut self) -> bool {
@@ -318,10 +331,15 @@ impl Drop for ProcessSession {
 }
 
 pub fn run_integration_tests() -> i32 {
-    run_with_config(IntegrationTestConfig::from_env())
+    let worker = env::var_os("BRAD_FACTORY_WORKER_TEST").is_some();
+    if worker && env::vars_os().any(|(key, _)| key.as_encoded_bytes().starts_with(b"BRAD_IT_")) {
+        eprintln!("Worker fixtures require a fresh environment without BRAD_IT_ overrides");
+        return 1;
+    }
+    run_with_config(IntegrationTestConfig::from_env(), worker)
 }
 
-pub(crate) fn run_with_config(config: IntegrationTestConfig) -> i32 {
+fn run_with_config(mut config: IntegrationTestConfig, worker: bool) -> i32 {
     let interrupted = Arc::new(AtomicBool::new(false));
     let interrupted_for_signal = Arc::clone(&interrupted);
     if let Err(error) = ctrlc::set_handler(move || {
@@ -330,13 +348,27 @@ pub(crate) fn run_with_config(config: IntegrationTestConfig) -> i32 {
         eprintln!("⚠️  Unable to register signal handler: {error}");
     }
 
+    let directory = if worker {
+        job::home()
+    } else {
+        tempfile::tempdir()
+    };
+    let isolated_home = match directory {
+        Ok(directory) => directory,
+        Err(error) => {
+            eprintln!("❌ Unable to create isolated integration environment: {error}");
+            return 1;
+        }
+    };
+    let home = isolated_home.path();
+    let build_environment = worker.then(|| isolated_child_environment(home));
     println!("🔨 Building functions...");
     let build_status = run_live(
         "integration-build",
         &config.build_command,
         &config.build_args,
-        None,
-        false,
+        build_environment.as_ref(),
+        worker,
         config.stop_grace(),
         &interrupted,
     );
@@ -347,35 +379,48 @@ pub(crate) fn run_with_config(config: IntegrationTestConfig) -> i32 {
         return build_status;
     }
 
-    let _guards = match config.reserve_endpoints() {
+    let reservation = if worker {
+        let Some(user) = env::var_os("HOME") else {
+            eprintln!("Missing emulator cache home");
+            return 1;
+        };
+        job::prepare(
+            &mut config,
+            home,
+            &Path::new(&user).join(job::CACHE),
+            job::DIGEST,
+        )
+    } else {
+        config.reserve_endpoints()
+    };
+    let _guards = match reservation {
         Ok(guards) => guards,
         Err(error) => {
             eprintln!(
-                "unavailable integration endpoint (API {}, Firestore {}): {error}",
+                "unavailable integration endpoint or emulator (API {}, Firestore {}): {error}",
                 config.api_port, config.firestore_host
             );
             return 1;
         }
     };
-
-    let isolated_home = match tempfile::tempdir() {
-        Ok(directory) => directory,
-        Err(error) => {
-            eprintln!("❌ Unable to create isolated integration environment: {error}");
-            return 1;
-        }
-    };
-
+    if worker {
+        println!(
+            "Private fixture {} at {} and {}",
+            config.project, config.api_url, config.firestore_host
+        );
+    }
     // Drop the child processes before their isolated home and port locks.
     let mut session = ProcessSession::default();
     println!("🚀 Starting Firestore emulator (fresh database)...");
+    let emulator_environment = build_environment.unwrap_or_default();
     let firestore = match ManagedProcess::start(
         "Firestore emulator",
         &config.emulator_command,
         &config.emulator_args,
-        &HashMap::new(),
-        false,
+        &emulator_environment,
+        worker,
         config.stop_grace(),
+        worker.then(|| home.join("firestore.stdout")),
     ) {
         Ok(process) => process,
         Err(message) => {
@@ -416,6 +461,7 @@ pub(crate) fn run_with_config(config: IntegrationTestConfig) -> i32 {
         &api_environment,
         true,
         config.stop_grace(),
+        worker.then(|| home.join("api.stdout")),
     ) {
         Ok(process) => process,
         Err(message) => {
@@ -462,6 +508,13 @@ pub(crate) fn run_with_config(config: IntegrationTestConfig) -> i32 {
         &interrupted,
     );
     session.cleanup();
+
+    if worker && !job::closed(&config) {
+        eprintln!(
+            "Could not verify worker endpoint shutdown. Leave any remaining listener untouched."
+        );
+        return 1;
+    }
 
     if test_exit_code == 0 {
         println!("✅ Integration tests passed.");
@@ -524,7 +577,13 @@ fn wait_for_firestore(
         if !firestore_is_running(state) {
             return Readiness::ProcessExited;
         }
-        if TcpStream::connect_timeout(&address, Duration::from_millis(250)).is_ok() {
+        if state
+            .firestore
+            .as_ref()
+            .is_some_and(|child| child.announced(config, false))
+            && TcpStream::connect_timeout(&address, Duration::from_millis(250)).is_ok()
+            && firestore_is_running(state)
+        {
             return Readiness::Ready(start.elapsed().as_secs());
         }
         let elapsed = start.elapsed().as_secs();
@@ -549,7 +608,10 @@ fn wait_for_health(
         if !services_are_running(state) {
             return Readiness::ProcessExited;
         }
-        if health_check(config) && services_are_running(state) {
+        if state.api.as_ref().is_some_and(|child| {
+            child.announced(config, true) && health_check(config, child.startup.is_some())
+        }) && services_are_running(state)
+        {
             return Readiness::Ready(start.elapsed().as_secs());
         }
         let elapsed = start.elapsed().as_secs();
@@ -580,8 +642,15 @@ fn services_are_running(state: &mut ProcessState) -> bool {
     firestore_running && api_running
 }
 
-fn health_check(config: &IntegrationTestConfig) -> bool {
-    Command::new(&config.health_check_command)
+fn health_check(config: &IntegrationTestConfig, worker: bool) -> bool {
+    let mut probe = Command::new(&config.health_check_command);
+    if worker {
+        probe
+            .env_clear()
+            .env("PATH", env::var_os("PATH").unwrap_or_default())
+            .args(["-q", "--noproxy", "127.0.0.1", "--max-time", "2"]);
+    }
+    probe
         .args(["-s", "-f", &config.health_check_url])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -592,14 +661,16 @@ fn health_check(config: &IntegrationTestConfig) -> bool {
 
 fn isolated_child_environment(isolated_home: &Path) -> HashMap<String, String> {
     let mut environment = HashMap::new();
-    for key in ["PATH", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "TZ"] {
+    for key in ["PATH", "LANG", "LC_ALL", "TZ"] {
         if let Ok(value) = env::var(key) {
             environment.insert(key.to_string(), value);
         }
     }
 
     let home = isolated_home.to_string_lossy().into_owned();
-    environment.insert("HOME".to_string(), home.clone());
+    for key in ["HOME", "TMPDIR", "TMP", "TEMP"] {
+        environment.insert(key.to_string(), home.clone());
+    }
     environment.insert("XDG_CONFIG_HOME".to_string(), format!("{home}/.config"));
     environment.insert("XDG_CACHE_HOME".to_string(), format!("{home}/.cache"));
     environment.insert("XDG_DATA_HOME".to_string(), format!("{home}/.local/share"));
@@ -757,6 +828,9 @@ mod tests {
             environment.get("HOME").map(String::as_str),
             isolated_home.path().to_str()
         );
+        for key in ["TMPDIR", "TMP", "TEMP"] {
+            assert_eq!(environment[key], environment["HOME"]);
+        }
         assert!(!environment.contains_key("GOOGLE_APPLICATION_CREDENTIALS"));
 
         env::remove_var("BRAD_IT_STATE_FILE");
@@ -790,6 +864,7 @@ mod tests {
             &HashMap::new(),
             false,
             Duration::from_millis(250),
+            None,
         )
         .expect("start child");
         for _ in 0..40 {

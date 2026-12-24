@@ -53,6 +53,16 @@ describe('factory-worker-test', () => {
     expect(result.stdout).toBe('["first","two words"]');
   });
 
+  it('selects disposable integration fixtures for worker commands', () => {
+    const result = spawnSync(
+      wrapperPath,
+      [process.execPath, '-p', "process.env['BRAD_FACTORY_WORKER_TEST']"],
+      { encoding: 'utf8', env: withPinnedNode(path.join(makeTempDirectory(), 'bin')) },
+    );
+    expect(result.status).toBe(0);
+    expect(result.stdout.trim()).toBe('1');
+  });
+
   it('returns the child command exit status', () => {
     const binDirectory = path.join(makeTempDirectory(), 'bin');
     const result = spawnSync(wrapperPath, [process.execPath, '-e', 'process.exit(37)'], {
