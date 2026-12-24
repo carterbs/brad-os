@@ -23,8 +23,12 @@ Both reads must confirm quiescence. For an override checkpoint, the service
 also requires an explicit full, nonempty transcript with no provider error;
 matching quiet stop reads by themselves cannot prove that work was retained.
 Before admitting the successor it checks that the chosen runner supports
-resuming that exact saved thread. If not, the verified checkpoint remains
-stored and the task is blocked without a successor. These checks rely on
+resuming that exact saved thread. After route selection, it blocks any VM or
+refresh route that would discard the resume binding. Before `turn/start`, it
+reads the resumed thread again and requires the complete thread snapshot to
+match the verified checkpoint digest. A matching thread ID and launch settings
+alone do not prove that the transcript survived. A missing or changed
+checkpoint blocks the successor before its turn starts. These checks rely on
 exclusive App Server ownership. They cannot prove that detached OS processes
 have stopped. Enforce isolation and process containment on the host.
 

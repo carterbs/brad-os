@@ -343,6 +343,44 @@ pub(super) fn verify_unsupported_resume(path: &Path) -> Result<(), Box<dyn Error
     Ok(())
 }
 
+pub(super) fn verify_missing_resume_evidence(path: &Path) -> Result<(), Box<dyn Error>> {
+    let states = projections(path)?;
+    if !states.iter().any(|state| {
+        state[0] == "Active"
+            && state[1] == "Blocked"
+            && state[2] == "None"
+            && state[3] == "Blocked"
+            && state[5] == "true"
+            && state[6] == "0"
+            && state[13] == "Verified"
+            && state[15] == "true"
+            && state[16] == "true"
+    }) {
+        return Err("resumed thread without the verified transcript was not blocked".into());
+    }
+    println!("Resumed thread without the exact verified transcript blocks before successor launch");
+    Ok(())
+}
+
+pub(super) fn verify_route_drop(path: &Path) -> Result<(), Box<dyn Error>> {
+    let states = projections(path)?;
+    if !states.iter().any(|state| {
+        state[0] == "Active"
+            && state[1] == "Blocked"
+            && state[2] == "None"
+            && state[3] == "Blocked"
+            && state[5] == "true"
+            && state[6] == "0"
+            && state[13] == "Verified"
+            && state[15] == "true"
+            && state[16] == "true"
+    }) {
+        return Err("route that drops the verified resume binding was not blocked".into());
+    }
+    println!("VM or refresh route that drops the verified resume binding blocks admission");
+    Ok(())
+}
+
 pub(super) fn verify_unsafe(root: &Path, jar: &Path, temp: &Path) -> Result<(), Box<dyn Error>> {
     let dir = temp.join("UnsafeTaskOverride");
     fs::create_dir(&dir)?;

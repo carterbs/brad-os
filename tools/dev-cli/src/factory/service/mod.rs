@@ -283,6 +283,45 @@ fn worker_thread<'a>(
     }
 }
 
+fn checkpoint_resume<'a>(
+    state: &'a Snapshot,
+    attempt: &Run,
+    prior: Option<&Binding>,
+    selected_thread: Option<&str>,
+) -> Result<Option<codex::ResumeCheckpoint<'a>>, &'static str> {
+    let Some(parent_id) = attempt.parent else {
+        return Ok(None);
+    };
+    let Some(parent) = state.runs.get(&parent_id) else {
+        return Err("verified checkpoint parent is missing");
+    };
+    let Some(digest) = parent.checkpoint_digest.as_deref() else {
+        return Ok(None);
+    };
+    let retained_binding = prior.is_some_and(|binding| {
+        binding.run() == parent_id
+            && parent.issue == attempt.issue
+            && parent.key == attempt.key
+            && parent.revision == attempt.revision
+            && parent
+                .session
+                .as_deref()
+                .and_then(|session| Binding::restore(session).ok())
+                .as_ref()
+                == Some(binding)
+            && selected_thread == Some(binding.thread())
+    });
+    if !retained_binding {
+        return Err("selected route discarded the verified checkpoint resume binding");
+    }
+    Ok(Some(codex::ResumeCheckpoint {
+        issue: parent.issue,
+        task: &parent.key,
+        revision: parent.revision,
+        digest,
+    }))
+}
+
 #[test]
 fn only_assigned_native_checks_get_read_only_vm() {
     let mut task = fixtures::spec();
@@ -969,6 +1008,19 @@ impl Service {
             reserved.is_some(),
             refresh || tools_only,
         );
+        let resume_checkpoint = match checkpoint_resume(&state, attempt, prior.as_ref(), resume_thread)
+        {
+            Ok(checkpoint) => checkpoint,
+            Err(_) => {
+                return self.report(
+                    run,
+                    Report::Blocked(
+                        "selected execution route cannot preserve the verified checkpoint".into(),
+                    ),
+                )
+            }
+        };
+        let resume_binding = resume_thread.and_then(|_| prior.as_ref());
         if review {
             let problem = self
                 .db
@@ -1073,7 +1125,8 @@ impl Service {
             &instructions,
             &text,
             schema,
-            resume_thread,
+            resume_binding,
+            resume_checkpoint,
             |thread| {
                 self.db.arm_launch(key, &tag, thread)?;
                 Ok(tag)
@@ -1081,6 +1134,21 @@ impl Service {
         );
         let (thread, turn) = match result {
             Ok(ids) => ids,
+            Err(e) if e == codex::socket::RESUME_CHECKPOINT_UNVERIFIED => {
+                let state = self.db.snapshot()?;
+                if let Some(evidence) = self.db.launch_evidence(&state, run)? {
+                    if !self.db.seal_unsent(&evidence)? {
+                        return Err("unverified checkpoint launch could not be sealed".into());
+                    }
+                }
+                self.health.clear("launch", now()?)?;
+                return self.report(
+                    run,
+                    Report::Blocked(
+                        "resumed thread did not retain the verified checkpoint".into(),
+                    ),
+                );
+            }
             Err(e) => {
                 eprintln!("launch {run} unresolved: {e}");
                 let at = now()?;
@@ -1564,6 +1632,67 @@ fn fixture_agents(manifest: &Path) -> Agents {
 pub(super) mod tests {
     use super::*;
     use crate::factory::fixtures::{agree, policy};
+
+    fn checkpoint_fixture_run(
+        parent: Option<u64>,
+        session: Option<String>,
+        checkpoint_digest: Option<String>,
+    ) -> Run {
+        Run {
+            waited: 0,
+            quarantine: None,
+            issue: 1,
+            key: "a".into(),
+            runner: "local".into(),
+            slot: 0,
+            parent,
+            session,
+            model: Model::Luna,
+            effort: "medium".into(),
+            expected_provider_model: None,
+            actual_provider_model: None,
+            actual_effort: None,
+            override_request: None,
+            checkpoint_digest,
+            resources: Default::default(),
+            phase: RunPhase::Stopped("fixture stop".into()),
+            assigned: 1,
+            started: Some(1),
+            stopped: Some(2),
+            revision: 3,
+            deps: Default::default(),
+        }
+    }
+
+    #[test]
+    fn selected_vm_and_refresh_routes_cannot_drop_checkpoint_resume_binding() {
+        let prior = Binding::new(2, "old-thread".into(), "old-turn".into()).unwrap();
+        let mut state = Snapshot::default();
+        state.runs.insert(
+            2,
+            checkpoint_fixture_run(
+                None,
+                Some(serde_json::to_string(&prior).unwrap()),
+                Some("verified-checkpoint".into()),
+            ),
+        );
+        let attempt = checkpoint_fixture_run(Some(2), None, None);
+
+        let mut vm_prompt = json!({"task":{"kind":"Code","paths":["src/task.rs"]}});
+        let vm_thread = worker_thread(&mut vm_prompt, Some(&prior), true, false);
+        assert_eq!(vm_thread, None);
+        assert!(checkpoint_resume(&state, &attempt, Some(&prior), vm_thread).is_err());
+
+        let mut refresh_prompt = json!({"task":{"kind":"Code","paths":["src/task.rs"]}});
+        let refresh_thread = worker_thread(&mut refresh_prompt, Some(&prior), false, true);
+        assert_eq!(refresh_thread, None);
+        assert!(checkpoint_resume(&state, &attempt, Some(&prior), refresh_thread).is_err());
+
+        let resumed = checkpoint_resume(&state, &attempt, Some(&prior), Some(prior.thread()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(resumed.digest, "verified-checkpoint");
+    }
 
     #[test]
     fn restart_pins_settings_and_excludes_competing_executors() {

@@ -4,6 +4,24 @@ use super::Signal;
 use serde::Deserialize;
 use serde_json::Value;
 
+pub(in crate::factory) fn checkpoint_digest(
+    issue: u64,
+    task: &str,
+    revision: u64,
+    binding: &super::Binding,
+    snapshot: &Value,
+) -> String {
+    super::super::hash(&(
+        issue,
+        task,
+        revision,
+        binding.run(),
+        binding.thread(),
+        binding.turn(),
+        snapshot,
+    ))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Answer {

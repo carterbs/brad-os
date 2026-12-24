@@ -412,15 +412,13 @@ impl Service {
                             .session
                             .clone()
                             .ok_or("checkpoint has no bound session")?;
-                        let digest = hash(&(
+                        let digest = codex::snapshot::checkpoint_digest(
                             attempt.issue,
                             &attempt.key,
                             attempt.revision,
-                            run,
-                            binding.thread(),
-                            binding.turn(),
+                            &binding,
                             &snapshot,
-                        ));
+                        );
                         Report::Checkpointed { session, digest }
                     }
                 }

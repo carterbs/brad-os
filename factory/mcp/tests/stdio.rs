@@ -495,10 +495,13 @@ struct ProviderFixture {
     turns: BTreeMap<String, String>,
     interrupted: bool,
     resumed: bool,
+    successor_started: bool,
     interrupt_count: usize,
     resume_count: usize,
+    resumed_turn_start_count: usize,
     ambiguous_interrupt: bool,
     missing_checkpoint_transcript: bool,
+    resume_loses_checkpoint: bool,
     resumed_prompt: Option<Value>,
     retained_transcript_seen: bool,
     methods: Vec<String>,
@@ -611,6 +614,8 @@ fn serve_provider_connection(stream: TcpStream, state: &Arc<Mutex<ProviderFixtur
                     assert_eq!(prompt["issue"], 1);
                     assert_eq!(prompt["run"], 5);
                     assert_eq!(prompt["task"]["key"], "a");
+                    fixture.resumed_turn_start_count += 1;
+                    fixture.successor_started = true;
                     fixture.resumed_prompt = Some(prompt);
                     fixture.turns.insert(thread_id.into(), "astra-turn".into());
                     json!({"turn":{"id":"astra-turn"}})
@@ -657,7 +662,8 @@ fn serve_provider_connection(stream: TcpStream, state: &Arc<Mutex<ProviderFixtur
                     panic!("read before thread launch: {thread_id}")
                 });
                 let original_interrupted = thread_id == "luna-thread" && fixture.interrupted;
-                let idle_checkpoint = original_interrupted && !fixture.resumed;
+                let idle_checkpoint = original_interrupted
+                    && (!fixture.resumed || !fixture.successor_started);
                 let original_turn = if thread_id == "luna-thread" {
                     "luna-turn"
                 } else {
@@ -678,7 +684,19 @@ fn serve_provider_connection(stream: TcpStream, state: &Arc<Mutex<ProviderFixtur
                         ]
                     })
                 };
-                let history = if thread_id == "luna-thread" && fixture.resumed {
+                let history = if thread_id == "luna-thread"
+                    && fixture.resumed
+                    && !fixture.successor_started
+                    && fixture.resume_loses_checkpoint
+                {
+                    json!([{"id":"different-latest","status":"completed","error":null,
+                        "itemsView":"full","items":[{"type":"agentMessage","text":"not retained"}]}])
+                } else if thread_id == "luna-thread"
+                    && fixture.resumed
+                    && !fixture.successor_started
+                {
+                    json!([retained])
+                } else if thread_id == "luna-thread" && fixture.resumed {
                     fixture.retained_transcript_seen = true;
                     json!([
                         retained,
@@ -710,6 +728,7 @@ enum HandoffScenario {
     Success,
     MissingTranscript,
     ResumeUnsupported,
+    ResumeLosesCheckpoint,
 }
 
 #[test]
@@ -725,6 +744,11 @@ fn model_override_blocks_confirmed_stop_without_checkpoint_transcript() {
 #[test]
 fn model_override_blocks_when_runner_cannot_resume_checkpoint() {
     run_model_override_scenario(HandoffScenario::ResumeUnsupported);
+}
+
+#[test]
+fn model_override_blocks_when_resumed_thread_loses_verified_checkpoint() {
+    run_model_override_scenario(HandoffScenario::ResumeLosesCheckpoint);
 }
 
 fn run_model_override_scenario(scenario: HandoffScenario) {
@@ -784,6 +808,7 @@ fn run_model_override_scenario(scenario: HandoffScenario) {
     let provider_state = Arc::new(Mutex::new(ProviderFixture {
         ambiguous_interrupt: true,
         missing_checkpoint_transcript: scenario == HandoffScenario::MissingTranscript,
+        resume_loses_checkpoint: scenario == HandoffScenario::ResumeLosesCheckpoint,
         ..ProviderFixture::default()
     }));
     let stop_provider = Arc::new(AtomicBool::new(false));
@@ -918,7 +943,10 @@ fn run_model_override_scenario(scenario: HandoffScenario) {
     service = Service::open(&db_path, policy.clone(), agents.clone(), &repo, None, false)
         .unwrap();
     service.step().unwrap();
-    if scenario != HandoffScenario::Success {
+    if matches!(
+        scenario,
+        HandoffScenario::MissingTranscript | HandoffScenario::ResumeUnsupported
+    ) {
         let snapshot = Store::open_existing(&db_path, policy.clone())
             .unwrap()
             .snapshot()
@@ -938,7 +966,7 @@ fn run_model_override_scenario(scenario: HandoffScenario) {
                 assert!(snapshot.runs[&2].checkpoint_digest.is_some());
                 assert!(snapshot.issues[&1].tasks["a"].settings_override.is_some());
             }
-            HandoffScenario::Success => unreachable!(),
+            HandoffScenario::Success | HandoffScenario::ResumeLosesCheckpoint => unreachable!(),
         }
         service.step().unwrap();
         let unchanged = Store::open_existing(&db_path, policy.clone())
@@ -959,6 +987,45 @@ fn run_model_override_scenario(scenario: HandoffScenario) {
         assert!(!provider.methods.iter().any(|method| method == "thread/resume"));
         drop(provider);
         drop((service, client));
+        stop_provider.store(true, Ordering::SeqCst);
+        provider_thread.join().unwrap();
+        return;
+    }
+    if scenario == HandoffScenario::ResumeLosesCheckpoint {
+        let snapshot = Store::open_existing(&db_path, policy.clone())
+            .unwrap()
+            .snapshot()
+            .unwrap();
+        assert!(snapshot.runs[&2].stopped.is_some());
+        assert!(snapshot.runs[&2].checkpoint_digest.is_some());
+        assert_eq!(snapshot.runs[&4].phase, RunPhase::Running);
+        assert_eq!(snapshot.runs[&5].parent, Some(2));
+        assert_ne!(snapshot.runs[&5].phase, RunPhase::Running);
+        assert!(snapshot.runs[&5].session.is_none());
+        assert_eq!(snapshot.claims().len(), 1);
+        assert_eq!(snapshot.overrides["restart-handoff"].status, OverrideStatus::Blocked);
+        assert_eq!(snapshot.overrides["restart-handoff"].successor_run, Some(5));
+        assert_eq!(snapshot.runs.values().filter(|run| run.parent == Some(2)).count(), 1);
+        {
+            let provider = provider_state.lock().unwrap();
+            assert_eq!(provider.resume_count, 1);
+            assert_eq!(provider.resumed_turn_start_count, 0);
+            assert!(!provider.retained_transcript_seen);
+            assert!(provider.resumed_prompt.is_none());
+        }
+        drop(service);
+        service = Service::open(&db_path, policy.clone(), agents.clone(), &repo, None, false)
+            .unwrap();
+        service.step().unwrap();
+        let after_restart = Store::open_existing(&db_path, policy.clone()).unwrap();
+        after_restart.verify_replay().unwrap();
+        assert_eq!(after_restart.snapshot().unwrap().claims().len(), 1);
+        let actual = client.call(4, "live_get_request", json!({"request_id":"restart-handoff"}));
+        assert_eq!(actual["override"]["handoff"]["status"], "blocked");
+        assert_eq!(actual["override"]["handoff"]["previous_run"], 2);
+        assert_eq!(actual["override"]["handoff"]["successor_run"], 5);
+        assert_eq!(actual["override"]["actual"]["tier"], Value::Null);
+        drop((service, client, after_restart));
         stop_provider.store(true, Ordering::SeqCst);
         provider_thread.join().unwrap();
         return;

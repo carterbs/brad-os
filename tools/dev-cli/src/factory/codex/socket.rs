@@ -1,5 +1,6 @@
 //! Synchronous transport for a dedicated, trusted loopback App Server.
 //! The durable caller owns operation keys. Never retry an ambiguous launch.
+use super::{Binding, ResumeCheckpoint};
 use crate::factory::service::identity;
 use serde_json::{json, Value};
 use std::net::{Ipv4Addr, TcpStream};
@@ -67,6 +68,8 @@ pub(in crate::factory) const EVENT_COUNT: &str = "Codex event count exceeded";
 pub(in crate::factory) const EVENT_BYTES: &str = "Codex event bytes exceeded";
 pub(in crate::factory) const RESPONSE_TIMEOUT: &str = "Codex response timeout";
 pub(in crate::factory) const TRANSPORT: &str = "Codex App Server transport failure";
+pub(in crate::factory) const RESUME_CHECKPOINT_UNVERIFIED: &str =
+    "resumed Codex thread did not retain the verified checkpoint";
 
 trait Stream: std::io::Read + std::io::Write + Send {
     fn timeout(&self, duration: Duration) -> std::io::Result<()>;
@@ -268,14 +271,18 @@ impl Socket {
         instructions: &str,
         prompt: &str,
         schema: Value,
-        resume: Option<&str>,
+        resume: Option<&Binding>,
+        checkpoint: Option<ResumeCheckpoint<'_>>,
         before_send: impl FnOnce(&str) -> Result<String, String>,
     ) -> Result<(String, String), String> {
         if !std::path::Path::new(cwd).is_absolute()
             || [model, effort, prompt].iter().any(|s| s.trim().is_empty())
-            || resume.is_some_and(|v| v.trim().is_empty())
+            || resume.is_some_and(|binding| binding.thread().trim().is_empty())
         {
             return Err("invalid Codex assignment".into());
+        }
+        if checkpoint.is_some() && resume.is_none() {
+            return Err(RESUME_CHECKPOINT_UNVERIFIED.into());
         }
         let mut params = json!({
             "model":model,"modelProvider":"openai","cwd":cwd,"developerInstructions":instructions,
@@ -302,8 +309,8 @@ impl Socket {
             params["config"]["shell_environment_policy"]["set"]["BRAD_VM_LEASE"] =
                 json!(credential);
         }
-        let method = if let Some(thread) = resume {
-            params["threadId"] = json!(thread);
+        let method = if let Some(binding) = resume {
+            params["threadId"] = json!(binding.thread());
             "thread/resume"
         } else {
             params["ephemeral"] = json!(false);
@@ -315,7 +322,9 @@ impl Socket {
             || started["model"] != model
             || started["reasoningEffort"] != effort
             || started["cwd"] != cwd
-            || resume.is_some_and(|s| s != thread || started["thread"]["status"]["type"] != "idle")
+            || resume.is_some_and(|binding| {
+                binding.thread() != thread || started["thread"]["status"]["type"] != "idle"
+            })
             || if let Some(access) = artifact {
                 !access.matches(&started)
             } else {
@@ -331,6 +340,24 @@ impl Socket {
             || started["approvalsReviewer"] != "user"
         {
             return Err("unexpected Codex execution settings".into());
+        }
+        if let Some(expected) = checkpoint {
+            let Some(binding) = resume else {
+                return Err(RESUME_CHECKPOINT_UNVERIFIED.into());
+            };
+            let snapshot = self
+                .read(thread)
+                .map_err(|_| RESUME_CHECKPOINT_UNVERIFIED.to_owned())?;
+            if super::snapshot::checkpoint_digest(
+                expected.issue,
+                expected.task,
+                expected.revision,
+                binding,
+                &snapshot,
+            ) != expected.digest
+            {
+                return Err(RESUME_CHECKPOINT_UNVERIFIED.into());
+            }
         }
         let tag = before_send(thread)?;
         let turn = self.call(
@@ -689,7 +716,10 @@ pub(in crate::factory) mod tests {
                     "instructions",
                     "prompt",
                     json!({}),
-                    previous,
+                    previous
+                        .map(|thread| Binding::new(1, thread.into(), "prior".into()).unwrap())
+                        .as_ref(),
+                    None,
                     |_| Ok("fixture".into()),
                 )
                 .unwrap_err();
@@ -744,6 +774,7 @@ pub(in crate::factory) mod tests {
                 "prompt",
                 json!({}),
                 None,
+                None,
                 |_| Ok("fixture".into()),
             );
             assert_eq!(result.is_ok(), ok);
@@ -755,6 +786,11 @@ pub(in crate::factory) mod tests {
         "approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"workspaceWrite","networkAccess":false}})
     }
     fn launch(socket: &mut Socket, resume: Option<&str>) -> Result<(String, String), String> {
+        let binding = resume.map(|thread| Binding {
+            run: 1,
+            thread: thread.into(),
+            turn: "prior".into(),
+        });
         socket.launch(
             None,
             None,
@@ -765,7 +801,8 @@ pub(in crate::factory) mod tests {
             "instructions",
             "prompt",
             json!({"type":"object"}),
-            resume,
+            binding.as_ref(),
+            None,
             |_| Ok("fixture".into()),
         )
     }
@@ -812,6 +849,70 @@ pub(in crate::factory) mod tests {
             assert!(s.events().is_empty());
             s.interrupt("task", turn).unwrap();
         }
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn resumed_thread_must_retain_checkpoint_before_turn_start() {
+        let binding = Binding::new(7, "task".into(), "prior-turn".into()).unwrap();
+        let checkpoint = json!({
+            "id":"task",
+            "status":{"type":"idle"},
+            "turns":[{"id":"prior-turn","status":"interrupted","error":null,
+                "itemsView":"full","items":[{"type":"userMessage","text":"saved work"},
+                    {"type":"agentMessage","text":"retained progress"}]}]
+        });
+        let digest = super::super::snapshot::checkpoint_digest(1, "a", 3, &binding, &checkpoint);
+        let expected = ResumeCheckpoint {
+            issue: 1,
+            task: "a",
+            revision: 3,
+            digest: &digest,
+        };
+        let (socket, server) = serve(move |ws| {
+            init(ws);
+            let request = take(ws, "thread/resume");
+            assert_eq!(request["params"]["threadId"], "task");
+            reply(ws, &request, settings());
+            let read = take(ws, "thread/read");
+            assert_eq!(read["params"]["threadId"], "task");
+            assert_eq!(read["params"]["includeTurns"], true);
+            reply(
+                ws,
+                &read,
+                json!({"thread":{"id":"task","status":{"type":"idle"},
+                    "turns":[{"id":"different-latest","status":"completed","error":null,
+                        "itemsView":"full","items":[{"type":"agentMessage","text":"not the checkpoint"}]}]}}),
+            );
+            ws.get_mut().timeout(Duration::from_millis(200)).unwrap();
+            assert!(matches!(
+                ws.read(),
+                Err(tungstenite::Error::Io(error))
+                    if error.kind() == io::ErrorKind::TimedOut
+            ));
+        });
+        let mut socket = socket.unwrap();
+        let before_send = Cell::new(false);
+        let result = socket.launch(
+            None,
+            None,
+            None,
+            "worker",
+            "medium",
+            "/worker",
+            "instructions",
+            "prompt",
+            json!({"type":"object"}),
+            Some(&binding),
+            Some(expected),
+            |_| {
+                before_send.set(true);
+                Ok("fixture".into())
+            },
+        );
+        assert_eq!(result.unwrap_err(), RESUME_CHECKPOINT_UNVERIFIED);
+        assert!(!before_send.get());
+        drop(socket);
         server.join().unwrap();
     }
 

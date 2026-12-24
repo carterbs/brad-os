@@ -75,6 +75,16 @@ pub struct Binding {
     turn: String,
 }
 
+/// The exact stopped transcript a resumed worker must still be able to read
+/// before the executor sends its successor turn.
+#[derive(Clone, Copy)]
+pub(crate) struct ResumeCheckpoint<'a> {
+    pub issue: u64,
+    pub task: &'a str,
+    pub revision: u64,
+    pub digest: &'a str,
+}
+
 impl Binding {
     pub fn new(run: u64, thread: String, turn: String) -> Result<Self, String> {
         if run == 0 || thread.trim().is_empty() || turn.trim().is_empty() {

@@ -1,7 +1,8 @@
 ------------------------ MODULE TaskOverride ------------------------
 EXTENDS Naturals, Contract
 
-CONSTANT Unsafe, CheckpointEvidence, ResumeEnabled
+CONSTANT Unsafe, CheckpointEvidence, ResumeEnabled,
+    ResumeEvidence, ResumeRoutePreserved
 
 \* state is a finite scheduler projection:
 \* <<target, phase, owner, requestStatus, overlay, stopProof, successors,
@@ -87,13 +88,33 @@ BlockUnsupportedResume ==
     /\ ~state[17]
     /\ state' = [state EXCEPT ![2] = "Blocked", ![4] = "Blocked"]
 
+BlockMissingResumeEvidence ==
+    /\ state[1] = "Active"
+    /\ state[3] = "None"
+    /\ state[4] = "CheckpointVerified"
+    /\ state[14] = "Verified"
+    /\ state[17]
+    /\ ~ResumeEvidence
+    /\ state' = [state EXCEPT ![2] = "Blocked", ![4] = "Blocked"]
+
+BlockRouteDroppingResume ==
+    /\ state[1] = "Active"
+    /\ state[3] = "None"
+    /\ state[4] = "CheckpointVerified"
+    /\ state[14] = "Verified"
+    /\ state[17]
+    /\ ResumeEvidence
+    /\ ~ResumeRoutePreserved
+    /\ state' = [state EXCEPT ![2] = "Blocked", ![4] = "Blocked"]
+
 LaunchSuccessor ==
     /\ state[3] = "None"
     /\ state[7] = 0
     /\ state[5]
     /\ state[12]
     /\ IF state[1] = "Active"
-          THEN state[4] = "CheckpointVerified" /\ state[14] = "Verified" /\ state[17]
+          THEN state[4] = "CheckpointVerified" /\ state[14] = "Verified"
+               /\ state[17] /\ ResumeEvidence /\ ResumeRoutePreserved
           ELSE state[4] = "Queued"
     /\ state' = [state EXCEPT
           ![2] = "SuccessorLaunching",
@@ -144,6 +165,8 @@ Next ==
     \/ VerifyCheckpoint
     \/ BlockMissingCheckpointEvidence
     \/ BlockUnsupportedResume
+    \/ BlockMissingResumeEvidence
+    \/ BlockRouteDroppingResume
     \/ LaunchSuccessor
     \/ VerifyEffectiveSettings
     \/ MismatchedEffectiveSettings
@@ -170,6 +193,7 @@ Safety ==
     /\ IF state[8] = "Mismatch" THEN state[4] = "Blocked" ELSE TRUE
     /\ IF state[1] = "Active" /\ state[3] = "Successor"
           THEN state[14] = "Verified" /\ state[16] /\ state[17]
+               /\ ResumeEvidence /\ ResumeRoutePreserved
           ELSE TRUE
 
 Spec == Init /\ [][Next]_state
