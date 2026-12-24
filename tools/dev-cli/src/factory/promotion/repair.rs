@@ -280,7 +280,11 @@ pub(in crate::factory::promotion) fn run<G: GitHubProvider>(
     let range = history(root, &main)?;
     let eligible = receipts(&snapshot, &range)?;
     let threshold = policy.release_count as usize;
-    let cutoff = supersede::cutoff(&old_dir, &s, threshold)?;
+    let cutoff = replace::cutoff(&old_dir, &s, threshold)?;
+    let replacement = old_dir
+        .join(replace::PROOF)
+        .try_exists()
+        .map_err(|_| STALE)?;
     let n = s.issues.len();
     let old: Candidate = read(&old_dir.join("candidate.json"))?;
     if n == 0
@@ -464,14 +468,21 @@ pub(in crate::factory::promotion) fn run<G: GitHubProvider>(
         let name = entry.map_err(|_| STALE)?.file_name();
         if name != "candidate.json"
             && name != "repair.json"
-            && !(n > threshold && name == supersede::PROOF)
+            && !(replacement && name == replace::PROOF)
+            && !(!replacement && n > threshold && name == supersede::PROOF)
         {
             return Err("unexpected previous evidence".into());
         }
     }
     record(&dir, "candidate.json", json!(candidate))?;
     record(&dir, "repair.json", receipt.clone())?;
-    if n > threshold {
+    if replacement {
+        record(
+            &dir,
+            replace::PROOF,
+            replace::scope(&new, &s.issues, &candidate, threshold),
+        )?;
+    } else if n > threshold {
         supersede::carry(&old_dir, &dir, &receipt)?;
     }
     if tip != head {

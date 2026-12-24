@@ -28,7 +28,13 @@ fn protected_project_refresh_uses_only_the_original_verified_submission() {
     scenario(Scenario::Refreshed);
 }
 
+#[test]
+fn replace_a_closed_batch_freezes_the_full_pinned_tip_once() {
+    scenario(Scenario::Replace);
+}
+
 enum Scenario {
+    Replace,
     Clean,
     Conflict,
     LaterEdit,
@@ -40,9 +46,12 @@ fn scenario(case: Scenario) {
     let conflict = !matches!(case, Scenario::Clean);
     let advance = matches!(
         case,
-        Scenario::LaterEdit | Scenario::Synced | Scenario::Refreshed
+        Scenario::LaterEdit | Scenario::Synced | Scenario::Refreshed | Scenario::Replace
     );
-    let sync = matches!(case, Scenario::Synced | Scenario::Refreshed);
+    let sync = matches!(
+        case,
+        Scenario::Synced | Scenario::Refreshed | Scenario::Replace
+    );
     let refresh = matches!(case, Scenario::Refreshed);
     let f = fixture().unwrap();
     let root = &f.root;
@@ -260,6 +269,173 @@ fn scenario(case: Scenario) {
         }
         g
     };
+    if matches!(case, Scenario::Replace) {
+        let tip = commit(root, "tools/helper", "new", "tooling after last receipt").unwrap();
+        run(&["push", "origin", "integration"]);
+        let main = run(&["rev-parse", "main"]);
+        let args = format!("replace --config {} --pr 23 --batch {prior} --previous {published} --base {main} --through {tip}", config.display());
+        let split = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+        let request = |s: &str, status: &str, merged: bool| {
+            batch::replace::run(&split(s), |b| {
+                if b != state.preview.branch() {
+                    return MockGitHub::new(&f);
+                }
+                let mut g = provider(b);
+                let pr = g.pr.as_mut().unwrap();
+                pr.state = status.into();
+                pr.merged = merged;
+                g
+            })
+        };
+        let replace = |s: &str| request(s, "closed", false);
+        for bad in [
+            "replace",
+            &args.replace(&tip, "HEAD"),
+            &args.replace(&prior, "old"),
+            &args.replace(&published, old),
+            &args.replace(&main, old),
+            &args.replace(&tip, &repair),
+            &args.replace("--pr 23", "--pr 24"),
+        ] {
+            assert!(replace(bad).is_err());
+        }
+        assert!(request(&args, "open", false).is_err());
+        assert!(request(&args, "closed", true).is_err());
+        for name in ["hold.json", "dot.json"] {
+            fs::write(archive.join(name), "hold").unwrap();
+            assert!(replace(&args).is_err());
+            fs::remove_file(archive.join(name)).unwrap();
+        }
+        // Interrupt the final atomic save. Refuse pre-existing evidence on retry.
+        let tmp = d.join("active.tmp");
+        fs::write(&tmp, "busy").unwrap();
+        assert!(replace(&args).is_err());
+        fs::remove_file(tmp).unwrap();
+        let pending: Value =
+            serde_json::from_slice(&fs::read(archive.join("replacement-plan.json")).unwrap())
+                .unwrap();
+        let stray = d
+            .join(pending["scope"]["batch"].as_str().unwrap())
+            .join("receipt.json");
+        fs::write(&stray, "unrelated").unwrap();
+        assert!(replace(&args).is_err());
+        fs::remove_file(stray).unwrap();
+        assert_eq!(state, load());
+        let result = replace(&args).unwrap();
+        let next = load();
+        assert_eq!(result["head"], tip);
+        assert_eq!(next.preview.sync_sha, tip);
+        assert_eq!(next.preview.integration_sha, tip);
+        assert_ne!(next.preview.branch(), state.preview.branch());
+        assert_eq!(next.issues, vec![1, 2, 3]);
+        assert!(
+            next.promotion_pr.is_none() && next.candidate_qa.is_none() && next.dot_marker.is_none()
+        );
+        assert_eq!(next.writes, WriteCounts::default());
+        assert_eq!(
+            fs::read_to_string(archive.join("qa-report.json")).unwrap(),
+            "failed"
+        );
+        assert_eq!(
+            serde_json::from_slice::<PromotionState>(
+                &fs::read(archive.join("retired.json")).unwrap()
+            )
+            .unwrap(),
+            state
+        );
+        assert!(replace(&args).is_err());
+        let new_dir = d.join(next.preview.identity());
+        assert!(!new_dir.join("receipt.json").exists());
+        let proof = new_dir.join("replacement.json");
+        let bytes = fs::read(&proof).unwrap();
+        fs::write(&proof, "{}").unwrap();
+        assert!(batch::with_provider(&config, true, provider).is_err());
+        fs::write(&proof, bytes).unwrap();
+        commit(root, "tools/helper", "moved", "later unrelated").unwrap();
+        run(&["push", "origin", "integration"]);
+        batch::with_provider(&config, true, |branch| {
+            assert_eq!(branch, next.preview.branch());
+            let mut g = MockGitHub::new(&f);
+            g.create_mode = "accepted";
+            g
+        })
+        .unwrap();
+        let opened = load();
+        assert_eq!(opened.writes.promotion_pr_create, 1);
+        assert_eq!(opened.promotion_pr.as_ref().unwrap().head_sha, tip);
+        assert_eq!(opened.writes.promotion_merge, 0);
+        assert_eq!(opened.writes.testflight_upload, 0);
+        // A scoped fix after replacement must keep the pinned prefix, even
+        // with a newer tooling commit between the receipt and the old tip.
+        let base = run(&["rev-parse", "HEAD"]);
+        run(&["checkout", "-qb", "narrow"]);
+        let head = commit(root, "ios/BradOS/Narrow.swift", "fix", "narrow repair").unwrap();
+        run(&["checkout", "-q", "integration"]);
+        run(&["merge", "--no-ff", "-m", "verified fix", "narrow"]);
+        let source = run(&["rev-parse", "HEAD"]);
+        run(&["push", "origin", "integration"]);
+        let mut fix = issue(4);
+        fix.phase = Phase::Merged(source.clone());
+        fix.pr = Some("26".into());
+        fix.head = head.clone();
+        fix.intent.outcome = format!("Repair frozen release {tip}");
+        fix.digest = hash(&fix.intent);
+        snapshot.issues.insert(4, fix);
+        persist(&snapshot);
+        let check = |args: &str| {
+            batch::repair::run(&split(args), |b| {
+                let mut g = MockGitHub::new(&f);
+                let mut pr = opened.promotion_pr.clone().unwrap();
+                pr.head_sha = run(&["ls-remote", "origin", &format!("refs/heads/{b}")])
+                    .split_whitespace()
+                    .next()
+                    .unwrap()
+                    .to_owned();
+                g.pr = Some(pr.clone());
+                g.extra_prs.push(PullRequest {
+                    number: 26,
+                    state: "closed".into(),
+                    merged: true,
+                    head_ref: "factory/issue-4".into(),
+                    head_sha: head.clone(),
+                    base_ref: "integration".into(),
+                    base_sha: base.clone(),
+                    merge_sha: Some(source.clone()),
+                    ..pr
+                });
+                g
+            })
+        };
+        let cmd = format!(
+            "repair --config {} --pr 23 --previous {tip} --merge {source}",
+            config.display()
+        );
+        let plan = check(&cmd).unwrap();
+        let receipt = check(&format!(
+            "{cmd} --publish {}",
+            plan["plan"].as_str().unwrap()
+        ))
+        .unwrap();
+        assert_eq!(receipt["published"], true);
+        let repaired = load();
+        assert_eq!(repaired.issues, opened.issues);
+        assert_eq!(repaired.preview.sync_sha, tip);
+        assert_ne!(repaired.preview.integration_sha, tip);
+        let after = d.join(repaired.preview.identity());
+        let blocked = batch::with_provider(&config, true, |_| {
+            let mut g = MockGitHub::new(&f);
+            g.pr = repaired.promotion_pr.clone();
+            g.gate_check = "failure".into();
+            g
+        })
+        .unwrap_err();
+        assert!(
+            blocked.contains("required check has not passed"),
+            "{blocked}"
+        );
+        assert!(!after.join("receipt.json").exists());
+        return;
+    }
     let args = format!(
         "supersede --config {} --pr 23 --batch {prior} --through {through} --issues 1,2",
         config.display()
