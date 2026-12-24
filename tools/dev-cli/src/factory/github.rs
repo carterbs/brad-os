@@ -1789,7 +1789,7 @@ fn brados_delivery_requires_integration_even_for_matching_tips() {
 }
 
 #[cfg(test)]
-mod integration_delivery {
+pub(super) mod integration_delivery {
     use super::tests::{api, sha};
     use super::*;
     use crate::factory::{fixtures::*, *};
@@ -1854,7 +1854,7 @@ mod integration_delivery {
             None
         );
     }
-    fn fixture(path: &str, base_name: &str, delivered: bool) -> Option<Value> {
+    pub(in crate::factory) fn fixture(path: &str, base_name: &str, delivered: bool) -> Option<Value> {
         let p = path.strip_prefix("repos/carterbs/brad-os/")?;
         let tip = if delivered { sha('c') } else { sha('a') };
         Some(match p {

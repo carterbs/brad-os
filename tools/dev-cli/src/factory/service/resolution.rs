@@ -4,9 +4,10 @@ use super::*;
 
 #[cfg(test)]
 mod tests;
+pub(super) mod verification;
 
 const PREFIX: &str = "Worker resolution ";
-const PLAN: &str = "Reassess the approved outcome against the actual repository and current integration. Separate assumed implementation choices from required behavior. Choose a solution within scope. If the agreement leaves inputs unspecified, consider independent synthetic inputs with explicit, verifiable provenance driving the real production logic. Test replay, distinct identities and ambiguous input. Keep the full acceptance criteria. Do not treat two deliveries from one provider as two independent providers. Do not add permissions, import personal data, invent approvals or implement unrelated prerequisites. If an external decision really is required, give the precise remaining decision and stop.";
+const PLAN: &str = "Work from the approved outcome and current repository in a fresh context. Leave implementation choices to the worker. A missing optional external integration is not a prerequisite. For multi-source imports that leave providers unspecified, plan actual source-neutral production ingestion through the existing persistence boundary with distinct, explicitly identified source inputs. Verify it using independently identified synthetic records through that path, including durable counts after a replay, provenance and conflict cases. Do not require live third-party connections to test a behavior-only agreement. Choose a solution within scope. Keep the full acceptance criteria, including distinct identities and ambiguous input when required. Do not treat two deliveries from one provider as two independent providers. Do not add permissions, import personal data, invent approvals or implement unrelated prerequisites. If an external decision really is required, give the precise remaining decision and stop.";
 const MERGE: &str = "You own reconciliation and publication. Re-fetch and verify both tips, prior work and the absent task ref. Preserve the issue history and integrate the protected base into it privately. Resolve conflicts yourself within allowed_paths, preserving current behavior. Compare the entire final delta to integration. Keep root Cargo.lock identical to integration if outside scope. Re-run every required check on the combined tree. Publish exactly one tested two-parent merge under the current assignment rules. An old instruction to wait for a host bundle, a separate reconciliation receipt or a second single-parent commit is superseded. The protected review and proof gates still apply. Never rewrite, publish unchanged work or bypass a test.";
 const SUITE: &str = " The protected base includes the broker test with anonymous control sockets. Run the full suite there under ordinary worker permissions. Keep all restart assertions and record the results.";
 
@@ -66,6 +67,15 @@ pub(super) fn live(
             github::resolution_target(s, run, plan, suite, |path| read(path, deadline))
         },
     )
+    .or_else(|| {
+        verification::choose(
+            s,
+            p,
+            at,
+            |n, why| guest::verified(db, s, n, why).is_some(),
+            |path| read(path, deadline),
+        )
+    })
 }
 
 fn settled(s: &Snapshot, id: u64) -> bool {
@@ -89,6 +99,27 @@ fn settled(s: &Snapshot, id: u64) -> bool {
             | Effect::Merge { issue, .. } => *issue == id,
             Effect::Release(_) => false,
         })
+}
+
+// Previous executors resumed the same planner thread. Only an independently
+// bound new thread counts as a fresh assessment. Never repeat a second guide.
+fn spent(s: &Snapshot, run: u64, plan: bool) -> bool {
+    let current = &s.runs[&run];
+    let mut prior = s.runs.iter().filter(|(n, r)| {
+        r.issue == current.issue
+            && r.revision == current.revision
+            && r.key == current.key
+            && s.feedback.get(n).is_some_and(|v| v.starts_with(PREFIX))
+    });
+    let Some((&id, old)) = prior.next() else {
+        return false;
+    };
+    if !plan || prior.next().is_some() || current.parent != Some(id) || pins(s, run).is_none() {
+        return true;
+    }
+    let binding = |r: &Run| r.session.as_deref().and_then(|v| Binding::restore(v).ok());
+    !matches!((binding(old),binding(current)), (Some(a),Some(b))
+        if a.run()==id && b.run()==run && a.thread()==b.thread() && a.turn()!=b.turn())
 }
 
 fn choose(
@@ -135,14 +166,7 @@ fn choose(
                         && (other.spec.kind == Kind::Code
                             || !matches!(other.status, Status::Waiting | Status::Satisfied(_)))
                 })
-                || s.runs.iter().any(|(n, r)| {
-                    r.issue == id
-                        && r.revision == i.revision
-                        && r.key == *key
-                        && s.feedback
-                            .get(n)
-                            .is_some_and(|text| text.starts_with(PREFIX))
-                })
+                || spent(s, run, plan)
             {
                 continue;
             }

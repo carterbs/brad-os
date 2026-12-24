@@ -85,7 +85,7 @@ fn a_single_fresh_worker_owns_the_resolution_without_approving_scope() {
         next.observe(
             &policy(),
             n,
-            Binding::new(n, "thread".into(), "new".into())
+            Binding::new(n, "fresh".into(), "new".into())
                 .unwrap()
                 .started(role),
         )
@@ -285,4 +285,59 @@ fn unsettled_work_blocks_recovery_only_for_the_affected_issue() {
         assert!(!settled(&s, 1));
         assert!(settled(&s, 99));
     }
+}
+
+#[test]
+fn one_independent_plan_can_correct_a_resumed_threads_assumption() {
+    let s = plan();
+    let q = "Missing second provider. Is a new integration required?";
+    let mut next = decide(&s, &select(&s, q).unwrap(), &policy())
+        .unwrap()
+        .state;
+    next.observe(
+        &policy(),
+        2,
+        Binding::new(2, "thread".into(), "resumed".into())
+            .unwrap()
+            .started(policy().planner.model),
+    )
+    .unwrap();
+    next.observe(
+        &policy(),
+        2,
+        Report::Blocked("Planner requires intervention".into()),
+    )
+    .unwrap();
+    // A resumed conversation is not an independent assessment.
+    let retry = select(&next, q).unwrap();
+    let mut fresh = decide(&next, &retry, &policy()).unwrap().state;
+    let mut prompt = json!({"task":{"kind":"Planning"}});
+    attach(&fresh, 3, &mut prompt);
+    let prior = Binding::new(2, "thread".into(), "resumed".into()).unwrap();
+    assert_eq!(worker_thread(&mut prompt, Some(&prior), false, false), None);
+    fresh
+        .observe(
+            &policy(),
+            3,
+            Binding::new(3, "thread".into(), "last".into())
+                .unwrap()
+                .started(policy().planner.model),
+        )
+        .unwrap();
+    fresh
+        .observe(
+            &policy(),
+            3,
+            Report::Blocked("Planner requires intervention".into()),
+        )
+        .unwrap();
+    assert!(
+        select(&fresh, q).is_none(),
+        "even a buggy provider cannot loop"
+    );
+    let mut stale = next.clone();
+    stale.runs.get_mut(&1).unwrap().session = None;
+    assert!(select(&stale, q).is_none());
+    next.paused.insert(1);
+    assert!(select(&next, q).is_none());
 }

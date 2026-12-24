@@ -273,7 +273,10 @@ fn worker_thread<'a>(
     if reserved && prior.is_some() {
         prompt["repair"]=json!("This turn has a new isolated VM. Use the assigned head and feedback. Inspect the existing candidate independently. Repeat all scenarios with synthetic data and named screenshots, including adverse and nearby cases. Append --brados-core to factory-vm for SwiftPM. Record Worker QA v1 trailers for the exact staged tree. Publish only a single-parent child of the assigned head. Host handles base refresh.");
     }
-    if refresh || reserved {
+    if refresh
+        || reserved
+        || (prompt["task"]["kind"] == "Planning" && prompt.get("worker_resolution").is_some())
+    {
         None
     } else {
         prior.map(Binding::thread)
@@ -861,8 +864,14 @@ impl Service {
         } else {
             agent.prompt.clone()
         };
+        let verification = resolution::verification::assignment(&state, run);
+        let access_kind = if refresh || verification.is_some() {
+            Kind::Check
+        } else {
+            spec.kind
+        };
         let profile = (artifact.is_none() && self.agents.endpoint == identity::ENDPOINT)
-            .then(|| identity::profile(if refresh { Kind::Check } else { spec.kind }));
+            .then(|| identity::profile(access_kind));
         // Only a privileged operator can enable the local kit. No assignment
         // fields or repository files select the host, VM or capability.
         let vm_root = Path::new(identity::ROOT).join("private/vm");
@@ -873,7 +882,7 @@ impl Service {
                 || published_tooling)
             && !state.recheck_parent(attempt.parent)
             && !refill::required(&state, attempt.parent);
-        let check_vm = native_check(&spec, profile, refresh);
+        let check_vm = native_check(&spec, profile, refresh) || verification.is_some();
         let native =
             check_vm || (profile == Some("code") && !tools_only && spec.kind == Kind::Code);
         let needs = infra::Needs::route(tools_only, native);
@@ -934,6 +943,7 @@ impl Service {
                 Report::Blocked("automatic recovery requires fresh VM".into()),
             );
         }
+        resolution::attach(&state, run, &mut prompt);
         let resume_thread = worker_thread(
             &mut prompt,
             prior.as_ref(),
@@ -1011,7 +1021,6 @@ impl Service {
         }
         if !refresh {
             result::assignment(&state, run, &mut prompt);
-            resolution::attach(&state, run, &mut prompt);
             if contracted {
                 prompt["task"]["criteria"] = json!(spec.criteria);
                 assignment::prepare(&state, run, &mut prompt, &mut instructions);
@@ -1021,12 +1030,16 @@ impl Service {
                 }
             }
         }
+        if let Some(v) = verification {
+            resolution::verification::restrict(&mut prompt, &v);
+            instructions.push_str("\nThis read-only verification of previously merged work supersedes Code publication instructions. Follow recheck and local_vm. Use the pinned recheck.integration commit as the test source. Report successful verification as submitted with the original assignment head, tested integration tree and criterion observations. This is evidence for later-head review only. Never publish, request a merge, or modify the assigned source.");
+        }
         // Refresh and recovery can replace the entire packet. Add verified
         // references only after those transformations, before launch hashing.
         pinned::attach(
             &mut prompt,
             profile.is_some() && state.project == "brados-live",
-            if refresh { Kind::Check } else { spec.kind },
+            access_kind,
             installed,
         );
         let text = prompt.to_string();
