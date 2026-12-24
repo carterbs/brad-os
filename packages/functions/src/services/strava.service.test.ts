@@ -40,6 +40,7 @@ describe('Strava Service', () => {
         max_heartrate: 175,
         distance: 42195.8,
         start_date: '2024-01-15T10:00:00Z',
+        kilojoules: 840,
       };
 
       mockFetch.mockResolvedValueOnce({
@@ -262,6 +263,7 @@ describe('Strava Service', () => {
         average_heartrate: 145,
         max_heartrate: 175,
         distance: 42195.8,
+        kilojoules: 840,
         start_date: '2024-01-15T10:00:00Z',
       };
 
@@ -279,6 +281,13 @@ describe('Strava Service', () => {
         maxHeartRate: 175,
         distanceMeters: 42195.8,
         source: 'strava',
+        sourceRecordId: '12345',
+        identityEvidence: {
+          startTime: '2024-01-15T10:00:00Z',
+          elapsedSeconds: 3900,
+          distanceMeters: 42195.8,
+          totalWorkKilojoules: 840,
+        },
       });
       expect(result.tss).toBeGreaterThan(0);
       expect(result.intensityFactor).toBe(0.84);

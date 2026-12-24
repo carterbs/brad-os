@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import type { Firestore } from 'firebase-admin/firestore';
-import { CyclingActivityRepository } from './cycling-activity.repository.js';
+import type { Firestore, Transaction } from 'firebase-admin/firestore';
+import {
+  CyclingActivityRepository,
+  cyclingActivityIdentityFingerprint,
+} from './cycling-activity.repository.js';
 import type {
   CyclingActivity,
   ActivityStreamData,
@@ -23,6 +26,9 @@ describe('CyclingActivityRepository', () => {
   let mockDocRef: UserScopedMocks['mockDocRef'];
   let mockUsersCollection: UserScopedMocks['mockUsersCollection'];
   let mockQueryChain: UserScopedMocks['mockQueryChain'];
+  let mockTransactionGet: ReturnType<typeof vi.fn>;
+  let mockTransactionSet: ReturnType<typeof vi.fn>;
+  let mockTransactionDelete: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     const mocks = createUserScopedFirestoreMocks();
@@ -31,6 +37,23 @@ describe('CyclingActivityRepository', () => {
     mockDocRef = mocks.mockDocRef;
     mockUsersCollection = mocks.mockUsersCollection;
     mockQueryChain = mocks.mockQueryChain;
+    mockTransactionGet = vi.fn().mockResolvedValue({
+      exists: false,
+      empty: true,
+      docs: [],
+      data: (): undefined => undefined,
+    });
+    mockTransactionSet = vi.fn();
+    mockTransactionDelete = vi.fn();
+    const transaction = {
+      get: mockTransactionGet,
+      set: mockTransactionSet,
+      delete: mockTransactionDelete,
+    } as unknown as Transaction;
+    mockDb.runTransaction = vi.fn(
+      async <T>(operation: (value: Transaction) => Promise<T>): Promise<T> =>
+        operation(transaction)
+    ) as unknown as Firestore['runTransaction'];
 
     // Setup mocks
     (getFirestoreDb as ReturnType<typeof vi.fn>).mockReturnValue(mockDb);
@@ -43,6 +66,28 @@ describe('CyclingActivityRepository', () => {
     mockCollection.orderBy.mockReturnValue(mockQueryChain);
     mockCollection.limit.mockReturnValue(mockQueryChain);
     mockDocRef.collection.mockImplementation((_path: string) => mockCollection);
+  });
+
+  describe('cyclingActivityIdentityFingerprint', () => {
+    it('requires complete independent evidence and normalizes equivalent timestamps', () => {
+      const evidence = {
+        startTime: '2026-02-20T12:00:00.000Z',
+        elapsedSeconds: 3600,
+        distanceMeters: 32000,
+        totalWorkKilojoules: 840,
+      };
+
+      expect(cyclingActivityIdentityFingerprint({ startTime: evidence.startTime })).toBeNull();
+      expect(cyclingActivityIdentityFingerprint(evidence)).toBe(
+        cyclingActivityIdentityFingerprint({
+          ...evidence,
+          startTime: '2026-02-20T07:00:00-05:00',
+        })
+      );
+      expect(
+        cyclingActivityIdentityFingerprint({ ...evidence, elapsedSeconds: 3601 })
+      ).not.toBe(cyclingActivityIdentityFingerprint(evidence));
+    });
   });
 
   describe('findAllByUser', () => {
@@ -343,10 +388,11 @@ describe('CyclingActivityRepository', () => {
 
       const result = await repository.create('user-1', activityInput);
 
-      expect(result.id).toBeDefined();
+      expect(result.id).toMatch(/^import-[a-f0-9]{64}$/);
       expect(result.stravaId).toBe(111);
+      expect(result.sourceIdentities).toEqual({ strava: '111' });
       expect(result.ef).toBe(1.3);
-      expect(mockDocRef.set as ReturnType<typeof vi.fn>).toHaveBeenCalled();
+      expect(mockTransactionSet).toHaveBeenCalledTimes(2);
     });
 
     it('should omit optional fields when undefined', async (): Promise<void> => {
@@ -371,17 +417,44 @@ describe('CyclingActivityRepository', () => {
 
       await repository.create('user-1', activityInput);
 
-      const callArgs = (mockDocRef.set as ReturnType<typeof vi.fn>).mock
-        .calls[0]?.[0] as Record<string, unknown> | undefined;
+      const callArgs = mockTransactionSet.mock.calls[0]?.[1] as
+        | Record<string, unknown>
+        | undefined;
       expect(callArgs).not.toHaveProperty('ef');
       expect(callArgs).not.toHaveProperty('peak5MinPower');
     });
   });
 
   describe('replaceFromStrava', () => {
-    it('atomically replaces the ride and refreshed streams without deleting the original documents', async () => {
+    it('persists import identity and refreshed streams atomically on the existing activity ID', async () => {
       const transaction = {
-        get: vi.fn().mockResolvedValue({ exists: true }),
+        get: vi.fn()
+          .mockResolvedValueOnce({ exists: false })
+          .mockResolvedValueOnce({ exists: false, empty: true, docs: [] })
+          .mockResolvedValueOnce({
+            empty: false,
+            docs: [{ id: 'activity-1' }],
+          })
+          .mockResolvedValueOnce({
+            exists: true,
+            data: (): Record<string, unknown> => ({
+              stravaId: 987,
+              userId: 'user-1',
+              source: 'strava',
+              sourceIdentities: { strava: '987' },
+              date: '2026-12-19T10:00:00.000Z',
+              durationMinutes: 50,
+              avgPower: 200,
+              normalizedPower: 210,
+              maxPower: 400,
+              avgHeartRate: 145,
+              maxHeartRate: 170,
+              tss: 60,
+              intensityFactor: 0.8,
+              type: 'fun',
+              createdAt: '2026-12-19T11:00:00.000Z',
+            }),
+          }),
         set: vi.fn(),
       };
       Object.assign(mockDb, {
@@ -391,11 +464,13 @@ describe('CyclingActivityRepository', () => {
         ),
       });
       const repository = new CyclingActivityRepository(mockDb as Firestore);
-      const replacement: Omit<CyclingActivity, 'id'> = {
+      const replacement = {
         stravaId: 987,
+        sourceRecordId: '987',
         userId: 'user-1',
         date: '2026-12-20T10:00:00.000Z',
         durationMinutes: 55,
+        distanceMeters: 32000,
         avgPower: 205,
         normalizedPower: 215,
         maxPower: 420,
@@ -403,8 +478,14 @@ describe('CyclingActivityRepository', () => {
         maxHeartRate: 176,
         tss: 70,
         intensityFactor: 0.86,
-        type: 'fun',
+        type: 'fun' as const,
         source: 'strava',
+        identityEvidence: {
+          startTime: '2026-12-20T10:00:00.000Z',
+          elapsedSeconds: 3400,
+          distanceMeters: 32000,
+          totalWorkKilojoules: 840,
+        },
         createdAt: '2026-12-20T11:00:00.000Z',
       };
       const streams: Omit<ActivityStreamData, 'createdAt'> = {
@@ -423,13 +504,16 @@ describe('CyclingActivityRepository', () => {
       );
 
       expect(replaced).toBe(true);
-      expect(transaction.set).toHaveBeenCalledTimes(2);
+      expect(transaction.set).toHaveBeenCalledTimes(4);
       expect(transaction.set.mock.calls[0]?.[1]).toMatchObject({
         stravaId: 987,
+        sourceIdentities: { strava: '987' },
+        identityEvidence: replacement.identityEvidence,
         date: replacement.date,
+        distanceMeters: 32000,
         avgPower: 205,
       });
-      expect(transaction.set.mock.calls[1]?.[1]).toMatchObject({
+      expect(transaction.set.mock.calls[3]?.[1]).toMatchObject({
         activityId: 'activity-1',
         watts: [200, 220],
         sampleCount: 2,
@@ -439,7 +523,10 @@ describe('CyclingActivityRepository', () => {
 
     it('does not recreate an activity deleted while replacement data was being fetched', async () => {
       const transaction = {
-        get: vi.fn().mockResolvedValue({ exists: false }),
+        get: vi.fn()
+          .mockResolvedValueOnce({ exists: false })
+          .mockResolvedValueOnce({ exists: false, empty: true, docs: [] })
+          .mockResolvedValueOnce({ empty: true, docs: [] }),
         set: vi.fn(),
       };
       Object.assign(mockDb, {
@@ -455,6 +542,7 @@ describe('CyclingActivityRepository', () => {
         'activity-1',
         {
           stravaId: 987,
+          sourceRecordId: '987',
           userId: 'user-1',
           date: '2026-12-20T10:00:00.000Z',
           durationMinutes: 55,
@@ -468,7 +556,8 @@ describe('CyclingActivityRepository', () => {
           type: 'fun',
           source: 'strava',
           createdAt: '2026-12-20T11:00:00.000Z',
-        }
+        },
+        undefined
       );
 
       expect(replaced).toBe(false);
@@ -512,9 +601,7 @@ describe('CyclingActivityRepository', () => {
     it('should return false when activity not found', async (): Promise<void> => {
       const repository = new CyclingActivityRepository(mockDb as Firestore);
 
-      (mockDocRef.get as ReturnType<typeof vi.fn>).mockResolvedValue({
-        exists: false,
-      });
+      mockTransactionGet.mockResolvedValueOnce({ exists: false });
 
       const result = await repository.delete('user-1', 'missing-id');
 
@@ -524,35 +611,30 @@ describe('CyclingActivityRepository', () => {
     it('should delete activity and streams', async (): Promise<void> => {
       const repository = new CyclingActivityRepository(mockDb as Firestore);
 
-      (mockDocRef.get as ReturnType<typeof vi.fn>)
+      mockTransactionGet
+        .mockResolvedValueOnce({ exists: true })
+        .mockResolvedValueOnce({ exists: true })
         .mockResolvedValueOnce({
-          exists: true,
-        })
-        .mockResolvedValueOnce({
-          exists: true,
+          docs: [{ id: 'source-index', ref: { id: 'source-index' } }],
         });
 
       const result = await repository.delete('user-1', 'activity-6');
 
-      expect(mockDocRef.delete as ReturnType<typeof vi.fn>).toHaveBeenCalled();
-      expect(mockDocRef.delete as ReturnType<typeof vi.fn>).toHaveBeenCalled();
+      expect(mockTransactionDelete).toHaveBeenCalledTimes(3);
       expect(result).toEqual({ deleted: true, hadStreams: true });
     });
 
     it('should delete activity even when streams not found', async (): Promise<void> => {
       const repository = new CyclingActivityRepository(mockDb as Firestore);
 
-      (mockDocRef.get as ReturnType<typeof vi.fn>)
-        .mockResolvedValueOnce({
-          exists: true,
-        })
-        .mockResolvedValueOnce({
-          exists: false,
-        });
+      mockTransactionGet
+        .mockResolvedValueOnce({ exists: true })
+        .mockResolvedValueOnce({ exists: false })
+        .mockResolvedValueOnce({ docs: [] });
 
       const result = await repository.delete('user-1', 'activity-7');
 
-      expect(mockDocRef.delete as ReturnType<typeof vi.fn>).toHaveBeenCalled();
+      expect(mockTransactionDelete).toHaveBeenCalledTimes(1);
       expect(result).toEqual({ deleted: true, hadStreams: false });
     });
   });

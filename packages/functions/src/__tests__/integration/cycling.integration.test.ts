@@ -20,7 +20,7 @@ const CYCLING_URL = integrationApiUrl('cycling');
 // Local interfaces for assertions
 interface CyclingActivity {
   id: string;
-  stravaId: number;
+  stravaId?: number;
   userId: string;
   date: string;
   durationMinutes: number;
@@ -33,6 +33,8 @@ interface CyclingActivity {
   intensityFactor: number;
   type: string;
   source: string;
+  sourceIdentities?: Record<string, string>;
+  identityEvidence?: Record<string, unknown>;
   createdAt: string;
 }
 
@@ -215,6 +217,260 @@ describe('Cycling API (Integration)', () => {
       const getDeletedResult = (await getDeletedResponse.json()) as ApiError;
       expect(getDeletedResult.success).toBe(false);
       expect(getDeletedResult.error.code).toBe('NOT_FOUND');
+    });
+  });
+
+  describe('source-neutral activity imports', () => {
+    const identityEvidence = {
+      startTime: '2026-02-20T12:00:00.000Z',
+      elapsedSeconds: 3600,
+      distanceMeters: 32000,
+      totalWorkKilojoules: 840,
+    };
+
+    function crossSourceActivity(source: string, sourceRecordId: string, stravaId?: number) {
+      const isStrava = source === 'strava';
+      return createValidActivity({
+        source,
+        sourceRecordId,
+        stravaId,
+        identityEvidence,
+        avgPower: isStrava ? 222 : 177,
+        normalizedPower: isStrava ? 234 : 198,
+      });
+    }
+
+    async function importActivity(
+      userId: string,
+      activity: Record<string, unknown>
+    ): Promise<{ status: number; data: CyclingActivity | undefined }> {
+      const response = await fetch(`${CYCLING_URL}/activities`, {
+        method: 'POST',
+        headers: buildJsonHeaders(userId),
+        body: JSON.stringify(activity),
+      });
+      const body = (await response.json()) as ApiResponse<CyclingActivity>;
+      return { status: response.status, data: body.success ? body.data : undefined };
+    }
+
+    it.each([
+      { firstSource: 'strava', secondSource: 'garmin' },
+      { firstSource: 'garmin', secondSource: 'strava' },
+    ])('coalesces exact cross-source evidence in either order: $firstSource then $secondSource', async ({
+      firstSource,
+      secondSource,
+    }) => {
+      const userId = makeUserId('cross-source');
+      const firstSourceRecordId = firstSource === 'strava' ? '91' : 'garmin-record-91';
+      const secondSourceRecordId = secondSource === 'strava' ? '204' : 'garmin-record-204';
+      const first = await importActivity(
+        userId,
+        crossSourceActivity(
+          firstSource,
+          firstSourceRecordId,
+          firstSource === 'strava' ? 91 : undefined
+        )
+      );
+      const secondInputs = await Promise.all([
+        importActivity(
+          userId,
+          crossSourceActivity(
+            secondSource,
+            secondSourceRecordId,
+            secondSource === 'strava' ? 204 : undefined
+          )
+        ),
+        importActivity(
+          userId,
+          crossSourceActivity(
+            secondSource,
+            secondSourceRecordId,
+            secondSource === 'strava' ? 204 : undefined
+          )
+        ),
+      ]);
+      const second = secondInputs[0];
+
+      expect(first.status).toBe(201);
+      expect(secondInputs.every((result) => result.status === 201)).toBe(true);
+      expect(first.data?.id).toBe(second.data?.id);
+      expect(secondInputs[1]?.data?.id).toBe(first.data?.id);
+
+      const replayFirst = await importActivity(
+        userId,
+        crossSourceActivity(
+          firstSource,
+          firstSourceRecordId,
+          firstSource === 'strava' ? 91 : undefined
+        )
+      );
+      const replaySecond = await importActivity(
+        userId,
+        crossSourceActivity(
+          secondSource,
+          secondSourceRecordId,
+          secondSource === 'strava' ? 204 : undefined
+        )
+      );
+      const listResponse = await fetch(`${CYCLING_URL}/activities`, {
+        headers: buildJsonHeaders(userId),
+      });
+      const listBody = (await listResponse.json()) as ApiResponse<CyclingActivity[]>;
+      const getResponse = await fetch(
+        `${CYCLING_URL}/activities/${first.data?.id ?? ''}`,
+        { headers: buildJsonHeaders(userId) }
+      );
+      const stored = (await getResponse.json()) as ApiResponse<CyclingActivity>;
+
+      expect(replayFirst.data?.id).toBe(first.data?.id);
+      expect(replaySecond.data?.id).toBe(first.data?.id);
+      expect(listBody.data).toHaveLength(1);
+      expect(stored.data.source).toBe('strava');
+      expect(stored.data.stravaId).toBe(firstSource === 'strava' ? 91 : 204);
+      expect(stored.data.avgPower).toBe(222);
+      expect(stored.data.normalizedPower).toBe(234);
+      expect(stored.data.sourceIdentities).toEqual({
+        [firstSource]: firstSourceRecordId,
+        [secondSource]: secondSourceRecordId,
+      });
+    });
+
+    it('keeps close workouts separate and replayable', async () => {
+      const userId = makeUserId('nearby-rides');
+      const firstIdentity = identityEvidence;
+      const secondIdentity = {
+        ...identityEvidence,
+        startTime: '2026-02-20T12:12:00.000Z',
+        distanceMeters: 30500,
+        totalWorkKilojoules: 800,
+      };
+      const first = await importActivity(
+        userId,
+        createValidActivity({
+          source: 'garmin',
+          sourceRecordId: 'nearby-1',
+          stravaId: undefined,
+          identityEvidence: firstIdentity,
+        })
+      );
+      const second = await importActivity(
+        userId,
+        createValidActivity({
+          source: 'garmin',
+          sourceRecordId: 'nearby-2',
+          stravaId: undefined,
+          identityEvidence: secondIdentity,
+        })
+      );
+      const firstReplay = await importActivity(
+        userId,
+        createValidActivity({
+          source: 'garmin',
+          sourceRecordId: 'nearby-1',
+          stravaId: undefined,
+          identityEvidence: firstIdentity,
+        })
+      );
+      const secondReplay = await importActivity(
+        userId,
+        createValidActivity({
+          source: 'garmin',
+          sourceRecordId: 'nearby-2',
+          stravaId: undefined,
+          identityEvidence: secondIdentity,
+        })
+      );
+      const listResponse = await fetch(`${CYCLING_URL}/activities`, {
+        headers: buildJsonHeaders(userId),
+      });
+      const listBody = (await listResponse.json()) as ApiResponse<CyclingActivity[]>;
+
+      expect(first.data?.id).not.toBe(second.data?.id);
+      expect(firstReplay.data?.id).toBe(first.data?.id);
+      expect(secondReplay.data?.id).toBe(second.data?.id);
+      expect(listBody.data).toHaveLength(2);
+    });
+
+    it('does not infer identity from incomplete evidence or matching provider-local IDs', async () => {
+      const userId = makeUserId('ambiguous-rides');
+      const incompleteIdentity = { startTime: identityEvidence.startTime };
+      const ambiguousStrava = await importActivity(
+        userId,
+        createValidActivity({
+          source: 'strava',
+          sourceRecordId: '777',
+          stravaId: 777,
+          identityEvidence: incompleteIdentity,
+        })
+      );
+      const ambiguousGarmin = await importActivity(
+        userId,
+        createValidActivity({
+          source: 'garmin',
+          sourceRecordId: '777',
+          stravaId: undefined,
+          identityEvidence: incompleteIdentity,
+        })
+      );
+      const localIdStrava = await importActivity(
+        userId,
+        createValidActivity({ source: 'strava', sourceRecordId: '888', stravaId: 888 })
+      );
+      const localIdGarmin = await importActivity(
+        userId,
+        createValidActivity({ source: 'garmin', sourceRecordId: '888', stravaId: undefined })
+      );
+      const listResponse = await fetch(`${CYCLING_URL}/activities`, {
+        headers: buildJsonHeaders(userId),
+      });
+      const listBody = (await listResponse.json()) as ApiResponse<CyclingActivity[]>;
+
+      expect(ambiguousStrava.data?.id).not.toBe(ambiguousGarmin.data?.id);
+      expect(localIdStrava.data?.id).not.toBe(localIdGarmin.data?.id);
+      expect(listBody.data).toHaveLength(4);
+    });
+
+    it('rejects conflicting identity evidence without changing stored provenance', async () => {
+      const userId = makeUserId('conflicting-identity');
+      const first = await importActivity(
+        userId,
+        createValidActivity({
+          source: 'garmin',
+          sourceRecordId: 'conflict-1',
+          stravaId: undefined,
+          identityEvidence,
+        })
+      );
+      const conflict = await fetch(`${CYCLING_URL}/activities`, {
+        method: 'POST',
+        headers: buildJsonHeaders(userId),
+        body: JSON.stringify(
+          createValidActivity({
+            source: 'garmin',
+            sourceRecordId: 'conflict-1',
+            stravaId: undefined,
+            identityEvidence: {
+              ...identityEvidence,
+              startTime: '2026-02-20T12:01:00.000Z',
+            },
+          })
+        ),
+      });
+      const getResponse = await fetch(
+        `${CYCLING_URL}/activities/${first.data?.id ?? ''}`,
+        { headers: buildJsonHeaders(userId) }
+      );
+      const stored = (await getResponse.json()) as ApiResponse<CyclingActivity>;
+
+      expect(conflict.status).toBe(409);
+      expect(stored.data.sourceIdentities).toEqual({ garmin: 'conflict-1' });
+      expect(stored.data.identityEvidence).toEqual(identityEvidence);
+      expect(stored.data.id).toBe(first.data?.id);
+      const listResponse = await fetch(`${CYCLING_URL}/activities`, {
+        headers: buildJsonHeaders(userId),
+      });
+      const listBody = (await listResponse.json()) as ApiResponse<CyclingActivity[]>;
+      expect(listBody.data).toHaveLength(1);
     });
   });
 

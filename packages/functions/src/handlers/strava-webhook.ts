@@ -329,11 +329,10 @@ async function handleActivityCreate(
     activityId
   );
   if (existing) {
-    info(`${TAG} Activity already exists, skipping`, {
+    info(`${TAG} Activity already exists, reconciling through import persistence`, {
       stravaId: activityId,
       docId: existing.id,
     });
-    return false;
   }
 
   // Get user's Strava tokens

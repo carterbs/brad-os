@@ -13,6 +13,7 @@ import {
   updateCyclingProfileSchema,
   createCyclingActivitySchema,
   type CyclingActivity,
+  type CyclingActivityImport,
   type StravaSyncErrorCode,
 } from '../shared.js';
 import { validate } from '../middleware/validate.js';
@@ -135,6 +136,11 @@ app.post(
     let failed = 0;
 
     for (const activity of activities) {
+      if (activity.source !== 'strava' || activity.stravaId === undefined) {
+        skipped++;
+        continue;
+      }
+
       // Check if streams already exist
       const existing = await cyclingService.getActivityStreams(
         userId,
@@ -250,10 +256,10 @@ app.post(
   validate(createCyclingActivitySchema),
   asyncHandler(async (req: Request, res: Response, _next: NextFunction) => {
     const userId = getUserId(req);
-    const body = req.body as Omit<CyclingActivity, 'id'>;
+    const body = req.body as CyclingActivityImport;
 
     // Ensure userId is set correctly
-    const activityData: Omit<CyclingActivity, 'id'> = {
+    const activityData: CyclingActivityImport = {
       ...body,
       userId,
     };
@@ -526,28 +532,50 @@ app.post(
         total: allActivities.length,
       });
 
-      // Get existing activity Strava IDs to avoid duplicates
+      // Existing Strava records still pass through the repository when older
+      // records lack complete identity evidence. Newer imports remain a no-op.
       const existingActivities =
         await cyclingService.getCyclingActivities(userId);
-      const existingStravaIds = new Set(
-        existingActivities.map((a) => a.stravaId)
-      );
+      const existingStravaActivities = new Map<number, CyclingActivity>();
+      for (const activity of existingActivities) {
+        if (activity.stravaId !== undefined) {
+          existingStravaActivities.set(activity.stravaId, activity);
+        }
+      }
       info('[Cycling Sync] Existing activities in DB', {
         count: existingActivities.length,
       });
 
-      // Process and save new activities
       let imported = 0;
       let skipped = 0;
       let skippedNoPower = 0;
 
       for (const stravaActivity of cyclingActivities) {
-        if (existingStravaIds.has(stravaActivity.id)) {
+        const existingActivity = existingStravaActivities.get(stravaActivity.id);
+        const existingEvidence = existingActivity?.identityEvidence;
+        const hasCompleteStoredEvidence =
+          existingEvidence?.startTime !== undefined &&
+          existingEvidence.elapsedSeconds !== undefined &&
+          existingEvidence.distanceMeters !== undefined &&
+          existingEvidence.totalWorkKilojoules !== undefined;
+        const hasCompleteIncomingEvidence =
+          Number.isFinite(Date.parse(stravaActivity.start_date)) &&
+          Number.isFinite(stravaActivity.elapsed_time) &&
+          stravaActivity.elapsed_time > 0 &&
+          stravaActivity.distance !== undefined &&
+          stravaActivity.distance > 0 &&
+          stravaActivity.kilojoules !== undefined &&
+          stravaActivity.kilojoules > 0;
+        const alreadyImported = existingActivity !== undefined;
+
+        if (
+          alreadyImported &&
+          (hasCompleteStoredEvidence || !hasCompleteIncomingEvidence)
+        ) {
           skipped++;
           continue;
         }
 
-        // Only process activities with power data
         const hasWeightedPower =
           stravaActivity.weighted_average_watts !== undefined &&
           stravaActivity.weighted_average_watts !== null &&
@@ -556,7 +584,7 @@ app.post(
           stravaActivity.average_watts !== undefined &&
           stravaActivity.average_watts !== null &&
           stravaActivity.average_watts > 0;
-        if (!hasWeightedPower && !hasAvgPower) {
+        if (!alreadyImported && !hasWeightedPower && !hasAvgPower) {
           skippedNoPower++;
           skipped++;
           continue;
@@ -567,8 +595,19 @@ app.post(
           ftp,
           userId
         );
+        const savedActivity = await cyclingService.createCyclingActivity(
+          userId,
+          processedActivity
+        );
+        existingStravaActivities.set(stravaActivity.id, savedActivity);
 
-        await cyclingService.createCyclingActivity(userId, processedActivity);
+        if (alreadyImported) {
+          // The import service backfilled source identity and evidence without
+          // increasing the durable activity count.
+          skipped++;
+          continue;
+        }
+
         info('[Cycling Sync] Imported activity', {
           stravaId: stravaActivity.id,
           type: stravaActivity.type,

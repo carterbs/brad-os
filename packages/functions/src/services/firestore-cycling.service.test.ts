@@ -1,10 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import type { Firestore, Transaction } from 'firebase-admin/firestore';
 import { createUserScopedFirestoreMocks } from '../test-utils/index.js';
 
-// Mock node:crypto
-vi.mock('node:crypto', () => ({
-  randomUUID: vi.fn(() => 'test-uuid-1234'),
-}));
+vi.mock('node:crypto', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:crypto')>();
+  return { ...actual, randomUUID: vi.fn(() => 'test-uuid-1234') };
+});
 
 const firestoreMocks = createUserScopedFirestoreMocks();
 const {
@@ -15,6 +16,9 @@ const {
   mockDocRef,
   mockQueryChain,
 } = firestoreMocks;
+const mockTransactionGet = vi.fn();
+const mockTransactionSet = vi.fn();
+const mockTransactionDelete = vi.fn();
 const mockGet = mockQueryChain.get;
 const mockSet = mockDocRef.set as ReturnType<typeof vi.fn>;
 const mockUserDocSet = mockUserDoc.set as ReturnType<typeof vi.fn>;
@@ -130,6 +134,24 @@ function installSyncStatusTransaction(): {
 
 describe('Firestore Cycling Service', () => {
   beforeEach(() => {
+    const transaction = {
+      get: mockTransactionGet,
+      set: mockTransactionSet,
+      delete: mockTransactionDelete,
+    } as unknown as Transaction;
+    mockDb.runTransaction = vi.fn(
+      async <T>(operation: (value: Transaction) => Promise<T>): Promise<T> =>
+        operation(transaction)
+    ) as unknown as Firestore['runTransaction'];
+    mockTransactionGet.mockReset();
+    mockTransactionGet.mockResolvedValue({
+      exists: false,
+      empty: true,
+      docs: [],
+      data: (): undefined => undefined,
+    });
+    mockTransactionSet.mockReset();
+    mockTransactionDelete.mockReset();
     mockUserDoc.collection.mockReturnValue(mockCollection);
     mockCollection.doc.mockReturnValue(mockDocRef);
     mockUsersCollection.doc.mockReturnValue(mockUserDoc);
@@ -263,51 +285,47 @@ describe('Firestore Cycling Service', () => {
   // ============ createCyclingActivity ============
 
   describe('createCyclingActivity', () => {
-    it('creates with generated UUID', async () => {
+    it('creates with a stable import identity', async () => {
       const result = await createCyclingActivity('test-user', sampleActivity);
 
-      expect(result.id).toBe('test-uuid-1234');
+      expect(result.id).toMatch(/^import-[a-f0-9]{64}$/);
       expect(result.stravaId).toBe(12345);
       expect(result.date).toBe('2026-02-09');
       expect(result.ef).toBe(1.33);
-      expect(mockSet).toHaveBeenCalledTimes(1);
-
-      // Verify the data written includes optional ef field
-      expect(mockSet).toHaveBeenCalledWith(
-        expect.objectContaining({
-          ef: 1.33,
-          stravaId: 12345,
-        })
-      );
+      expect(result.sourceIdentities).toEqual({ strava: '12345' });
+      expect(mockTransactionSet).toHaveBeenCalledTimes(2);
+      expect(mockTransactionSet.mock.calls[0]?.[1]).toMatchObject({
+        ef: 1.33,
+        stravaId: 12345,
+        sourceIdentities: { strava: '12345' },
+      });
     });
   });
 
   // ============ deleteCyclingActivity ============
 
   describe('deleteCyclingActivity', () => {
-    it('deletes activity and streams subdoc', async () => {
-      // First get: activity doc exists
-      mockGet.mockResolvedValueOnce({
-        exists: true,
-        data: (): Record<string, unknown> => sampleActivity,
-      });
-      // Second get: streams subdoc exists
-      mockGet.mockResolvedValueOnce({ exists: true });
+    it('deletes activity, streams and import identity indexes', async () => {
+      mockTransactionGet
+        .mockResolvedValueOnce({ exists: true })
+        .mockResolvedValueOnce({ exists: true })
+        .mockResolvedValueOnce({
+          docs: [{ id: 'source-index', ref: { id: 'source-index' } }],
+        });
 
       const result = await deleteCyclingActivity('test-user', 'act-1');
 
       expect(result).toBe(true);
-      // Two deletes: streams doc + activity doc
-      expect(mockDelete).toHaveBeenCalledTimes(2);
+      expect(mockTransactionDelete).toHaveBeenCalledTimes(3);
     });
 
     it('returns false when not found', async () => {
-      mockGet.mockResolvedValueOnce({ exists: false });
+      mockTransactionGet.mockResolvedValueOnce({ exists: false });
 
       const result = await deleteCyclingActivity('test-user', 'nonexistent');
 
       expect(result).toBe(false);
-      expect(mockDelete).not.toHaveBeenCalled();
+      expect(mockTransactionDelete).not.toHaveBeenCalled();
     });
   });
 

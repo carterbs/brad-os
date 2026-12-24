@@ -264,16 +264,47 @@ describe('Strava Webhook Handler', () => {
       expect(mockCyclingService.createCyclingActivity).not.toHaveBeenCalled();
     });
 
-    it('should skip duplicate activities', async () => {
-      mockCyclingService.getCyclingActivityByStravaId.mockResolvedValue({
-        id: 'existing-activity-id',
-        stravaId: 999,
-      });
+    it('should route duplicate create events through idempotent import persistence', async () => {
+        const processedActivity = { stravaId: 999, sourceRecordId: '999' };
+        mockCyclingService.getCyclingActivityByStravaId.mockResolvedValue({
+          id: 'existing-activity-id',
+          stravaId: 999,
+        });
+        mockCyclingService.getStravaTokens.mockResolvedValue({
+          accessToken: 'test-access-token',
+          refreshToken: 'test-refresh-token',
+          expiresAt: Math.floor(Date.now() / 1000) + 3600,
+          athleteId: 12345,
+        });
+        mockCyclingService.getCurrentFTP.mockResolvedValue({ value: 250 });
+        mockCyclingService.createCyclingActivity.mockResolvedValue({
+          id: 'existing-activity-id',
+        });
+        mockStravaService.areTokensExpired.mockReturnValue(false);
+        mockStravaService.fetchStravaActivity.mockResolvedValue({
+          id: 999,
+          type: 'VirtualRide',
+          moving_time: 3600,
+          elapsed_time: 3600,
+          average_watts: 200,
+          distance: 32000,
+          kilojoules: 840,
+          start_date: '2024-01-15T10:00:00Z',
+        });
+        mockStravaService.processStravaActivity.mockReturnValue(processedActivity);
+        mockStravaService.fetchActivityStreams.mockResolvedValue({});
 
-      await processStravaActivityEvent(activityEvent());
+        await processStravaActivityEvent(activityEvent('create'));
 
-      expect(mockStravaService.fetchStravaActivity).not.toHaveBeenCalled();
-      expect(mockCyclingService.createCyclingActivity).not.toHaveBeenCalled();
+        expect(mockStravaService.fetchStravaActivity).toHaveBeenCalledWith(
+          'test-access-token',
+          999
+        );
+        expect(mockCyclingService.createCyclingActivity).toHaveBeenCalledWith(
+          'default-user',
+          processedActivity
+        );
+        expect(mockCyclingService.deleteCyclingActivity).not.toHaveBeenCalled();
     });
 
     it('updates an existing ride and streams in place after replacement data is ready', async () => {
@@ -299,6 +330,7 @@ describe('Strava Webhook Handler', () => {
       mockCyclingService.getCurrentFTP.mockResolvedValue({ value: 250 });
       mockStravaService.processStravaActivity.mockReturnValue({
         stravaId: 999,
+        sourceRecordId: '999',
         userId: 'default-user',
         date: '2026-12-20T10:00:00Z',
         durationMinutes: 55,

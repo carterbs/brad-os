@@ -111,10 +111,47 @@ describe('cycling schemas', () => {
         hrCompleteness: 98,
       }).success
     ).toBe(true);
-    expect(createCyclingActivitySchema.safeParse({ ...validActivity, source: 'peloton' }).success)
-      .toBe(false);
+    expect(
+      createCyclingActivitySchema.safeParse({
+        ...validActivity,
+        source: 'garmin',
+        stravaId: undefined,
+        sourceRecordId: 'ride-123',
+      }).success
+    ).toBe(true);
+    expect(
+      createCyclingActivitySchema.safeParse({
+        ...validActivity,
+        source: 'garmin',
+        stravaId: undefined,
+      }).success
+    ).toBe(false);
+    expect(
+      createCyclingActivitySchema.safeParse({
+        ...validActivity,
+        source: 'UPPER CASE',
+      }).success
+    ).toBe(false);
     expect(createCyclingActivitySchema.safeParse({ ...validActivity, hrCompleteness: 101 }).success)
       .toBe(false);
+    expect(
+      createCyclingActivitySchema.safeParse({
+        ...validActivity,
+        sourceRecordId: '1000',
+      }).success
+    ).toBe(false);
+    expect(
+      createCyclingActivitySchema.safeParse({
+        ...validActivity,
+        sourceRecordId: '999',
+        identityEvidence: {
+          startTime: '2026-02-20T12:00:00.000Z',
+          elapsedSeconds: 3600,
+          distanceMeters: 32000,
+          totalWorkKilojoules: 840,
+        },
+      }).success
+    ).toBe(true);
   });
 
   it('requires persistence fields for stored activity documents', () => {

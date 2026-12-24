@@ -402,6 +402,53 @@ describe('Cycling data handler', () => {
     );
   });
 
+  it('replays legacy Strava activities through import persistence to backfill identity evidence', async () => {
+    const storedActivity = activity();
+    const stravaActivity: StravaActivity = {
+      id: 12345,
+      type: 'Ride',
+      moving_time: 2700,
+      elapsed_time: 2800,
+      average_watts: 180,
+      weighted_average_watts: 190,
+      distance: 32000,
+      kilojoules: 840,
+      start_date: storedActivity.date,
+    };
+    const processedActivity = {
+      stravaId: 12345,
+      sourceRecordId: '12345',
+    };
+    mockCyclingService.getStravaTokens.mockResolvedValue({
+      accessToken: 'test-access-token',
+      refreshToken: 'test-refresh-token',
+      expiresAt: 2_000_000_000,
+      athleteId: 123,
+    });
+    mockCyclingService.getCurrentFTP.mockResolvedValue({ value: 250 });
+    mockCyclingService.getCyclingActivities.mockResolvedValue([storedActivity]);
+    mockCyclingService.createCyclingActivity.mockResolvedValue(storedActivity);
+    mockStravaService.areTokensExpired.mockReturnValue(false);
+    mockStravaService.fetchStravaActivities
+      .mockResolvedValueOnce([stravaActivity])
+      .mockResolvedValueOnce([]);
+    mockStravaService.filterCyclingActivities.mockReturnValue([stravaActivity]);
+    mockStravaService.processStravaActivity.mockReturnValue(processedActivity);
+
+    const response = await request(cyclingApp).post('/sync');
+
+    expect(response.status).toBe(200);
+    expect(response.body.data).toMatchObject({
+      total: 1,
+      imported: 0,
+      skipped: 1,
+    });
+    expect(mockCyclingService.createCyclingActivity).toHaveBeenCalledWith(
+      'default-user',
+      processedActivity
+    );
+  });
+
   it.each([
     ['get', '/blocks'],
     ['get', '/block'],

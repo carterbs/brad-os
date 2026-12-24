@@ -19,6 +19,7 @@ import { getCyclingActivityRepository } from '../repositories/index.js';
 const TAG = '[Cycling Service]';
 import type {
   CyclingActivity,
+  CyclingActivityImport,
   FTPEntry,
   WeightGoal,
   StravaTokens,
@@ -292,7 +293,7 @@ export async function getCyclingActivityByStravaId(
  */
 export async function createCyclingActivity(
   userId: string,
-  activity: Omit<CyclingActivity, 'id'>
+  activity: CyclingActivityImport
 ): Promise<CyclingActivity> {
   const repository = getCyclingActivityRepository();
   const created = await repository.create(userId, activity);
@@ -317,7 +318,7 @@ export async function createCyclingActivity(
 export async function replaceCyclingActivityFromStrava(
   userId: string,
   activityId: string,
-  activity: Omit<CyclingActivity, 'id'>,
+  activity: CyclingActivityImport,
   streams?: Omit<ActivityStreamData, 'createdAt'>
 ): Promise<boolean> {
   const repository = getCyclingActivityRepository();

@@ -11,7 +11,7 @@ import type {
   StravaTokens,
   StravaActivity,
   ActivityStreams,
-  CyclingActivity,
+  CyclingActivityImport,
   CyclingActivityType,
 } from '../shared.js';
 // Re-export types so namespace imports (import * as stravaService) can access them
@@ -270,7 +270,7 @@ export function processStravaActivity(
   stravaActivity: StravaActivity,
   ftp: number,
   userId: string
-): Omit<CyclingActivity, 'id'> {
+): CyclingActivityImport {
   // Use weighted average watts (normalized power) if available, otherwise average
   const normalizedPower =
     stravaActivity.weighted_average_watts ?? stravaActivity.average_watts ?? 0;
@@ -302,6 +302,7 @@ export function processStravaActivity(
 
   return {
     stravaId: stravaActivity.id,
+    sourceRecordId: String(stravaActivity.id),
     userId,
     date: stravaActivity.start_date,
     durationMinutes: Math.round(stravaActivity.moving_time / 60),
@@ -315,6 +316,16 @@ export function processStravaActivity(
     intensityFactor,
     type,
     source: 'strava',
+    identityEvidence: {
+      startTime: stravaActivity.start_date,
+      elapsedSeconds: stravaActivity.elapsed_time,
+      ...(stravaActivity.distance !== undefined && stravaActivity.distance > 0
+        ? { distanceMeters: stravaActivity.distance }
+        : {}),
+      ...(stravaActivity.kilojoules !== undefined && stravaActivity.kilojoules > 0
+        ? { totalWorkKilojoules: stravaActivity.kilojoules }
+        : {}),
+    },
     ef,
     createdAt: new Date().toISOString(),
   };

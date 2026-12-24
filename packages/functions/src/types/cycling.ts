@@ -16,14 +16,24 @@ export type CyclingActivityType =
   | 'recovery'
   | 'unknown';
 
-export type CyclingActivitySource = 'strava';
+/** Import source names are extensible so adding a provider needs no domain change. */
+export type CyclingActivitySource = string;
+
+/** Independent workout facts used only for exact cross-source deduplication. */
+export interface CyclingActivityIdentityEvidence {
+  startTime?: string;
+  elapsedSeconds?: number;
+  distanceMeters?: number;
+  totalWorkKilojoules?: number;
+}
 
 /**
  * A cycling activity synced from Strava.
  */
 export interface CyclingActivity {
   id: string;
-  stravaId: number;
+  /** Legacy Strava identifier. Non-Strava activities do not have one. */
+  stravaId?: number;
   userId: string;
   date: string; // ISO 8601 date
   durationMinutes: number;
@@ -37,12 +47,22 @@ export interface CyclingActivity {
   intensityFactor: number;
   type: CyclingActivityType;
   source: CyclingActivitySource;
+  /** Provider-local record IDs, keyed by source name. */
+  sourceIdentities?: Record<string, string>;
+  /** Raw facts from which exact cross-source identity evidence may be derived. */
+  identityEvidence?: CyclingActivityIdentityEvidence;
   ef?: number; // Efficiency Factor (NP / avg_HR)
   peak5MinPower?: number; // Best 5-minute average power
   peak20MinPower?: number; // Best 20-minute average power
   hrCompleteness?: number; // 0-100, percentage of time with HR data
   createdAt: string; // ISO 8601 timestamp
 }
+
+/** An import request before the repository assigns its canonical activity ID. */
+export type CyclingActivityImport = Omit<CyclingActivity, 'id' | 'sourceIdentities'> & {
+  sourceRecordId?: string;
+  sourceIdentities?: Record<string, string>;
+};
 
 /**
  * Partial update for cycling activity optional fields.

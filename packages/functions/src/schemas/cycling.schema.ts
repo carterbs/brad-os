@@ -133,14 +133,21 @@ const cyclingActivityTypeSchema = z.enum([
   'unknown',
 ]);
 
-const cyclingActivitySourceSchema = z.enum(['strava']);
+const cyclingActivitySourceSchema = z.string().regex(
+  /^[a-z0-9][a-z0-9_-]{0,63}$/,
+  'Source must be a lowercase provider name'
+);
 
-/**
- * Schema for creating a cycling activity.
- * Validates the body of POST /cycling/activities.
- */
-export const createCyclingActivitySchema = z.object({
-  stravaId: z.number().int().positive(),
+export const cyclingActivityIdentityEvidenceSchema = z.object({
+  startTime: z.string().datetime({ offset: true }).optional(),
+  elapsedSeconds: z.number().int().positive().optional(),
+  distanceMeters: z.number().positive().optional(),
+  totalWorkKilojoules: z.number().positive().optional(),
+});
+
+const cyclingActivityBaseSchema = z.object({
+  stravaId: z.number().int().positive().optional(),
+  sourceRecordId: z.string().min(1).optional(),
   userId: z.string().min(1).optional(),
   date: z.string().min(1),
   durationMinutes: z.number().positive(),
@@ -154,6 +161,7 @@ export const createCyclingActivitySchema = z.object({
   intensityFactor: z.number().min(0),
   type: cyclingActivityTypeSchema,
   source: cyclingActivitySourceSchema,
+  identityEvidence: cyclingActivityIdentityEvidenceSchema.optional(),
   ef: z.number().positive().optional(),
   peak5MinPower: z.number().positive().optional(),
   peak20MinPower: z.number().positive().optional(),
@@ -161,12 +169,49 @@ export const createCyclingActivitySchema = z.object({
   createdAt: z.string().min(1).optional(),
 });
 
-export const cyclingActivityDocSchema = createCyclingActivitySchema.extend({
-  type: createCyclingActivitySchema.shape.type
+/**
+ * Schema for creating a cycling activity.
+ * Validates the body of POST /cycling/activities.
+ */
+export const createCyclingActivitySchema = cyclingActivityBaseSchema.superRefine(
+  (activity, context) => {
+    const hasStravaIdentity = activity.source === 'strava' && activity.stravaId !== undefined;
+    if (activity.sourceRecordId === undefined && !hasStravaIdentity) {
+      context.addIssue({
+        code: 'custom',
+        path: ['sourceRecordId'],
+        message: 'A source record ID is required for imported activities',
+      });
+    }
+    if (activity.source === 'strava' && activity.stravaId === undefined) {
+      context.addIssue({
+        code: 'custom',
+        path: ['stravaId'],
+        message: 'Strava activities must retain their legacy Strava ID',
+      });
+    }
+    if (
+      activity.source === 'strava' &&
+      activity.stravaId !== undefined &&
+      activity.sourceRecordId !== undefined &&
+      activity.sourceRecordId !== String(activity.stravaId)
+    ) {
+      context.addIssue({
+        code: 'custom',
+        path: ['sourceRecordId'],
+        message: 'Strava source record ID must match the legacy Strava ID',
+      });
+    }
+  }
+);
+
+export const cyclingActivityDocSchema = cyclingActivityBaseSchema.extend({
+  type: cyclingActivityTypeSchema
     .or(z.literal('virtual'))
     .transform((value) => (value === 'virtual' ? 'unknown' : value)),
   userId: z.string(),
   createdAt: z.string(),
+  sourceIdentities: z.record(z.string(), z.string().min(1)).optional(),
 });
 
 export type CreateCyclingActivityInput = z.infer<typeof createCyclingActivitySchema>;
