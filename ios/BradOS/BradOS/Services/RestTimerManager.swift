@@ -1,66 +1,177 @@
+import AudioToolbox
 import Foundation
 import UserNotifications
 import BradOSCore
 
+@MainActor
 protocol RestTimerNotificationScheduling: AnyObject {
-    func schedule(deadline: Date, now: Date)
+    func schedule(deadline: Date, now: Date, timerID: UUID)
     func cancel()
+    func canMakeSound(completion: @escaping @MainActor (Bool) -> Void)
 }
 
+@MainActor
 final class LocalRestTimerNotificationScheduler: RestTimerNotificationScheduling {
     private let center: UNUserNotificationCenter
-    private let identifier = "restTimer"
+    private let legacyIdentifier = "restTimer"
+    private let identifierPrefix = "restTimer."
+    private var scheduleRevision: UInt64 = 0
+    private var scheduledIdentifier: String?
 
     init(center: UNUserNotificationCenter = .current()) {
         self.center = center
     }
 
-    func schedule(deadline: Date, now: Date) {
+    func schedule(deadline: Date, now: Date, timerID: UUID) {
         let remaining = deadline.timeIntervalSince(now)
-        guard remaining > 0 else { return }
+        guard remaining > 0 else {
+            cancel()
+            return
+        }
 
-        center.removePendingNotificationRequests(withIdentifiers: [identifier])
-        let content = UNMutableNotificationContent()
-        content.title = "Rest Complete"
-        content.body = "Time for your next set!"
-        content.sound = .default
-        content.badge = 1
+        scheduleRevision &+= 1
+        let revision = scheduleRevision
+        let identifier = "\(identifierPrefix)\(timerID.uuidString).\(revision)"
+        removeTrackedRequests()
+        scheduledIdentifier = identifier
 
-        let trigger = UNTimeIntervalNotificationTrigger(
-            timeInterval: max(1, remaining),
-            repeats: false
-        )
-        let request = UNNotificationRequest(
-            identifier: identifier,
-            content: content,
-            trigger: trigger
-        )
-        center.add(request) { error in
-            #if DEBUG
-            if let error {
-                DebugLogger.error(
-                    "Failed to schedule notification: \(error)",
-                    attributes: ["source": "RestTimerManager"]
+        center.getPendingNotificationRequests { [weak self] requests in
+            Task { @MainActor [weak self] in
+                guard let self,
+                      self.scheduleRevision == revision,
+                      self.scheduledIdentifier == identifier else { return }
+
+                let staleIdentifiers = requests
+                    .map(\.identifier)
+                    .filter { $0 == self.legacyIdentifier || $0.hasPrefix(self.identifierPrefix) }
+                self.center.removePendingNotificationRequests(withIdentifiers: staleIdentifiers)
+                self.center.removeDeliveredNotifications(withIdentifiers: staleIdentifiers)
+
+                let content = UNMutableNotificationContent()
+                content.title = "Rest Complete"
+                content.body = "Time for your next set!"
+                content.sound = .default
+                content.badge = 1
+                content.userInfo["restTimerID"] = timerID.uuidString
+
+                let trigger = UNTimeIntervalNotificationTrigger(
+                    timeInterval: max(1, remaining),
+                    repeats: false
                 )
+                let request = UNNotificationRequest(
+                    identifier: identifier,
+                    content: content,
+                    trigger: trigger
+                )
+                self.center.add(request) { [weak self] error in
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        guard self.scheduleRevision == revision,
+                              self.scheduledIdentifier == identifier else {
+                            self.center.removePendingNotificationRequests(withIdentifiers: [identifier])
+                            self.center.removeDeliveredNotifications(withIdentifiers: [identifier])
+                            return
+                        }
+
+                        #if DEBUG
+                        if let error {
+                            DebugLogger.error(
+                                "Failed to schedule notification: \(error)",
+                                attributes: ["source": "RestTimerManager"]
+                            )
+                        }
+                        #endif
+                    }
+                }
             }
-            #endif
         }
     }
 
     func cancel() {
-        center.removePendingNotificationRequests(withIdentifiers: [identifier])
-        center.removeDeliveredNotifications(withIdentifiers: [identifier])
+        scheduleRevision &+= 1
+        let revision = scheduleRevision
+        removeTrackedRequests()
         center.setBadgeCount(0) { _ in }
+
+        center.getPendingNotificationRequests { [weak self] requests in
+            Task { @MainActor [weak self] in
+                guard let self,
+                      self.scheduleRevision == revision,
+                      self.scheduledIdentifier == nil else { return }
+                let identifiers = requests
+                    .map(\.identifier)
+                    .filter { $0 == self.legacyIdentifier || $0.hasPrefix(self.identifierPrefix) }
+                self.center.removePendingNotificationRequests(withIdentifiers: identifiers)
+                self.center.removeDeliveredNotifications(withIdentifiers: identifiers)
+            }
+        }
+    }
+
+    func canMakeSound(completion: @escaping @MainActor (Bool) -> Void) {
+        center.getNotificationSettings { settings in
+            let isAuthorized: Bool
+            switch settings.authorizationStatus {
+            case .authorized, .provisional, .ephemeral:
+                isAuthorized = true
+            case .denied, .notDetermined:
+                isAuthorized = false
+            @unknown default:
+                isAuthorized = false
+            }
+            let canMakeSound = isAuthorized && settings.soundSetting == .enabled
+            Task { @MainActor in
+                completion(canMakeSound)
+            }
+        }
+    }
+
+    private func removeTrackedRequests() {
+        var identifiers = [legacyIdentifier]
+        if let scheduledIdentifier {
+            identifiers.append(scheduledIdentifier)
+        }
+        center.removePendingNotificationRequests(withIdentifiers: identifiers)
+        center.removeDeliveredNotifications(withIdentifiers: identifiers)
+        scheduledIdentifier = nil
+    }
+}
+
+@MainActor
+protocol RestTimerCompletionCuePlaying: AnyObject {
+    func playCompletionCue()
+}
+
+@MainActor
+final class SystemRestTimerCompletionCuePlayer: RestTimerCompletionCuePlaying {
+    func playCompletionCue() {
+        AudioServicesPlaySystemSound(SystemSoundID(1007))
     }
 }
 
 private final class RestTimerNotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
+    var onRestTimerNotification: (@MainActor (
+        UUID,
+        @escaping (UNNotificationPresentationOptions) -> Void
+    ) -> Void)?
+
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
-        completionHandler([.banner, .sound, .badge])
+        guard let timerIDString = notification.request.content.userInfo["restTimerID"] as? String,
+              let timerID = UUID(uuidString: timerIDString) else {
+            completionHandler([.banner, .sound, .badge])
+            return
+        }
+
+        Task { @MainActor [weak self] in
+            guard let handler = self?.onRestTimerNotification else {
+                completionHandler([])
+                return
+            }
+            handler(timerID, completionHandler)
+        }
     }
 }
 
@@ -78,8 +189,27 @@ final class RestTimerManager: ObservableObject {
     private let userDefaults: UserDefaultsProtocol
     private let clock: () -> Date
     private let notificationScheduler: RestTimerNotificationScheduling
+    private let completionCuePlayer: RestTimerCompletionCuePlaying
     private var timer: Timer?
+    private var isForegroundActive = false
+    private var lifecycleRevision: UInt64 = 0
+    private var completionResolution: CompletionResolution?
+    private var suppressedCompletionTimerID: UUID?
     var onSnapshotChange: ((RestTimerSnapshot) -> Void)?
+
+    private enum CompletionPath: Equatable {
+        case notification
+        case directCue
+    }
+
+    private struct CompletionResolution {
+        let timerID: UUID
+        let lifecycleRevision: UInt64
+        var path: CompletionPath?
+        var presentationHandlers: [(
+            UNNotificationPresentationOptions
+        ) -> Void]
+    }
 
     var isActive: Bool { activeState != nil }
     var targetSeconds: Int { activeState?.targetSeconds ?? 0 }
@@ -95,12 +225,14 @@ final class RestTimerManager: ObservableObject {
         stateManager: WorkoutStateManager,
         userDefaults: UserDefaultsProtocol = UserDefaults.standard,
         clock: @escaping () -> Date = Date.init,
-        notificationScheduler: RestTimerNotificationScheduling = LocalRestTimerNotificationScheduler()
+        notificationScheduler: RestTimerNotificationScheduling? = nil,
+        completionCuePlayer: RestTimerCompletionCuePlaying? = nil
     ) {
         self.stateManager = stateManager
         self.userDefaults = userDefaults
         self.clock = clock
-        self.notificationScheduler = notificationScheduler
+        self.notificationScheduler = notificationScheduler ?? LocalRestTimerNotificationScheduler()
+        self.completionCuePlayer = completionCuePlayer ?? SystemRestTimerCompletionCuePlayer()
         self.currentTime = clock()
         self.latestSnapshot = Self.loadSnapshot(from: userDefaults)
         reconcilePersistedState()
@@ -136,12 +268,14 @@ final class RestTimerManager: ObservableObject {
 
         guard stateManager.saveTimerState(storedState, forWorkoutId: workoutId) else { return false }
 
+        clearCompletionResolution()
+        suppressedCompletionTimerID = nil
         stopTimer()
         notificationScheduler.cancel()
         activeState = state
         currentTime = start
         publishSnapshot(timer: state)
-        notificationScheduler.schedule(deadline: state.deadline, now: start)
+        notificationScheduler.schedule(deadline: state.deadline, now: start, timerID: state.id)
         startTimer()
         return true
     }
@@ -161,13 +295,58 @@ final class RestTimerManager: ObservableObject {
         restore(state)
     }
 
-    /// Recompute elapsed and complete state after foregrounding without playing a second alert.
+    /// Recompute after foregrounding; an expiry that happened while inactive never replays its cue.
     func handleForeground() {
         currentTime = clock()
         guard let activeState else { return }
-        if !activeState.isComplete(at: currentTime) {
-            notificationScheduler.schedule(deadline: activeState.deadline, now: currentTime)
+        guard !activeState.isComplete(at: currentTime) else {
+            stopTimer()
+            if suppressedCompletionTimerID != activeState.id {
+                checkForegroundCompletion(for: activeState.id)
+            }
+            return
         }
+        if isForegroundActive, timer == nil {
+            startTimer()
+        }
+    }
+
+    /// Mark the app scene active after its lifecycle transition has completed.
+    func handleSceneActive() {
+        let wasForegroundActive = isForegroundActive
+        isForegroundActive = true
+        currentTime = clock()
+        guard let activeState else { return }
+        guard !activeState.isComplete(at: currentTime) else {
+            if !wasForegroundActive {
+                suppressedCompletionTimerID = activeState.id
+            }
+            stopTimer()
+            return
+        }
+
+        if !wasForegroundActive {
+            notificationScheduler.schedule(
+                deadline: activeState.deadline,
+                now: currentTime,
+                timerID: activeState.id
+            )
+        }
+        if timer == nil {
+            startTimer()
+        }
+    }
+
+    /// Stop foreground completion handling while the scene is inactive or backgrounded.
+    func handleBackground() {
+        guard isForegroundActive else { return }
+        isForegroundActive = false
+        lifecycleRevision &+= 1
+        stopTimer()
+
+        guard let resolution = completionResolution, resolution.path == nil else { return }
+        completionResolution = nil
+        resolution.presentationHandlers.forEach { $0([]) }
     }
 
     /// Dismiss the current timer, clear its persisted record, and publish an ordered clear snapshot.
@@ -181,7 +360,6 @@ final class RestTimerManager: ObservableObject {
     }
 
     static func requestNotificationPermission() {
-        installNotificationDelegate()
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, error in
             #if DEBUG
             if let error {
@@ -193,12 +371,20 @@ final class RestTimerManager: ObservableObject {
         }
     }
 
-    static func configureNotificationHandling() {
-        installNotificationDelegate()
+    static func configureNotificationHandling(for manager: RestTimerManager) {
+        notificationDelegate.onRestTimerNotification = { [weak manager] timerID, completionHandler in
+            manager?.handleRestTimerNotification(timerID: timerID, completionHandler: completionHandler)
+                ?? completionHandler([])
+        }
+        UNUserNotificationCenter.current().delegate = notificationDelegate
     }
 
     private func restore(_ state: RestTimerState) {
         currentTime = clock()
+        if activeState?.id != state.id {
+            clearCompletionResolution()
+            suppressedCompletionTimerID = nil
+        }
         activeState = state
         if latestSnapshot.timer != state {
             publishSnapshot(timer: state)
@@ -206,8 +392,10 @@ final class RestTimerManager: ObservableObject {
         if state.isComplete(at: currentTime) {
             stopTimer()
         } else {
-            notificationScheduler.schedule(deadline: state.deadline, now: currentTime)
-            startTimer()
+            notificationScheduler.schedule(deadline: state.deadline, now: currentTime, timerID: state.id)
+            if isForegroundActive {
+                startTimer()
+            }
         }
     }
 
@@ -222,6 +410,8 @@ final class RestTimerManager: ObservableObject {
     }
 
     private func dismiss(workoutId: String?) {
+        clearCompletionResolution()
+        suppressedCompletionTimerID = nil
         stopTimer()
         notificationScheduler.cancel()
         if let workoutId {
@@ -231,6 +421,139 @@ final class RestTimerManager: ObservableObject {
         currentTime = clock()
         if latestSnapshot.timer != nil {
             publishSnapshot(timer: nil)
+        }
+    }
+
+    func handleRestTimerNotification(
+        timerID: UUID,
+        completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        guard let activeState, activeState.id == timerID else {
+            completionHandler([])
+            return
+        }
+        guard suppressedCompletionTimerID != timerID else {
+            completionHandler([])
+            return
+        }
+        if let resolution = completionResolution,
+           resolution.timerID == timerID,
+           resolution.path == .directCue {
+            completionHandler([])
+            return
+        }
+        guard isForegroundActive else {
+            completionHandler([.banner, .sound, .badge])
+            return
+        }
+
+        currentTime = clock()
+        guard activeState.isComplete(at: currentTime) else {
+            notificationScheduler.schedule(
+                deadline: activeState.deadline,
+                now: currentTime,
+                timerID: activeState.id
+            )
+            completionHandler([])
+            return
+        }
+        checkForegroundCompletion(for: timerID, presentationHandler: completionHandler)
+    }
+
+    private func checkForegroundCompletion(
+        for timerID: UUID,
+        presentationHandler: ((UNNotificationPresentationOptions) -> Void)? = nil
+    ) {
+        let now = clock()
+        currentTime = now
+        guard isForegroundActive,
+              let activeState,
+              activeState.id == timerID,
+              suppressedCompletionTimerID != timerID,
+              activeState.isComplete(at: now) else {
+            presentationHandler?([])
+            return
+        }
+
+        if var resolution = completionResolution,
+           resolution.timerID == timerID,
+           resolution.lifecycleRevision == lifecycleRevision {
+            if let path = resolution.path {
+                presentationHandler?(presentationOptions(for: path))
+            } else if let presentationHandler {
+                resolution.presentationHandlers.append(presentationHandler)
+                completionResolution = resolution
+            }
+            return
+        }
+
+        var resolution = CompletionResolution(
+            timerID: timerID,
+            lifecycleRevision: lifecycleRevision,
+            path: nil,
+            presentationHandlers: []
+        )
+        if let presentationHandler {
+            resolution.presentationHandlers.append(presentationHandler)
+        }
+        completionResolution = resolution
+        notificationScheduler.canMakeSound { [weak self] canMakeSound in
+            self?.resolveForegroundCompletion(
+                timerID: timerID,
+                lifecycleRevision: resolution.lifecycleRevision,
+                canMakeSound: canMakeSound
+            )
+        }
+    }
+
+    private func resolveForegroundCompletion(
+        timerID: UUID,
+        lifecycleRevision expectedLifecycleRevision: UInt64,
+        canMakeSound: Bool
+    ) {
+        guard var resolution = completionResolution,
+              resolution.timerID == timerID,
+              resolution.lifecycleRevision == expectedLifecycleRevision,
+              resolution.path == nil else { return }
+
+        let now = clock()
+        currentTime = now
+        guard expectedLifecycleRevision == lifecycleRevision,
+              isForegroundActive,
+              let activeState,
+              activeState.id == timerID,
+              suppressedCompletionTimerID != timerID,
+              activeState.isComplete(at: now) else {
+            completionResolution = nil
+            resolution.presentationHandlers.forEach { $0([]) }
+            return
+        }
+
+        if canMakeSound {
+            resolution.path = .notification
+            completionResolution = resolution
+            resolution.presentationHandlers.forEach { $0(presentationOptions(for: .notification)) }
+        } else {
+            resolution.path = .directCue
+            completionResolution = resolution
+            notificationScheduler.cancel()
+            completionCuePlayer.playCompletionCue()
+            resolution.presentationHandlers.forEach { $0([]) }
+        }
+    }
+
+    private func clearCompletionResolution() {
+        guard let resolution = completionResolution else { return }
+        completionResolution = nil
+        resolution.presentationHandlers.forEach { $0([]) }
+    }
+
+    private func presentationOptions(for path: CompletionPath) -> UNNotificationPresentationOptions {
+        switch path {
+        case .notification:
+            return [.banner, .sound, .badge]
+        case .directCue:
+            return []
         }
     }
 
@@ -249,16 +572,25 @@ final class RestTimerManager: ObservableObject {
     }
 
     private func startTimer() {
+        guard isForegroundActive else { return }
         stopTimer()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self else { return }
-                self.currentTime = self.clock()
+                self?.tick()
             }
         }
         if let timer {
             RunLoop.main.add(timer, forMode: .common)
         }
+    }
+
+    /// Refresh timer state for each foreground tick.
+    func tick() {
+        currentTime = clock()
+        guard isForegroundActive,
+              let activeState,
+              activeState.isComplete(at: currentTime) else { return }
+        checkForegroundCompletion(for: activeState.id)
     }
 
     private func stopTimer() {
@@ -272,9 +604,5 @@ final class RestTimerManager: ObservableObject {
             return .empty
         }
         return snapshot
-    }
-
-    private static func installNotificationDelegate() {
-        UNUserNotificationCenter.current().delegate = notificationDelegate
     }
 }

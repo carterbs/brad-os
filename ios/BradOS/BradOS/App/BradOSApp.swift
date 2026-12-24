@@ -73,7 +73,7 @@ struct BradOSApp: App {
                 .environment(\.apiClient, APIClient.shared)
                 .preferredColorScheme(.light)
                 .onAppear {
-                    RestTimerManager.configureNotificationHandling()
+                    RestTimerManager.configureNotificationHandling(for: restTimerManager)
                     let watchController = watchWorkoutController
                     restTimerManager.onSnapshotChange = { [weak watchController] snapshot in
                         watchController?.sendRestTimerSnapshot(snapshot)
@@ -82,7 +82,7 @@ struct BradOSApp: App {
                         restTimerManager.latestSnapshot
                     }
                     watchWorkoutController.sendRestTimerSnapshot(restTimerManager.latestSnapshot)
-                    restTimerManager.handleForeground()
+                    restTimerManager.handleSceneActive()
                     if !isSkippingSystemPrompts {
                         RestTimerManager.requestNotificationPermission()
                     }
@@ -141,7 +141,7 @@ struct BradOSApp: App {
     private func handleScenePhaseChange(from newPhase: ScenePhase) {
         switch newPhase {
         case .active:
-            restTimerManager.handleForeground()
+            restTimerManager.handleSceneActive()
             watchWorkoutController.sendRestTimerSnapshot(restTimerManager.latestSnapshot)
             // App came to foreground - sync if needed
             if !SyntheticQAConfiguration.isEnabled {
@@ -153,10 +153,11 @@ struct BradOSApp: App {
                 }
             }
         case .background:
+            restTimerManager.handleBackground()
             // Flush pending telemetry before backgrounding
             DebugTelemetry.shared.flush()
         case .inactive:
-            break
+            restTimerManager.handleBackground()
         @unknown default:
             break
         }
