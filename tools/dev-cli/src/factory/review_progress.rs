@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 
 // Admission ceiling, not a dollar estimate. Count cached inputs and reasoning
 // exactly once. A running turn is never interrupted at this boundary.
+pub(super) const RECHECK: &str = "Independent recheck of legacy review ";
 pub(super) const TOKEN_LIMIT: u64 = 150_000_000;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -52,6 +53,16 @@ impl Snapshot {
                     return None;
                 }
                 let writer = *r.deps.get(task)?;
+                // A legacy report under reassessment describes this same
+                // publication. Keep it in the journal and reviewer feedback,
+                // separate from the earlier candidate to retest.
+                if self
+                    .feedback
+                    .get(&id)
+                    .is_some_and(|v| v.starts_with(RECHECK))
+                {
+                    return None;
+                }
                 if let Some(f) = self
                     .feedback
                     .get(&id)
@@ -82,6 +93,34 @@ impl Snapshot {
                 })
             })
             .collect()
+    }
+
+    pub(super) fn legacy_review_eligible(&self, id: u64, writer: u64, task: &str) -> bool {
+        let history = self.prior_findings(id, task);
+        let (Some(first), Some(last)) = (history.first(), history.last()) else {
+            return false;
+        };
+        let review = &self.runs[&id];
+        !self.feedback.contains_key(&id)
+            && self.runs.range(..id).all(|(n, r)| {
+                r.issue != review.issue
+                    || r.revision != review.revision
+                    || r.key != review.key
+                    || !matches!(&r.phase, RunPhase::Stopped(v) if v == "Finding")
+                    || !self.feedback.contains_key(n)
+            })
+            && last.writer < writer
+            && !last.reason.is_empty()
+            && self
+                .assigned_sources
+                .get(&last.review)
+                .is_some_and(|h| self.assigned_sources.get(&id) != Some(h))
+            && self
+                .proofs
+                .get(&last.writer)
+                .zip(self.proofs.get(&writer))
+                .is_some_and(|(a, b)| a.tree.is_some() && a.tree != b.tree)
+            && self.repair_budget_stop(id, task, first.review).is_none()
     }
 
     pub(super) fn review_history(&self, run: u64, task: &str) -> Value {
@@ -151,10 +190,18 @@ impl Snapshot {
         };
         for key in keys {
             let history = self.prior_findings(id, &key);
-            if let Some(first) = history
-                .first()
-                .filter(|_| history.iter().any(|f| !f.defect.is_empty()))
-            {
+            if let Some(first) = history.first().filter(|_| {
+                history.iter().any(|f| !f.defect.is_empty())
+                    || self.runs.range(..id).any(|(n, v)| {
+                        v.issue == r.issue
+                            && v.revision == r.revision
+                            && v.deps.contains_key(&key)
+                            && self
+                                .feedback
+                                .get(n)
+                                .is_some_and(|note| note.starts_with(RECHECK))
+                    })
+            }) {
                 if let Some(stop) = self.repair_budget_stop(id, &key, first.review) {
                     return Some(stop);
                 }

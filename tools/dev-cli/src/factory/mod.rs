@@ -938,7 +938,25 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
                     request.review
                 ));
             }
-            if matches!(action, Recovery::RetryOnce { .. } | Recovery::ReviewOnce(_)) {
+            if let Recovery::RecheckFinding(request) = &action {
+                require(
+                    input.source == "operator-recheck-finding"
+                        && input.at == state.now
+                        && p.repair_limit > 0
+                        && s.issues[&issue].tasks[&key].repairs == p.repair_limit,
+                    "requires exact legacy repair exhaustion",
+                )?;
+                let Command::Resolve { reason, .. } = control else {
+                    return Err("invalid review reassessment".into());
+                };
+                s.get(issue)?.tasks.get_mut(&key).unwrap().status = Status::Satisfied(run);
+                require(s.checked_proof(run).is_some(), "stale reviewed writer")?;
+                s.feedback.insert(request.review, reason);
+                s.events.push(format!(
+                    "issue {issue} requires independent reassessment of review {}",
+                    request.review
+                ));
+            } else if matches!(action, Recovery::RetryOnce { .. } | Recovery::ReviewOnce(_)) {
                 // Neither one-time authorization resets any budget.
                 let Command::Resolve { reason, .. } = control else {
                     return Err("invalid retry".into());
@@ -1030,22 +1048,30 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
         issue,
         key,
         run,
-        action: Recovery::ReviewOnce(_),
+        action,
     } = &input.command
     {
-        require(
-            matches!(s.issues[issue].tasks[key].status, Status::Assigned(n)
-            if !state.runs.contains_key(&n) && s.runs[&n].parent == Some(*run)
+        let target = match action {
+            Recovery::ReviewOnce(_) => Some((key, *run)),
+            Recovery::RecheckFinding(a) => Some((&state.runs[&a.review].key, a.review)),
+            _ => None,
+        };
+        if let Some((target, parent)) = target {
+            require(
+                matches!(s.issues[issue].tasks[target].status, Status::Assigned(n)
+            if !state.runs.contains_key(&n) && s.runs[&n].parent == Some(parent)
+                && (parent == *run || s.runs[&n].deps == state.runs[&parent].deps)
                 && s.assigned_sources.get(&n) == Some(&state.issues[issue].head))
-                && s.runs.len() == state.runs.len() + 1
-                && s.ledger.active == state.ledger.active
-                && s.pending.len() == state.pending.len() + 1
-                && state
-                    .pending
-                    .iter()
-                    .all(|(k, e)| s.pending.get(k) == Some(e)),
-            "requires capacity for exactly the reviewed worker",
-        )?;
+                    && s.runs.len() == state.runs.len() + 1
+                    && s.ledger.active == state.ledger.active
+                    && s.pending.len() == state.pending.len() + 1
+                    && state
+                        .pending
+                        .iter()
+                        .all(|(k, e)| s.pending.get(k) == Some(e)),
+                "requires capacity for exactly the reviewed worker",
+            )?;
+        }
     }
     require(s.ordinal < u32::MAX, "too many effects")?;
     let events = std::mem::take(&mut s.events);

@@ -9,6 +9,7 @@ pub use review::ReviewedRepair;
 #[serde(deny_unknown_fields)]
 pub enum Recovery {
     ReviewOnce(ReviewedRepair),
+    RecheckFinding(ReviewedRepair),
     RetryOnce {
         revision: u64,
         digest: String,
@@ -92,7 +93,7 @@ impl Snapshot {
         run: u64,
         action: &Recovery,
     ) -> Result<Command, String> {
-        if !matches!(action, Recovery::ReviewOnce(_)) {
+        if !matches!(action, Recovery::ReviewOnce(_) | Recovery::RecheckFinding(_)) {
             self.confirm_stop(
                 issue,
                 key,
@@ -106,7 +107,8 @@ impl Snapshot {
         )?;
         let i = self.issues.get(&issue).ok_or("unknown issue")?;
         match action {
-            Recovery::ReviewOnce(request) => request.resolve(self, issue, key, run),
+            Recovery::ReviewOnce(request) => request.resolve(self, issue, key, run, false),
+            Recovery::RecheckFinding(request) => request.resolve(self, issue, key, run, true),
             Recovery::RetryOnce {
                 revision,
                 digest,

@@ -343,6 +343,31 @@ impl Socket {
         Ok((thread.to_owned(), id(&turn["turn"]["id"])?.to_owned()))
     }
 
+    // A read verifies ownership but does not subscribe to usage events.
+    // The pinned server rejoins an active thread by ID without a new turn,
+    // new settings, an answer to an approval or a change to its sandbox.
+    pub(in crate::factory) fn rejoin_live(
+        &mut self,
+        observed: &Value,
+        binding: &super::Binding,
+    ) -> Result<(), String> {
+        let thread = binding.thread();
+        if !matches!(
+            super::snapshot::terminal(observed, thread, binding.turn()),
+            Err(super::Signal::Running | super::Signal::Attention(_))
+        ) {
+            return Ok(());
+        }
+        let reply = self.call(
+            "thread/resume",
+            json!({"threadId":thread,"excludeTurns":true}),
+        )?;
+        if reply["thread"]["id"] != thread {
+            return Err(INVALID.into());
+        }
+        Ok(())
+    }
+
     pub fn read(&mut self, thread: &str) -> Result<Value, String> {
         let mut reply = self.call(
             "thread/read",
@@ -451,6 +476,40 @@ pub(in crate::factory) mod tests {
         );
         take(ws, "initialized");
     }
+    #[test]
+    fn rejoin_only_an_exact_active_turn_without_overrides_or_approval_answers() {
+        let (socket, server) = serve(move |ws| {
+            init(ws);
+            for thread in ["worker", "other"] {
+                let r = take(ws, "thread/resume");
+                assert_eq!(
+                    r["params"],
+                    json!({"threadId":"worker","excludeTurns":true})
+                );
+                reply(ws, &r, json!({"thread":{"id":thread}}));
+            }
+        });
+        let mut socket = socket.unwrap();
+        let binding =
+            crate::factory::codex::Binding::new(2, "worker".into(), "turn".into()).unwrap();
+        let mut thread = json!({"id":"worker","status":{"type":"active","activeFlags":[]},
+            "turns":[{"id":"turn","status":"inProgress"}]});
+        for bad in [
+            json!(null),
+            json!({"id":"other"}),
+            json!({"id":"worker","turns":[]}),
+        ] {
+            socket.rejoin_live(&bad, &binding).unwrap();
+        }
+        thread["turns"][0]["id"] = json!("stale");
+        socket.rejoin_live(&thread, &binding).unwrap();
+        thread["turns"][0]["id"] = json!("turn");
+        socket.rejoin_live(&thread, &binding).unwrap();
+        thread["status"]["activeFlags"] = json!(["waitingOnApproval"]);
+        assert_eq!(socket.rejoin_live(&thread, &binding).unwrap_err(), INVALID);
+        server.join().unwrap();
+    }
+
     pub(in crate::factory) fn terminal_reads(
         reads: Vec<Value>,
     ) -> (Socket, std::thread::JoinHandle<()>) {
@@ -542,6 +601,18 @@ pub(in crate::factory) mod tests {
                     json!({"thread":{"id":"thread","status":{"type":"active","activeFlags":flags},
                     "turns":[{"id":"turn","status":"inProgress","items":[]}]}}),
                 );
+                if flags == json!(["waitingOnApproval"]) {
+                    let req = take(ws, "thread/resume");
+                    assert_eq!(
+                        req["params"],
+                        json!({"threadId":"thread","excludeTurns":true})
+                    );
+                    ws.send(Message::text(
+                        json!({"id":req["id"],"error":{"code":-32600,"message":"rejected"}})
+                            .to_string(),
+                    ))
+                    .unwrap();
+                }
             }
         });
         (socket.unwrap(), server)
