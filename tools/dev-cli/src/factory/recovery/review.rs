@@ -23,6 +23,7 @@ impl ReviewedRepair {
         issue: u64,
         key: &str,
         run: u64,
+        recheck: bool,
     ) -> Result<Command, String> {
         let i = s.issues.get(&issue).ok_or("unknown issue")?;
         let t = i.tasks.get(key).ok_or("unknown writer")?;
@@ -64,12 +65,13 @@ impl ReviewedRepair {
                     k == key || matches!(task.status, Status::Waiting | Status::Satisfied(_))
                 })
                 && matches!(&t.status, Status::Blocked(text) if text == finding)
-                && !s.runs.iter().any(|(n, r)| {
-                    r.issue == issue
-                        && r.key == key
-                        && r.revision == i.revision
-                        && s.feedback.get(n).is_some_and(|note| note.starts_with(USED))
-                }),
+                && (recheck
+                    || !s.runs.iter().any(|(n, r)| {
+                        r.issue == issue
+                            && r.key == key
+                            && r.revision == i.revision
+                            && s.feedback.get(n).is_some_and(|note| note.starts_with(USED))
+                    })),
             "requires a settled, unused reviewed submission",
         )?;
         require(
@@ -99,6 +101,25 @@ impl ReviewedRepair {
             .get(&run)
             .ok_or("missing evidence")?
             .validate(&t.spec, assigned)?;
+        if recheck {
+            require(
+                reviewer.quarantine.is_none()
+                    && review.spec.contract.is_some()
+                    && review.retries == 0
+                    && s.legacy_review_eligible(self.review, run, key),
+                "requires a metered, unresolved legacy finding on a changed candidate",
+            )?;
+            // Preserve both findings. A new inspector must determine whether
+            // this outstanding report is a repeat or demonstrates progress.
+            return Ok(Command::Resolve {
+                issue,
+                key: Some(reviewer.key.clone()),
+                reason: format!(
+                    "{}{} on the assigned head. Reassess the open finding below. Compare it to the previous defect in repair_history. Reuse the original evidence where sufficient and verify any missing facts. Submit only if the assigned criteria pass. Otherwise report the finding with the defect identity and any verified prior fix.\n{finding}",
+                    review_progress::RECHECK, self.review
+                ),
+            });
+        }
         let reason = format!(
             "{USED}{} for run {run} at {}. Address the finding and submit for fresh review. {}\n{finding}",
             self.review, self.head, self.rationale

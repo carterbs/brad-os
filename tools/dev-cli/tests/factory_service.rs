@@ -91,6 +91,7 @@ enum Scenario {
     Ordinary,
     LostBinding,
     Crash,
+    Rejoin,
     Checkpoint,
 }
 
@@ -266,6 +267,12 @@ fn worker_turns_survive_service_crash_without_duplicate_launches() {
 
 #[test]
 #[ignore = "CI provides pinned Codex App Server and loopback access"]
+fn reconnect_before_completion_keeps_both_workers_and_usage() {
+    replay(Scenario::Rejoin)
+}
+
+#[test]
+#[ignore = "CI provides pinned Codex App Server and loopback access"]
 fn lost_worker_binding_recovers_from_exact_provider_input() {
     replay(Scenario::LostBinding)
 }
@@ -280,7 +287,7 @@ fn replay(scenario: Scenario) {
     let crash = scenario != Scenario::Ordinary;
     let lose_binding = scenario == Scenario::LostBinding;
     let paused: &[u64] = match scenario {
-        Scenario::Crash => &[2, 3],
+        Scenario::Crash | Scenario::Rejoin => &[2, 3],
         Scenario::Checkpoint => &[4],
         _ => &[],
     };
@@ -467,6 +474,30 @@ fn replay(scenario: Scenario) {
                 assert_eq!(state.claims().len(), 2);
             }
             drop(service);
+            if scenario == Scenario::Rejoin {
+                service = run();
+                restarted = true;
+                // Both original workers are still in progress. Only return
+                // their final usage once the executor has observed both.
+                loop {
+                    assert!(Instant::now() < deadline, "reconciliation timeout");
+                    let after = db.snapshot().unwrap();
+                    if after.version > state.version
+                        && after.recovering.is_empty()
+                        && paused.iter().all(|id| {
+                            after.runs[id].phase == RunPhase::Running
+                                && after.runs[id].session == state.runs[id].session
+                        })
+                    {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(20));
+                }
+                for (mut socket, req) in workers.drain(..) {
+                    reply(&mut socket, &req, &mut seen, scenario);
+                }
+                continue;
+            }
             for (mut socket, req) in workers.drain(..) {
                 reply(&mut socket, &req, &mut seen, scenario);
             }
@@ -585,7 +616,7 @@ fn replay(scenario: Scenario) {
         report["issues"]["1"]["tasks"]["plan"]["totals"]["input"],
         20
     );
-    if crash {
+    if crash && scenario != Scenario::Rejoin {
         if !lose_binding {
             assert!(report["totals"]["input"].is_null());
         }

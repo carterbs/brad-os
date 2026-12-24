@@ -174,6 +174,14 @@ The first applicable finding starts a **150 million token budget per Code task r
 
 Historical decisions replay unchanged. The next verifier can test a recorded older finding but must supply its own evidence. This policy cannot reopen blocked, held or cancelled work. Infrastructure retries, host-only failures without independent verification and protected merge checks keep their existing rules.
 
+### Existing reviews and active workers
+
+For a finding recorded before structured evidence was available, the local operator can request one independent reassessment per Code task revision. Use `RecoverTask` with action `RecheckFinding`, source `operator-recheck-finding`, the current version and journal time, plus the original writer, latest reviewer, revision, digest, published head and rationale. The operator CLI checks both retired bindings, published task and issue references, candidate proof, protection, absence of a PR, usage, and task ownership. It requires an exhausted task with a previous finding and a changed candidate. Holds, cancellations and existing structured decisions remain closed to this operation.
+
+Only the original Review task can start. The reviewer receives the outstanding report as feedback and the earlier candidate's failure as the regression to check. A new repair requires their independent finding with verified progress, including evidence that the earlier failure is fixed. All previous decisions and charges remain recorded. The one-time owner override retains its original limits.
+
+On restart, the executor reads each bound thread and rejoins an exact active turn to receive subsequent usage events. Rejoining sends only the thread ID and a request to omit history. It supplies no user input, permissions or instructions. A turn that ends while disconnected may lack a final reading. Keep that usage unknown and stop before another paid repair.
+
 ### Foreman routing
 
 A Dot agreement may supply kind and exact-key defaults. The reducer applies them before validating and hashing the graph. A versioned Dot SetTaskModel changes only future launches of an idle or blocked task. It revalidates the graph and preserves generation, historical runs, evidence, hold and retry state. The existing refill step still runs after a successful command. In the queue model this edit is a stuttering step before ordinary admission. No additional ownership transition is permitted. Service dispatch independently reconstructs the allowed assignment from role defaults and recorded overrides. See the [MCP examples](../../factory/mcp/README.md#foreman-model-selection).

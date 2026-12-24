@@ -257,6 +257,15 @@ impl Service {
                 read = client.read(binding.thread());
             }
             let read = read.and_then(|t| {
+                if state.recovering.contains(&run)
+                    && attempt.phase != RunPhase::Draining
+                    && attempt.quarantine.is_none()
+                    && client.rejoin_live(&t, &binding).is_err()
+                {
+                    // Never infer termination or resend a turn on listener failure.
+                    // Missing usage remains unknown and blocks further paid repairs.
+                    eprintln!("could not restore token notifications for run {run}");
+                }
                 if failed_review(&t, &binding) {
                     client.read(binding.thread()).map(|after| {
                         let failed = failed_review(&after, &binding);

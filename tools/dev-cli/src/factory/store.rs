@@ -431,7 +431,7 @@ impl Store {
         // return the original receipt even if the refs have since advanced.
         if let Command::RecoverTask {
             run,
-            action: Recovery::ReviewOnce(_),
+            action: Recovery::ReviewOnce(_) | Recovery::RecheckFinding(_),
             ..
         } = &input.command
         {
@@ -649,7 +649,7 @@ impl Store {
             }
             if let Command::RecoverTask {
                 run,
-                action: Recovery::ReviewOnce(a),
+                action: Recovery::ReviewOnce(a) | Recovery::RecheckFinding(a),
                 issue,
                 key,
             } = &input.command
@@ -661,7 +661,8 @@ impl Store {
                      AND NOT EXISTS(SELECT 1 FROM inbox WHERE source=?
                        AND json_extract(request,'$.command.RecoverTask.issue')=?
                        AND json_extract(request,'$.command.RecoverTask.key')=?
-                       AND json_extract(request,'$.command.RecoverTask.action.ReviewOnce.revision')=?
+                       AND coalesce(json_extract(request,'$.command.RecoverTask.action.ReviewOnce.revision'),
+                              json_extract(request,'$.command.RecoverTask.action.RecheckFinding.revision'))=?
                        AND json_type(response,'$.Ok')='object')",
                     params![input.source,issue,key,a.revision], |r| r.get(0)
                 ).map_err(error)?;

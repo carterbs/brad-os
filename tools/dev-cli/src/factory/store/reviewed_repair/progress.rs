@@ -346,3 +346,5 @@ fn unknown_duplicate_or_mismatched_usage_fails_closed() {
         review_progress::Decision::Stop("repair usage unavailable")
     );
 }
+
+mod recheck;
