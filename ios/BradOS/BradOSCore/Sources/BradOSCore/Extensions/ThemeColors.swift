@@ -35,13 +35,25 @@ public extension Color {
 /// The app's Theme.swift references these; the widget imports them directly.
 public enum ThemeColors {
     // Daymark foundations — shared with WidgetKit.
-    public static let bgDeep = Color(hex: "EFEAE0")
-    public static let bgBase = Color(hex: "F7F3EC")
-    public static let bgSurface = Color(hex: "FFFCF6")
-    public static let ink = Color(hex: "26302D")
-    public static let mutedInk = Color(hex: "6F746D")
-    public static let highlight = Color(hex: "3E5462")
-    public static let divider = Color(hex: "DED6CA")
+    public static let bgDeepHex = "EFEAE0"
+    public static let bgBaseHex = "F7F3EC"
+    public static let bgSurfaceHex = "FFFCF6"
+    public static let inkHex = "26302D"
+    public static let textSecondaryHex = "555B55"
+    public static let textTertiaryHex = "606660"
+    public static let decorativeMutedHex = "8A989A"
+    public static let highlightHex = "3E5462"
+    public static let dividerHex = "DED6CA"
+    public static let successHex = "34D399"
+
+    public static let bgDeep = Color(hex: bgDeepHex)
+    public static let bgBase = Color(hex: bgBaseHex)
+    public static let bgSurface = Color(hex: bgSurfaceHex)
+    public static let ink = Color(hex: inkHex)
+    public static let mutedInk = textSecondary
+    public static let highlight = Color(hex: highlightHex)
+    public static let divider = Color(hex: dividerHex)
+    public static let success = Color(hex: successHex)
 
     // Activity
     public static let lifting = Color(hex: "8C6A4B")
@@ -52,6 +64,7 @@ public enum ThemeColors {
 
     // Text
     public static let textPrimary = ink
-    public static let textSecondary = mutedInk
-    public static let textTertiary = Color(hex: "8A989A")
+    public static let textSecondary = Color(hex: textSecondaryHex)
+    public static let textTertiary = Color(hex: textTertiaryHex)
+    public static let decorativeMuted = Color(hex: decorativeMutedHex)
 }

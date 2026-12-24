@@ -144,4 +144,18 @@ struct ShoppingListFormatterTests {
         #expect(result.contains("3 whole Apples"))
         #expect(!result.contains("3.0"))
     }
+
+    @Test("Large finite integer quantities display without overflowing Int")
+    func largeFiniteIntegerQuantityDisplaysWithoutOverflow() {
+        let item = makeItem(name: "Flour", totalQuantity: 1e19, unit: "cups")
+
+        #expect(item.displayText == "10000000000000000000 cups Flour")
+    }
+
+    @Test("Small decimal quantities do not round down to zero")
+    func smallDecimalQuantityRetainsPrecision() {
+        let item = makeItem(name: "Yeast", totalQuantity: 0.01, unit: "teaspoon")
+
+        #expect(item.displayText == "0.01 teaspoon Yeast")
+    }
 }

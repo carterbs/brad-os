@@ -16,6 +16,9 @@ extension WorkoutView {
 
     func updateLocalEdit(setId: String, weight: Double, reps: Int) {
         localSetEdits[setId] = SetEditState(weight: weight, reps: Double(reps))
+        if let exercise = workout?.exercises?.first(where: { $0.sets.contains(where: { $0.id == setId }) }) {
+            stateManager.updateCurrentExercise(exerciseId: exercise.exerciseId)
+        }
         stateManager.updatePendingEdit(setId: setId, weight: weight, reps: reps)
     }
 
@@ -112,30 +115,30 @@ extension WorkoutView {
     // MARK: - Rest Timer
 
     func startRestTimer(targetSeconds: Int, exerciseId: String, setNumber: Int) {
-        restTimer.start(
-            targetSeconds: targetSeconds
-        )
-
-        // Persist timer state
-        let timerState = StoredTimerState(
-            startedAt: Date(),
+        let exerciseName = workout?.exercises?.first(where: { $0.exerciseId == exerciseId })?.exerciseName
+        _ = restTimer.start(
+            workoutId: workoutId,
             targetSeconds: targetSeconds,
             exerciseId: exerciseId,
+            exerciseName: exerciseName,
             setNumber: setNumber
-        )
-        stateManager.saveTimerState(timerState)
-
-        // Notify Watch
-        let exerciseName = workout?.exercises?.first(where: { $0.exerciseId == exerciseId })?.exerciseName
-        watchWorkoutController.sendRestTimerEvent(
-            action: "start", targetSeconds: targetSeconds, exerciseName: exerciseName
         )
     }
 
     func dismissRestTimer() {
-        restTimer.dismiss()
-        stateManager.clearTimerState()
-        watchWorkoutController.sendRestTimerEvent(action: "dismiss")
+        restTimer.dismiss(forWorkoutId: workoutId)
         showingTimerOverlay = false
+    }
+
+    func sendWatchExerciseUpdate(_ set: WorkoutSet, status: SetStatus) {
+        guard let exercise = workout?.exercises?.first(where: { $0.exerciseId == set.exerciseId }) else { return }
+        watchWorkoutController.sendExerciseUpdate(
+            WatchExerciseUpdate(
+                exerciseId: exercise.exerciseId,
+                setId: set.id,
+                newStatus: status.rawValue,
+                completedSets: exercise.completedSets
+            )
+        )
     }
 }

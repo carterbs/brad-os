@@ -5,11 +5,33 @@ use sha2::{Digest, Sha256};
 use std::fs;
 
 fn setup(root: &Path, format: ArtifactFormat) -> Service {
+    setup_contract(root, format, false)
+}
+
+fn setup_contract(root: &Path, format: ArtifactFormat, typed: bool) -> Service {
     let path = root.join("factory.db");
-    let mut db = Store::open(&path, policy()).unwrap();
+    drop(Store::open(&path, policy()).unwrap());
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../factory/agents.toml");
+    let mut host = Service::open(
+        &path,
+        policy(),
+        fixture_agents(&manifest),
+        root,
+        None,
+        false,
+    )
+    .unwrap();
+    let db = &mut host.db;
     let mut cmd = agree(1);
+    cmd.at = now().unwrap();
     let mut plan = fixtures::plan();
-    let Command::Agree { intent, digest, .. } = &mut cmd.command else {
+    let Command::Agree {
+        intent,
+        digest,
+        head,
+        ..
+    } = &mut cmd.command
+    else {
         unreachable!()
     };
     intent.artifact = Some(format);
@@ -19,11 +41,20 @@ fn setup(root: &Path, format: ArtifactFormat) -> Service {
     plan.tasks[0].kind = Kind::Check;
     assert!(plan.validate(&policy(), intent).is_err());
     plan.tasks[0].paths.clear();
+    *head = "a".repeat(40);
+    if typed {
+        plan.tasks[0].contract = Some(TaskContract {
+            inputs: BTreeSet::new(),
+            output: OutputKind::Artifact,
+            delivery: Destination::Verified,
+        });
+    }
     db.apply(&cmd).unwrap();
-    db.claim_runtime().unwrap().unwrap();
+    db.service_claim().unwrap().unwrap();
     db.apply(&Envelope {
         actor: Actor::Provider,
         id: "plan".into(),
+        at: now().unwrap(),
         command: Command::Observe {
             run: 1,
             report: Report::Plan(plan),
@@ -31,19 +62,21 @@ fn setup(root: &Path, format: ArtifactFormat) -> Service {
         ..agree(1)
     })
     .unwrap();
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../factory/agents.toml");
-    Service::open(
-        &path,
-        policy(),
-        fixture_agents(&manifest),
-        root,
-        None,
-        false,
-    )
-    .unwrap()
+    let s = db.snapshot().unwrap();
+    assert_eq!(s.issues[&1].tasks["a"].status, Status::Assigned(2));
+    assert_eq!(
+        s.issues[&1].tasks["a"]
+            .spec
+            .contract
+            .as_ref()
+            .unwrap()
+            .output,
+        OutputKind::Artifact
+    );
+    host
 }
 fn submit(host: &mut Service, bytes: &[u8], resume: bool) {
-    let answer = json!({"outcome":"submitted","reason":"","head":"main","evidence":"checked phone and desktop","sha256":format!("{:x}",Sha256::digest(bytes))});
+    let answer = json!({"outcome":"submitted","reason":"","head":host.db.snapshot().unwrap().issues[&1].head,"evidence":"checked phone and desktop","sha256":format!("{:x}",Sha256::digest(bytes))});
     let (socket, server) =
         codex::socket::tests::assignment_fixture(answer, resume, Some(bytes.to_vec()));
     host.socket = Some(socket);
@@ -57,10 +90,36 @@ fn submit(host: &mut Service, bytes: &[u8], resume: bool) {
     host.db.verify_replay().unwrap();
 }
 #[test]
+fn artifact_output_uses_only_the_captured_digest_as_the_external_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = setup_contract(dir.path(), ArtifactFormat::Html, true);
+    let bytes = b"<!doctype html><h1>Private example</h1>";
+    submit(&mut host, bytes, false);
+    let s = host.db.snapshot().unwrap();
+    assert_eq!(s.issues[&1].phase, Phase::Verified);
+    let edge = ExternalInput {
+        issue: 1,
+        revision: 1,
+        task: "a".into(),
+        output: OutputKind::Artifact,
+    };
+    let receipt = s.delivered_input(2, &edge).unwrap();
+    let display = serde_json::to_string(&receipt).unwrap();
+    assert!(!display.contains("Private example") && !display.contains("checked phone"));
+    assert_eq!(
+        receipt.proof.unwrap().observations["inclusive"],
+        format!("sha256:{:x}", Sha256::digest(bytes))
+    );
+    assert!(host.db.next_actions(&s).is_empty());
+}
+#[test]
 fn artifact_delivery_and_continuation() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = setup(dir.path(), ArtifactFormat::Html);
     assert!(host.db.artifacts(1).unwrap().is_empty());
+    let s = host.db.snapshot().unwrap();
+    let issue = &s.issues[&1];
+    let missing = TaskProof::for_artifact(&issue.head, &issue.tasks["a"].spec, &"0".repeat(64));
     assert!(host
         .db
         .apply(&Envelope {
@@ -69,7 +128,7 @@ fn artifact_delivery_and_continuation() {
             at: now().unwrap(),
             command: Command::Observe {
                 run: 2,
-                report: Report::Submitted
+                report: Report::Proven(missing)
             },
             ..agree(1)
         })

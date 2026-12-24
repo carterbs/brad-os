@@ -299,3 +299,145 @@ fn old_plan_drain_does_not_authorize_stale_dependencies() {
     db.verify_replay().unwrap();
     assert!(db.incident().unwrap().is_none());
 }
+
+#[test]
+fn owner_retirement_is_exact_serialized_and_replayable() {
+    for mode in ["bound", "fenced", "reported", "pending", "legacy"] {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("db");
+        let mut db = Store::open(&path, policy()).unwrap();
+        db.service_init("digest").unwrap();
+        db.apply(&agree(1)).unwrap();
+        db.service_claim().unwrap().unwrap();
+        db.apply(&provider(
+            1,
+            Command::Observe {
+                run: 1,
+                report: Report::Plan(plan()),
+            },
+        ))
+        .unwrap();
+        let (operation, _) = if mode == "fenced" {
+            db.guarded_claim(|| true)
+        } else {
+            db.service_claim()
+        }
+        .unwrap()
+        .unwrap();
+        for (n, report) in [(2, Report::Unknown), (3, Report::Escalate)] {
+            db.apply(&provider(n, Command::Observe { run: 2, report }))
+                .unwrap();
+        }
+        let s = db.snapshot().unwrap();
+        let r = &s.runs[&2];
+        let request = OwnerRetirement {
+            issue: 1,
+            key: r.key.clone(),
+            run: 2,
+            revision: r.revision,
+            slot: r.slot,
+            head: "main".into(),
+            operation: operation.clone(),
+            digest: s.issues[&1].digest.clone(),
+            inactive_confirmation: "owner message".into(),
+        };
+        let input = Envelope {
+            expected: Some(s.version),
+            command: Command::RetireUnbound(request.clone()),
+            ..agree(9)
+        };
+        for bad in [
+            Envelope {
+                actor: Actor::Provider,
+                ..input.clone()
+            },
+            Envelope {
+                expected: None,
+                ..input.clone()
+            },
+            Envelope {
+                expected: Some(0),
+                ..input.clone()
+            },
+            Envelope {
+                command: Command::RetireUnbound(OwnerRetirement {
+                    inactive_confirmation: String::new(),
+                    ..request.clone()
+                }),
+                ..input.clone()
+            },
+        ] {
+            assert!(decide(&s, &bad, &policy()).is_err());
+        }
+        let mut held = s.clone();
+        held.paused.insert(1);
+        assert!(decide(&held, &input, &policy()).is_err());
+        for bad in [
+            OwnerRetirement {
+                operation: "wrong".into(),
+                ..request.clone()
+            },
+            OwnerRetirement {
+                head: "wrong".into(),
+                ..request.clone()
+            },
+            OwnerRetirement {
+                slot: 9,
+                ..request.clone()
+            },
+        ] {
+            assert!(db
+                .apply(&Envelope {
+                    id: format!("bad-{bad:?}"),
+                    command: Command::RetireUnbound(bad),
+                    ..input.clone()
+                })
+                .is_err());
+        }
+        assert!(db.enqueue(&input).is_err());
+        if mode == "reported" {
+            db.save_report(2, "main", "result", false).unwrap();
+        }
+        if mode == "pending" {
+            db.enqueue(&agree(6)).unwrap();
+        }
+        if mode == "bound" {
+            db.bind(&operation, "late").unwrap();
+        }
+        if mode != "legacy" {
+            assert!(db.apply(&input).is_err());
+            assert_eq!(db.snapshot().unwrap(), s);
+            continue;
+        }
+        let mut peer = Store::open_existing(&path, policy()).unwrap();
+        let next = db.apply(&input).unwrap().state;
+        assert_eq!(next.runs[&3].parent, None);
+        assert_eq!(
+            next.runs[&2].phase,
+            RunPhase::Stopped("owner-abandoned".into())
+        );
+        assert_eq!(peer.apply(&input).unwrap().state, next);
+        assert!(peer.bind(&operation, "late").is_err());
+        assert!(peer.save_report(2, "main", "late", false).is_err());
+        assert!(peer
+            .apply(&Envelope {
+                id: "duplicate".into(),
+                expected: Some(next.version),
+                ..input
+            })
+            .is_err());
+        peer.apply(&provider(
+            4,
+            Command::Observe {
+                run: 2,
+                report: Report::Submitted,
+            },
+        ))
+        .unwrap();
+        assert_eq!(
+            peer.snapshot().unwrap().issues[&1].tasks["a"].status,
+            Status::Assigned(3)
+        );
+        peer.verify_replay().unwrap();
+    }
+}

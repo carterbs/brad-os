@@ -1,16 +1,16 @@
 # Factory decision register
 
-As of 19 December 2026. These numbers follow the design conversation. Keep superseded entries traceable when a decision changes. [Architecture](README.md) explains scope.
+As of 23 December 2026. These numbers follow the design conversation. Keep superseded entries traceable when a decision changes. [Architecture](README.md) explains scope.
 
 | ID | Status | Decision and consequence |
 | --- | --- | --- |
 | 01 | Accepted | Dot is the foreman. Use the existing conversation and task surfaces. Local Luna can bridge Mac-only tools. Prefer direct MCP access if verified. |
 | 02 | Accepted | A deterministic Rust service owns the queue, dependencies, dispatch, capacity, retries and recovery. No inference on the scheduling path. SQLite stores the local backlog. |
 | 03 | Revised and accepted | An issue describes one outcome. Code requires one PR. Evidence-only work can finish as `Verified` without a release input. Tasks are individual assignments. Each task can have multiple runs, at most one active at once. A session may be resumed. [Private artifacts](artifacts.md) finish as Verified and Dot can request a revision without human review. |
-| 04 | Revised and accepted | Isolate task branches from an issue branch. Prepare changes in parallel. Serialize only the conditional issue ref update. Workers resolve conflicts. The Integrator verifies the combined head and opens or reuses the PR. Workers retain responsibility for their own commits. Only the [trusted reconciliation executor](../../tools/dev-cli/factory-cli.md#held-issue-reconciliation) may publish a two-parent resolution onto a held issue branch. |
+| 04 | Revised and accepted | Isolate task branches from an issue branch. Prepare changes in parallel. Serialize only the conditional issue ref update. Workers resolve conflicts. The trusted BradOS executor verifies the combined head and opens or reuses the PR. Workers retain responsibility for their own commits. Only the [trusted reconciliation executor](../../tools/dev-cli/factory-cli.md#held-issue-reconciliation) may publish a two-parent resolution onto a held issue branch. |
 | 05 | Accepted | Dot captures agreed intent, acceptance criteria and constraints. Sol plans with repository context. No issue exists before owner agreement. |
 | 06 | Accepted | Start after deterministic validation. No inference to approve a valid plan. Escalate material ambiguity or a scope change. |
-| 07 | Revised for local service | Sol proposes task kinds. Rust uses role defaults unless Dot overrides model and effort on agreement or before a future attempt within runner policy. A planner response cannot override routing. Measure every assignment and run, including planning, review, failures and repairs. |
+| 07 | Revised for local service | Store approved work independently of the execution rules. Recompute the host delivery graph and routes under the current authenticated deployment before admitting work. Sol proposes task kinds. Rust uses role defaults unless Dot overrides model and effort on agreement or before a future attempt within runner policy. A planner response cannot override routing. Measure every assignment and run, including planning, review, failures and repairs. |
 | 08 | Accepted | Classify failures. Retry confirmed execution or infrastructure failures on the same model within bounds. Review and verification are normal work. Dot handles blockers. No automatic model upgrade. |
 | 09 | Interface accepted | Program against an agent runtime interface. The local service uses the pinned Codex App Server over loopback. Notifications trigger fresh reads. Other environments need separate qualification. |
 | 10 | Revised and accepted | Sol selects any independent review tasks. State the defect each should catch. No mandatory model review per task or PR. Keep engineering checks strong. |

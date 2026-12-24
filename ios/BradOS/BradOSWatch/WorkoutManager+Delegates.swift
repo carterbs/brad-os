@@ -11,15 +11,20 @@ extension WorkoutManager: WCSessionDelegate {
         activationDidCompleteWith activationState: WCSessionActivationState,
         error: Error?
     ) {
-        #if DEBUG
         Task { @MainActor in
             if let error = error {
+                #if DEBUG
                 print("[WorkoutManager] WCSession activation failed: \(error)")
+                #endif
             } else {
+                #if DEBUG
                 print("[WorkoutManager] WCSession activated: \(activationState.rawValue)")
+                #endif
+                self.reconcileRestTimer()
+                self.reconcileWorkoutElapsedState()
+                self.requestRestTimerSnapshot()
             }
         }
-        #endif
     }
 
     /// Receive commands from iPhone
@@ -29,6 +34,19 @@ extension WorkoutManager: WCSessionDelegate {
         replyHandler: @escaping ([String: Any]) -> Void
     ) {
         Task { @MainActor in
+            if message["restTimerSyncRequest"] as? Bool == true {
+                self.reconcileRestTimer()
+                guard let data = try? JSONEncoder().encode(self.restTimerSnapshot ?? .empty) else {
+                    replyHandler(["success": false])
+                    return
+                }
+                replyHandler([WCMessageKey.restTimerEvent: data])
+                return
+            }
+            if self.handleRestTimerMessage(message) {
+                replyHandler(["received": true])
+                return
+            }
             await self.handleMessageWithReply(message, replyHandler: replyHandler)
         }
     }
@@ -39,6 +57,7 @@ extension WorkoutManager: WCSessionDelegate {
         didReceiveMessage message: [String: Any]
     ) {
         Task { @MainActor in
+            if self.handleRestTimerMessage(message) { return }
             if self.handleDataMessage(message) { return }
 
             guard let commandString = message["command"] as? String,
@@ -61,6 +80,7 @@ extension WorkoutManager: WCSessionDelegate {
         didReceiveUserInfo userInfo: [String: Any]
     ) {
         Task { @MainActor in
+            if self.handleRestTimerMessage(userInfo) { return }
             guard let commandString = userInfo["command"] as? String,
                   let command = WorkoutCommand(rawValue: commandString) else {
                 return
@@ -74,11 +94,50 @@ extension WorkoutManager: WCSessionDelegate {
             }
         }
     }
+
+    nonisolated func session(
+        _ session: WCSession,
+        didReceiveApplicationContext applicationContext: [String: Any]
+    ) {
+        Task { @MainActor in
+            if !self.handleApplicationStateMessage(applicationContext) {
+                _ = self.handleRestTimerMessage(applicationContext)
+            }
+        }
+    }
+
+    nonisolated func sessionReachabilityDidChange(_ session: WCSession) {
+        Task { @MainActor in
+            self.reconcileRestTimer()
+            self.reconcileWorkoutElapsedState()
+            self.requestRestTimerSnapshot()
+        }
+    }
 }
 
 // MARK: - Message Handling Helpers
 
 extension WorkoutManager {
+
+    @discardableResult
+    func handleApplicationStateMessage(_ message: [String: Any]) -> Bool {
+        guard let data = message[WCMessageKey.applicationState] as? Data,
+              let context = try? JSONDecoder().decode(WorkoutApplicationContext.self, from: data) else {
+            return false
+        }
+        handleApplicationContext(context)
+        return true
+    }
+
+    @discardableResult
+    func handleRestTimerMessage(_ message: [String: Any]) -> Bool {
+        guard let timerData = message[WCMessageKey.restTimerEvent] as? Data,
+              let snapshot = try? JSONDecoder().decode(RestTimerSnapshot.self, from: timerData) else {
+            return false
+        }
+        handleRestTimerSnapshot(snapshot)
+        return true
+    }
 
     /// Process a received message and send a reply
     func handleMessageWithReply(
@@ -119,8 +178,26 @@ extension WorkoutManager {
         _ message: [String: Any],
         replyHandler: (([String: Any]) -> Void)? = nil
     ) -> Bool {
+        if handleApplicationStateMessage(message) {
+            replyHandler?(["received": true])
+            return true
+        }
+
         if let contextData = message[WCMessageKey.workoutContext] as? Data,
            let context = try? JSONDecoder().decode(WatchWorkoutContext.self, from: contextData) {
+            if let elapsedState = context.elapsedState {
+                handleWorkoutElapsedState(elapsedState)
+                guard workoutElapsedState?.workoutId == elapsedState.workoutId,
+                      workoutElapsedState?.isActive == true else {
+                    replyHandler?(["received": false])
+                    return true
+                }
+            } else if let workoutId = context.workoutId,
+                      let elapsedState = workoutElapsedState,
+                      elapsedState.workoutId != workoutId || !elapsedState.isActive {
+                replyHandler?(["received": false])
+                return true
+            }
             workoutContext = context
             currentExerciseIndex = findCurrentExerciseIndex(in: context)
             replyHandler?(["received": true])
@@ -130,13 +207,6 @@ extension WorkoutManager {
         if let updateData = message[WCMessageKey.exerciseUpdate] as? Data,
            let update = try? JSONDecoder().decode(WatchExerciseUpdate.self, from: updateData) {
             applyExerciseUpdate(update)
-            replyHandler?(["received": true])
-            return true
-        }
-
-        if let timerData = message[WCMessageKey.restTimerEvent] as? Data,
-           let event = try? JSONDecoder().decode(WatchRestTimerEvent.self, from: timerData) {
-            handleRestTimerEvent(event)
             replyHandler?(["received": true])
             return true
         }

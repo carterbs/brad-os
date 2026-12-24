@@ -12,7 +12,7 @@ extension HKHealthStore: HealthKitObserverExecuting {}
 
 enum HealthKitError: Error, LocalizedError {
     case notAvailable
-    case notAuthorized
+    case backgroundDeliveryUnavailable
     case noData
     case queryFailed(Error)
 
@@ -20,8 +20,8 @@ enum HealthKitError: Error, LocalizedError {
         switch self {
         case .notAvailable:
             return "HealthKit is not available on this device"
-        case .notAuthorized:
-            return "HealthKit authorization was denied"
+        case .backgroundDeliveryUnavailable:
+            return "HealthKit background delivery could not be enabled"
         case .noData:
             return "No data available"
         case .queryFailed(let error):
@@ -38,7 +38,8 @@ class HealthKitManager: ObservableObject {
 
     // MARK: - Published Properties
 
-    @Published var isAuthorized: Bool
+    @Published private(set) var hasCompletedAuthorizationRequest: Bool
+    @Published private(set) var setupStatus: HealthDataSetupStatus = .unknown
     @Published var isLoading = false
 
     // MARK: - Private Properties
@@ -80,8 +81,17 @@ class HealthKitManager: ObservableObject {
         self.healthStore = healthStore
         self.observerExecutor = observerExecutor ?? healthStore
 
+        if SyntheticQAConfiguration.isEnabled {
+            hasCompletedAuthorizationRequest = false
+            setupStatus = .unavailable
+            return
+        }
+
         let defaults = UserDefaults.standard
-        isAuthorized = defaults.bool(forKey: Self.authorizationRequestedKey)
+        hasCompletedAuthorizationRequest = defaults.bool(forKey: Self.authorizationRequestedKey)
+        if hasCompletedAuthorizationRequest {
+            setupStatus = .requestCompleted
+        }
         baselineLastUpdated = defaults.object(forKey: Self.baselineUpdatedKey) as? Date
 
         if let data = defaults.data(forKey: Self.cachedBaselineKey) {
@@ -93,6 +103,7 @@ class HealthKitManager: ObservableObject {
 
     /// Get cached baseline for sync (returns nil if not yet calculated)
     func getCachedBaseline() async -> RecoveryBaseline? {
+        guard !SyntheticQAConfiguration.isEnabled else { return nil }
         // If we have a recent cached baseline, return it
         if let cached = cachedBaseline {
             return cached
@@ -105,18 +116,20 @@ class HealthKitManager: ObservableObject {
 
     /// Check if HealthKit is available on this device
     var isHealthDataAvailable: Bool {
-        HKHealthStore.isHealthDataAvailable()
+        guard !SyntheticQAConfiguration.isEnabled else { return false }
+        return HKHealthStore.isHealthDataAvailable()
     }
 
     /// Request authorization to read health data
     func requestAuthorization() async throws {
         guard isHealthDataAvailable else {
+            setupStatus = .unavailable
             throw HealthKitError.notAvailable
         }
 
         do {
             try await healthStore.requestAuthorization(toShare: [], read: readTypes)
-            markAuthorizationRequested()
+            markAuthorizationRequestCompleted()
             await enableBackgroundDelivery()
         } catch {
             throw HealthKitError.queryFailed(error)
@@ -149,8 +162,35 @@ class HealthKitManager: ObservableObject {
     func prepareBackgroundDelivery() async {
         guard isHealthDataAvailable else { return }
 
-        await refreshAuthorizationState()
+        _ = await refreshAuthorizationSetupStatus()
         await enableBackgroundDelivery()
+    }
+
+    /// Reports only whether HealthKit setup may still be needed, never read permission.
+    func refreshAuthorizationSetupStatus() async -> HealthDataSetupStatus {
+        guard isHealthDataAvailable else {
+            setupStatus = .unavailable
+            return .unavailable
+        }
+
+        do {
+            switch try await authorizationRequestStatus() {
+            case .shouldRequest:
+                setupStatus = .setupNeeded
+            case .unnecessary:
+                markAuthorizationRequestCompleted()
+            case .unknown:
+                setupStatus = .unknown
+            @unknown default:
+                setupStatus = .unknown
+            }
+        } catch {
+            HealthKitBackgroundLogger.error(
+                "Authorization setup status failed: \(error.localizedDescription)"
+            )
+            setupStatus = .unknown
+        }
+        return setupStatus
     }
 
     var registeredBackgroundObserverCount: Int {
@@ -159,6 +199,7 @@ class HealthKitManager: ObservableObject {
 
     /// Stores a calculated baseline for short background wakes.
     func cacheBaseline(_ baseline: RecoveryBaseline) {
+        guard !SyntheticQAConfiguration.isEnabled else { return }
         cachedBaseline = baseline
         baselineLastUpdated = Date()
 
@@ -170,24 +211,6 @@ class HealthKitManager: ObservableObject {
     }
 
     // MARK: - Background Delivery
-
-    private func refreshAuthorizationState() async {
-        do {
-            let status = try await authorizationRequestStatus()
-            if status == .unnecessary {
-                markAuthorizationRequested()
-                HealthKitBackgroundLogger.info("HealthKit authorization state restored")
-            } else {
-                HealthKitBackgroundLogger.warning(
-                    "HealthKit reports that authorization may still be required"
-                )
-            }
-        } catch {
-            HealthKitBackgroundLogger.error(
-                "Authorization-state refresh failed: \(error.localizedDescription)"
-            )
-        }
-    }
 
     private func authorizationRequestStatus() async throws -> HKAuthorizationRequestStatus {
         try await withCheckedThrowingContinuation { continuation in
@@ -201,8 +224,9 @@ class HealthKitManager: ObservableObject {
         }
     }
 
-    private func markAuthorizationRequested() {
-        isAuthorized = true
+    private func markAuthorizationRequestCompleted() {
+        hasCompletedAuthorizationRequest = true
+        setupStatus = .requestCompleted
         UserDefaults.standard.set(true, forKey: Self.authorizationRequestedKey)
     }
 
@@ -255,7 +279,7 @@ class HealthKitManager: ObservableObject {
                 } else if success {
                     continuation.resume()
                 } else {
-                    continuation.resume(throwing: HealthKitError.notAuthorized)
+                    continuation.resume(throwing: HealthKitError.backgroundDeliveryUnavailable)
                 }
             }
         }
@@ -266,6 +290,7 @@ class HealthKitManager: ObservableObject {
     /// Fetch today's average HRV (all samples from last 24 hours, averaged).
     /// Falls back to the single most recent sample if no samples exist in the last 24 hours.
     func fetchLatestHRV() async throws -> Double? {
+        guard !SyntheticQAConfiguration.isEnabled else { throw HealthKitError.notAvailable }
         let hrvType = HKQuantityType(.heartRateVariabilitySDNN)
         let oneDayAgo = Calendar.current.date(byAdding: .hour, value: -24, to: Date()) ?? Date()
 
@@ -298,6 +323,7 @@ class HealthKitManager: ObservableObject {
 
     /// Fetch HRV history for baseline calculation
     func fetchHRVHistory(days: Int) async throws -> [HRVReading] {
+        guard !SyntheticQAConfiguration.isEnabled else { throw HealthKitError.notAvailable }
         let hrvType = HKQuantityType(.heartRateVariabilitySDNN)
         let startDate = Calendar.current.date(byAdding: .day, value: -days, to: Date()) ?? Date()
 
@@ -324,6 +350,7 @@ class HealthKitManager: ObservableObject {
 
     /// Fetch today's resting heart rate
     func fetchTodayRHR() async throws -> Double? {
+        guard !SyntheticQAConfiguration.isEnabled else { throw HealthKitError.notAvailable }
         let rhrType = HKQuantityType(.restingHeartRate)
         let startOfDay = Calendar.current.startOfDay(for: Date())
 
@@ -344,6 +371,7 @@ class HealthKitManager: ObservableObject {
 
     /// Fetch RHR history for baseline calculation
     func fetchRHRHistory(days: Int) async throws -> [RHRReading] {
+        guard !SyntheticQAConfiguration.isEnabled else { throw HealthKitError.notAvailable }
         let rhrType = HKQuantityType(.restingHeartRate)
         let startDate = Calendar.current.date(byAdding: .day, value: -days, to: Date()) ?? Date()
 
@@ -374,6 +402,7 @@ class HealthKitManager: ObservableObject {
 
     /// Fetch weight history for a given number of days
     func fetchWeightHistory(days: Int) async throws -> [WeightReading] {
+        guard !SyntheticQAConfiguration.isEnabled else { throw HealthKitError.notAvailable }
         let weightType = HKQuantityType(.bodyMass)
         let startDate = Calendar.current.date(byAdding: .day, value: -days, to: Date()) ?? Date()
 

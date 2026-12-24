@@ -40,27 +40,42 @@ extension APIClient {
             let actualReps: Int
             let actualWeight: Double
         }
-        return try await put(
+        let result: WorkoutSet = try await put(
             "/workout-sets/\(id)/log",
             body: LogSetBody(actualReps: actualReps, actualWeight: actualWeight),
             encoder: snakeCaseEncoder
         )
+        invalidateCache(matching: "/workouts")
+        return result
     }
 
     func skipSet(id: String) async throws -> WorkoutSet {
-        try await put("/workout-sets/\(id)/skip")
+        let result: WorkoutSet = try await put("/workout-sets/\(id)/skip")
+        invalidateCache(matching: "/workouts")
+        return result
     }
 
     func unlogSet(id: String) async throws -> WorkoutSet {
-        try await put("/workout-sets/\(id)/unlog")
+        let result: WorkoutSet = try await put("/workout-sets/\(id)/unlog")
+        invalidateCache(matching: "/workouts")
+        return result
     }
 
     func addSet(workoutId: String, exerciseId: String) async throws -> ModifySetCountResult {
-        try await post("/workouts/\(workoutId)/exercises/\(exerciseId)/sets/add", body: EmptyBody())
+        let result: ModifySetCountResult = try await post(
+            "/workouts/\(workoutId)/exercises/\(exerciseId)/sets/add",
+            body: EmptyBody()
+        )
+        invalidateCache(matching: "/workouts")
+        return result
     }
 
     func removeSet(workoutId: String, exerciseId: String) async throws -> ModifySetCountResult {
-        try await deleteRequest("/workouts/\(workoutId)/exercises/\(exerciseId)/sets/remove")
+        let result: ModifySetCountResult = try await deleteRequest(
+            "/workouts/\(workoutId)/exercises/\(exerciseId)/sets/remove"
+        )
+        invalidateCache(matching: "/workouts")
+        return result
     }
 
     // MARK: - Exercises

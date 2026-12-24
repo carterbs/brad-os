@@ -10,6 +10,19 @@ pub struct Approval {
     pub proposal: Option<(bool, bool)>,
 }
 
+impl Approval {
+    pub(super) fn pending(
+        &self,
+        queued: impl FnOnce() -> Result<bool, String>,
+    ) -> Result<bool, String> {
+        Ok(!self.adopted
+            && !self.consumed
+            && !self.rejected
+            && matches!(self.proposal, None | Some((true, false)))
+            && !queued()?)
+    }
+}
+
 pub fn needs_attention<'a, T: IntoIterator<Item = (&'a Status, bool)>>(
     quarantined: bool,
     approvals: impl IntoIterator<Item = (Approval, impl FnOnce() -> Result<bool, String>)>,
@@ -19,12 +32,7 @@ pub fn needs_attention<'a, T: IntoIterator<Item = (&'a Status, bool)>>(
         return Ok(true);
     }
     for (approval, queued) in approvals {
-        if !approval.adopted
-            && !approval.consumed
-            && !approval.rejected
-            && matches!(approval.proposal, None | Some((true, false)))
-            && !queued()?
-        {
+        if approval.pending(queued)? {
             return Ok(true);
         }
     }

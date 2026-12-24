@@ -41,12 +41,19 @@ fn command(name: &str, description: &str, mut properties: Value, required: &[&st
     entry
 }
 
+pub fn retire_included() -> Value {
+    command("retire_included","Only after separate registered owner approval. Cancel an independently included, source-missing Check as superseded without delivery credit. Use retire- followed by review_digest as request_id.",
+    json!({"issue":number(),"run":number(),"review_digest":{"type":"string","pattern":"^[0-9a-f]{64}$"}}),&["issue","run","review_digest"])
+}
+
 pub fn recovery() -> [Value; 2] {
     let digest = json!({"type":"string","pattern":"^[0-9a-f]{64}$"});
     [
         command("resolve_stopped_task",
-            "Resume only the exact stopped blocked task from get_blockers. Give a rationale and optionally two distinct suggestions. No change to approved scope or live provider approvals.",
+            "Resume only the exact stopped blocked task from get_blockers. For exhausted Code retries only, supply retry_once after independently verifying readiness, without options. Otherwise optionally give two suggestions. No change to approved scope or live provider approvals.",
             json!({"issue":number(),"task":identifier(),"run":number(),"rationale":text(),
+                   "retry_once":{"type":"object","additionalProperties":false,"required":["revision","digest","head","readiness"],
+                     "properties":{"revision":number(),"digest":digest,"head":identifier(),"readiness":text()}},
                    "options":{"type":"array","minItems":2,"maxItems":2,"uniqueItems":true,"items":text()}}),
             &["issue","task","run","rationale"]),
         command("revise_blocked_issue",
@@ -329,8 +336,8 @@ pub fn qa() -> [Value; 3] {
     report["verdict"] = json!({"type":"string","enum":["pass","fail"]});
     let mut repair = common;
     repair["target"] = identifier();
-    [tool("list_qa_requests","List blocked Mac QA handoffs. Foreman spawns an independent Mac simulator agent. Keep blocked until exact evidence is available.",json!({}),&[]),
- command("report_qa","Return independently verified simulator evidence to a stopped worker. Supply tested commit or tree. Does not mark complete.",report,&["issue","task","run","assigned_head","tested","verdict","evidence"]),
+    [tool("list_qa_requests","List stopped native work for recovery. Preserve candidates and holds. Workers own QA.",json!({}),&[]),
+ command("report_qa","Return existing exact-tree simulator evidence to a stopped worker. Supply tested commit or tree. Does not mark complete.",report,&["issue","task","run","assigned_head","tested","verdict","evidence"]),
  command("request_repair","Route stopped downstream findings to a satisfied upstream code task and rerun dependents.",repair,&["issue","task","run","assigned_head","target","evidence"])]
 }
 
@@ -340,4 +347,21 @@ pub fn failures() -> Value {
         "scheduler_after":{"type":"integer","minimum":0,"maximum":i64::MAX},
         "limit":{"type":"integer","minimum":1,"maximum":100}
     }), &[])
+}
+
+#[test]
+fn recovery_preserves_legacy_tools_without_requiring_a_handoff() {
+    let tools = qa();
+    assert_eq!(tools[0]["name"], "list_qa_requests");
+    assert_eq!(tools[1]["name"], "report_qa");
+    assert_eq!(tools[2]["name"], "request_repair");
+    for text in [
+        include_str!("../../prompts/foreman-recovery.md"),
+        include_str!("../../prompts/foreman.md"),
+    ] {
+        assert!(text.contains("Workers own implementation"));
+        assert!(text.contains("live_report_qa"));
+        assert!(!text.contains("Serialize simulator use"));
+        assert!(!text.contains("Spawn one dedicated Mac QA agent"));
+    }
 }

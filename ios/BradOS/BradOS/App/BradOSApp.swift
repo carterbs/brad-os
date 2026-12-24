@@ -12,12 +12,21 @@ struct BradOSApp: App {
     @StateObject private var healthKitManager = HealthKitManager()
     @StateObject private var healthKitSyncService: HealthKitSyncService
     @StateObject private var watchWorkoutController = WatchWorkoutController()
+    @StateObject private var workoutStateManager: WorkoutStateManager
+    @StateObject private var restTimerManager: RestTimerManager
 
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        let workoutState = WorkoutStateManager()
+        _workoutStateManager = StateObject(wrappedValue: workoutState)
+        _restTimerManager = StateObject(
+            wrappedValue: ServiceFactory.makeRestTimerManager(stateManager: workoutState)
+        )
+
         let isTestHost = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-        if !isTestHost {
+        let isSyntheticQA = SyntheticQAConfiguration.isEnabled
+        if !isTestHost && !isSyntheticQA {
             // Configure App Check BEFORE FirebaseApp.configure()
             // Simulators use debug provider, physical devices use DeviceCheck
             #if targetEnvironment(simulator)
@@ -30,8 +39,10 @@ struct BradOSApp: App {
             FirebaseApp.configure()
         }
 
-        // Initialize debug telemetry (no-op in release builds)
-        DebugTelemetry.shared.setup()
+        // Synthetic QA stays offline and does not initialize telemetry exporters.
+        if !isSyntheticQA {
+            DebugTelemetry.shared.setup()
+        }
 
         // Initialize sync service with shared HealthKitManager
         let hkManager = HealthKitManager()
@@ -39,7 +50,7 @@ struct BradOSApp: App {
         _healthKitManager = StateObject(wrappedValue: hkManager)
         _healthKitSyncService = StateObject(wrappedValue: syncService)
 
-        if !isTestHost {
+        if !isTestHost && !isSyntheticQA {
             hkManager.registerBackgroundObservers {
                 await syncService.syncForBackground()
             }
@@ -57,11 +68,28 @@ struct BradOSApp: App {
                 .environmentObject(healthKitManager)
                 .environmentObject(healthKitSyncService)
                 .environmentObject(watchWorkoutController)
+                .environmentObject(workoutStateManager)
+                .environmentObject(restTimerManager)
                 .environment(\.apiClient, APIClient.shared)
                 .preferredColorScheme(.light)
                 .onAppear {
+                    RestTimerManager.configureNotificationHandling()
+                    let watchController = watchWorkoutController
+                    restTimerManager.onSnapshotChange = { [weak watchController] snapshot in
+                        watchController?.sendRestTimerSnapshot(snapshot)
+                    }
+                    watchWorkoutController.setRestTimerSnapshotProvider {
+                        restTimerManager.latestSnapshot
+                    }
+                    watchWorkoutController.sendRestTimerSnapshot(restTimerManager.latestSnapshot)
+                    restTimerManager.handleForeground()
                     if !isSkippingSystemPrompts {
                         RestTimerManager.requestNotificationPermission()
+                    }
+                    if !SyntheticQAConfiguration.isEnabled {
+                        Task {
+                            await ServiceFactory.meditationAPIService.uploadPendingSessions()
+                        }
                     }
                 }
                 .onOpenURL { url in
@@ -72,7 +100,9 @@ struct BradOSApp: App {
                         for: MealPlanCacheService.cacheDidChangeNotification
                     )
                 ) { _ in
-                    WidgetCenter.shared.reloadAllTimelines()
+                    if !SyntheticQAConfiguration.isEnabled {
+                        WidgetCenter.shared.reloadAllTimelines()
+                    }
                 }
                 .onChange(of: scenePhase) { _, newPhase in
                     handleScenePhaseChange(from: newPhase)
@@ -91,9 +121,9 @@ struct BradOSApp: App {
         guard url.scheme == "brados" else { return }
         switch url.host {
         case "mealplan":
-            appState.selectedTab = .meals
+            appState.openMealPlan(from: url)
         case "stretch":
-            appState.isShowingStretch = true
+            appState.openStretch()
         default:
             break
         }
@@ -111,9 +141,16 @@ struct BradOSApp: App {
     private func handleScenePhaseChange(from newPhase: ScenePhase) {
         switch newPhase {
         case .active:
+            restTimerManager.handleForeground()
+            watchWorkoutController.sendRestTimerSnapshot(restTimerManager.latestSnapshot)
             // App came to foreground - sync if needed
-            Task {
-                await healthKitSyncService.syncIfNeeded()
+            if !SyntheticQAConfiguration.isEnabled {
+                Task {
+                    await ServiceFactory.meditationAPIService.uploadPendingSessions()
+                }
+                Task {
+                    await healthKitSyncService.syncIfNeeded()
+                }
             }
         case .background:
             // Flush pending telemetry before backgrounding
@@ -133,11 +170,18 @@ class AppState: ObservableObject {
     @Published var isShowingStretch: Bool = false
     @Published var isShowingMeditation: Bool = false
     @Published var isShowingMealPlan: Bool = false
+    @Published private(set) var mealPlanWidgetRouteDelivery: MealPlanWidgetRouteDelivery?
 
     /// Selected workout ID for navigation to workout detail
     @Published var selectedWorkoutId: String?
 
     init() {
+        let savedWorkoutId = SyntheticQAConfiguration.isEnabled
+            ? nil
+            : WorkoutStateManager().loadState()?.workoutId
+        selectedWorkoutId = savedWorkoutId
+        isShowingLiftingContext = savedWorkoutId != nil
+
         #if DEBUG
         switch ProcessInfo.processInfo.environment["BRAD_OS_INITIAL_TAB"] {
         case "health":
@@ -159,6 +203,57 @@ class AppState: ObservableObject {
         selectedWorkoutId = workoutId
         isShowingLiftingContext = true
     }
+
+    /// Routes every widget delivery, including an identical repeat tap, to the
+    /// Meals tab. Undated or invalid links intentionally carry a nil route so
+    /// the meal view falls back to its normal current-day selection.
+    func openMealPlan(from url: URL) {
+        clearContextNavigation()
+        selectedTab = .meals
+        let now = Date()
+        let todayDayIndex = MealPlanDateContext(
+            instant: now,
+            calendar: .current,
+            locale: .current
+        ).dayIndex
+        mealPlanWidgetRouteDelivery = MealPlanWidgetRouteDelivery(
+            route: MealPlanWidgetRoute(url: url),
+            todayDayIndex: todayDayIndex
+        )
+    }
+
+    func openStretch() {
+        clearContextNavigation()
+        isShowingStretch = true
+    }
+
+    var rootDestination: AppRootDestination {
+        if isShowingStretch { return .stretch }
+        if isShowingMeditation { return .meditation }
+        if isShowingMealPlan { return .mealPlan }
+        if isShowingLiftingContext { return .lifting }
+        return .mainTabs
+    }
+
+    private func clearContextNavigation() {
+        isShowingLiftingContext = false
+        isShowingStretch = false
+        isShowingMeditation = false
+        isShowingMealPlan = false
+    }
+
+    func consumeMealPlanWidgetRouteDelivery(id: UUID) {
+        guard mealPlanWidgetRouteDelivery?.id == id else { return }
+        mealPlanWidgetRouteDelivery = nil
+    }
+}
+
+enum AppRootDestination: Equatable {
+    case stretch
+    case meditation
+    case mealPlan
+    case lifting
+    case mainTabs
 }
 
 enum MainTab: Hashable {

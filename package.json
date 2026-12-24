@@ -39,6 +39,7 @@
     "otel:clean": "npm run advanced:otel:clean",
     "qa": "npm run qa:start --",
     "qa:start": "bash scripts/qa-sweep.sh",
+    "qa:synthetic": "cargo run --offline -q -p dev-cli --bin brad-qa-synthetic --",
     "advanced:qa:env:start": "bash scripts/qa-start.sh",
     "qa:env:start": "npm run advanced:qa:env:start --",
     "qa:stop": "bash scripts/qa-stop.sh",

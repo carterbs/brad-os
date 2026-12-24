@@ -41,16 +41,39 @@ Before preparing each idea batch, call `live_list_rejections` and use its exact 
 
 Add `--recovery` after `--dot APPROVALS.json --accept PORT.json` only on the trusted foreman launcher. Use matching scheduler, service and MCP builds before enabling it. All callers of that launcher have these powers. A decision reference records the foreman's attestation of a separate owner agreement. The server does not read chat or verify a human signature. Keep this port inaccessible to workers. No control changes project policy, Git credentials, capacity or merge checks.
 
-Read `live_get_blockers` first and match a Blocked task to the current issue. Both calls require `issue`, `task`, `run`, `expected_version` and a stable unique `request_id`. A stopped, bound provider blocker is required. AwaitingInput, unknown ownership, a hold, a paused or quarantined project, and pending cancellation require their existing operator paths. Never guess the latest attempt.
+Read `live_get_blockers` first and match a Blocked task to the current issue. Both calls require `issue`, `task`, `run`, `expected_version` and a stable unique `request_id`. Ordinary guidance and revision require a stopped, bound provider blocker. The recovery port labels each blocked task with `recovery`. Use `guidance` for ordinary resolution, `retry_once` for the exception below and `inspect` for operator investigation. These hints grant no authority. AwaitingInput, unknown ownership, a hold, a paused or quarantined project, and pending cancellation require their existing operator paths. Never guess the latest attempt.
 
 - `live_resolve_stopped_task` takes a nonempty `rationale` and optionally `options` containing two different suggestions. Keep the combined feedback under 4096 UTF-8 bytes. The worker retains discretion. The next attempt names the blocked parent and resumes its thread when the pinned runner supports it.
+- For `recovery: retry_once` on a Code task, independently verify the failed prerequisite, executor health, provider ownership and absence of unresolved writes. A cleared alarm alone cannot establish the original cause. Read the issue and blockers at one version. Call `live_resolve_stopped_task` with the usual identity and rationale, omit options and include `retry_once` containing `revision`, `digest`, `head` from the issue and a nonempty `readiness` observation. This is a trusted foreman attestation. The executor still checks the actual prerequisites. Only a retired transient with both retries spent and matching durable launch evidence can qualify. A never-started preflight must have no provider binding. If the successor fails transiently, stop and investigate. No budget is replenished.
 - `live_revise_blocked_issue` requires a new owner agreement. Record the revised structured intent as an inert proposal. Use its key as `proposal`, its reviewed `digest`, the current issue's `current_digest` from `live_get_issue.digest`, and a new `owner_decision` reference. Do not call `live_accept_proposal` on the replacement. The scheduler requires no active sibling or existing PR. It consumes this proposal on the same issue, preserves decision history, invalidates the old graph and starts a fresh planner. Changed scope cannot override the project path allowlist.
 
 Use `live_get_request` and a fresh issue read to confirm adoption. A queued receipt only confirms durable submission. Retry an uncertain request with identical inputs. After a stale rejection reconcile before using a new request ID. Do not resubmit if the attempt changed.
 
+### Blocked issue with a tracked PR
+
+When `live_get_blockers` flags `tracked_merge`, read `live_get_issue` before retrying. Only a foreman detail read for a blocked BradOS issue with a recorded PR requests GitHub evidence. It uses fixed GETs under one 12-second deadline. The launcher needs GitHub read access. Polling and public reads stay local.
+
+`ReviewRequired` indicates the tracked PR merged with the expected parents, the merge is reachable from integration, current protection policies match and the merged head passed the required checks. If `exact_head` is false, the PR contains additional commits. Check the diff, later changes, intent and remaining QA before requesting owner review. This evidence cannot close the issue, grant credit or authorize a retry. `Unverified` leaves inclusion unknown.
+
+### Independent inclusion of a missing Code submission
+
+A `CheckPoll` blocker alone authorizes no action. For a single non-native Code task with a retained direct child recorded in the stopped predecessor's feedback, the trusted host can run a read-only review using its normal GitHub read access.
+
+```text
+factory-mcp --review-inclusion DB POLICY.json RUN CANDIDATE_SHA INDEPENDENT_PR
+```
+
+This verifies the current issue tip, absence of both task refs and issue PRs, candidate tree and parent, the separate PR's merge parents and inclusion boundary, integration ancestry, current protection and the five successful checks on the PR head. It cannot prove historical review settings, current behavior or acceptance of different delivery terms. Compare the actual intent, current diff, unresolved gates and test evidence. A revert or missing criterion requires owner review. Never infer approval from ancestry.
+
+Only the trusted host may publish the unmodified JSON next to the private approval registry (for `approvals.json`, use `approvals.inclusion.json`). Publish atomically with private permissions. The recovery connector shows matching evidence under `live_get_blockers` with a review digest. This file is informational and cannot authorize a write.
+
+If the owner **separately decides to cancel as superseded without credit**, refresh the verification, compare every binding again and preserve the exact decision in an immutable private `approvals.retire-<review_digest>.json` next to the registry. Its fields are `review` (the entire reviewed JSON object), `disposition` (exactly `cancel_as_superseded_without_delivery_credit`) and `owner_decision` (the nonempty owner record). Never register this record on a caller's assertion alone. Keep these files outside worker access. Remove stale previews on a failed refresh. Reverify if any upstream evidence may have changed. GitHub and SQLite cannot form one transaction.
+
+Only then may Dot submit `live_retire_included` with `request_id` equal to `retire-<review_digest>`, `review_digest`, `expected_version`, `issue` and `run`. A fresh review lasts at most ten minutes. An exact sent Check, current missing-source incident, both assignments, settled siblings, unchanged version and absence of holds are required. The ordinary versioned Cancel mailbox operation retires just this Check. Its content-addressed ID links to the archived decision. Reconcile via `live_get_request` and `live_get_issue`. Expect Cancelled, never Merged. No task publication, delivery credit, release permission or QA result follows.
+
 ## Legacy registration
 
-The approval registry belongs to the trusted operator. Load it at startup and restart MCP after changing it. Start with an empty decisions array. Add an entry only for an independently confirmed owner decision, with the actual project, issue ID, verified full base SHA, priority from 0 through 3 and exact approved intent. An optional proposal key must already exist at consumption time. The following is synthetic.
+The approval registry belongs to the trusted operator. Dot reloads it for approval and discovery. Its registered_decisions includes pending standalone approvals with a null proposal and excludes queued and consumed decisions. The local foreman uses a startup snapshot. Load it at startup and restart MCP after changing it. Start with an empty decisions array. Add an entry only for an independently confirmed owner decision, with the actual project, issue ID, verified full base SHA, priority from 0 through 3 and exact approved intent. An optional proposal key must already exist at consumption time. The following is synthetic.
 
 ```json
 {"project":"demo","decisions":[{
@@ -110,7 +133,7 @@ Local foremen use the same calls without the `live_` prefix. The default viewer 
 2. On a routine timer wake call `live_needs_attention({})` first (`needs_attention` locally). On false stop silently. On true check `live_get_blockers` and `live_list_issues` for registered decisions. Reconcile before acting. The result grants no authority. Errors mean unknown. Active input requests, blocked tasks or issues, holds and quarantine count. Foremen also see true for approved work awaiting submission. Unapproved proposals, already queued approvals, ordinary scheduling, transient recovery and finished work do not. Remove superseded decisions from the trusted registry to retire them. This read never acknowledges events.
 3. On startup, reconnect or an explicit event notification, call list_events with the last handled sequence (initially zero). Page with next_after until caught up. Save your cursor per project only after processing. Recheck get_blockers even when there are no new events. Clients without resource subscriptions can poll. These operations do not consume a shared event cursor.
 4. An AwaitingInput run holds its slot. Answer live approvals only through an authorized runtime client. Never resolve a running turn as if it stopped. Unknown ownership, draining and quarantine require reconciliation.
-5. A stopped Blocked task can include an explicitly addressed, untrusted worker question. The question stays in a separate local SQLite table and is only returned to the foreman for the blocked run. Use the issue and key with resolve_blocker. Its reason becomes feedback for the next attempt. A separate hold remains in force until explicitly lifted with a keyless resolution. Store no credentials, personal information or sensitive diagnostics in questions or responses.
+5. A stopped Blocked task can include an explicitly addressed, untrusted worker question. The question stays in a separate local SQLite table and is only returned to the foreman for the blocked run. Only the local operator can use resolve_blocker. Dot follows the recovery field above. Its reason becomes feedback for the next attempt. A separate hold remains in force until explicitly lifted with a keyless resolution. Store no credentials, personal information or sensitive diagnostics in questions or responses.
 
 Resource notifications are session-local. Cloud delivery requires the planned authenticated transport and an active client or supported event subscription. If Dot is offline the journal persists, but this server cannot wake an offline cloud agent. Run the service and MCP on the same machine. Never share the SQLite file across hosts.
 
@@ -125,9 +148,9 @@ The subprocess tests exercise real stdio, SQLite, idempotent intake, live notifi
 
 ### Foreman recovery and simulator QA
 
-The recovery-enabled Dot port exposes three additional tools. See the [foreman instructions](../prompts/foreman-recovery.md) for the Mac QA handoff.
+The recovery-enabled Dot port exposes three additional tools. See the [foreman instructions](../prompts/foreman-recovery.md) for recovery of retained work. Routine simulator QA belongs to the worker.
 
-- `live_list_qa_requests` reads stopped simulator requests with their evidence requirements. A listing does not launch a QA agent.
+- `live_list_qa_requests` reads stopped simulator requests with their evidence requirements. Compare assigned_head from the retired launch with current_head. A stale assignment or held request remains visible with reportable set to false. Never return evidence against a substituted head.
 - `live_report_qa` returns a pass or failure with the tested commit or tree to the same stopped assignment. The foreman checks that the reported evidence covers the candidate. The worker verifies applicable evidence before submission.
 - `live_request_repair` routes a stopped downstream finding to a satisfied upstream code task and invalidates dependents. The issue must have no active workers.
 

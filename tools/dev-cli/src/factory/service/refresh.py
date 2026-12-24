@@ -52,20 +52,44 @@ def control(s, kind, i, key, n, stage):
     raise ValueError("pending control")
 
 
-def refresh(i, k, n, base, tree, log):
+def owns_hold(i, n):
+    # The journal survives a crash before the local marker. An intervening
+    # operator Hold always wins, including when the old marker still exists.
+    row = conn.execute(
+        """select source,id from inbox
+           where json_extract(observed,'$.command.Hold.issue')=?
+             and substr(response,1,6)='{"Ok":'
+           order by seq desc limit 1""", (i,)
+    ).fetchone()
+    return bool(row and row[0] == "base-refresh"
+                and re.fullmatch(rf"refresh-{n}-hold-[0-9]+", row[1]))
+
+
+def refresh(i, k, n, base, tree, log, proposal=None):
     s = state()
     issue = s["issues"][str(i)]
     task = issue["tasks"][k]
+    resolution = None
+    if proposal:
+        marker = s["feedback"].get(str(s["runs"][str(n)]["parent"]), "")
+        if not marker.startswith("Conflict proposal v1\n") or task["spec"]["kind"] != "Code":
+            return
+        target = json.loads(marker.split("\n", 1)[1])
+        if target["base"] != base or not (root / "private/automatic-recovery").is_file():
+            return
+        resolution = dict(run=n, target=target, log=log)
     if task["last"] != n or any(
         r["issue"] == i and not r["stopped"] for r in s["runs"].values()
     ):
         return
     job = work / str(n)
     marker = job / "held"
-    if i in s["paused"] and not marker.exists():
-        return
+    if i in s["paused"]:
+        if not owns_hold(i, n):
+            return
+        marker.touch()
     job.mkdir(exist_ok=True)
-    rid = f"clean-refresh-{i}-{n}"
+    rid = f"resolution-{i}-{n}" if proposal else f"clean-refresh-{i}-{n}"
     receipt = s["reconciliations"].get(rid)
     if not receipt:
         if "Blocked" not in task["status"]:
@@ -85,24 +109,38 @@ def refresh(i, k, n, base, tree, log):
             f"+refs/heads/factory/issue-{i}:refs/heads/topic",
             "+refs/heads/integration:refs/heads/base",
         )
-        if git("rev-parse", "topic") != head or git("rev-parse", "base") != base:
-            raise ValueError("refs moved")
-        if git("merge-tree", "--write-tree", head, base) != tree:
-            raise ValueError("merge differs")
-        candidate = git(
-            "-c",
-            "user.name=BradOS Factory",
-            "-c",
-            "user.email=factory@localhost",
-            "commit-tree",
-            tree,
-            "-p",
-            head,
-            "-p",
-            base,
-            "-m",
-            f"Merge integration into factory issue {i}",
-        )
+        if git("rev-parse", "topic") != (target["tip"] if proposal else head):
+            raise ValueError("topic moved")
+        # For a proposal the Rust reconciler checks the original second
+        # parent and validates any protected advance at each remote read.
+        if not proposal and git("rev-parse", "base") != base:
+            if i not in s["paused"] and task["spec"]["kind"] == "Code":
+                # The Rust selector checks remote ownership before fresh QA.
+                (job / "stopped").touch()
+            raise ValueError("base moved")
+        if proposal:
+            git("fetch", "--no-tags", "git@github.com:carterbs/brad-os.git",
+                f"+refs/heads/factory/task-{i}-{n}:refs/heads/proposal")
+            if git("rev-parse", "proposal") != proposal:
+                raise ValueError("changed task proposal")
+            candidate = proposal
+        else:
+            if git("merge-tree", "--write-tree", head, base) != tree:
+                raise ValueError("merge differs")
+            candidate = git(
+                "-c",
+                "user.name=BradOS Factory",
+                "-c",
+                "user.email=factory@localhost",
+                "commit-tree",
+                tree,
+                "-p",
+                head,
+                "-p",
+                base,
+                "-m",
+                f"Merge integration into factory issue {i}",
+            )
         git("update-ref", "refs/heads/candidate", candidate)
         git("bundle", "create", str(job / "full.bundle"), "refs/heads/candidate")
         pin = conn.execute("select digest from service_config").fetchone()[0]
@@ -131,6 +169,7 @@ def refresh(i, k, n, base, tree, log):
             version=s["version"],
             pr=issue["pr"],
             evidence=hashlib.sha256(ev).hexdigest(),
+            resolution=resolution,
         )
         (job / "request").write_text(json.dumps(req))
     if not receipt or not receipt["observed_base"]:
@@ -147,22 +186,26 @@ def refresh(i, k, n, base, tree, log):
             job / "evidence",
         )
     s = state()
-    if not s["reconciliations"][rid]["observed_base"] or not marker.exists():
+    if not s["reconciliations"][rid]["observed_base"] or not marker.exists() or not owns_hold(i, n):
         return
     if "Blocked" in s["issues"][str(i)]["tasks"][k]["status"]:
         control(s, "Resolve", i, k, n, "recheck")
     s = state()
     if i in s["paused"]:
+        if not owns_hold(i, n):
+            return
         control(s, "Resolve", i, None, n, "release")
     (job / "done").touch()
 
 
 for n, q in conn.execute(
-    "select run,question from service_questions where question like 'BASE_REFRESH %'"
+    "select run,question from service_questions where question like 'BASE_REFRESH %' or question like 'RESOLUTION %' order by run"
 ).fetchall():
     m = re.fullmatch(
         r"BASE_REFRESH ([0-9a-f]{40}) ([0-9a-f]{40}) ([0-9a-f]{64})", q.strip()
     )
+    if not m:
+        m = re.fullmatch(r"RESOLUTION ([0-9a-f]{40}) ([0-9a-f]{40}) ([0-9a-f]{64}) ([0-9a-f]{40})", q.strip())
     if not m:
         continue
     job = work / str(n)
@@ -175,7 +218,16 @@ for n, q in conn.execute(
     if (
         issue["phase"] != "Active"
         or issue["revision"] != r["revision"]
-        or issue["tasks"][k]["spec"]["kind"] != "Integration"
+        or not (
+            issue["tasks"][k]["spec"]["kind"] == "Integration"
+            or (
+                issue["tasks"][k]["spec"]["kind"] == "Code"
+                and s["feedback"].get(str(r["parent"]), "").startswith(
+                    "Conflict proposal v1\n" if q.startswith("RESOLUTION ") else "Automatic QA base refresh\n"
+                )
+                and (root / "private/automatic-recovery").is_file()
+            )
+        )
         or r["phase"] != {"Stopped": "blocked"}
         or r["quarantine"]
     ):

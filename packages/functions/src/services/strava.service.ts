@@ -305,6 +305,7 @@ export function processStravaActivity(
     userId,
     date: stravaActivity.start_date,
     durationMinutes: Math.round(stravaActivity.moving_time / 60),
+    distanceMeters: stravaActivity.distance,
     avgPower,
     normalizedPower,
     maxPower: stravaActivity.max_watts ?? 0,

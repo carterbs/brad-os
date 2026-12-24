@@ -1,0 +1,21 @@
+name: Journey
+options:
+  bundleIdPrefix: local.qa
+targets:
+  Checks:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources: [Checks]
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.0"
+        PRODUCT_BUNDLE_IDENTIFIER: local.qa.Checks
+schemes:
+  Journey:
+    build:
+      targets:
+        Checks: [test]
+    test:
+      targets: [Checks]

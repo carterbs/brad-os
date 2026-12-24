@@ -1,5 +1,7 @@
 # Software factory architecture
 
+For the private BradOS deployment follow [worker-owned QA and frozen release verification](worker-qa.md). The Integration role remains in the persisted graph for compatibility. Current-base PR preparation runs in Rust and the exceptional clean refresh uses the read profile. The generic service instructions below also cover other deployments.
+
 **Design record • 18 December 2026 • Local scheduler implemented • No production runtime deployed**
 
 The factory turns agreed product intent into verified changes. BradOS is the first application it builds, a personal iOS app with a backend. The implemented service runs locally against a dedicated Codex App Server. Cloud delegation remains a design goal. Its success measure is useful, verified software delivered per hour of owner attention.

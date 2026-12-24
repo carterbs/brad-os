@@ -71,8 +71,11 @@ pub fn load(root: &Path, jar: &Path, capacity: u32) -> Result<Graph, Box<dyn Err
     for name in ["Queue.tla", &cfg] {
         fs::copy(root.join(name), dir.path().join(name))?;
     }
+    let java_temp = dir.path().join("java-tmp");
+    fs::create_dir(&java_temp)?;
     let result = process::Command::new("java")
         .current_dir(dir.path())
+        .arg(format!("-Djava.io.tmpdir={}", java_temp.display()))
         .args(["-XX:+UseParallelGC", "-Xmx1g", "-cp"])
         .arg(jar.canonicalize()?)
         .args([

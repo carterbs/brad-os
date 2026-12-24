@@ -152,7 +152,17 @@ fn permissions(role: &str) -> Result<Value, String> {
     "pull_requests":if role=="integration"{"write"}else{"read"},
     "checks":"read","actions":"read","issues":"read"}))
 }
-fn persist(root: &Path, role: &str, reply: Value) -> Result<(), String> {
+fn persist(root: &Path, role: &str, reply: Value, at: u64) -> Result<u64, String> {
+    let expires = reply["expires_at"]
+        .as_str()
+        .and_then(|v| {
+            time::OffsetDateTime::parse(v, &time::format_description::well_known::Rfc3339).ok()
+        })
+        .and_then(|v| u64::try_from(v.unix_timestamp()).ok())
+        // Require at least half a fresh hour to avoid a tight renewal loop.
+        // Allow one minute of clock skew above GitHub's one-hour lifetime.
+        .filter(|v| (1800..=3660).contains(&v.saturating_sub(at)))
+        .ok_or("GitHub App grant expiry invalid or too near. Check provider and host clock")?;
     let expected = permissions(role)?;
     let bad = "unexpected GitHub App grant";
     let allowed = reply["permissions"].as_object().ok_or(bad)?;
@@ -182,11 +192,12 @@ fn persist(root: &Path, role: &str, reply: Value) -> Result<(), String> {
     let data = json!({"github.com":{"oauth_token":token,"git_protocol":"https","user":"brad-os-factory[bot]"}});
     write!(out, "{data}").map_err(|_| bad)?;
     out.persist(dir.join("hosts.yml")).map_err(|_| bad)?;
-    Ok(())
+    Ok(expires)
 }
-pub(super) fn provision(role: &str) -> Result<(), String> {
+pub(super) fn provision(role: &str) -> Result<u64, String> {
+    check_profiles(Path::new(ROOT))?;
     let script = checked_file(&Path::new(ROOT).join(SCRIPT), HELPER)?;
-    issue(Path::new(ROOT), role, &script, |cmd| {
+    issue(Path::new(ROOT), role, &script, super::now, |cmd| {
         cmd.output().map_err(|_| "credential helper unavailable")
     })
 }
@@ -195,8 +206,9 @@ fn issue(
     root: &Path,
     role: &str,
     script: &[u8],
+    clock: impl FnOnce() -> Result<u64, String>,
     execute: impl FnOnce(&mut Command) -> Result<std::process::Output, &'static str>,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     let body = json!({"repositories":["brad-os"],"permissions":permissions(role)?});
     // Node's built-in RS256 and HTTPS support. No tokens in arguments, logs or server requests.
     let script = std::str::from_utf8(script).map_err(|_| "invalid grant helper")?;
@@ -212,6 +224,7 @@ fn issue(
         root,
         role,
         serde_json::from_slice(&result.stdout).map_err(|_| "invalid grant")?,
+        clock()?,
     )
 }
 #[cfg(test)]
@@ -233,8 +246,8 @@ mod tests {
             let p = permissions(role).unwrap();
             assert_eq!(p["contents"] == "write", role == "code");
             assert_eq!(p["pull_requests"] == "write", role == "integration");
-            let grant = json!({"token":format!("ghs_{}", "x".repeat(24)),"permissions":p,"repositories":[{"full_name":"carterbs/brad-os"}]});
-            persist(&base, role, grant.clone()).unwrap();
+            let grant = json!({"expires_at":"1970-01-01T01:00:00Z","token":format!("ghs_{}", "x".repeat(24)),"permissions":p,"repositories":[{"full_name":"carterbs/brad-os"}]});
+            persist(&base, role, grant.clone(), 0).unwrap();
             for (path, v) in [
                 ("/permissions/contents", json!("admin")),
                 ("/permissions", json!({"pull_requests":"write"})),
@@ -243,11 +256,11 @@ mod tests {
             ] {
                 let mut bad = grant.clone();
                 *bad.pointer_mut(path).unwrap() = v;
-                assert!(persist(&base, role, bad).is_err());
+                assert!(persist(&base, role, bad, 0).is_err());
             }
             let mut bad = grant;
             bad["permissions"]["administration"] = json!("write");
-            assert!(persist(&base, role, bad).is_err());
+            assert!(persist(&base, role, bad, 0).is_err());
         }
         assert!(permissions("foreman").is_err());
     }
@@ -306,31 +319,53 @@ mod tests {
                 status: std::process::ExitStatus::from_raw(status),
             })
         };
-        let grant = json!({"token":format!("ghs_{}", "x".repeat(24)),"permissions":permissions("code").unwrap(),"repositories":[{"full_name":github::BRADOS}]});
-        issue(&root, "code", b"fixture", |cmd| {
-            assert_eq!(Path::new(cmd.get_program()), root.join("bin/node"));
-            let args = cmd.get_args().collect::<Vec<_>>();
-            assert_eq!(args.len(), 3);
-            let body: Value = serde_json::from_str(args[2].to_str().unwrap()).unwrap();
-            assert_eq!(
-                body,
-                json!({"repositories":["brad-os"],"permissions":permissions("code").unwrap()})
-            );
-            output(0, serde_json::to_vec(&grant).unwrap())
-        })
+        let grant = json!({"expires_at":"1970-01-01T01:00:00Z","token":format!("ghs_{}", "x".repeat(24)),"permissions":permissions("code").unwrap(),"repositories":[{"full_name":github::BRADOS}]});
+        issue(
+            &root,
+            "code",
+            b"fixture",
+            || Ok(0),
+            |cmd| {
+                assert_eq!(Path::new(cmd.get_program()), root.join("bin/node"));
+                let args = cmd.get_args().collect::<Vec<_>>();
+                assert_eq!(args.len(), 3);
+                let body: Value = serde_json::from_str(args[2].to_str().unwrap()).unwrap();
+                assert_eq!(
+                    body,
+                    json!({"repositories":["brad-os"],"permissions":permissions("code").unwrap()})
+                );
+                output(0, serde_json::to_vec(&grant).unwrap())
+            },
+        )
         .unwrap();
         let file = root.join("code/hosts.yml");
         let before = fs::read(&file).unwrap();
+        for at in [2700, 3600, 5300] {
+            assert!(issue(
+                &root,
+                "code",
+                b"fixture",
+                || Ok(at),
+                |_| output(0, serde_json::to_vec(&grant).unwrap())
+            )
+            .is_err());
+        }
+        for invalid in [Value::Null, json!("bad"), json!("1970-01-02T00:00:00Z")] {
+            let mut bad = grant.clone();
+            bad["expires_at"] = invalid;
+            assert!(persist(&root, "code", bad, 0).is_err());
+        }
+        assert!(persist(&root, "read", grant.clone(), 0).is_err());
         assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o077, 0);
-        assert!(issue(&root, "code", b"fixture", |_| output(256, vec![])).is_err());
-        assert!(issue(&root, "code", b"fixture", |_| output(0, vec![])).is_err());
-        assert!(issue(&root, "code", b"fixture", |_| Err("unavailable")).is_err());
-        assert!(issue(&root, "foreman", b"fixture", |_| panic!()).is_err());
-        assert!(issue(&root, "code", &[255], |_| panic!()).is_err());
+        assert!(issue(&root, "code", b"fixture", || Ok(0), |_| output(256, vec![])).is_err());
+        assert!(issue(&root, "code", b"fixture", || Ok(0), |_| output(0, vec![])).is_err());
+        assert!(issue(&root, "code", b"fixture", || Ok(0), |_| Err("unavailable")).is_err());
+        assert!(issue(&root, "foreman", b"fixture", || Ok(0), |_| panic!()).is_err());
+        assert!(issue(&root, "code", &[255], || Ok(0), |_| panic!()).is_err());
         assert_eq!(fs::read(&file).unwrap(), before);
         fs::rename(root.join("code"), root.join("other")).unwrap();
         symlink(root.join("other"), root.join("code")).unwrap();
         assert!(role_directories(&root).is_err());
-        assert!(persist(&root, "code", grant).is_err());
+        assert!(persist(&root, "code", grant, 0).is_err());
     }
 }

@@ -7,6 +7,7 @@ pub mod precommit;
 pub mod qa_process;
 pub mod qa_start;
 pub mod qa_stop;
+pub mod qa_synthetic;
 pub mod reporter;
 pub mod runner;
 pub mod setup_ios_testing;

@@ -260,6 +260,7 @@ impl Socket {
     pub(crate) fn launch(
         &mut self,
         profile: Option<&str>,
+        vm: Option<&str>,
         artifact: Option<&ArtifactAccess>,
         model: &str,
         effort: &str,
@@ -268,6 +269,7 @@ impl Socket {
         prompt: &str,
         schema: Value,
         resume: Option<&str>,
+        before_send: impl FnOnce(&str) -> Result<String, String>,
     ) -> Result<(String, String), String> {
         if !std::path::Path::new(cwd).is_absolute()
             || [model, effort, prompt].iter().any(|s| s.trim().is_empty())
@@ -292,6 +294,13 @@ impl Socket {
             params.as_object_mut().unwrap().remove("sandbox");
             params["config"]["default_permissions"] = json!(name);
             params["config"]["shell_environment_policy"] = json!({"inherit":"all","set":{"GH_CONFIG_DIR":format!("{}/{name}",identity::ROOT)}});
+        }
+        if let Some(credential) = vm {
+            if !matches!(profile, Some("code" | "read")) || artifact.is_some() || resume.is_some() {
+                return Err("VM requires a fresh Code or read-only verification turn".into());
+            }
+            params["config"]["shell_environment_policy"]["set"]["BRAD_VM_LEASE"] =
+                json!(credential);
         }
         let method = if let Some(thread) = resume {
             params["threadId"] = json!(thread);
@@ -323,10 +332,11 @@ impl Socket {
         {
             return Err("unexpected Codex execution settings".into());
         }
+        let tag = before_send(thread)?;
         let turn = self.call(
             "turn/start",
             json!({
-                "threadId":thread,"input":[{"type":"text","text":prompt}],
+                "threadId":thread,"clientUserMessageId":tag,"input":[{"type":"text","text":prompt}],
                 "outputSchema":schema,"model":model,"effort":effort
             }),
         )?;
@@ -441,6 +451,41 @@ pub(in crate::factory) mod tests {
         );
         take(ws, "initialized");
     }
+    pub(in crate::factory) fn terminal_reads(
+        reads: Vec<Value>,
+    ) -> (Socket, std::thread::JoinHandle<()>) {
+        let (socket, server) = serve(move |ws| {
+            init(ws);
+            for thread in reads {
+                let req = take(ws, "thread/read");
+                assert_eq!(req["params"]["threadId"], thread["id"]);
+                assert_eq!(req["params"]["includeTurns"], true);
+                reply(ws, &req, json!({"thread":thread}));
+            }
+        });
+        (socket.unwrap(), server)
+    }
+    pub(in crate::factory) fn early_read(recover: bool) -> (Socket, std::thread::JoinHandle<()>) {
+        let (socket, server) = serve(move |ws| {
+            init(ws);
+            for i in 0..2 {
+                let req = take(ws, "thread/read");
+                assert_eq!(req["params"]["threadId"], "new");
+                if i == 1 && recover {
+                    reply(
+                        ws,
+                        &req,
+                        json!({"thread":{"id":"new","status":{"type":"active","activeFlags":[]},
+                        "turns":[{"id":"turn1","status":"inProgress","items":[]}]}}),
+                    );
+                } else {
+                    ws.send(Message::text(json!({"id":req["id"],"error":{"code":-32600,"message":"not yet readable"}}).to_string())).unwrap();
+                }
+            }
+        });
+        (socket.unwrap(), server)
+    }
+
     // Use a small receive budget to trigger tungstenite's real Capacity path.
     pub(in crate::factory) fn peer_read(oversized: bool) -> (Socket, std::thread::JoinHandle<()>) {
         let (socket, server) = serve(move |ws| {
@@ -622,22 +667,60 @@ pub(in crate::factory) mod tests {
     }
 
     #[test]
+    fn lease_cannot_reach_integrator_or_resumed_thread() {
+        let (socket, server) = serve(|ws| {
+            init(ws);
+        });
+        let mut s = socket.unwrap();
+        for (profile, previous) in [
+            (None, None),
+            (Some("integration"), None),
+            (Some("read"), Some("old")),
+            (Some("code"), Some("old")),
+        ] {
+            let err = s
+                .launch(
+                    profile,
+                    Some("lab"),
+                    None,
+                    "worker",
+                    "medium",
+                    "/worker",
+                    "instructions",
+                    "prompt",
+                    json!({}),
+                    previous,
+                    |_| Ok("fixture".into()),
+                )
+                .unwrap_err();
+            assert!(err.contains("fresh Code"));
+        }
+        server.join().unwrap();
+    }
+
+    #[test]
     fn live_requires_exact_workspace_profile() {
         for (name, network, extends, extra, ok) in [
+            ("read", true, ":workspace", false, true),
             ("code", true, ":workspace", false, true),
             ("other", true, ":workspace", false, false),
             ("code", false, ":workspace", false, false),
             ("code", true, ":read-only", false, false),
             ("code", true, ":workspace", true, false),
         ] {
+            let requested = if name == "read" { "read" } else { "code" };
             let (socket, server) = serve(move |ws| {
                 init(ws);
                 let r = take(ws, "thread/start");
                 assert!(r["params"].get("sandbox").is_none());
-                assert_eq!(r["params"]["config"]["default_permissions"], "code");
+                assert_eq!(
+                    r["params"]["config"]["shell_environment_policy"]["set"]["BRAD_VM_LEASE"],
+                    "lab"
+                );
+                assert_eq!(r["params"]["config"]["default_permissions"], requested);
                 assert_eq!(
                     r["params"]["config"]["shell_environment_policy"]["set"],
-                    json!({"GH_CONFIG_DIR":format!("{}/code",identity::ROOT)})
+                    json!({"GH_CONFIG_DIR":format!("{}/{requested}",identity::ROOT),"BRAD_VM_LEASE":"lab"})
                 );
                 let mut t = settings();
                 t["cwd"] = json!("/worker");
@@ -651,7 +734,8 @@ pub(in crate::factory) mod tests {
                 }
             });
             let result = socket.unwrap().launch(
-                Some("code"),
+                Some(requested),
+                Some("lab"),
                 None,
                 "worker",
                 "medium",
@@ -660,6 +744,7 @@ pub(in crate::factory) mod tests {
                 "prompt",
                 json!({}),
                 None,
+                |_| Ok("fixture".into()),
             );
             assert_eq!(result.is_ok(), ok);
             server.join().unwrap();
@@ -673,6 +758,7 @@ pub(in crate::factory) mod tests {
         socket.launch(
             None,
             None,
+            None,
             "worker",
             "medium",
             "/worker",
@@ -680,6 +766,7 @@ pub(in crate::factory) mod tests {
             "prompt",
             json!({"type":"object"}),
             resume,
+            |_| Ok("fixture".into()),
         )
     }
 

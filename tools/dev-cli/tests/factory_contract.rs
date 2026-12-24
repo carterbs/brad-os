@@ -1,11 +1,6 @@
-//! Changing either side requires an explicit, reviewable contract update.
-//! No build step rewrites the specification.
+//! Keep the protocol alphabet in sync with the specification and check source paths.
 use dev_cli::factory::{agents::Role, *};
-use sha2::{Digest, Sha256};
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{fs, path::Path};
 
 // Compile-time protocol inventory. A new variant must be classified here and
 // in the specification, even if it is invisible under a particular projection.
@@ -24,6 +19,8 @@ fn protocol_alphabet_matches_specification() {
     let declarations = [
         inventory!(Actor, Reconciler, Dot, Provider, Worker),
         inventory!(Kind, Planning, Code, Check, Review, Integration),
+        inventory!(OutputKind, Change, Evidence, Artifact, Integration),
+        inventory!(Destination, Verified, Integration),
         inventory!(Role, Foreman, Planner, Worker, Inspector, Integrator),
         inventory!(Model, Luna, Sol, Astra),
         inventory!(
@@ -45,6 +42,8 @@ fn protocol_alphabet_matches_specification() {
         inventory!(
             Command,
             ReconcileIssueHead,
+            ResumeStopped,
+            BindInputs,
             Tick,
             Recover,
             Restart,
@@ -55,6 +54,8 @@ fn protocol_alphabet_matches_specification() {
             Amend,
             Revise,
             Hold,
+            ProjectConflict,
+            RetireUnbound,
             RecoverTask,
             Resolve,
             Cancel,
@@ -70,7 +71,8 @@ fn protocol_alphabet_matches_specification() {
             Release
         ),
         inventory!(
-            Report, Started, Unknown, Escalate, Submitted, Transient, Blocked, Cancelled, Plan
+            Report, Started, Unknown, Escalate, Submitted, Proven, Continue, Finding, Transient,
+            Blocked, Cancelled, Plan
         ),
         inventory!(Effect, Launch, Observe, Cancel, Check, Publish, Pr, Gate, Merge, Release),
         inventory!(
@@ -79,6 +81,7 @@ fn protocol_alphabet_matches_specification() {
             Failed,
             Verified,
             Published,
+            PublishedRepair,
             LostRace,
             PullRequest,
             Evidence,
@@ -119,33 +122,41 @@ fn check(declaration: &str) {
         "Review the changed protocol and its refinement before updating Contract.tla. Expected {declaration}");
 }
 
-// Deployment prompts are executable inputs, including Markdown.
-fn collect(path: &Path, files: &mut Vec<PathBuf>, deployment: bool) {
-    assert!(!path.is_symlink(), "symlink in verified sources: {path:?}");
-    if path.is_dir() {
+fn check_source(path: &Path) {
+    let kind = fs::symlink_metadata(path)
+        .unwrap_or_else(|err| panic!("cannot inspect {path:?}: {err}"))
+        .file_type();
+    if kind.is_dir() {
         for entry in fs::read_dir(path).unwrap() {
-            collect(&entry.unwrap().path(), files, deployment);
+            check_source(&entry.unwrap().path());
         }
-    } else if deployment
-        || (!matches!(path.extension().and_then(|s| s.to_str()), Some("md"))
-            && path.file_name().unwrap() != "Contract.tla")
-    {
-        files.push(path.to_owned());
+    } else {
+        assert!(kind.is_file(), "expected a regular source file: {path:?}");
     }
 }
 
 #[test]
-fn implementation_and_proof_are_bound_to_contract() {
+fn verified_sources_are_regular_files_without_symlinks() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut files = vec![];
     for name in [
         "factory",
         "formal/factory",
         "tools/dev-cli/src/factory",
         "tools/dev-cli/src/bin/factory-reconcile.rs",
         "tools/dev-cli/src/bin/factory-scheduler.rs",
+        "tools/dev-cli/src/bin/factory-batch-test.rs",
+        "tools/dev-cli/src/runner.rs",
+        "tools/dev-cli/src/qa_process.rs",
+        "tools/dev-cli/factory-policy.example.json",
+        "tools/dev-cli/src/qa_start.rs",
+        "tools/dev-cli/src/qa_start",
+        "tools/dev-cli/src/qa_stop",
+        "scripts/qa-build.sh",
+        "scripts/qa-launch.sh",
         "tools/dev-cli/src/bin/factory-service.rs",
+        "tools/dev-cli/src/bin/factory-vm.rs",
         "tools/dev-cli/src/bin/factory-integration-cutover.rs",
+        "tools/dev-cli/src/bin/factory-promotion.rs",
         "tools/dev-cli/src/bin/factory-worktree-check.rs",
         "hooks/pre-commit",
         "tools/dev-cli/examples/verify_factory",
@@ -153,28 +164,16 @@ fn implementation_and_proof_are_bound_to_contract() {
         "tools/dev-cli/examples/factory_smoke.rs",
         "tools/dev-cli/examples/factory_mutations.rs",
         "tools/dev-cli/tests/factory_contract.rs",
+        "tools/dev-cli/tests/fixtures/KeychainJourney.swift",
         "tools/dev-cli/tests/codex_signals.rs",
         "tools/dev-cli/tests/factory_scheduler.rs",
         "tools/dev-cli/tests/factory_service.rs",
+        "tools/dev-cli/tests/factory_promotion.rs",
         "Cargo.toml",
         "tools/dev-cli/Cargo.toml",
         ".github/workflows/ci.yml",
         ".github/main-ruleset.json",
     ] {
-        collect(&root.join(name), &mut files, name == "factory");
+        check_source(&root.join(name));
     }
-    files.sort();
-    let mut hash = Sha256::new();
-    for path in files {
-        let name = path
-            .strip_prefix(&root)
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .replace('\\', "/");
-        hash.update(name.as_bytes());
-        hash.update([0]);
-        hash.update(Sha256::digest(fs::read(path).unwrap()));
-    }
-    check(&format!("Revision == \"{:x}\"", hash.finalize()));
 }

@@ -4,9 +4,13 @@ use std::{env, fs::File, io, path::Path};
 const HELP: &str =
     "factory-service run DB POLICY.json AGENTS.toml REPO_PATH [RATES.json] [--protected-merge]
 factory-service enqueue DB POLICY.json < trusted-envelope.json
-factory-service usage DB POLICY.json";
+factory-service usage DB POLICY.json
+factory-service vm-broker";
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args().skip(1).collect::<Vec<_>>();
+    if args == ["vm-broker"] {
+        return Ok(dev_cli::factory::vm::serve_broker()?);
+    }
     if args == ["--help"] {
         println!("{HELP}");
         return Ok(());
