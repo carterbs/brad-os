@@ -23,8 +23,10 @@ impl ReviewedRepair {
         issue: u64,
         key: &str,
         run: u64,
-        recheck: bool,
+        action: &Recovery,
     ) -> Result<Command, String> {
+        let recheck = !matches!(action, Recovery::ReviewOnce(_));
+        let complete = matches!(action, Recovery::CompleteFinding(_));
         let i = s.issues.get(&issue).ok_or("unknown issue")?;
         let t = i.tasks.get(key).ok_or("unknown writer")?;
         let reviewer = s.runs.get(&self.review).ok_or("unknown review")?;
@@ -43,6 +45,11 @@ impl ReviewedRepair {
         let writer = binding(run, "Submitted").ok_or("unconfirmed submission")?;
         let inspector = binding(self.review, "Finding").ok_or("unconfirmed finding")?;
         let finding = s.feedback.get(&run).ok_or("missing finding")?;
+        let blocked = if complete {
+            format!("Repair stopped (missing stable defect identity). {finding}")
+        } else {
+            finding.clone()
+        };
         require(
             i.phase == Phase::Active
                 && i.pr.is_none()
@@ -64,7 +71,7 @@ impl ReviewedRepair {
                 && i.tasks.iter().all(|(k, task)| {
                     k == key || matches!(task.status, Status::Waiting | Status::Satisfied(_))
                 })
-                && matches!(&t.status, Status::Blocked(text) if text == finding)
+                && matches!(&t.status, Status::Blocked(text) if text == &blocked)
                 && (recheck
                     || !s.runs.iter().any(|(n, r)| {
                         r.issue == issue
@@ -106,7 +113,7 @@ impl ReviewedRepair {
                 reviewer.quarantine.is_none()
                     && review.spec.contract.is_some()
                     && review.retries == 0
-                    && s.legacy_review_eligible(self.review, run, key),
+                    && s.legacy_review_eligible(self.review, run, key, complete),
                 "requires a metered, unresolved legacy finding on a changed candidate",
             )?;
             // Preserve both findings. A new inspector must determine whether

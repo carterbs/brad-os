@@ -104,7 +104,7 @@ pub(super) fn schema() -> Value {
     v["properties"]["reason"] = json!({"type":"string","description":"Empty on submission. Otherwise give a concise diagnostic without sensitive data."});
     v["properties"]["head"] = json!({"type":"string"});
     v["properties"]["tree"] = json!({"type":"string"});
-    v["properties"]["observations"] = json!({"type":"array","items":{
+    v["properties"]["observations"] = json!({"type":"array","description":"For a verification finding include a defect observation and, only for a verified prior fix and a distinct defect, the exact fixed:N observation from finding_format[target]. For submitted work report one observation per assigned criterion. Otherwise use an empty array.","items":{
         "type":"object","additionalProperties":false,"required":["criterion","result"],
         "properties":{"criterion":{"type":"string"},"result":{"type":"string"}}
     }});
@@ -213,6 +213,17 @@ pub(super) fn parse(text: &str, head: &str, spec: &Spec) -> Report {
     Report::Proven(proof)
 }
 
+pub(super) fn fresh_verifier(s: &Snapshot, id: u64) -> bool {
+    let run = &s.runs[&id];
+    let spec = &s.issues[&run.issue].tasks[&run.key].spec;
+    spec.contract.is_some()
+        && matches!(spec.kind, Kind::Check | Kind::Review)
+        && run
+            .parent
+            .and_then(|n| s.runs.get(&n))
+            .is_some_and(|prior| matches!(&prior.phase,RunPhase::Stopped(v) if v=="Finding"))
+}
+
 pub(super) fn assignment(s: &Snapshot, id: u64, prompt: &mut Value) {
     let r = &s.runs[&id];
     let i = &s.issues[&r.issue];
@@ -222,10 +233,20 @@ pub(super) fn assignment(s: &Snapshot, id: u64, prompt: &mut Value) {
     } else if spec.contract.is_some() {
         let targets = s.repair_targets(id);
         if matches!(spec.kind, Kind::Check | Kind::Review) {
+            // Resumed threads can retain earlier developer instructions.
+            // Repeat the exact wire keys on the turn that must return them.
             prompt["repair_history"] = json!(targets
                 .iter()
                 .map(|k| (k, s.review_history(id, k)))
                 .collect::<BTreeMap<_, _>>());
+            prompt["finding_format"]=json!(targets.iter().map(|key|{
+                let previous=prompt["repair_history"][key]["previous"].as_u64().unwrap_or_default();
+                (key,json!({
+                    "defect":"defect",
+                    "verified_prior_fix":(previous>0).then(|| format!("fixed:{previous}")),
+                    "instructions":"On finding, observations must include {criterion: 'defect', result: stable-lowercase-defect-id}. Reuse the same ID for a recurrence. Only when the previous regression passes on this candidate and this is a distinct failure, also include the exact verified_prior_fix criterion with concrete retest evidence in result. Never assert a fix on uncertainty. On submission use the assigned criteria instead."
+                }))
+            }).collect::<BTreeMap<_,_>>());
         }
         prompt["repair_targets"] = json!(targets);
         prompt["revision"] = json!(i.revision);

@@ -95,21 +95,70 @@ impl Snapshot {
             .collect()
     }
 
-    pub(super) fn legacy_review_eligible(&self, id: u64, writer: u64, task: &str) -> bool {
+    // A resumed legacy inspector may have retained the old instruction to
+    // leave observations empty. Complete only that exact empty result, never
+    // a typed stop, a new candidate or a second missing report.
+    fn incomplete_recheck(&self, id: u64, task: &str, writer: u64) -> Option<u64> {
+        let review = &self.runs[&id];
+        let n = review.parent?;
+        let prior = self.runs.get(&n)?;
+        let note: ReviewedFinding = serde_json::from_str(self.feedback.get(&id)?).ok()?;
+        let binding = |r: &Run| Binding::restore(r.session.as_deref()?).ok();
+        let (a, b) = (binding(prior)?, binding(review)?);
+        (note.task == task
+            && note.defect.is_empty()
+            && note.previous == 0
+            && note.retest.is_empty()
+            && self.feedback.get(&writer)?
+                == &format!("Finding from {}: {}", review.key, note.reason)
+            && writer < n
+            && n < id
+            && prior.issue == review.issue
+            && prior.revision == review.revision
+            && prior.key == review.key
+            && prior.deps == review.deps
+            && prior.quarantine.is_none()
+            && prior.stopped.is_some()
+            && matches!(&prior.phase,RunPhase::Stopped(v) if v=="Finding")
+            && self.assigned_sources.get(&n) == self.assigned_sources.get(&id)
+            && a.run() == n
+            && a.thread() == b.thread()
+            && a.turn() != b.turn()
+            && self.feedback.get(&n)?.starts_with(RECHECK))
+        .then_some(n)
+    }
+
+    pub(super) fn legacy_review_eligible(
+        &self,
+        id: u64,
+        writer: u64,
+        task: &str,
+        complete: bool,
+    ) -> bool {
         let history = self.prior_findings(id, task);
         let (Some(first), Some(last)) = (history.first(), history.last()) else {
             return false;
         };
         let review = &self.runs[&id];
-        !self.feedback.contains_key(&id)
-            && self.runs.range(..id).all(|(n, r)| {
-                r.issue != review.issue
-                    || r.revision != review.revision
-                    || r.key != review.key
-                    || !matches!(&r.phase, RunPhase::Stopped(v) if v == "Finding")
-                    || !self.feedback.contains_key(n)
-            })
-            && last.writer < writer
+        let parent = if complete {
+            let Some(n) = self.incomplete_recheck(id, task, writer) else {
+                return false;
+            };
+            Some(n)
+        } else {
+            if self.feedback.contains_key(&id) {
+                return false;
+            }
+            None
+        };
+        self.runs.range(..id).all(|(n, r)| {
+            Some(*n) == parent
+                || r.issue != review.issue
+                || r.revision != review.revision
+                || r.key != review.key
+                || !matches!(&r.phase, RunPhase::Stopped(v) if v == "Finding")
+                || !self.feedback.contains_key(n)
+        }) && last.writer < writer
             && !last.reason.is_empty()
             && self
                 .assigned_sources

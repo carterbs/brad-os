@@ -431,7 +431,8 @@ impl Store {
         // return the original receipt even if the refs have since advanced.
         if let Command::RecoverTask {
             run,
-            action: Recovery::ReviewOnce(_) | Recovery::RecheckFinding(_),
+            action:
+                Recovery::ReviewOnce(_) | Recovery::RecheckFinding(_) | Recovery::CompleteFinding(_),
             ..
         } = &input.command
         {
@@ -649,7 +650,8 @@ impl Store {
             }
             if let Command::RecoverTask {
                 run,
-                action: Recovery::ReviewOnce(a) | Recovery::RecheckFinding(a),
+                action:
+                    Recovery::ReviewOnce(a) | Recovery::RecheckFinding(a) | Recovery::CompleteFinding(a),
                 issue,
                 key,
             } = &input.command
@@ -662,7 +664,8 @@ impl Store {
                        AND json_extract(request,'$.command.RecoverTask.issue')=?
                        AND json_extract(request,'$.command.RecoverTask.key')=?
                        AND coalesce(json_extract(request,'$.command.RecoverTask.action.ReviewOnce.revision'),
-                              json_extract(request,'$.command.RecoverTask.action.RecheckFinding.revision'))=?
+                              json_extract(request,'$.command.RecoverTask.action.RecheckFinding.revision'),
+                              json_extract(request,'$.command.RecoverTask.action.CompleteFinding.revision'))=?
                        AND json_type(response,'$.Ok')='object')",
                     params![input.source,issue,key,a.revision], |r| r.get(0)
                 ).map_err(error)?;

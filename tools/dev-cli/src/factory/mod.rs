@@ -938,9 +938,15 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
                     request.review
                 ));
             }
-            if let Recovery::RecheckFinding(request) = &action {
+            if let Recovery::RecheckFinding(request) | Recovery::CompleteFinding(request) = &action
+            {
+                let source = if matches!(action, Recovery::CompleteFinding(_)) {
+                    "operator-complete-finding"
+                } else {
+                    "operator-recheck-finding"
+                };
                 require(
-                    input.source == "operator-recheck-finding"
+                    input.source == source
                         && input.at == state.now
                         && p.repair_limit > 0
                         && s.issues[&issue].tasks[&key].repairs == p.repair_limit,
@@ -1053,7 +1059,9 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
     {
         let target = match action {
             Recovery::ReviewOnce(_) => Some((key, *run)),
-            Recovery::RecheckFinding(a) => Some((&state.runs[&a.review].key, a.review)),
+            Recovery::RecheckFinding(a) | Recovery::CompleteFinding(a) => {
+                Some((&state.runs[&a.review].key, a.review))
+            }
             _ => None,
         };
         if let Some((target, parent)) = target {

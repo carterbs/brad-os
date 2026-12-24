@@ -956,9 +956,13 @@ impl Service {
             );
         }
         resolution::attach(&state, run, &mut prompt);
+        // Start review after a finding with current instructions, not the
+        // prior thread's possibly obsolete output contract.
         let resume_thread = worker_thread(
             &mut prompt,
-            prior.as_ref(),
+            prior
+                .as_ref()
+                .filter(|_| !result::fresh_verifier(&state, run)),
             reserved.is_some(),
             refresh || tools_only,
         );
