@@ -5,6 +5,8 @@ use super::*;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::{path::Path, time::Duration};
 
+#[cfg(test)]
+mod reviewed_repair;
 mod artifacts;
 mod launch;
 pub use artifacts::artifact_visible;
@@ -415,6 +417,39 @@ impl Store {
         input: &Envelope,
         execution: Option<Execution>,
     ) -> Result<Transition, String> {
+        let until = std::time::Instant::now() + Duration::from_secs(45);
+        self.ingest_reading(input, execution, &mut |path| github::get(path, until))
+    }
+
+    fn ingest_reading(
+        &mut self,
+        input: &Envelope,
+        execution: Option<Execution>,
+        fetch: &mut dyn FnMut(&str) -> Option<serde_json::Value>,
+    ) -> Result<Transition, String> {
+        // Avoid networking under the write lock. A committed replay must
+        // return the original receipt even if the refs have since advanced.
+        if let Command::RecoverTask {
+            run,
+            action: Recovery::ReviewOnce(_),
+            ..
+        } = &input.command
+        {
+            let seen: bool = self
+                .conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM inbox WHERE source=? AND id=?)",
+                    params![input.source, input.id],
+                    |r| r.get(0),
+                )
+                .map_err(error)?;
+            if !seen {
+                let state = self.snapshot()?;
+                decide(&state, input, &self.policy)?;
+                github::reviewed_candidate(&state, *run, fetch)
+                    .ok_or("unverified reviewed publication or protection")?;
+            }
+        }
         if execution.is_some() {
             require(
                 input.source == "runtime" && input.actor == Actor::Provider
@@ -611,6 +646,28 @@ impl Store {
                     params![a.operation,a.run.to_string(),a.head,a.issue,a.key], |r|r.get(0)
                 ).map_err(error)?;
                 require(valid, "requires exact legacy launch without binding or pending ingress")?;
+            }
+            if let Command::RecoverTask {
+                run,
+                action: Recovery::ReviewOnce(a),
+                issue,
+                key,
+            } = &input.command
+            {
+                // Enforce the budget against committed receipts as well as the
+                // replayable parent note. A new id cannot buy another repair.
+                let clear: bool = tx.query_row(
+                    "SELECT NOT EXISTS(SELECT 1 FROM service_ingress WHERE consumed=0)
+                     AND NOT EXISTS(SELECT 1 FROM inbox WHERE source=?
+                       AND json_extract(request,'$.command.RecoverTask.issue')=?
+                       AND json_extract(request,'$.command.RecoverTask.key')=?
+                       AND json_extract(request,'$.command.RecoverTask.action.ReviewOnce.revision')=?
+                       AND json_type(response,'$.Ok')='object')",
+                    params![input.source,issue,key,a.revision], |r| r.get(0)
+                ).map_err(error)?;
+                require(clear, "pending mailbox or prior reviewed repair")?;
+                service::retry_launch(&tx, &old, *run, &old.assigned_sources[run])?;
+                service::retry_launch(&tx, &old, a.review, &a.head)?;
             }
             if let Command::RecoverTask {
                 run,

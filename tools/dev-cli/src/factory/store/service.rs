@@ -251,6 +251,10 @@ impl Store {
             !matches!(
                 input.command,
                 Command::ProjectConflict(_)
+                    | Command::RecoverTask {
+                        action: Recovery::ReviewOnce(_),
+                        ..
+                    }
                     | Command::RetireUnbound(_)
                     | Command::Restart { .. }
                     | Command::CancelObserved { .. }
