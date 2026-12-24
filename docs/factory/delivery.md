@@ -28,6 +28,12 @@ The service polls outstanding GitHub observations every 30 seconds and merge obs
 
 Dot may resolve an exception, return work for repair or replan within scope. Record her rationale against the candidate. A policy exception cannot bypass repository protection, authorize new intent or turn failed mandatory checks into passes. Never route routine engineering questions to the owner. Track unrelated discoveries as proposals.
 
+### Reassessing previously published work
+
+A worker can confirm an unchanged issue tip by creating its own task ref at the existing commit. The host also recognizes earlier evidence-only commits. It checks each stopped submission and task ref along the same revision, the original parents, scope and protected baseline, and the exact submitted tree. A changed tree or unrelated parent is a different candidate.
+
+After the old evidence or parent checks exhausted repairs, the automatic recovery service may return that submission to the worker once. The service must verify the bound launch, current refs, source, scope and evidence first. It uses the normal versioned mailbox. The worker still decides whether to submit. Existing issue holds, review tasks and all PR gates remain in force. Refer unresolved ownership, contradictory requirements or a repeated rejection to the foreman.
+
 ## Repairs discovered during iOS QA
 
 Workers may fix a reproducible defect that prevents the assigned journey from meeting its acceptance criteria. Examples include an overflowing quantity, unreadable contrast or a broken retry. Keep the agreed outcome and reproduce the defect before editing. Report unrelated discoveries separately. Escalate changes involving credentials, permissions, privacy, data access, release controls or another task's files.

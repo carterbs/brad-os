@@ -172,8 +172,17 @@ pub(super) fn tooling(spec: &Spec) -> bool {
             .chain(&spec.criteria)
             .any(|line| native_requirement(line))
 }
+#[test]
+fn provider_schema_is_not_an_app_requirement() {
+    assert!(!native_requirement(
+        "the pinned App Server schema and compatibility checks"
+    ));
+    assert!(native_requirement("App Server and the iOS app"));
+    assert!(native_requirement("App Server and simulator evidence"));
+}
 pub(in crate::factory) fn native_requirement(line: &str) -> bool {
-    let lower = line.to_ascii_lowercase();
+    // Routing hint only. A protocol name does not imply an iOS interaction.
+    let lower = line.to_ascii_lowercase().replace("app server", "");
     lower
         .split(|c: char| !c.is_ascii_alphanumeric())
         .any(|word| matches!(word, "ios" | "ui" | "app"))

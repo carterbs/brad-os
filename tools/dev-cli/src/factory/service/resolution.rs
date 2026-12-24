@@ -6,6 +6,97 @@ use super::*;
 mod tests;
 pub(super) mod verification;
 
+pub(in crate::factory) fn dedicated_verification(s: &Snapshot, id: u64) -> bool {
+    verification::assignment(s, id).is_some() || refill::required(s, s.runs[&id].parent)
+}
+
+const REASSESS: &str = "Reassess verified worker evidence ";
+// Reopen one exhausted, already submitted task only when today's ordinary
+// host checks accept the exact publication. The copy never grants credit.
+// Resolve uses the normal versioned mailbox and dispatches the worker.
+fn reassess(
+    s: &Snapshot,
+    p: &Policy,
+    at: u64,
+    mut verify: impl FnMut(&Snapshot, u64, &str) -> Option<String>,
+) -> Option<Envelope> {
+    if !s.recovering.is_empty() {
+        return None;
+    }
+    for (&id, i) in &s.issues {
+        if i.phase != Phase::Active
+            || i.pr.is_some()
+            || i.intent.artifact.is_some()
+            || !settled(s, id)
+        {
+            continue;
+        }
+        for (key, t) in &i.tasks {
+            let (Some(run), Status::Blocked(reason)) = (t.last, &t.status) else {
+                continue;
+            };
+            if !matches!(
+                reason.as_str(),
+                "rebuild candidate with the current issue head as its first parent"
+                    | "missing or mismatched host VM evidence for exact tree"
+            ) || s.feedback.get(&run) != Some(reason)
+                || t.spec.kind != Kind::Code
+                || t.spec.contract.is_none()
+                || t.repairs != p.repair_limit
+                || t.retries != 0
+                || s.assigned_sources.get(&run) != Some(&i.head)
+                || s.attention.contains(&run)
+                || i.tasks.iter().any(|(k, v)| {
+                    k != key
+                        && (v.spec.kind == Kind::Code
+                            || !matches!(v.status, Status::Waiting | Status::Satisfied(_)))
+                })
+                || !s.fits_recovery(p, id, &t.spec)
+            {
+                continue;
+            }
+            let r = s.runs.get(&run)?;
+            if !matches!(&r.phase,RunPhase::Stopped(v) if v=="Submitted")
+                || !r
+                    .session
+                    .as_deref()
+                    .is_some_and(|session| Binding::restore(session).is_ok_and(|b| b.run() == run))
+                || s.runs.iter().any(|(n, old)| {
+                    old.issue == id
+                        && old.key == *key
+                        && old.revision == i.revision
+                        && s.feedback.get(n).is_some_and(|v| v.starts_with(REASSESS))
+                })
+            {
+                continue;
+            }
+            let mut view = s.clone();
+            view.get(id).ok()?.tasks.get_mut(key)?.status = Status::Checking(run);
+            if view.checked_proof(run).is_none() {
+                continue;
+            }
+            let Some(sha) = verify(&view, run, &i.head).filter(|v| github::valid_sha(v)) else {
+                continue;
+            };
+            let reason=format!("{REASSESS}{sha} from run {run}. The prior submission is eligible for your independent assessment. Read back the issue and prior task refs and verify the exact tree and previous evidence. Decide whether further testing is necessary. If sufficient, publish only your absent task ref at the unchanged commit, read back both refs, then submit your own observations. Do not repeat checks solely for a new attempt. Preserve review and CI. If ownership or evidence is uncertain, report the exception to the foreman.");
+            return Some(Envelope {
+                source: "worker-reassessment".into(),
+                id: format!("reassess-{run}-{}", s.version),
+                schema: 1,
+                actor: Actor::Dot,
+                expected: Some(s.version),
+                at,
+                command: Command::Resolve {
+                    issue: id,
+                    key: Some(key.clone()),
+                    reason,
+                },
+            });
+        }
+    }
+    None
+}
+
 const PREFIX: &str = "Worker resolution ";
 const PLAN: &str = "Work from the approved outcome and current repository in a fresh context. Leave implementation choices to the worker. A missing optional external integration is not a prerequisite. For multi-source imports that leave providers unspecified, plan actual source-neutral production ingestion through the existing persistence boundary with distinct, explicitly identified source inputs. Verify it using independently identified synthetic records through that path, including durable counts after a replay, provenance and conflict cases. Do not require live third-party connections to test a behavior-only agreement. Choose a solution within scope. Keep the full acceptance criteria, including distinct identities and ambiguous input when required. Do not treat two deliveries from one provider as two independent providers. Do not add permissions, import personal data, invent approvals or implement unrelated prerequisites. If an external decision really is required, give the precise remaining decision and stop.";
 const MERGE: &str = "You own reconciliation and publication. Re-fetch and verify both tips, prior work and the absent task ref. Preserve the issue history and integrate the pinned integration commit into it privately. Resolve conflicts yourself within allowed_paths, preserving current behavior. Compare the entire final delta to that commit. Keep root Cargo.lock identical to that commit if outside scope. Verify the combined tree. A clean advance of integration alone requires no repeat validation. Keep the same tested tree and parents. Publish exactly one tested two-parent merge under the current assignment rules. An old instruction to wait for a host bundle, a separate reconciliation receipt or a second single-parent commit is superseded. The protected review and proof gates still apply. Never rewrite history, publish an empty change or bypass a test.";
@@ -67,6 +158,13 @@ pub(super) fn live(
             github::resolution_target(s, run, plan, suite, |path| read(path, deadline))
         },
     )
+    .or_else(|| {
+        reassess(s, p, at, |view, run, head| {
+            db.check_retry_launch(view, run, head).ok()?;
+            let until = Instant::now() + Duration::from_secs(45);
+            github::verified_submission(p, view, run, head, |path| read(path, until))
+        })
+    })
     .or_else(|| {
         verification::choose(
             s,

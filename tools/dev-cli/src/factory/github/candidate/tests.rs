@@ -689,3 +689,203 @@ fn both_publication_gates_require_a_verified_retained_parent_and_complete_final_
         }
     }
 }
+
+// A failed check left the submitted ref ahead of the journal. One worker
+// attached new evidence, then another reused that identical publication.
+fn retry_sample(publish: bool) -> Snapshot {
+    let mut s = sample(publish);
+    retained(&mut s);
+    s.get(1)
+        .unwrap()
+        .tasks
+        .get_mut("a")
+        .unwrap()
+        .spec
+        .paths
+        .insert("factory/mcp".into());
+    for id in [2, 3, 4] {
+        let mut r = s.runs[&2].clone();
+        r.session = Some(
+            serde_json::to_string(
+                &crate::factory::codex::Binding::new(
+                    id,
+                    format!("thread{id}"),
+                    format!("turn{id}"),
+                )
+                .unwrap(),
+            )
+            .unwrap(),
+        );
+        r.parent = Some(id - 1);
+        s.runs.insert(id, r);
+        s.proofs.insert(id, s.proofs[&2].clone());
+        s.assigned_sources.insert(id, sha('a'));
+    }
+    let t = s.get(1).unwrap().tasks.get_mut("a").unwrap();
+    t.last = Some(4);
+    t.status = if publish {
+        Status::Integrating(4)
+    } else {
+        Status::Checking(4)
+    };
+    *s.pending.values_mut().next().unwrap() = if publish {
+        Effect::Publish {
+            run: 4,
+            parent: sha('a'),
+            candidate: sha('e'),
+        }
+    } else {
+        Effect::Check {
+            run: 4,
+            parent: sha('a'),
+        }
+    };
+    s
+}
+
+fn retry_api(path: &str, fault: &str) -> Option<Value> {
+    if let Some(name) = path.split_once("git/ref/heads/").map(|v| v.1) {
+        let head = match name {
+            "factory/task-1-4" | "factory/task-1-3" => 'e',
+            "factory/task-1-2" => {
+                if fault == "wrong-prior" {
+                    'f'
+                } else {
+                    'b'
+                }
+            }
+            "factory/issue-1" => {
+                if fault == "wrong-tip" {
+                    'f'
+                } else {
+                    'e'
+                }
+            }
+            _ => return observed(path, "verify"),
+        };
+        return Some(
+            json!({"ref":format!("refs/heads/{name}"),"object":{"type":"commit","sha":sha(head)}}),
+        );
+    }
+    if path.ends_with(&format!("git/commits/{}", sha('e'))) {
+        let mut commit = fixture(&path.replace(&sha('e'), &sha('b')), "")?;
+        commit["sha"] = json!(sha('e'));
+        commit["parents"] = json!([{"sha":sha(if fault=="foreign"{'d'}else{'b'})}]);
+        return Some(commit);
+    }
+    if path.ends_with(&format!("git/commits/{}", sha('b'))) {
+        let mut commit = observed(path, "verify")?;
+        if fault == "changed" {
+            commit["tree"]["sha"] = json!(sha('f'));
+        }
+        if fault == "missing-qa" {
+            commit["message"] = json!("no QA");
+        }
+        return Some(commit);
+    }
+    if path.ends_with(&format!("compare/{}...{}", sha('e'), sha('e'))) {
+        return Some(json!({"status":"identical","merge_base_commit":{"sha":sha('e')}}));
+    }
+    observed(path, "verify")
+}
+
+#[test]
+fn normal_publication_checks_are_required_for_worker_reassessment() {
+    let s = retry_sample(false);
+    let verify = |fault: &str, move_tip: bool| {
+        let mut reads = 0;
+        verified_submission(&policy(), &s, 4, &sha('a'), |path| {
+            if path.ends_with("/heads/factory/issue-1") {
+                reads += 1;
+                if move_tip && reads == 3 {
+                    return retry_api(path, "wrong-tip");
+                }
+            }
+            retry_api(path, fault)
+        })
+    };
+    assert_eq!(verify("", false), Some(sha('e')));
+    assert_eq!(verify("missing-qa", false), None);
+    assert_eq!(verify("", true), None);
+    let mut reads = 0;
+    let r = inspect(
+        BRADOS,
+        INTEGRATION,
+        &policy(),
+        &s,
+        s.pending.values().next().unwrap(),
+        |path| {
+            if path.ends_with("/heads/factory/task-1-2") {
+                reads += 1;
+                if reads == 2 {
+                    return retry_api(path, "wrong-prior");
+                }
+            }
+            retry_api(path, "")
+        },
+    )
+    .unwrap();
+    assert!(r.is_none());
+}
+
+#[test]
+fn identical_worker_retry_preserves_ancestry_scope_and_each_publication() {
+    for publish in [false, true] {
+        let s = retry_sample(publish);
+        let poll = |s: &Snapshot, fault: &str| {
+            inspect(
+                BRADOS,
+                INTEGRATION,
+                &policy(),
+                s,
+                s.pending.values().next().unwrap(),
+                |p| retry_api(p, fault),
+            )
+            .unwrap()
+        };
+        let expected = if publish {
+            Receipt::Published(sha('e'))
+        } else {
+            Receipt::Verified {
+                candidate: Some(sha('e')),
+            }
+        };
+        assert_eq!(poll(&s, ""), Some(expected.clone()));
+        for fault in [
+            "wrong-tip",
+            "wrong-prior",
+            "foreign",
+            "changed",
+            "missing-qa",
+        ] {
+            assert_ne!(poll(&s, fault), Some(expected.clone()), "{fault}");
+        }
+        for change in [
+            |s: &mut Snapshot| s.runs.get_mut(&2).unwrap().revision += 1,
+            |s: &mut Snapshot| s.runs.get_mut(&2).unwrap().quarantine = Some("uncertain".into()),
+            |s: &mut Snapshot| {
+                s.attention.insert(3);
+            },
+            |s: &mut Snapshot| {
+                s.recovering.insert(3);
+            },
+            |s: &mut Snapshot| s.runs.get_mut(&2).unwrap().key = "other".into(),
+            |s: &mut Snapshot| s.runs.get_mut(&2).unwrap().parent = None,
+            |s: &mut Snapshot| s.runs.get_mut(&3).unwrap().session = None,
+            |s: &mut Snapshot| s.runs.get_mut(&2).unwrap().phase = RunPhase::Running,
+            |s: &mut Snapshot| s.proofs.get_mut(&3).unwrap().tree = Some(sha('f')),
+            |s: &mut Snapshot| {
+                s.assigned_sources.insert(2, sha('f'));
+            },
+            |s: &mut Snapshot| {
+                s.proofs.remove(&2);
+            },
+            |s: &mut Snapshot| s.runs.get_mut(&3).unwrap().parent = Some(3),
+            |s: &mut Snapshot| s.get(1).unwrap().pr = Some("8".into()),
+        ] {
+            let mut bad = s.clone();
+            change(&mut bad);
+            assert_ne!(poll(&bad, ""), Some(expected.clone()));
+        }
+    }
+}

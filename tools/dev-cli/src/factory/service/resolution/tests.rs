@@ -345,3 +345,73 @@ fn one_independent_plan_can_correct_a_resumed_threads_assumption() {
     next.paused.insert(1);
     assert!(select(&next, q).is_none());
 }
+
+#[test]
+fn exhausted_evidence_submission_gets_one_worker_assessment_only_after_host_confirmation() {
+    let mut s = code("rebuild candidate with the current issue head as its first parent");
+    let reason = "rebuild candidate with the current issue head as its first parent";
+    s.feedback.insert(2, reason.into());
+    s.runs.get_mut(&2).unwrap().phase = RunPhase::Stopped("Submitted".into());
+    s.get(1).unwrap().tasks.get_mut("a").unwrap().repairs = policy().repair_limit;
+    let spec = &s.issues[&1].tasks["a"].spec;
+    s.proofs.insert(
+        2,
+        TaskProof {
+            head: "a".repeat(40),
+            tree: Some("b".repeat(40)),
+            observations: spec
+                .criteria
+                .iter()
+                .map(|c| (c.clone(), "checked against actual behavior".into()))
+                .collect(),
+        },
+    );
+    let attempt = |s: &Snapshot, pass: bool| {
+        reassess(s, &policy(), s.now, |view, n, head| {
+            assert_eq!(head, "a".repeat(40));
+            assert_eq!(n, 2);
+            assert!(view.checked_proof(n).is_some());
+            pass.then(|| "c".repeat(40))
+        })
+    };
+    assert!(attempt(&s, false).is_none());
+    let request = attempt(&s, true).unwrap();
+    let next = decide(&s, &request, &policy()).unwrap().state;
+    assert_eq!(next.runs[&3].parent, Some(2));
+    assert_eq!(next.issues[&1].head, s.issues[&1].head);
+    assert_eq!(next.proofs[&2], s.proofs[&2]);
+    assert!(next.feedback[&2].starts_with(REASSESS));
+    assert!(decide(&next, &request, &policy()).is_err());
+    assert!(attempt(&next, true).is_none());
+    for change in [
+        |v: &mut Snapshot| {
+            v.paused.insert(1);
+        },
+        |v: &mut Snapshot| {
+            v.proofs.remove(&2);
+        },
+        |v: &mut Snapshot| {
+            v.feedback.insert(2, "different failure".into());
+        },
+        |v: &mut Snapshot| v.runs.get_mut(&2).unwrap().session = None,
+        |v: &mut Snapshot| v.runs.get_mut(&2).unwrap().quarantine = Some("uncertain".into()),
+        |v: &mut Snapshot| {
+            v.attention.insert(2);
+        },
+        |v: &mut Snapshot| {
+            v.recovering.insert(2);
+        },
+        |v: &mut Snapshot| v.get(1).unwrap().pr = Some("9".into()),
+        |v: &mut Snapshot| v.get(1).unwrap().tasks.get_mut("a").unwrap().repairs = 0,
+        |v: &mut Snapshot| v.get(1).unwrap().head = "f".repeat(40),
+        |v: &mut Snapshot| v.runs.get_mut(&2).unwrap().phase = RunPhase::Stopped("blocked".into()),
+        |v: &mut Snapshot| {
+            v.runs.insert(0, v.runs[&2].clone());
+            v.feedback.insert(0, REASSESS.into());
+        },
+    ] {
+        let mut v = s.clone();
+        change(&mut v);
+        assert!(attempt(&v, true).is_none());
+    }
+}
