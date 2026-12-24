@@ -106,6 +106,8 @@ const CASES: &[TlcCase] = &[
     tlc_case!("TaskOverrideNoResume", 38),
     tlc_case!("TaskOverrideMissingResume", 38),
     tlc_case!("TaskOverrideRouteDrop", 38),
+    tlc_case!("TaskOverrideCancel", 5),
+    tlc_case!("UnsafeTaskOverrideCancel", 0),
     tlc_case!("CodexRead", 2880),
     tlc_case!("CodexSignals", 316),
     tlc_case!("OwnershipDeadline", 123),
@@ -252,6 +254,7 @@ fn spec_for(case: &str) -> &'static str {
         | "TaskOverrideNoResume"
         | "TaskOverrideMissingResume"
         | "TaskOverrideRouteDrop" => "TaskOverride.tla",
+        "TaskOverrideCancel" | "UnsafeTaskOverrideCancel" => "TaskOverrideCancel.tla",
         "CodexRead" => "CodexRead.tla",
         "CodexSignals" => "CodexSignals.tla",
         "OwnershipDeadline" | "MissedDeadline" => "OwnershipDeadline.tla",
@@ -392,6 +395,10 @@ fn case_passes(case: TlcCase, status: &ExitStatus, log: &str) -> bool {
             && log.contains("State 2: <UnsafeNext")
             && log.contains("claim = FALSE")
             && log.contains("bound = FALSE")
+    } else if case.name == "UnsafeTaskOverrideCancel" {
+        status.code() == Some(12)
+            && log.contains("Invariant Safety is violated.")
+            && log.contains("State 3: <UnsafeTerminalAudit")
     } else if case.name == "UnsafeService" {
         status.code() == Some(12)
             && log.contains("Invariant Safety is violated.")
@@ -785,7 +792,7 @@ step |-> "Waiting", input |-> 0, writes |-> 1, merged |-> 2,"#;
 
     #[test]
     fn case_inventory_is_preserved() {
-        assert_eq!(CASES.len(), 71);
+        assert_eq!(CASES.len(), 77);
         let mut names = std::collections::HashSet::new();
         assert!(CASES.iter().all(|case| names.insert(case.name)));
     }

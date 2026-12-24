@@ -783,6 +783,11 @@ impl Snapshot {
                 let waited = r.waited;
                 let previous_session = r.session.clone();
                 let override_request = r.override_request.clone();
+                let final_override_status = match &terminal {
+                    Report::Submitted => OverrideStatus::Completed,
+                    Report::Cancelled => OverrideStatus::Cancelled,
+                    _ => OverrideStatus::Blocked,
+                };
                 if let Report::Checkpointed { session, digest } = &terminal {
                     require(
                         !draining
@@ -802,6 +807,15 @@ impl Snapshot {
                 self.retract_worker_effects(run, true);
                 let issue = self.issues.get_mut(&id).ok_or("missing issue")?;
                 if issue.revision != revision || (draining && quarantine.is_none()) {
+                    if draining && quarantine.is_none() {
+                        if let Some(request_id) = override_request.as_deref() {
+                            if let Some(request) = self.overrides.get_mut(request_id) {
+                                if request.status != OverrideStatus::Blocked {
+                                    request.status = final_override_status;
+                                }
+                            }
+                        }
+                    }
                     return Ok(());
                 }
                 let task = issue.tasks.get_mut(&key).ok_or("missing task")?;
@@ -850,11 +864,6 @@ impl Snapshot {
                         };
                     }
                 }
-                let final_override_status = match &terminal {
-                    Report::Submitted => OverrideStatus::Completed,
-                    Report::Cancelled => OverrideStatus::Cancelled,
-                    _ => OverrideStatus::Blocked,
-                };
                 let planner = task.spec.kind == Kind::Planning;
                 task.status = match terminal {
                     _ if quarantine.is_some() => Status::Blocked(quarantine.unwrap_or_default()),

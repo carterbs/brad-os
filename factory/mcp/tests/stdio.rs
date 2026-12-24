@@ -496,6 +496,8 @@ struct ProviderFixture {
     interrupted: bool,
     resumed: bool,
     successor_started: bool,
+    successor_interrupted: bool,
+    successor_stop_reads: Vec<(String, String)>,
     interrupt_count: usize,
     resume_count: usize,
     resumed_turn_start_count: usize,
@@ -541,10 +543,10 @@ fn run_loopback_provider(
 }
 
 fn serve_provider_connection(stream: TcpStream, state: &Arc<Mutex<ProviderFixture>>) {
-    stream
+    let mut ws = accept(stream).unwrap();
+    ws.get_mut()
         .set_read_timeout(Some(Duration::from_millis(250)))
         .unwrap();
-    let mut ws = accept(stream).unwrap();
     loop {
         let frame = match ws.read() {
             Ok(Message::Text(text)) => text,
@@ -654,9 +656,15 @@ fn serve_provider_connection(stream: TcpStream, state: &Arc<Mutex<ProviderFixtur
                 let mut fixture = state.lock().unwrap();
                 fixture.interrupts.push((thread_id.clone(), turn_id));
                 fixture.interrupt_count += 1;
-                let ambiguous = thread_id == "luna-thread" && fixture.ambiguous_interrupt;
-                if !ambiguous && thread_id == "luna-thread" {
+                let interrupted_turn = fixture.interrupts.last().unwrap().1.clone();
+                let ambiguous = thread_id == "luna-thread"
+                    && interrupted_turn == "luna-turn"
+                    && fixture.ambiguous_interrupt;
+                if !ambiguous && thread_id == "luna-thread" && interrupted_turn == "luna-turn" {
                     fixture.interrupted = true;
+                }
+                if !ambiguous && thread_id == "luna-thread" && interrupted_turn == "astra-turn" {
+                    fixture.successor_interrupted = true;
                 }
                 drop(fixture);
                 if ambiguous {
@@ -681,6 +689,15 @@ fn serve_provider_connection(stream: TcpStream, state: &Arc<Mutex<ProviderFixtur
                 let original_interrupted = thread_id == "luna-thread" && fixture.interrupted;
                 let idle_checkpoint = original_interrupted
                     && (!fixture.resumed || !fixture.successor_started);
+                let successor_stopped = thread_id == "luna-thread"
+                    && fixture.resumed
+                    && fixture.successor_started
+                    && fixture.successor_interrupted;
+                if successor_stopped {
+                    fixture
+                        .successor_stop_reads
+                        .push((thread_id.to_owned(), turns.clone()));
+                }
                 let original_turn = if thread_id == "luna-thread" {
                     "luna-turn"
                 } else {
@@ -732,13 +749,14 @@ fn serve_provider_connection(stream: TcpStream, state: &Arc<Mutex<ProviderFixtur
                     fixture.retained_transcript_seen = true;
                     json!([
                         retained,
-                        {"id":turns,"status":"inProgress","error":null,"itemsView":"full",
-                         "items":[{"type":"commandExecution","status":"inProgress"}]}
+                        {"id":turns,"status":if successor_stopped {"interrupted"} else {"inProgress"},
+                         "error":null,"itemsView":"full",
+                         "items":[{"type":"commandExecution","status":if successor_stopped {"completed"} else {"inProgress"}}]}
                     ])
                 } else {
                     json!([retained])
                 };
-                let status = if idle_checkpoint {
+                let status = if idle_checkpoint || successor_stopped {
                     json!({"type":"idle"})
                 } else {
                     json!({"type":"active","activeFlags":[]})
@@ -765,6 +783,7 @@ enum HandoffScenario {
     ResumeUnsupported,
     ResumeLosesCheckpoint,
     LostTurnStartReply,
+    CancelSuccessor,
 }
 
 #[test]
@@ -790,6 +809,11 @@ fn model_override_blocks_when_resumed_thread_loses_verified_checkpoint() {
 #[test]
 fn model_override_recovers_dropped_successor_turn_start_after_restart() {
     run_model_override_scenario(HandoffScenario::LostTurnStartReply);
+}
+
+#[test]
+fn model_override_cancellation_updates_successor_audit_after_quiet_stop() {
+    run_model_override_scenario(HandoffScenario::CancelSuccessor);
 }
 
 fn run_model_override_scenario(scenario: HandoffScenario) {
@@ -1010,7 +1034,8 @@ fn run_model_override_scenario(scenario: HandoffScenario) {
             }
             HandoffScenario::Success
             | HandoffScenario::ResumeLosesCheckpoint
-            | HandoffScenario::LostTurnStartReply => unreachable!(),
+            | HandoffScenario::LostTurnStartReply
+            | HandoffScenario::CancelSuccessor => unreachable!(),
         }
         service.step().unwrap();
         let unchanged = Store::open_existing(&db_path, policy.clone())
@@ -1198,6 +1223,62 @@ fn run_model_override_scenario(scenario: HandoffScenario) {
     assert_eq!(actual["override"]["handoff"]["successor_run"], 5);
     assert_eq!(actual["override"]["handoff"]["status"], "successor_running");
     assert_eq!(after_restart.snapshot().unwrap().claims().len(), 2);
+
+    if scenario == HandoffScenario::CancelSuccessor {
+        let before_cancel = after_restart.snapshot().unwrap();
+        assert_eq!(before_cancel.issues[&1].phase, Phase::Active);
+        let mut operator = Store::open_existing(&db_path, policy.clone()).unwrap();
+        operator
+            .apply(&Envelope {
+                source: "scripted-foreman".into(),
+                id: "cancel-running-successor".into(),
+                actor: Actor::Dot,
+                expected: Some(before_cancel.version),
+                at: before_cancel.now + 1,
+                schema: 1,
+                command: Command::Cancel(1),
+            })
+            .unwrap();
+        service.step().unwrap();
+
+        let cancelled_state = Store::open_existing(&db_path, policy.clone()).unwrap();
+        let snapshot = cancelled_state.snapshot().unwrap();
+        assert_eq!(snapshot.issues[&1].phase, Phase::Cancelled);
+        assert!(snapshot.runs[&5].stopped.is_some());
+        assert_eq!(snapshot.runs[&4].phase, RunPhase::Running);
+        assert_eq!(snapshot.claims().len(), 1);
+        assert_eq!(
+            snapshot.overrides["restart-handoff"].status,
+            OverrideStatus::Cancelled
+        );
+        let actual = client.call(
+            7,
+            "live_get_request",
+            json!({"request_id":"restart-handoff"}),
+        );
+        assert_eq!(actual["override"]["handoff"]["status"], "cancelled");
+        assert_eq!(actual["override"]["handoff"]["successor_run"], 5);
+        let provider = provider_state.lock().unwrap();
+        assert_eq!(provider.interrupt_count, 2);
+        assert_eq!(
+            provider.interrupts,
+            vec![
+                ("luna-thread".into(), "luna-turn".into()),
+                ("luna-thread".into(), "astra-turn".into())
+            ]
+        );
+        assert!(provider.successor_stop_reads.len() >= 2);
+        assert!(provider
+            .successor_stop_reads
+            .iter()
+            .all(|read| read == &("luna-thread".into(), "astra-turn".into())));
+        drop(provider);
+        cancelled_state.verify_replay().unwrap();
+        drop((service, client, after_restart, cancelled_state, operator));
+        stop_provider.store(true, Ordering::SeqCst);
+        provider_thread.join().unwrap();
+        return;
+    }
 
     drop((service, client, after_restart));
     stop_provider.store(true, Ordering::SeqCst);
