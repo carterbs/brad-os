@@ -362,9 +362,78 @@ fn scenario(case: Scenario) {
         .unwrap();
         let opened = load();
         assert_eq!(opened.writes.promotion_pr_create, 1);
-        assert_eq!(opened.promotion_pr.unwrap().head_sha, tip);
+        assert_eq!(opened.promotion_pr.as_ref().unwrap().head_sha, tip);
         assert_eq!(opened.writes.promotion_merge, 0);
         assert_eq!(opened.writes.testflight_upload, 0);
+        // A scoped fix after replacement must keep the pinned prefix, even
+        // with a newer tooling commit between the receipt and the old tip.
+        let base = run(&["rev-parse", "HEAD"]);
+        run(&["checkout", "-qb", "narrow"]);
+        let head = commit(root, "ios/BradOS/Narrow.swift", "fix", "narrow repair").unwrap();
+        run(&["checkout", "-q", "integration"]);
+        run(&["merge", "--no-ff", "-m", "verified fix", "narrow"]);
+        let source = run(&["rev-parse", "HEAD"]);
+        run(&["push", "origin", "integration"]);
+        let mut fix = issue(4);
+        fix.phase = Phase::Merged(source.clone());
+        fix.pr = Some("26".into());
+        fix.head = head.clone();
+        fix.intent.outcome = format!("Repair frozen release {tip}");
+        fix.digest = hash(&fix.intent);
+        snapshot.issues.insert(4, fix);
+        persist(&snapshot);
+        let check = |args: &str| {
+            batch::repair::run(&split(args), |b| {
+                let mut g = MockGitHub::new(&f);
+                let mut pr = opened.promotion_pr.clone().unwrap();
+                pr.head_sha = run(&["ls-remote", "origin", &format!("refs/heads/{b}")])
+                    .split_whitespace()
+                    .next()
+                    .unwrap()
+                    .to_owned();
+                g.pr = Some(pr.clone());
+                g.extra_prs.push(PullRequest {
+                    number: 26,
+                    state: "closed".into(),
+                    merged: true,
+                    head_ref: "factory/issue-4".into(),
+                    head_sha: head.clone(),
+                    base_ref: "integration".into(),
+                    base_sha: base.clone(),
+                    merge_sha: Some(source.clone()),
+                    ..pr
+                });
+                g
+            })
+        };
+        let cmd = format!(
+            "repair --config {} --pr 23 --previous {tip} --merge {source}",
+            config.display()
+        );
+        let plan = check(&cmd).unwrap();
+        let receipt = check(&format!(
+            "{cmd} --publish {}",
+            plan["plan"].as_str().unwrap()
+        ))
+        .unwrap();
+        assert_eq!(receipt["published"], true);
+        let repaired = load();
+        assert_eq!(repaired.issues, opened.issues);
+        assert_eq!(repaired.preview.sync_sha, tip);
+        assert_ne!(repaired.preview.integration_sha, tip);
+        let after = d.join(repaired.preview.identity());
+        let blocked = batch::with_provider(&config, true, |_| {
+            let mut g = MockGitHub::new(&f);
+            g.pr = repaired.promotion_pr.clone();
+            g.gate_check = "failure".into();
+            g
+        })
+        .unwrap_err();
+        assert!(
+            blocked.contains("required check has not passed"),
+            "{blocked}"
+        );
+        assert!(!after.join("receipt.json").exists());
         return;
     }
     let args = format!(

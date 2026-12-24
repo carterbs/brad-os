@@ -2,11 +2,11 @@
 //! of integration. The ordinary cycle still owns every external write.
 use super::*;
 
-const PROOF: &str = "replacement.json";
+pub(super) const PROOF: &str = "replacement.json";
 const STALE: &str = "closed promotion or replacement scope changed";
 
-fn scope(s: &PromotionState, c: &Candidate, threshold: usize) -> Value {
-    json!({"batch":s.preview.identity(),"threshold":threshold,"issues":s.issues,"manifest":hash(c)})
+pub(super) fn scope(p: &Preview, issues: &[u64], c: &Candidate, threshold: usize) -> Value {
+    json!({"batch":p.identity(),"threshold":threshold,"issues":issues,"manifest":hash(c)})
 }
 
 // The integration tip may contain tooling commits beyond the last issue receipt.
@@ -17,15 +17,23 @@ pub(super) fn cutoff(dir: &Path, s: &PromotionState, n: usize) -> Result<String,
     }
     let c: Candidate = read(&dir.join("candidate.json"))?;
     let p = &s.preview;
-    if read::<Value>(&path)? != scope(s, &c, n)
+    if read::<Value>(&path)? != scope(p, &s.issues, &c, n)
         || dir.join(supersede::PROOF).exists()
-        || p.sync_sha != p.integration_sha
         || c.integration != p.integration_sha
         || c.main != p.main_sha
         || c.history != p.commits
         || c.intents.len() != s.issues.len()
     {
         return Err(STALE.into());
+    }
+    if p.sync_sha != p.integration_sha {
+        let fix: Value = read(&dir.join("repair.json"))?;
+        if fix["batch"] != p.identity()
+            || fix["head"] != p.integration_sha
+            || fix["manifest"] != hash(&c)
+        {
+            return Err(STALE.into());
+        }
     }
     c.intents
         .get(s.issues.last().ok_or(STALE)?)
@@ -117,7 +125,12 @@ pub(in crate::factory::promotion) fn run<G: GitHubProvider>(
             return Err(STALE.into());
         }
     }
-    let proof = scope(&fresh, &c, policy.release_count as usize);
+    let proof = scope(
+        &fresh.preview,
+        &fresh.issues,
+        &c,
+        policy.release_count as usize,
+    );
     repair::record(&dir, PROOF, proof.clone())?;
     repair::record(&dir, "candidate.json", json!(c))?;
     let old_dir = cfg.directory.join(prior);
