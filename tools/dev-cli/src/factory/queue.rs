@@ -324,10 +324,14 @@ impl Snapshot {
         }
         let draining = r.phase == RunPhase::Draining;
         let report = match report {
-            Report::Continue(_) | Report::Finding { .. } if draining || r.quarantine.is_some() => {
+            Report::Continue(_) | Report::Finding { .. } | Report::ReviewedFinding(_)
+                if draining || r.quarantine.is_some() =>
+            {
                 Report::Cancelled
             }
-            Report::Continue(_) | Report::Finding { .. } => return self.handoff(p, run, report),
+            Report::Continue(_) | Report::Finding { .. } | Report::ReviewedFinding(_) => {
+                return self.handoff(p, run, report)
+            }
             Report::Proven(_) if draining || r.quarantine.is_some() => Report::Cancelled,
             Report::Proven(proof) => {
                 self.record_proof(run, proof)?;

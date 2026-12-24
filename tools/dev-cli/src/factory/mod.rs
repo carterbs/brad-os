@@ -26,6 +26,8 @@ mod proof;
 pub use proof::*;
 mod progress;
 mod responsibility;
+mod review_progress;
+pub use review_progress::ReviewedFinding;
 mod source;
 pub use progress::{Action, NextAction};
 mod plan;
@@ -181,6 +183,7 @@ pub enum Report {
     Proven(TaskProof),
     Continue(String),
     Finding { task: String, reason: String },
+    ReviewedFinding(ReviewedFinding),
     Transient,
     Blocked(String),
     Cancelled,

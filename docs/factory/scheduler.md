@@ -164,6 +164,16 @@ A preflight claim and an armed external write are distinct durable records. A pr
 
 Do not reset the failure counter on a new session ID. Reset after verified progress to a new stage or an explicit recorded resolution. A retry budget is distinct from a repair budget. No limit may cause unverified work to count as done.
 
+### Progress on review findings
+
+A contracted Check or independent Review can return an in-scope defect to a direct Code dependency. The first finding uses ordinary admission. Later findings can continue beyond the normal repair count when the verifier demonstrates that the previous defect is fixed on a changed, published tree and reports a distinct failure. The original assignment, counters, evidence, scope, required checks and review graph remain in force. A repair still needs a new submission and fresh review.
+
+The verifier receives `repair_history` for each eligible task. It identifies recurring behavior with a stable `defect` observation. A `fixed:N` observation names the previous review run and records the actual regression check on this head. A repeated identity anywhere in this task revision, the same reproduction, a stale reference, unchanged tree or missing proof blocks the task for Dot. Naming a new defect alone never proves progress. Keep the underlying evidence private and report concise observations.
+
+The first applicable finding starts a **150 million token budget per Code task revision**. Count that inspection, later coding turns and dependent Check and Review turns, including resumed work. The meter counts provider input and output once, including cached input and reasoning. Charges may be unavailable, so this is a token limit. Check it before authorizing another repair and before dispatching further turns in that repair cycle. A running turn can cross the limit. Preserve it, then stop further paid work and escalate. Missing, duplicate or incompatible usage blocks another turn. A new session, restart or manual counter reset does not clear the usage history.
+
+Historical decisions replay unchanged. The next verifier can test a recorded older finding but must supply its own evidence. This policy cannot reopen blocked, held or cancelled work. Infrastructure retries, host-only failures without independent verification and protected merge checks keep their existing rules.
+
 ### Foreman routing
 
 A Dot agreement may supply kind and exact-key defaults. The reducer applies them before validating and hashing the graph. A versioned Dot SetTaskModel changes only future launches of an idle or blocked task. It revalidates the graph and preserves generation, historical runs, evidence, hold and retry state. The existing refill step still runs after a successful command. In the queue model this edit is a stuttering step before ordinary admission. No additional ownership transition is permitted. Service dispatch independently reconstructs the allowed assignment from role defaults and recorded overrides. See the [MCP examples](../../factory/mcp/README.md#foreman-model-selection).

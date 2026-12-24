@@ -243,6 +243,48 @@ mod tests {
     }
 
     #[test]
+    fn next_verifier_receives_previous_finding_only_for_the_assigned_dependency() {
+        for kind in [Kind::Check, Kind::Review] {
+            let mut s = state(kind);
+            let mut writer = s.issues[&4].tasks["plan"].clone();
+            writer.spec.kind = Kind::Code;
+            writer.spec.key = "a".into();
+            writer.status = Status::Satisfied(3);
+            s.issues
+                .get_mut(&4)
+                .unwrap()
+                .tasks
+                .insert("a".into(), writer);
+            let mut prior = s.runs[&1].clone();
+            prior.phase = RunPhase::Stopped("Finding".into());
+            prior.stopped = Some(1);
+            prior.deps.insert("a".into(), 1);
+            s.runs.insert(2, prior);
+            s.assigned_sources.insert(2, "b".repeat(40));
+            s.feedback
+                .insert(1, "Finding from plan: previous regression".into());
+            let mut current = s.runs[&1].clone();
+            current.deps.insert("a".into(), 3);
+            s.runs.insert(4, current);
+            let mut p = json!({"task":{}});
+            result::assignment(&s, 4, &mut p);
+            prepare(&s, 4, &mut p, &mut String::new());
+            assert_eq!(p["repair_targets"], json!(["a"]));
+            assert_eq!(
+                p["repair_history"],
+                json!({"a":{
+                    "previous":2,"findings":[{"review":2,"writer":1,"head":"b".repeat(40),
+                        "reason":"previous regression","defect":""}]
+                }})
+            );
+            assert_eq!(p["allowed_paths"], json!([]));
+            s.paused.insert(4);
+            result::assignment(&s, 4, &mut p);
+            assert_eq!(p["repair_history"], json!({}));
+        }
+    }
+
+    #[test]
     fn read_only_task_has_no_publication_guidance_or_writable_scope() {
         for kind in [Kind::Check, Kind::Review] {
             let mut p = json!({"allowed_paths":["src"],"task":{},"scope":"write","publication":"old",

@@ -72,7 +72,7 @@ fn protocol_alphabet_matches_specification() {
         ),
         inventory!(
             Report, Started, Unknown, Escalate, Submitted, Proven, Continue, Finding, Transient,
-            Blocked, Cancelled, Plan
+            Blocked, Cancelled, Plan, ReviewedFinding
         ),
         inventory!(Effect, Launch, Observe, Cancel, Check, Publish, Pr, Gate, Merge, Release),
         inventory!(
