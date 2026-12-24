@@ -43,6 +43,8 @@
 	<string>BradOS uses the camera to scan barcode values into the wallet form.</string>
 	<key>NSHealthShareUsageDescription</key>
 	<string>We use your HRV, sleep, and weight data to track recovery and provide personalized cycling training recommendations.</string>
+	<key>NSHealthUpdateUsageDescription</key>
+	<string>Brad OS saves workouts recorded on your Apple Watch and the active calories you burn to Apple Health.</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
 	<string>BradOS uses Reminders to export your weekly grocery shopping list.</string>
 	<key>NSUserNotificationsUsageDescription</key>
