@@ -83,10 +83,96 @@ pub(super) fn prepare(s: &Snapshot, run: u64, prompt: &mut Value, instructions: 
             "Preserve private work and identify any missing tooling in the continuation reason."));
     }
 }
+
+/// Apply after all packet rewrites and before recording a launch.
+pub(super) fn simulator(
+    profile: Option<&str>,
+    leased: bool,
+    registered: bool,
+    prompt: &mut Value,
+    instructions: &mut String,
+) -> bool {
+    if profile != Some("code") || !leased {
+        return true;
+    }
+    if !registered {
+        return false;
+    }
+    instructions.push_str("\nUse the assigned simulator MCP for interactive iPhone QA. For required or chosen iPhone UI testing, stage synthetic-only changes in checkpoint.job/worktree linked to checkpoint.job/source on your assigned branch. Call simulator_start and simulator_inspect. Match the screenshot to the current accessibility rows, prefer simulator_tap_id on a unique match and inspect again after each action. Call simulator_stop before editing or running final QA. If MCP is unavailable, report the blocker. Never substitute CLI exploration. The factory-vm journey is for separate final verification. MCP observations cannot replace required screenshots, Core, hosted, Watch or other exact-tree checks.");
+    if let Some(vm) = prompt["local_vm"].as_str() {
+        prompt["local_vm"] = json!(vm.replace("For this Code turn use the factory-vm command below for simulator verification.", "Use the factory-vm command below only for final verification.").replace("If required or chosen, follow the factory-vm instructions below.", "Use simulator MCP for interactive testing and the factory-vm instructions below only for final verification."));
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::factory::fixtures::{agree, policy};
+
+    #[test]
+    fn leased_code_requires_mcp_and_preserves_final_evidence() {
+        let mut packet =
+            json!({"local_vm":include_str!("../../../../../factory/prompts/local-vm.md")});
+        let original = packet.clone();
+        let mut instructions = String::new();
+        for (profile, leased, allowed) in [
+            ("code", true, false),
+            ("read", true, true),
+            ("code", false, true),
+        ] {
+            assert_eq!(
+                simulator(Some(profile), leased, false, &mut packet, &mut instructions),
+                allowed
+            );
+            assert_eq!(packet, original);
+            assert!(instructions.is_empty());
+        }
+        assert!(simulator(
+            Some("code"),
+            true,
+            true,
+            &mut packet,
+            &mut instructions
+        ));
+        assert!(instructions.contains("simulator_inspect"));
+        assert!(instructions.contains("Never substitute CLI exploration"));
+        assert!(instructions.contains("exact-tree checks"));
+        let vm = packet["local_vm"].as_str().unwrap();
+        assert!(vm.contains("only for final verification"));
+        assert!(vm.contains("Journey.swift"));
+    }
+
+    #[test]
+    fn contracted_code_keeps_qa_discretion_and_checkpoint_after_mcp_registration() {
+        let s = state(Kind::Code);
+        let mut packet = json!({
+            "head": "1".repeat(40),
+            "checkpoint": {"job": "/private/job"},
+            "local_vm": include_str!("../../../../../factory/prompts/local-vm.md")
+        });
+        let mut instructions = WORKER.to_owned();
+        prepare(&s, 1, &mut packet, &mut instructions);
+        let before = packet.clone();
+        assert!(simulator(
+            Some("code"),
+            true,
+            true,
+            &mut packet,
+            &mut instructions
+        ));
+        let guide = packet["local_vm"].as_str().unwrap();
+        assert!(guide.contains("You decide if this change needs simulator testing"));
+        assert!(guide.contains("Use simulator MCP for interactive testing"));
+        assert!(!guide.contains("If required or chosen, follow the factory-vm instructions"));
+        assert!(guide.contains("BradOSTests"));
+        assert!(guide.contains("source.txt"));
+        assert!(instructions.contains("simulator_tap_id"));
+        assert!(instructions.contains("simulator_stop"));
+        assert!(instructions.contains("HANDOFF.md"));
+        assert_eq!(packet["checkpoint"], before["checkpoint"]);
+        assert_eq!(packet["publication"], before["publication"]);
+    }
 
     fn state(kind: Kind) -> Snapshot {
         let mut state = decide(&Snapshot::default(), &agree(4), &policy())

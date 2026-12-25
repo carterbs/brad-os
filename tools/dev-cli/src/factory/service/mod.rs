@@ -1036,9 +1036,8 @@ impl Service {
                                 attempt,
                             );
                             if let (Some(root), Some(base)) = (job, prompt["head"].as_str()) {
-                                match lease.register(deployment, &root, attempt.issue, run, base) {
-                                    Ok(()) => instructions.push_str("\nThe simulator MCP is diagnostic only. Use checkpoint.job/source and its linked checkpoint.job/worktree on the assigned task branch. Stage changes, start, inspect, prefer tap_id from that frame, and stop before editing or running the required separate final QA journey. Use synthetic data only. If the tools are unavailable, use the standard local_vm path."),
-                                    Err(e) => eprintln!("worker {run} simulator registration unavailable ({:?})", e.kind()),
+                                if let Err(e) = lease.register(deployment, &root, attempt.issue, run, base) {
+                                    eprintln!("worker {run} simulator registration unavailable ({:?})", e.kind());
                                 }
                             }
                         }
@@ -1077,12 +1076,17 @@ impl Service {
             access_kind,
             installed,
         );
+        let simulator = reserved.as_ref().and_then(|(lease, _)| lease.simulator());
+        if !assignment::simulator(profile, reserved.is_some(), simulator.is_some(), &mut prompt, &mut instructions) {
+            eprintln!("worker preflight for {run}: simulator MCP unavailable");
+            return self.report(run, needs.wait(park));
+        }
         let text = prompt.to_string();
         let tag = self.db.prepare_launch(&state, run, key, &text)?;
         let result = self.socket.as_mut().ok_or("disconnected")?.launch(
             profile,
             reserved.as_ref().map(|(lease, _)| lease.credential()),
-            reserved.as_ref().and_then(|(lease, _)| lease.simulator()),
+            simulator,
             access.as_ref(),
             model,
             &spec.effort,
