@@ -297,7 +297,11 @@ impl Socket {
             params["config"]["shell_environment_policy"] = json!({"inherit":"all","set":{"GH_CONFIG_DIR":format!("{}/{name}",identity::ROOT)}});
         }
         if let Some(credential) = vm {
-            if !matches!(profile, Some("code" | "read")) || artifact.is_some() || resume.is_some() {
+            if !matches!(profile, Some("code" | "read"))
+                || artifact.is_some()
+                || resume.is_some()
+                || (profile == Some("code") && simulator.is_none())
+            {
                 return Err("VM requires a fresh Code or read-only verification turn".into());
             }
             params["config"]["shell_environment_policy"]["set"]["BRAD_VM_LEASE"] =
@@ -310,7 +314,7 @@ impl Socket {
             params["config"]["mcp_servers"] = json!({"simulator":{
                 "command":format!("{}/bin/factory-vm",identity::ROOT),
                 "args":["--mcp-relay",path],"cwd":format!("{}/bin",identity::ROOT),
-                "enabled":true,"required":false
+                "enabled":true,"required":true
             }});
         }
         let method = if let Some(thread) = resume {
@@ -757,6 +761,7 @@ pub(in crate::factory) mod tests {
         for (profile, previous) in [
             (None, None),
             (Some("integration"), None),
+            (Some("code"), None),
             (Some("read"), Some("old")),
             (Some("code"), Some("old")),
         ] {
@@ -802,6 +807,7 @@ pub(in crate::factory) mod tests {
                 );
                 let servers = &r["params"]["config"]["mcp_servers"];
                 if requested == "code" {
+                    assert_eq!(servers["simulator"]["required"], true);
                     assert_eq!(
                         servers["simulator"]["args"],
                         json!(["--mcp-relay", "/test/sock"])

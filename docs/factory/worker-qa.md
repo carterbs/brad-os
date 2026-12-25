@@ -57,7 +57,8 @@ The local MCP entry point is `factory-vm --mcp`. A private stdio process
 serves each client. The broker shares the two exclusive guest slots across
 clients and refuses a second controller on the same simulator. Use a verified
 worker checkout and a private lease. The shared seed is not the worker tree.
-Worker registration is pending. Never put a lease in a tool argument or
+Fresh VM-backed Code turns require the registered simulator MCP at startup.
+Use it for interactive iPhone QA. Reserve scripted journeys for final evidence. Never put a lease in a tool argument or
 persistent MCP configuration.
 
 Call `simulator_start`, then poll `simulator_inspect` for the first image.

@@ -265,7 +265,9 @@ thread. After qualification, the operator can install a private
 `private/simulator/qualified` receipt containing seven lowercase SHA-256
 digests, each followed by a newline, in order for the installed client, Codex
 and the five reviewed config.toml files. A missing receipt, mismatched kit,
-changed inputs or unavailable profile leaves the standard QA path intact.
+changed inputs or unavailable profile blocks VM-backed Code launch before
+work starts. App Server must start the registered MCP server. Read-only
+verification and final exact-tree evidence still use the scripted checks.
 
 The sandboxed client checks the assigned branch and base before interaction.
 Inspect the screenshot and accessibility rows together. Prefer a unique
