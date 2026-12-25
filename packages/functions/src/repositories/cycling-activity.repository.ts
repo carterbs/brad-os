@@ -326,6 +326,9 @@ export class CyclingActivityRepository {
     ) {
       throw new ValidationError('Imported workout identity evidence is invalid');
     }
+    if (expectedActivityId !== undefined && activity.source !== 'strava') {
+      throw new ConflictError('Only a Strava record can refresh a Strava activity');
+    }
     const incomingFingerprint = cyclingActivityIdentityFingerprint(
       incomingIdentityEvidence
     );
@@ -403,7 +406,10 @@ export class CyclingActivityRepository {
             'Strava identity resolves to a different canonical activity'
           );
         }
-        if (indexedActivityIds.length === 0 && legacyActivityId === undefined) {
+        if (
+          sourceActivityId !== expectedActivityId &&
+          legacyActivityId !== expectedActivityId
+        ) {
           return null;
         }
       }
@@ -506,10 +512,43 @@ export class CyclingActivityRepository {
       const existingFingerprint = cyclingActivityIdentityFingerprint(
         existingIdentityEvidence
       );
+      const isAuthoritativeStravaRefresh =
+        expectedActivityId !== undefined &&
+        activity.source === 'strava' &&
+        id === expectedActivityId &&
+        (sourceActivityId === expectedActivityId ||
+          legacyActivityId === expectedActivityId);
+      let supersededIdentityIndexRef: FirebaseFirestore.DocumentReference | null =
+        null;
+      if (
+        isAuthoritativeStravaRefresh &&
+        existingFingerprint !== null &&
+        incomingFingerprint !== null &&
+        incomingFingerprint !== existingFingerprint
+      ) {
+        supersededIdentityIndexRef = importKeyCollection.doc(
+          `identity-${existingFingerprint}`
+        );
+        const supersededIdentityIndexSnapshot = await transaction.get(
+          supersededIdentityIndexRef
+        );
+        const supersededActivityId = supersededIdentityIndexSnapshot.exists
+          ? readIndexActivityId(supersededIdentityIndexSnapshot.data())
+          : null;
+        if (
+          supersededIdentityIndexSnapshot.exists &&
+          supersededActivityId !== id
+        ) {
+          throw new ConflictError(
+            'Stored workout identity points to a different canonical activity'
+          );
+        }
+      }
       if (
         incomingFingerprint !== null &&
         existingFingerprint !== null &&
-        incomingFingerprint !== existingFingerprint
+        incomingFingerprint !== existingFingerprint &&
+        !isAuthoritativeStravaRefresh
       ) {
         throw new ConflictError(
           'Source record has conflicting workout identity evidence'
@@ -532,7 +571,9 @@ export class CyclingActivityRepository {
         [activity.source]: sourceRecordId,
       };
       const chosenIdentityEvidence =
-        existingFingerprint !== null
+        isAuthoritativeStravaRefresh && incomingFingerprint !== null
+          ? incomingIdentityEvidence
+          : existingFingerprint !== null
           ? existingIdentityEvidence
           : incomingIdentityEvidence ?? existingIdentityEvidence;
       const chosenFingerprint = cyclingActivityIdentityFingerprint(
@@ -631,6 +672,9 @@ export class CyclingActivityRepository {
         throw new ValidationError('Imported cycling activity could not be stored');
       }
 
+      if (supersededIdentityIndexRef !== null) {
+        transaction.delete(supersededIdentityIndexRef);
+      }
       transaction.set(activityRef, persistedData);
       transaction.set(sourceIndexRef, { activityId: id, source: activity.source });
       if (chosenIdentityIndexRef !== null && chosenFingerprint !== null) {

@@ -11,9 +11,19 @@
  * Run with: npm run test:integration:emulator
  */
 
+import { createHash } from 'node:crypto';
 import { describe, it, expect, beforeAll } from 'vitest';
 import { type ApiResponse } from '../utils/index.js';
 import { HEALTH_URL, integrationApiUrl } from './api-config.js';
+import { getFirestoreDb } from '../../firebase.js';
+import { CyclingActivityRepository, cyclingActivityIdentityFingerprint } from '../../repositories/cycling-activity.repository.js';
+import { runWithEnvironment } from '../../runtime/environment-context.js';
+import { ConflictError } from '../../types/errors.js';
+import type {
+  ActivityStreamData,
+  CyclingActivityIdentityEvidence,
+  CyclingActivityImport,
+} from '../../types/cycling.js';
 
 const CYCLING_URL = integrationApiUrl('cycling');
 
@@ -125,6 +135,69 @@ function createValidActivity(
     createdAt: '2026-02-20T12:00:00.000Z',
     ...overrides,
   };
+}
+
+async function inDevEnvironment<T>(operation: () => Promise<T>): Promise<T> {
+  return runWithEnvironment('dev', operation);
+}
+
+function createCyclingImport(
+  userId: string,
+  source: string,
+  sourceRecordId: string,
+  identityEvidence: CyclingActivityIdentityEvidence | undefined,
+  overrides: Partial<CyclingActivityImport> = {}
+): CyclingActivityImport {
+  return {
+    userId,
+    source,
+    sourceRecordId,
+    ...(source === 'strava' ? { stravaId: Number(sourceRecordId) } : {}),
+    date: '2026-12-24',
+    durationMinutes: 60,
+    distanceMeters: identityEvidence?.distanceMeters,
+    avgPower: 222,
+    normalizedPower: 234,
+    maxPower: 420,
+    avgHeartRate: 148,
+    maxHeartRate: 178,
+    tss: 84,
+    intensityFactor: 0.86,
+    type: 'threshold',
+    identityEvidence,
+    createdAt: '2026-12-24T12:00:00.000Z',
+    ...overrides,
+  };
+}
+
+function identityIndexRef(
+  userId: string,
+  evidence: CyclingActivityIdentityEvidence
+): FirebaseFirestore.DocumentReference {
+  const fingerprint = cyclingActivityIdentityFingerprint(evidence);
+  if (fingerprint === null) {
+    throw new Error('Expected complete cycling identity evidence');
+  }
+  return getFirestoreDb()
+    .collection('dev_users')
+    .doc(userId)
+    .collection('cyclingActivityImportKeys')
+    .doc(`identity-${fingerprint}`);
+}
+
+function sourceIndexRef(
+  userId: string,
+  source: string,
+  sourceRecordId: string
+): FirebaseFirestore.DocumentReference {
+  const key = createHash('sha256')
+    .update(`${userId}\0source\0${source}\0${sourceRecordId}`)
+    .digest('hex');
+  return getFirestoreDb()
+    .collection('dev_users')
+    .doc(userId)
+    .collection('cyclingActivityImportKeys')
+    .doc(`source-${key}`);
 }
 
 // Test suite
@@ -471,6 +544,407 @@ describe('Cycling API (Integration)', () => {
       });
       const listBody = (await listResponse.json()) as ApiResponse<CyclingActivity[]>;
       expect(listBody.data).toHaveLength(1);
+    });
+  });
+
+  describe('Strava in-place refresh identity reconciliation', () => {
+    const originalEvidence: CyclingActivityIdentityEvidence = {
+      startTime: '2026-12-24T12:00:00.000Z',
+      elapsedSeconds: 3600,
+      distanceMeters: 32000,
+      totalWorkKilojoules: 840,
+    };
+    const refreshedEvidence: CyclingActivityIdentityEvidence = {
+      startTime: '2026-12-24T12:00:00.000Z',
+      elapsedSeconds: 3540,
+      distanceMeters: 31000,
+      totalWorkKilojoules: 840,
+    };
+    const nearbyEvidence: CyclingActivityIdentityEvidence = {
+      startTime: '2026-12-24T12:12:00.000Z',
+      elapsedSeconds: 3600,
+      distanceMeters: 30500,
+      totalWorkKilojoules: 800,
+    };
+
+    it('refreshes the same Strava ride and reconciles identity indexes atomically', async () => {
+      const repository = new CyclingActivityRepository();
+      const userId = makeUserId('strava-refresh');
+      const stravaId = '987654321';
+      const original = createCyclingImport(
+        userId,
+        'strava',
+        stravaId,
+        originalEvidence
+      );
+      const stravaRide = await inDevEnvironment(() =>
+        repository.create(userId, original)
+      );
+      const initialStreams: Omit<ActivityStreamData, 'createdAt'> = {
+        activityId: stravaRide.id,
+        stravaActivityId: Number(stravaId),
+        watts: [200, 215],
+        heartrate: [140, 145],
+        time: [0, 1],
+        sampleCount: 2,
+      };
+      await inDevEnvironment(() =>
+        repository.saveStreams(userId, stravaRide.id, initialStreams)
+      );
+      const identicalReplay = await inDevEnvironment(() =>
+        repository.create(userId, original)
+      );
+      const garminMatch = await inDevEnvironment(() =>
+        repository.create(
+          userId,
+          createCyclingImport(
+            userId,
+            'garmin',
+            'garmin-987654321',
+            originalEvidence
+          )
+        )
+      );
+      const nearbyRide = await inDevEnvironment(() =>
+        repository.create(
+          userId,
+          createCyclingImport(
+            userId,
+            'garmin',
+            'garmin-nearby-987654321',
+            nearbyEvidence
+          )
+        )
+      );
+
+      expect(identicalReplay.id).toBe(stravaRide.id);
+      expect(garminMatch.id).toBe(stravaRide.id);
+      expect(nearbyRide.id).not.toBe(stravaRide.id);
+      const originalIdentityIndex = identityIndexRef(userId, originalEvidence);
+      const refreshedIdentityIndex = identityIndexRef(userId, refreshedEvidence);
+      expect((await originalIdentityIndex.get()).data()?.['activityId']).toBe(
+        stravaRide.id
+      );
+
+      const refreshed = createCyclingImport(
+        userId,
+        'strava',
+        stravaId,
+        refreshedEvidence,
+        { durationMinutes: 59, distanceMeters: 31000 }
+      );
+      const refreshedStreams: Omit<ActivityStreamData, 'createdAt'> = {
+        activityId: stravaRide.id,
+        stravaActivityId: Number(stravaId),
+        watts: [205, 225, 230],
+        heartrate: [142, 147, 149],
+        time: [0, 1, 2],
+        sampleCount: 3,
+      };
+      const replaced = await inDevEnvironment(() =>
+        repository.replaceFromStrava(
+          userId,
+          stravaRide.id,
+          refreshed,
+          refreshedStreams
+        )
+      );
+
+      expect(replaced).toBe(true);
+      const stored = await inDevEnvironment(() =>
+        repository.findByStravaId(userId, Number(stravaId))
+      );
+      const streams = await inDevEnvironment(() =>
+        repository.getStreams(userId, stravaRide.id)
+      );
+      expect(stored).toMatchObject({
+        id: stravaRide.id,
+        stravaId: Number(stravaId),
+        durationMinutes: 59,
+        distanceMeters: 31000,
+        identityEvidence: refreshedEvidence,
+        sourceIdentities: {
+          strava: stravaId,
+          garmin: 'garmin-987654321',
+        },
+      });
+      expect(streams).toMatchObject({
+        activityId: stravaRide.id,
+        watts: [205, 225, 230],
+        heartrate: [142, 147, 149],
+        sampleCount: 3,
+      });
+      expect((await originalIdentityIndex.get()).exists).toBe(false);
+      expect((await refreshedIdentityIndex.get()).data()?.['activityId']).toBe(
+        stravaRide.id
+      );
+      expect(
+        (await sourceIndexRef(userId, 'strava', stravaId).get()).data()?.[
+          'activityId'
+        ]
+      ).toBe(stravaRide.id);
+
+      const linkedGarminReplay = await inDevEnvironment(() =>
+        repository.create(
+          userId,
+          createCyclingImport(
+            userId,
+            'garmin',
+            'garmin-987654321',
+            refreshedEvidence
+          )
+        )
+      );
+      expect(linkedGarminReplay.id).toBe(stravaRide.id);
+      await expect(
+        inDevEnvironment(() =>
+          repository.create(
+            userId,
+            createCyclingImport(
+              userId,
+              'wahoo',
+              'wahoo-old-987654321',
+              originalEvidence
+            )
+          )
+        )
+      ).rejects.toBeInstanceOf(ConflictError);
+      expect((await originalIdentityIndex.get()).exists).toBe(false);
+      const stillRefreshed = await inDevEnvironment(() =>
+        repository.findById(userId, stravaRide.id)
+      );
+      expect(stillRefreshed?.identityEvidence).toEqual(refreshedEvidence);
+      const storedActivities = await inDevEnvironment(() =>
+        repository.findAllByUser(userId)
+      );
+      expect(storedActivities).toHaveLength(2);
+    });
+
+    it('rejects mismatched authority and an identity owned by another ride without partial writes', async () => {
+      const repository = new CyclingActivityRepository();
+      const userId = makeUserId('strava-refresh-conflict');
+      const stravaId = '987654321';
+      const original = await inDevEnvironment(() =>
+        repository.create(
+          userId,
+          createCyclingImport(
+            userId,
+            'strava',
+            stravaId,
+            originalEvidence
+          )
+        )
+      );
+      const initialStreams: Omit<ActivityStreamData, 'createdAt'> = {
+        activityId: original.id,
+        stravaActivityId: Number(stravaId),
+        watts: [190, 200],
+        sampleCount: 2,
+      };
+      await inDevEnvironment(() =>
+        repository.saveStreams(userId, original.id, initialStreams)
+      );
+      const otherOwner = await inDevEnvironment(() =>
+        repository.create(
+          userId,
+          createCyclingImport(
+            userId,
+            'garmin',
+            'garmin-new-identity-owner',
+            refreshedEvidence
+          )
+        )
+      );
+      expect(otherOwner.id).not.toBe(original.id);
+
+      const wrongSource = createCyclingImport(
+        userId,
+        'garmin',
+        'garmin-wrong-source',
+        originalEvidence
+      );
+      await expect(
+        inDevEnvironment(() =>
+          repository.replaceFromStrava(userId, original.id, wrongSource)
+        )
+      ).rejects.toBeInstanceOf(ConflictError);
+
+      const wrongStravaId = createCyclingImport(
+        userId,
+        'strava',
+        '987654322',
+        originalEvidence
+      );
+      await expect(
+        inDevEnvironment(() =>
+          repository.replaceFromStrava(userId, original.id, wrongStravaId)
+        )
+      ).resolves.toBe(false);
+
+      const correctSource = createCyclingImport(
+        userId,
+        'strava',
+        stravaId,
+        originalEvidence
+      );
+      await expect(
+        inDevEnvironment(() =>
+          repository.replaceFromStrava(userId, 'wrong-canonical-id', correctSource)
+        )
+      ).rejects.toBeInstanceOf(ConflictError);
+      await expect(
+        inDevEnvironment(() =>
+          repository.replaceFromStrava(
+            userId,
+            original.id,
+            createCyclingImport(
+              userId,
+              'strava',
+              stravaId,
+              refreshedEvidence,
+              { durationMinutes: 59, distanceMeters: 31000 }
+            )
+          )
+        )
+      ).rejects.toBeInstanceOf(ConflictError);
+
+      const stored = await inDevEnvironment(() =>
+        repository.findById(userId, original.id)
+      );
+      const streams = await inDevEnvironment(() =>
+        repository.getStreams(userId, original.id)
+      );
+      expect(stored).toMatchObject({
+        id: original.id,
+        durationMinutes: 60,
+        distanceMeters: 32000,
+        identityEvidence: originalEvidence,
+        sourceIdentities: { strava: stravaId },
+      });
+      expect(streams).toMatchObject({ watts: [190, 200], sampleCount: 2 });
+      expect((await identityIndexRef(userId, originalEvidence).get()).data()?.[
+        'activityId'
+      ]).toBe(original.id);
+      expect((await identityIndexRef(userId, refreshedEvidence).get()).data()?.[
+        'activityId'
+      ]).toBe(otherOwner.id);
+      expect((await sourceIndexRef(userId, 'strava', stravaId).get()).data()?.[
+        'activityId'
+      ]).toBe(original.id);
+    });
+
+    it('preserves absent refresh data and does not restore a deleted ride', async () => {
+      const repository = new CyclingActivityRepository();
+      const userId = makeUserId('strava-refresh-sparse');
+      const stravaId = '987654321';
+      const original = await inDevEnvironment(() =>
+        repository.create(
+          userId,
+          createCyclingImport(
+            userId,
+            'strava',
+            stravaId,
+            originalEvidence,
+            { ef: 1.58, peak5MinPower: 410 }
+          )
+        )
+      );
+      const initialStreams: Omit<ActivityStreamData, 'createdAt'> = {
+        activityId: original.id,
+        stravaActivityId: Number(stravaId),
+        watts: [200, 210],
+        sampleCount: 2,
+      };
+      await inDevEnvironment(() =>
+        repository.saveStreams(userId, original.id, initialStreams)
+      );
+      const sparseRefresh = createCyclingImport(
+        userId,
+        'strava',
+        stravaId,
+        undefined,
+        {
+          avgPower: 0,
+          normalizedPower: 0,
+          maxPower: 0,
+          avgHeartRate: 0,
+          maxHeartRate: 0,
+          tss: 0,
+          intensityFactor: 0,
+          distanceMeters: undefined,
+        }
+      );
+      const sparseResult = await inDevEnvironment(() =>
+        repository.replaceFromStrava(userId, original.id, sparseRefresh)
+      );
+      expect(sparseResult).toBe(true);
+      const sparseStored = await inDevEnvironment(() =>
+        repository.findByStravaId(userId, Number(stravaId))
+      );
+      const preservedStreams = await inDevEnvironment(() =>
+        repository.getStreams(userId, original.id)
+      );
+      expect(sparseStored).toMatchObject({
+        id: original.id,
+        durationMinutes: 60,
+        distanceMeters: 32000,
+        avgPower: 222,
+        normalizedPower: 234,
+        identityEvidence: originalEvidence,
+        sourceIdentities: { strava: stravaId },
+        ef: 1.58,
+        peak5MinPower: 410,
+      });
+      expect(preservedStreams).toMatchObject({
+        activityId: original.id,
+        watts: [200, 210],
+        sampleCount: 2,
+      });
+
+      const deletedId = '987654322';
+      const deletedRide = await inDevEnvironment(() =>
+        repository.create(
+          userId,
+          createCyclingImport(
+            userId,
+            'strava',
+            deletedId,
+            nearbyEvidence
+          )
+        )
+      );
+      const deletedStreams: Omit<ActivityStreamData, 'createdAt'> = {
+        activityId: deletedRide.id,
+        stravaActivityId: Number(deletedId),
+        watts: [180, 190],
+        sampleCount: 2,
+      };
+      await inDevEnvironment(() =>
+        repository.saveStreams(userId, deletedRide.id, deletedStreams)
+      );
+      await inDevEnvironment(() => repository.delete(userId, deletedRide.id));
+      const delayedResult = await inDevEnvironment(() =>
+        repository.replaceFromStrava(
+          userId,
+          deletedRide.id,
+          createCyclingImport(
+            userId,
+            'strava',
+            deletedId,
+            nearbyEvidence
+          ),
+          deletedStreams
+        )
+      );
+      expect(delayedResult).toBe(false);
+      expect(await inDevEnvironment(() => repository.findById(userId, deletedRide.id))).toBeNull();
+      expect(await inDevEnvironment(() => repository.getStreams(userId, deletedRide.id))).toBeNull();
+      expect((await identityIndexRef(userId, nearbyEvidence).get()).exists).toBe(
+        false
+      );
+      expect((await sourceIndexRef(userId, 'strava', deletedId).get()).exists).toBe(
+        false
+      );
     });
   });
 
