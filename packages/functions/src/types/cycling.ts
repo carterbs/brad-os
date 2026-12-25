@@ -74,6 +74,16 @@ export type CyclingActivityUpdate = Partial<
   >
 >;
 
+/**
+ * Result of recalculating peak power from a successfully refreshed Strava stream.
+ * `null` clears a previously stored value; omitting the whole object means no
+ * replacement watts/time stream was available and existing values are retained.
+ */
+export interface StravaPeakPowerRefresh {
+  peak5MinPower: number | null;
+  peak20MinPower: number | null;
+}
+
 export type StravaSyncOutcome = 'success' | 'failure';
 export type StravaSyncHistoryState = 'unknown' | 'empty' | 'available';
 export type StravaSyncErrorCode =
