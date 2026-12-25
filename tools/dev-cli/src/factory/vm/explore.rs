@@ -7,7 +7,28 @@ mod telemetry;
 mod tests;
 
 pub(super) fn serve() -> io::Result<()> {
-    mcp::serve()
+    mcp::serve(None)
+}
+pub(super) fn assigned(issue: &str, run: &str, head: &str, dev: &str, ino: &str) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let parse = |s: &str| {
+        s.parse::<u64>()
+            .map_err(|_| Error::other("invalid worker registration"))
+    };
+    let root = std::env::current_dir()?;
+    let pin = File::open(&root)?;
+    let m = pin.metadata()?;
+    require(
+        (m.dev(), m.ino()) == (parse(dev)?, parse(ino)?),
+        "job replaced",
+    )?;
+    let assignment = checkout::Assignment {
+        root,
+        issue: parse(issue)?,
+        run: parse(run)?,
+        head: head.into(),
+    };
+    mcp::serve(Some((assignment, pin)))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -168,6 +189,15 @@ pub(super) fn control(dir: &Path, command: &str) -> io::Result<()> {
     control_with(&lease, dir, command, Path::new("."))
 }
 
+#[derive(Debug)]
+struct StaleTree;
+impl std::fmt::Display for StaleTree {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("stale_tree. Stop and start a new simulator for the changed staged tree.")
+    }
+}
+impl std::error::Error for StaleTree {}
+
 fn control_with(lease: &str, dir: &Path, command: &str, repo: &Path) -> io::Result<()> {
     let session = fs::read_to_string(dir.join("session"))?;
     let tree = fs::read_to_string(dir.join("tree"))?;
@@ -181,10 +211,9 @@ fn control_with(lease: &str, dir: &Path, command: &str, repo: &Path) -> io::Resu
                 .arg("write-tree"),
             "staged tree",
         )?;
-        require(
-            checked == format!("{tree}\n").as_bytes(),
-            "changed staged tree, restart exploration",
-        )?;
+        if checked != format!("{tree}\n").as_bytes() {
+            return Err(Error::other(StaleTree));
+        }
     }
     let next = dir.join("next");
     let index = fs::read_to_string(&next)?

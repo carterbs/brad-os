@@ -11,6 +11,11 @@ use std::{
     time::{Duration, Instant},
 };
 mod broker;
+mod checkout;
+mod registration;
+pub(in crate::factory) mod relay;
+#[cfg(test)]
+use registration::worker_command;
 pub(in crate::factory) mod supervisor;
 pub use supervisor::serve as serve_broker;
 mod core_retry;
@@ -276,6 +281,10 @@ fn archive_args(tree: &str, core: bool) -> Vec<&str> {
 }
 pub fn client(args: Vec<String>) -> io::Result<()> {
     match args.as_slice() {
+        [flag, path] if flag == "--mcp-relay" => return relay::connect(Path::new(path)),
+        [flag, issue, run, head, dev, ino] if flag == "--assigned-mcp" => {
+            return explore::assigned(issue, run, head, dev, ino)
+        }
         [flag] if flag == "--mcp" => return explore::serve(),
         [flag, dir] if flag == "--explore" => return explore::start(Path::new(dir)),
         [flag, dir, command] if flag == "--control" => {

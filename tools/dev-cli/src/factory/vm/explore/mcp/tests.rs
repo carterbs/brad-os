@@ -154,6 +154,22 @@ fn stdio_uses_only_its_assigned_guest() {
         invoke(run("simulator_inspect"))["content"][1]["mimeType"],
         "image/png"
     );
+    fs::write(repo.join("package.json"), "[]").unwrap();
+    git_output(
+        Command::new("/usr/bin/git")
+            .current_dir(repo)
+            .args(["add", "package.json"]),
+        "stage",
+    )
+    .unwrap();
+    let stale = invoke(run("simulator_inspect"));
+    assert!(
+        stale["isError"] == true
+            && stale["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("stale_tree.")
+    );
     assert_eq!(invoke(run("simulator_stop"))["isError"], false);
     assert_eq!(
         invoke(run("simulator_status"))["content"][0]["text"],
@@ -390,4 +406,22 @@ fn only_authenticated_stop_markers_reach_a_worker() {
         .as_str()
         .unwrap()
         .starts_with("vm_budget."));
+}
+
+#[test]
+fn assigned_client_checks_checkout_at_first_use_and_again_before_actions() {
+    let (_dir, assignment) = checkout::tests::job();
+    let root = assignment.root.clone();
+    let mut client = Client::new("unused".into(), root.clone());
+    client.assignment = Some((assignment, File::open(&root).unwrap()));
+    client.verify_checkout().unwrap();
+    assert_eq!(client.repo, root.join("worktree"));
+    client.verify_checkout().unwrap();
+    fs::rename(&client.repo, root.join("moved")).unwrap();
+    let denied = client.call("simulator_inspect", json!({})).unwrap();
+    assert!(denied["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("checkout_mismatch"));
+    assert!(super::super::assigned("1", "1", "invalid", "0", "0").is_err());
 }

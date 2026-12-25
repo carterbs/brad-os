@@ -915,7 +915,7 @@ impl Service {
         if tools_only {
             route_tools(&mut prompt);
         }
-        let reserved = if native {
+        let mut reserved = if native {
             match vm::supervisor::reserve(&vm_root, run) {
                 Ok(pair) => {
                     if check_vm {
@@ -1024,7 +1024,26 @@ impl Service {
                 &mut prompt,
                 |n| self.db.assigned_head(n).ok(),
             ) {
-                Ok(()) => instructions.push_str(checkpoint::INSTRUCTIONS),
+                Ok(()) => {
+                    instructions.push_str(checkpoint::INSTRUCTIONS);
+                    if profile == Some("code") && !review && resume_thread.is_none() {
+                        if let Some((lease, _)) = &mut reserved {
+                            let deployment = Path::new(identity::ROOT);
+                            let job = checkpoint::read(
+                                &deployment.join("private"),
+                                Path::new("/private/tmp"),
+                                run,
+                                attempt,
+                            );
+                            if let (Some(root), Some(base)) = (job, prompt["head"].as_str()) {
+                                match lease.register(deployment, &root, attempt.issue, run, base) {
+                                    Ok(()) => instructions.push_str("\nThe simulator MCP is diagnostic only. Use checkpoint.job/source and its linked checkpoint.job/worktree on the assigned task branch. Stage changes, start, inspect, prefer tap_id from that frame, and stop before editing or running the required separate final QA journey. Use synthetic data only. If the tools are unavailable, use the standard local_vm path."),
+                                    Err(e) => eprintln!("worker {run} simulator registration unavailable ({:?})", e.kind()),
+                                }
+                            }
+                        }
+                    }
+                }
                 Err(e) => eprintln!(
                     "worker {run} using private mktemp without checkpoint registration ({:?})",
                     e.kind()
@@ -1063,6 +1082,7 @@ impl Service {
         let result = self.socket.as_mut().ok_or("disconnected")?.launch(
             profile,
             reserved.as_ref().map(|(lease, _)| lease.credential()),
+            reserved.as_ref().and_then(|(lease, _)| lease.simulator()),
             access.as_ref(),
             model,
             &spec.effort,

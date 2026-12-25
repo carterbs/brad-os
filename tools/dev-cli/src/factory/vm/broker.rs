@@ -25,6 +25,7 @@ pub(crate) struct Lease {
     pub(super) until: Instant,
     pub(super) durable: bool,
     suspended: Arc<AtomicBool>,
+    pub(super) registration: Option<super::registration::Worker>,
 }
 impl Drop for Lease {
     fn drop(&mut self) {
@@ -127,6 +128,7 @@ impl Lease {
             until: Instant::now() + LEASE_LIFETIME,
             durable: true,
             suspended: Arc::new(AtomicBool::new(false)),
+            registration: None,
         }
     }
     pub(super) fn suspend(&self, value: bool) {
@@ -144,6 +146,7 @@ impl Lease {
                 permit: Permit::new(),
                 binding: String::new(),
                 suspended: Arc::new(AtomicBool::new(false)),
+                registration: None,
                 durable: false,
                 until: Instant::now() + LEASE_LIFETIME,
             },
@@ -363,6 +366,7 @@ mod tests {
         let mut lease = Lease {
             credential: "protected".into(),
             suspended: Arc::new(AtomicBool::new(false)),
+            registration: None,
             durable: false,
             binding: "session".into(),
             until: Instant::now() + Duration::from_secs(5),

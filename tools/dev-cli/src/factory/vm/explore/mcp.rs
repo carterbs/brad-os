@@ -9,6 +9,8 @@ use std::{
 };
 
 #[cfg(test)]
+mod dual;
+#[cfg(test)]
 mod tests;
 
 const LINE: usize = 64 * 1024;
@@ -142,7 +144,10 @@ impl Session {
                 .unwrap()
                 .join()
                 .map_err(|_| Error::other("probe failed"))?;
-            if result.is_err() {
+            if let Err(e) = result {
+                if e.get_ref().is_some_and(|v| v.is::<StaleTree>()) {
+                    return Err(e);
+                }
                 return Ok(text(
                     "Initial screen unavailable. Check status and inspect again while starting.",
                     true,
@@ -168,6 +173,8 @@ enum Phase {
 }
 
 struct Client {
+    assignment: Option<(checkout::Assignment, File)>,
+    bound: Option<checkout::BoundCheckout>,
     lease: String,
     repo: PathBuf,
     active: Option<Session>,
@@ -180,9 +187,29 @@ impl Client {
             lease,
             repo,
             active: None,
+            assignment: None,
+            bound: None,
             phase: Phase::New,
             tools: tools(),
         }
+    }
+    fn verify_checkout(&mut self) -> io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        if let Some((assignment, pin)) = &self.assignment {
+            let m = pin.metadata()?;
+            let current = assignment.root.symlink_metadata()?;
+            require(
+                (current.dev(), current.ino()) == (m.dev(), m.ino()),
+                "job replaced",
+            )?;
+            self.repo = if let Some(bound) = &self.bound {
+                bound.verify()?
+            } else {
+                self.bound = Some(assignment.bind()?);
+                assignment.root.join("worktree")
+            };
+        }
+        Ok(())
     }
     fn close(&mut self) -> io::Result<()> {
         let Some(s) = self.active.as_mut() else {
@@ -225,6 +252,12 @@ impl Client {
             };
             return Some(text(state, false));
         }
+        if op != "stop" && self.verify_checkout().is_err() {
+            return Some(text(
+                "checkout_mismatch. Verify the assigned linked worktree, task branch and base.",
+                true,
+            ));
+        }
         if op == "start" {
             if self.active.is_some() {
                 return Some(text("Stop the previous session first.", true));
@@ -254,7 +287,10 @@ impl Client {
         };
         Some(
             s.observe(&self.lease, &self.repo, &command, op == "inspect")
-                .unwrap_or_else(|_| {
+                .unwrap_or_else(|e| {
+                    if e.get_ref().is_some_and(|v| v.is::<StaleTree>()) {
+                        return text(&StaleTree.to_string(), true);
+                    }
                     text(
                         "Simulator action unavailable. Inspect the session before continuing.",
                         true,
@@ -361,8 +397,9 @@ fn stream(client: &mut Client, mut reader: impl BufRead, mut writer: impl Write)
     }
 }
 
-pub(super) fn serve() -> io::Result<()> {
+pub(super) fn serve(assignment: Option<(checkout::Assignment, File)>) -> io::Result<()> {
     let lease = std::env::var(ENV).map_err(|_| Error::other("no VM lease"))?;
     let mut client = Client::new(lease, std::env::current_dir()?);
+    client.assignment = assignment;
     stream(&mut client, io::stdin().lock(), io::stdout().lock())
 }
