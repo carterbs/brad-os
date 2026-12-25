@@ -75,13 +75,9 @@ Factory session IDs select synthetic Firebase configuration, a new loopback emul
 
 A host success does not establish sandbox access. The private provider runs workspace-write with a network proxy. CoreSimulator requires Mach service access beyond ordinary loopback and filesystem permissions. Do not give arbitrary candidate code an unsandboxed shell, the executor identity or access to the host's other simulators. Activation requires a successful worker-level canary with independent device lifecycles and inaccessible host secrets. The local VM command keeps CoreSimulator inside a disposable guest. Operator runner evidence alone cannot qualify that path.
 
-## Batch release rehearsal
+## Release verification
 
-Use a trusted private operator checkout and verified backup. Fetch both refs from the authoritative remote immediately before freezing and verifying. Keep all files private. The operator runs `factory-scheduler freeze-qa DB POLICY > MANIFEST`. It verifies replay and main ancestry, records ordered first-parent integration history and binds the original agreed intents by merge SHA. Review unrelated commits and reverts explicitly. The command rejects empty membership. This is a manual freeze separate from the distribution ledger.
-
-On an isolated QA runner check out the manifest integration SHA detached. Run the trusted binary `factory-batch-test MANIFEST NEW_LOG NEW_RECEIPT` with both outputs outside the checkout. It checks cleanliness before and after the full integration suite and records the candidate digest and log SHA-256. Use a separate clean checkout of that SHA for exploratory UI testing. Read every outcome and constraint, try each criterion and test interactions between features. Preserve failed runs.
-
-Prepare a private evidence JSON object with the manifest digest in `candidate`, the entire receipt in `integration_tests`, an exploratory report reference in `exploratory_ui`, and `observations` keyed by issue ID then exact criterion text with observed results. List all defects under `failures`. Run `factory-scheduler verify-qa DB POLICY MANIFEST EVIDENCE LOG` on the trusted host. Missing evidence, failures, log mismatch or changed refs hold promotion. Recheck the remote, reviews and CI under the protected release process. The CLI validates supplied evidence and local refs. It does not approve, merge or distribute. Never substitute this check for an independently protected promotion gate.
+The [trusted tag service](delivery.md#automatic-internal-testflight-delivery) handles delivery separately from worker QA. Use the read-only plan and synthetic tests for rehearsal. Archived batch manifests remain historical evidence.
 
 Use `factory-scheduler metrics DB POLICY` on successive snapshots to measure merged issues, runs, queue seconds, blocked runs, current graph repairs and retries, active work and archived batch failures. Calculate throughput from deltas over elapsed time. Graph counters can reset when a plan changes.
 

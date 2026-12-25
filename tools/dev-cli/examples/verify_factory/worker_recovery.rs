@@ -1,10 +1,10 @@
-//! Compare worker handoffs and the repaired TestFlight PR's hosted checks
-//! with the production classifiers. TaskRecovery and Delivery separately
+//! Compare worker handoffs with production and replay historical gate decisions.
+//! TaskRecovery and Delivery separately
 //! replay the owner decision and the frozen release ledger.
-use dev_cli::factory::{
-    promotion::*,
-    service::{decision_kind, recovery_route},
-};
+#[path = "historical_gate.rs"]
+mod historical_gate;
+use dev_cli::factory::service::{decision_kind, recovery_route};
+use historical_gate::*;
 use std::{collections::BTreeSet, error::Error, fs, path::Path};
 
 pub(super) fn counterexample(case: &str, log: &str) -> bool {

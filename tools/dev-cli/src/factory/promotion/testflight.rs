@@ -22,12 +22,14 @@ pub struct TestFlightConfig {
     pub tester_id: String,
     pub key_id: String,
     pub issuer_id: String,
+    #[serde(default)]
     pub private_key_path: PathBuf,
+    pub host_keys: Option<PathBuf>,
 }
 
 impl TestFlightConfig {
     pub fn validate(&self) -> Result<(), String> {
-        let expected_key_file = format!("AuthKey_{}.p8", self.key_id);
+        super::host_keys::validate(self)?;
         if !self
             .bundle_id
             .bytes()
@@ -51,17 +53,6 @@ impl TestFlightConfig {
             || self.issuer_id.is_empty()
             || self.key_id.chars().any(char::is_control)
             || self.issuer_id.chars().any(char::is_control)
-            || !self.private_key_path.is_file()
-            || self
-                .private_key_path
-                .file_name()
-                .and_then(|name| name.to_str())
-                != Some(expected_key_file.as_str())
-            || self
-                .private_key_path
-                .parent()
-                .and_then(|path| path.to_str())
-                .is_none()
         {
             return Err("TestFlight requires a local App Store Connect key, app and existing internal group".into());
         }
@@ -118,13 +109,14 @@ impl AscTransport for SystemTransport {
             }))
             .map_err(|_| "could not encode App Store Connect token".to_owned())?,
         );
+        let lease = super::host_keys::upload(config)?;
         let unsigned = format!("{header}.{payload}");
         let mut child = Command::new(&self.openssl)
             .args([
                 "dgst",
                 "-sha256",
                 "-sign",
-                config.private_key_path.to_str().ok_or("invalid key path")?,
+                lease.path.to_str().ok_or("invalid key path")?,
             ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -231,7 +223,10 @@ impl AscTransport for SystemTransport {
             Some(path) => path,
             None => return WriteOutcome::NotSent,
         };
-        let Some(key) = config.private_key_path.to_str() else {
+        let Ok(lease) = super::host_keys::upload(config) else {
+            return WriteOutcome::NotSent;
+        };
+        let Some(key) = lease.path.to_str() else {
             return WriteOutcome::NotSent;
         };
         let mut child = match Command::new(&self.xcrun)
@@ -782,6 +777,7 @@ mod tests {
             key_id: "KEY123".into(),
             issuer_id: "ISSUER123".into(),
             private_key_path: key,
+            host_keys: None,
         }
     }
 
@@ -852,6 +848,7 @@ mod tests {
             key_id: "KEY123".into(),
             issuer_id: "ISSUER123".into(),
             private_key_path: key,
+            host_keys: None,
         };
         assert!(config.validate().is_ok());
         let mut invalid = config.clone();
