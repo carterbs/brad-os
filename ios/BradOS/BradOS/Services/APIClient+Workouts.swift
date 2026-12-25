@@ -1,9 +1,13 @@
 import Foundation
 import BradOSCore
 
+protocol CompletedWorkoutSetCorrectionClient {
+    func correctCompletedSet(id: String, actualReps: Int, actualWeight: Double) async throws -> WorkoutSet
+}
+
 // MARK: - Workouts, Sets, Exercises, Plans, Mesocycles
 
-extension APIClient {
+extension APIClient: CompletedWorkoutSetCorrectionClient {
 
     // MARK: - Workouts
 
@@ -105,6 +109,22 @@ extension APIClient {
             encoder: snakeCaseEncoder
         )
         invalidateCache(matching: "/workouts")
+        return result
+    }
+
+    func correctCompletedSet(id: String, actualReps: Int, actualWeight: Double) async throws -> WorkoutSet {
+        struct CorrectionBody: Encodable {
+            let actualReps: Int
+            let actualWeight: Double
+        }
+        let result: WorkoutSet = try await put(
+            "/workout-sets/\(id)/correction",
+            body: CorrectionBody(actualReps: actualReps, actualWeight: actualWeight),
+            encoder: snakeCaseEncoder
+        )
+        invalidateCache(matching: "/workouts")
+        invalidateCache(matching: "/calendar")
+        invalidateCache(matching: "/exercises")
         return result
     }
 

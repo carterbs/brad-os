@@ -1,8 +1,10 @@
 import { type Request, type Response, type NextFunction } from 'express';
 import {
+  correctCompletedWorkoutSetSchema,
   logWorkoutSetSchema,
   type ApiResponse,
   type WorkoutSet,
+  type CorrectCompletedWorkoutSetInput,
   type LogWorkoutSetInput,
 } from '../shared.js';
 import { validate } from '../middleware/validate.js';
@@ -28,6 +30,30 @@ app.put(
 
     const body = req.body as LogWorkoutSetInput;
     const set = await service.log(id, {
+      actual_reps: body.actual_reps,
+      actual_weight: body.actual_weight,
+    });
+
+    const response: ApiResponse<WorkoutSet> = { success: true, data: set };
+    res.json(response);
+  })
+);
+
+// PUT /workout-sets/:id/correction
+app.put(
+  '/:id/correction',
+  validate(correctCompletedWorkoutSetSchema),
+  asyncHandler(async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    const service = getWorkoutSetService();
+    const id = req.params['id'];
+
+    if (id === undefined) {
+      next(new NotFoundError('WorkoutSet', 'unknown'));
+      return;
+    }
+
+    const body = req.body as CorrectCompletedWorkoutSetInput;
+    const set = await service.correctCompletedSet(id, {
       actual_reps: body.actual_reps,
       actual_weight: body.actual_weight,
     });
