@@ -14,7 +14,7 @@ import {
   type LogWorkoutSetInput,
 } from '../shared.js';
 import { validate } from '../middleware/validate.js';
-import { errorHandler, NotFoundError } from '../middleware/error-handler.js';
+import { errorHandler, NotFoundError, ValidationError } from '../middleware/error-handler.js';
 import { createBaseApp } from '../middleware/create-resource-router.js';
 import { asyncHandler } from '../middleware/async-handler.js';
 import {
@@ -50,18 +50,24 @@ function getWorkoutSetRepo(): WorkoutSetRepository {
 
 // ============ Workout Routes ============
 
-// GET /workouts/today - Get today's workout
-app.get('/today', asyncHandler(async (_req: Request, res: Response, _next: NextFunction): Promise<void> => {
-  const service = getWorkoutService();
-  const workout = await service.getTodaysWorkout();
+// GET /workouts/today - exact in-progress continuation or pending workout for a local date
+app.get('/today', asyncHandler(async (req: Request, res: Response): Promise<void> => {
+  const date = req.query['date'];
+  const localDate = typeof date === 'string' ? date : new Date().toISOString().slice(0, 10);
+  const workout = await getWorkoutService().getTodaysWorkout(localDate);
+  const response: ApiResponse<WorkoutWithExercises | null> = { success: true, data: workout };
+  res.json(response);
+}));
 
-  if (workout === null) {
-    const response: ApiResponse<null> = { success: true, data: null };
-    res.json(response);
-    return;
+// GET /workouts/schedule?startDate=YYYY-MM-DD&endDate=YYYY-MM-DD
+app.get('/schedule', asyncHandler(async (req: Request, res: Response): Promise<void> => {
+  const startDate = req.query['startDate'];
+  const endDate = req.query['endDate'];
+  if (typeof startDate !== 'string' || typeof endDate !== 'string') {
+    throw new ValidationError('Schedule date bounds are required.');
   }
-
-  const response: ApiResponse<WorkoutWithExercises> = { success: true, data: workout };
+  const workouts = await getWorkoutService().getScheduledWorkouts(startDate, endDate);
+  const response: ApiResponse<Workout[]> = { success: true, data: workouts };
   res.json(response);
 }));
 

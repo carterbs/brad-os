@@ -79,14 +79,22 @@ describe('Workouts Handler', () => {
       const workout = createTestWorkoutWithExercises();
       mockWorkoutService.getTodaysWorkout.mockResolvedValue(workout);
 
-      const response = await request(workoutsApp).get('/today');
+      const response = await request(workoutsApp).get('/today?date=2026-12-24');
 
       expect(response.status).toBe(200);
       expect(response.body).toEqual({
         success: true,
         data: workout,
       });
-      expect(mockWorkoutService.getTodaysWorkout).toHaveBeenCalledTimes(1);
+      expect(mockWorkoutService.getTodaysWorkout).toHaveBeenCalledWith('2026-12-24');
+    });
+
+    it('keeps the workout-or-null response contract when no local date is supplied', async () => {
+      mockWorkoutService.getTodaysWorkout.mockResolvedValue(null);
+      const response = await request(workoutsApp).get('/today');
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({ success: true, data: null });
+      expect(mockWorkoutService.getTodaysWorkout).toHaveBeenCalledWith(expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/));
     });
 
     it('should return null when no workout for today', async () => {

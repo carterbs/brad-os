@@ -33,6 +33,186 @@ struct DashboardViewModelTests {
         #expect(vm.todayActivities.isEmpty)
     }
 
+    @Test("Today uses the captured local date and continues the exact in-progress lift")
+    @MainActor
+    func localDateAndInProgressPriority() async {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+        let today = dashboardDate("2026-03-08", timeZone: calendar.timeZone)
+        let inProgress = dashboardWorkout(id: "active-lift", date: "2026-03-07", status: .inProgress, timeZone: calendar.timeZone)
+        let pendingToday = dashboardWorkout(id: "due-lift", date: "2026-03-08", timeZone: calendar.timeZone)
+        let mock = MockAPIClient()
+        mock.mockWorkout = inProgress
+        mock.mockWorkoutSchedule = [pendingToday]
+        mock.mockIntervalsPlan = dashboardPlan(events: [dashboardRide(id: "monday-ride", date: "2026-03-09")])
+        let vm = DashboardViewModel(
+            apiClient: mock,
+            calendar: calendar,
+            locale: Locale(identifier: "en_US"),
+            todayDate: today
+        )
+
+        await vm.loadDashboard(date: today)
+
+        #expect(vm.workout?.id == "active-lift")
+        #expect(vm.workout?.status == .inProgress)
+        #expect(vm.nextScheduleDate == "2026-03-08")
+        #expect(vm.nextScheduleWorkouts.map(\.id) == ["active-lift", "due-lift"])
+        #expect(mock.capturedTodayWorkoutDates == ["2026-03-08"])
+        #expect(mock.capturedWorkoutScheduleRequests.first?.startDate == "2026-03-08")
+        #expect(mock.capturedWorkoutScheduleRequests.first?.endDate == "2026-03-21")
+        #expect(mock.capturedIntervalsPlanRequests.first?.startDate == "2026-03-08")
+        #expect(mock.capturedIntervalsPlanRequests.first?.endDate == "2026-03-21")
+    }
+
+    @Test("Completed lift stays in history while the next scheduled ride is tomorrow")
+    @MainActor
+    func completedLiftAndTomorrowRide() async {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/New_York")!
+        let today = dashboardDate("2026-12-24", timeZone: calendar.timeZone)
+        let completed = CalendarActivity(
+            id: "workout-completed-lift",
+            type: .workout,
+            date: today,
+            completedAt: today,
+            summary: ActivitySummary(dayName: "Upper Body")
+        )
+        let mock = MockAPIClient()
+        mock.mockWorkout = nil
+        mock.mockCalendarData = dashboardCalendarData(date: today, activities: [completed], calendar: calendar)
+        mock.mockIntervalsPlan = dashboardPlan(events: [dashboardRide(id: "holiday-ride", date: "2026-12-25")])
+        let vm = DashboardViewModel(
+            apiClient: mock,
+            calendar: calendar,
+            locale: Locale(identifier: "en_US"),
+            todayDate: today
+        )
+
+        await vm.loadDashboard(date: today)
+
+        #expect(vm.todayActivities.map(\.id) == ["workout-completed-lift"])
+        #expect(vm.todayActivities.first?.completedAt == today)
+        #expect(vm.nextScheduleDate == "2026-12-25")
+        #expect(vm.scheduleDateLabel("2026-12-25") == "Tomorrow")
+        #expect(vm.nextScheduleRides.map(\.providerId) == ["holiday-ride"])
+        #expect(!vm.showsRestToday)
+    }
+
+    @Test("Confirmed weekend rest keeps next Monday visible")
+    @MainActor
+    func weekendRestKeepsNextMonday() async {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/New_York")!
+        let monday = dashboardWorkout(id: "monday-lift", date: "2026-12-28", timeZone: calendar.timeZone)
+        let mock = MockAPIClient()
+        mock.mockWorkout = nil
+        mock.mockWorkoutSchedule = [monday]
+        mock.mockIntervalsPlan = dashboardPlan()
+        let vm = DashboardViewModel(
+            apiClient: mock,
+            calendar: calendar,
+            locale: Locale(identifier: "en_US"),
+            todayDate: dashboardDate("2026-12-26", timeZone: calendar.timeZone)
+        )
+
+        for dateString in ["2026-12-26", "2026-12-27"] {
+            let date = dashboardDate(dateString, timeZone: calendar.timeZone)
+            await vm.loadDashboard(date: date)
+            #expect(vm.showsRestToday)
+            #expect(vm.nextScheduleDate == "2026-12-28")
+            let expectedLabel = dateString == "2026-12-27" ? "Tomorrow" : "Monday, Dec 28"
+            #expect(vm.scheduleDateLabel("2026-12-28") == expectedLabel)
+            #expect(vm.nextScheduleWorkouts.map(\.id) == ["monday-lift"])
+        }
+    }
+
+    @Test("Same-day planned ride and lift remain separate outstanding activities")
+    @MainActor
+    func overlappingLiftAndRide() async {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/New_York")!
+        let today = dashboardDate("2026-12-24", timeZone: calendar.timeZone)
+        let lift = dashboardWorkout(id: "today-lift", date: "2026-12-24", timeZone: calendar.timeZone)
+        let ride = dashboardRide(id: "today-ride", date: "2026-12-24")
+        let mock = MockAPIClient()
+        mock.mockWorkout = lift
+        mock.mockWorkoutSchedule = [lift]
+        mock.mockIntervalsPlan = dashboardPlan(events: [ride])
+        let vm = DashboardViewModel(apiClient: mock, calendar: calendar, todayDate: today)
+
+        await vm.loadDashboard(date: today)
+
+        #expect(vm.nextScheduleDate == "2026-12-24")
+        #expect(vm.scheduleDateLabel("2026-12-24") == "Today")
+        #expect(vm.nextScheduleWorkouts.map(\.id) == ["today-lift"])
+        #expect(vm.nextScheduleRides.map(\.providerId) == ["today-ride"])
+        #expect(!vm.showsRestToday)
+    }
+
+    @Test("Unavailable or stale calendar data never confirms rest")
+    @MainActor
+    func unavailableAndStalePlan() async {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/New_York")!
+        let today = dashboardDate("2026-12-24", timeZone: calendar.timeZone)
+        let mock = MockAPIClient()
+        mock.mockWorkout = nil
+        mock.mockIntervalsPlan = IntervalsPlannedRidesResponse(
+            status: .unauthorized,
+            events: [dashboardRide(id: "cached-ride", date: "2026-12-25")],
+            lastSuccessfulAt: Date(timeIntervalSince1970: 1_766_500_000),
+            isStale: true,
+            message: "Intervals.icu rejected the server API key. Rotate the key in Secret Manager."
+        )
+        let vm = DashboardViewModel(apiClient: mock, calendar: calendar, todayDate: today)
+
+        await vm.loadDashboard(date: today)
+
+        #expect(!vm.showsRestToday)
+        #expect(vm.nextScheduleDate == "2026-12-25")
+        #expect(vm.nextScheduleRides.map(\.providerId) == ["cached-ride"])
+        #expect(vm.nextScheduleStatusMessage?.contains("Rotate the key") == true)
+
+        mock.mockIntervalsPlan = IntervalsPlannedRidesResponse(
+            status: .notConfigured,
+            events: [],
+            lastSuccessfulAt: nil,
+            isStale: true,
+            message: "Intervals.icu is not configured. Store the API key in Secret Manager."
+        )
+        await vm.loadDashboard(date: today)
+        #expect(!vm.showsRestToday)
+        #expect(vm.nextScheduleDate == nil)
+        #expect(vm.nextScheduleStatusMessage?.contains("not configured") == true)
+    }
+
+    @Test("Device-local midnight changes the workout date and DST window remains calendar based")
+    @MainActor
+    func localMidnightAndDSTWindow() async {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+        let formatter = ISO8601DateFormatter()
+        let beforeMidnight = formatter.date(from: "2026-12-24T07:59:00Z")!
+        let afterMidnight = formatter.date(from: "2026-12-24T08:01:00Z")!
+        let mock = MockAPIClient()
+        mock.mockWorkout = nil
+        mock.mockIntervalsPlan = dashboardPlan()
+        let vm = DashboardViewModel(apiClient: mock, calendar: calendar, todayDate: beforeMidnight)
+
+        await vm.loadDashboard(date: beforeMidnight)
+        await vm.loadDashboard(date: afterMidnight)
+
+        #expect(mock.capturedTodayWorkoutDates == ["2026-12-23", "2026-12-24"])
+        #expect(mock.capturedWorkoutScheduleRequests.map { $0.startDate } == ["2026-12-23", "2026-12-24"])
+        #expect(mock.capturedWorkoutScheduleRequests.map { $0.endDate } == ["2027-01-05", "2027-01-06"])
+
+        let dstDay = dashboardDate("2026-03-08", timeZone: calendar.timeZone)
+        await vm.loadDashboard(date: dstDay)
+        #expect(mock.capturedIntervalsPlanRequests.last?.startDate == "2026-03-08")
+        #expect(mock.capturedIntervalsPlanRequests.last?.endDate == "2026-03-21")
+    }
+
     @Test("Failed refresh after midnight clears yesterday's activities")
     @MainActor
     func failedRefreshAfterMidnight() async {
@@ -523,4 +703,72 @@ private actor ControlledCalendarRequests {
     func complete(_ index: Int, with result: Result<CalendarData, Error>) {
         pending.removeValue(forKey: index)?.resume(with: result)
     }
+}
+
+private func dashboardDate(_ value: String, timeZone: TimeZone) -> Date {
+    let formatter = DateFormatter()
+    formatter.calendar = Calendar(identifier: .gregorian)
+    formatter.timeZone = timeZone
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.dateFormat = "yyyy-MM-dd"
+    guard let date = formatter.date(from: value) else {
+        preconditionFailure("Invalid test date: \(value)")
+    }
+    return date
+}
+
+private func dashboardWorkout(
+    id: String,
+    date: String,
+    status: WorkoutStatus = .pending,
+    timeZone: TimeZone
+) -> Workout {
+    Workout(
+        id: id,
+        mesocycleId: "mesocycle-1",
+        planDayId: "plan-day-1",
+        weekNumber: 2,
+        scheduledDate: dashboardDate(date, timeZone: timeZone),
+        status: status,
+        startedAt: status == .inProgress ? dashboardDate(date, timeZone: timeZone) : nil,
+        planDayName: "Strength"
+    )
+}
+
+private func dashboardRide(id: String, date: String) -> IntervalsPlannedRide {
+    IntervalsPlannedRide(
+        providerId: id,
+        date: date,
+        title: "Planned ride",
+        activityType: "Ride",
+        durationMinutes: 60
+    )
+}
+
+private func dashboardPlan(events: [IntervalsPlannedRide] = []) -> IntervalsPlannedRidesResponse {
+    IntervalsPlannedRidesResponse(
+        status: .connected,
+        events: events,
+        lastSuccessfulAt: Date(timeIntervalSince1970: 1_766_500_000),
+        isStale: false,
+        message: "Intervals.icu calendar is up to date."
+    )
+}
+
+private func dashboardCalendarData(
+    date: Date,
+    activities: [CalendarActivity],
+    calendar: Calendar
+) -> CalendarData {
+    let formatter = DateFormatter()
+    formatter.calendar = calendar
+    formatter.timeZone = calendar.timeZone
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.dateFormat = "yyyy-MM-dd"
+    let key = formatter.string(from: date)
+    return CalendarData(
+        startDate: key,
+        endDate: key,
+        days: [key: CalendarDayData(date: date, activities: activities)]
+    )
 }
