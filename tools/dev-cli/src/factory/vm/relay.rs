@@ -323,10 +323,14 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     fn echo_fixture() -> Command {
-        use std::os::unix::process::CommandExt;
-        // Linux can install cat as a symlink to a multicall executable.
-        let mut command = Command::new(fs::canonicalize("/bin/cat").unwrap());
-        command.arg0("cat");
+        // Echo each read immediately, even without a newline or EOF.
+        let mut command = Command::new(fs::canonicalize("/usr/bin/python3").unwrap());
+        command.args([
+            "-I",
+            "-u",
+            "-c",
+            "import os\nwhile data := os.read(0, 1024): os.write(1, data)",
+        ]);
         command
     }
 
