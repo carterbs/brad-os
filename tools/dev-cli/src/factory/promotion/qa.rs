@@ -437,6 +437,7 @@ impl LocalMacQa {
         git::worktree_add(root, &checkout, merge_sha)?;
         let firebase = install_firebase(&checkout, config)?;
         git::verify_clean_worktree(root, &checkout, merge_sha)?;
+        let source_sha = git::worktree_root_sha(root, &checkout)?;
         self.runner
             .generate_release(&checkout, &attempt.join("generate.log"))?;
         let archive = attempt.join(format!("BradOS-{merge_sha}.xcarchive"));
@@ -446,6 +447,7 @@ impl LocalMacQa {
         let derived_path = derived.to_string_lossy().into_owned();
         let version_arg = format!("MARKETING_VERSION={version}");
         let build_arg = format!("CURRENT_PROJECT_VERSION={build_number}");
+        let source_commit_arg = format!("BRAD_OS_SOURCE_COMMIT={source_sha}");
         self.runner.run(
             &checkout,
             "xcodebuild",
@@ -465,6 +467,7 @@ impl LocalMacQa {
                 "-allowProvisioningUpdates",
                 &version_arg,
                 &build_arg,
+                &source_commit_arg,
                 "archive",
             ],
             &archive_log,
@@ -1006,6 +1009,12 @@ mod tests {
         assert_eq!(recorded[0].0, "npm");
         assert_eq!(recorded[1].0, "npm");
         assert_eq!(recorded[2].1.last().map(String::as_str), Some("archive"));
+        assert!(git::valid_sha(&sha));
+        assert!(recorded[2].1.contains(&"MARKETING_VERSION=1.2.3".into()));
+        assert!(recorded[2].1.contains(&"CURRENT_PROJECT_VERSION=42".into()));
+        assert!(recorded[2]
+            .1
+            .contains(&format!("BRAD_OS_SOURCE_COMMIT={sha}")));
         assert!(recorded[3].1.iter().any(|arg| arg == "-exportArchive"));
     }
 

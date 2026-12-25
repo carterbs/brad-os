@@ -218,6 +218,7 @@ struct ProfileView: View {
 
     @ViewBuilder
     private var aboutSection: some View {
+        let provenance = AppBuildProvenance()
         VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
             SectionHeader(title: "About")
 
@@ -228,9 +229,43 @@ struct ProfileView: View {
                     iconName: "info.circle.fill",
                     iconColor: Theme.textSecondary
                 ) {
-                    Text("1.0.0")
+                    Text(provenance.marketingVersion)
                         .font(.subheadline)
                         .foregroundColor(Theme.textSecondary)
+                        .accessibilityIdentifier("about.marketingVersion")
+                }
+
+                Divider().background(Theme.divider)
+
+                SettingsRow(
+                    title: "Build",
+                    subtitle: nil,
+                    iconName: "number",
+                    iconColor: Theme.textSecondary
+                ) {
+                    Text(provenance.buildNumber)
+                        .font(.subheadline)
+                        .foregroundColor(Theme.textSecondary)
+                        .accessibilityIdentifier("about.buildNumber")
+                }
+
+                Divider().background(Theme.divider)
+
+                SettingsRow(
+                    title: "Source commit",
+                    subtitle: provenance.sourceDescription,
+                    iconName: "number",
+                    iconColor: Theme.textSecondary
+                ) {
+                    Text(provenance.sourceCommit ?? "Unavailable")
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundColor(Theme.textSecondary)
+                        .multilineTextAlignment(.trailing)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.7)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                        .accessibilityIdentifier("about.sourceCommit")
                 }
             }
             .daymarkListGroup()

@@ -65,6 +65,7 @@ targets:
         PRODUCT_NAME: "Brad OS"
         MARKETING_VERSION: "1.0.0"
         CURRENT_PROJECT_VERSION: "2"
+        BRAD_OS_SOURCE_COMMIT: ""
         GENERATE_INFOPLIST_FILE: false
         INFOPLIST_FILE: BradOS/Info.plist
         CODE_SIGN_ENTITLEMENTS: BradOS/BradOS.entitlements
@@ -82,6 +83,7 @@ targets:
         UIUserInterfaceStyle: Light
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        BradOSSourceCommit: "$(BRAD_OS_SOURCE_COMMIT)"
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         UISupportedInterfaceOrientations~ipad:
