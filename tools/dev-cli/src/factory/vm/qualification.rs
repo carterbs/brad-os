@@ -20,6 +20,14 @@ pub(super) fn version(root: &Path) -> io::Result<String> {
     digest.update(FIXTURE);
     digest.update(include_bytes!("host.rs"));
     digest.update(include_bytes!("broker.rs"));
+    digest.update(include_bytes!("relay.rs"));
+    digest.update(include_bytes!("checkout.rs"));
+    digest.update(include_bytes!("registration.rs"));
+    digest.update(include_bytes!("usage.rs"));
+    digest.update(include_bytes!("explore.rs"));
+    digest.update(explore::SOURCE);
+    digest.update(include_bytes!("explore/telemetry.rs"));
+    digest.update(include_bytes!("explore/mcp.rs"));
     digest.update(include_bytes!("supervisor.rs"));
     digest.update(include_bytes!("proof.rs"));
     for input in INPUTS {

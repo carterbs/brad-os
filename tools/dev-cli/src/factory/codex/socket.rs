@@ -261,6 +261,7 @@ impl Socket {
         &mut self,
         profile: Option<&str>,
         vm: Option<&str>,
+        simulator: Option<&std::path::Path>,
         artifact: Option<&ArtifactAccess>,
         model: &str,
         effort: &str,
@@ -301,6 +302,16 @@ impl Socket {
             }
             params["config"]["shell_environment_policy"]["set"]["BRAD_VM_LEASE"] =
                 json!(credential);
+        }
+        if let Some(path) = simulator {
+            if profile != Some("code") || vm.is_none() || resume.is_some() || artifact.is_some() {
+                return Err("simulator requires a fresh Code VM".into());
+            }
+            params["config"]["mcp_servers"] = json!({"simulator":{
+                "command":format!("{}/bin/factory-vm",identity::ROOT),
+                "args":["--mcp-relay",path],"cwd":format!("{}/bin",identity::ROOT),
+                "enabled":true,"required":false
+            }});
         }
         let method = if let Some(thread) = resume {
             params["threadId"] = json!(thread);
@@ -754,6 +765,7 @@ pub(in crate::factory) mod tests {
                     profile,
                     Some("lab"),
                     None,
+                    None,
                     "worker",
                     "medium",
                     "/worker",
@@ -788,6 +800,16 @@ pub(in crate::factory) mod tests {
                     r["params"]["config"]["shell_environment_policy"]["set"]["BRAD_VM_LEASE"],
                     "lab"
                 );
+                let servers = &r["params"]["config"]["mcp_servers"];
+                if requested == "code" {
+                    assert_eq!(
+                        servers["simulator"]["args"],
+                        json!(["--mcp-relay", "/test/sock"])
+                    );
+                    assert!(!servers.to_string().contains("lab"));
+                } else {
+                    assert!(servers.is_null());
+                }
                 assert_eq!(r["params"]["config"]["default_permissions"], requested);
                 assert_eq!(
                     r["params"]["config"]["shell_environment_policy"]["set"],
@@ -807,6 +829,7 @@ pub(in crate::factory) mod tests {
             let result = socket.unwrap().launch(
                 Some(requested),
                 Some("lab"),
+                (requested == "code").then_some(std::path::Path::new("/test/sock")),
                 None,
                 "worker",
                 "medium",
@@ -827,6 +850,7 @@ pub(in crate::factory) mod tests {
     }
     fn launch(socket: &mut Socket, resume: Option<&str>) -> Result<(String, String), String> {
         socket.launch(
+            None,
             None,
             None,
             None,

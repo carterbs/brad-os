@@ -232,6 +232,49 @@ Before enabling, run the ignored sandbox_canary twice concurrently with unique V
 
 Back up SQLite and prior executables privately, drain the executor, install binaries atomically and create private/vm/enabled to opt in for new Code turns. Restart only the executor and check live bindings and blocked work. Removing enabled prevents new leases. Let existing leases drain before reverting binaries. Preserve newer ledger writes and all outstanding claims. Never use the enable marker to release a candidate or authorize distribution.
 
+### Per-turn simulator MCP
+
+Only fresh Code launches with a registered checkpoint job and VM lease can
+receive the diagnostic tools. The App Server runs the installed stdio relay
+from `bin/factory-vm`. Its only argument after the mode is a one-use socket
+under the operator's private directory. Keep that directory mode 0700 and
+denied to every worker. A sandbox may connect to a known socket path despite
+that filesystem restriction. Before exposing stdio, the listener requires
+a separate random one-time value read by the trusted relay from a private
+file. Neither a lease nor this value belongs in the MCP configuration, tool
+inputs, command line or logs. Verify that an unregistered peer given the path
+cannot start a worker or consume the registration. The trusted operator account
+and App Server can read this file. Never enable it on a shared operator account.
+
+For a coordinated deployment, install matching client and kit binaries and
+the pinned Codex executable at `private/simulator/codex-aarch64-apple-darwin`.
+Provision five separate, credential-free Codex homes under that directory,
+`profile1` through `profile5`. Give each an audited code sandbox with distinct
+proxy ports, loopback only, no upstream proxy and all private host paths and
+credentials denied, including GitHub profiles. No network listener is added
+for MCP. Keep the guest pool limited to two. Verify worker denial of the
+operator directory before allowing any registration.
+
+In a disposable pool run the two-client `sandbox_mcp_pair` canary with independent
+linked jobs `VM_WORK_A` and `VM_WORK_B` on task branches 101-1 and 102-2,
+staging distinct Profile headings QA Alpha and QA Beta. Use separate profiles
+2 and 3 and deny both access to `VM_ROOT/interactive`. Check wrong-branch,
+replay, peer revocation, teardown and the separate final journey on the
+exact staged tree. Verify App Server discovery with a third unregistered
+thread. After qualification, the operator can install a private
+`private/simulator/qualified` receipt containing seven lowercase SHA-256
+digests, each followed by a newline, in order for the installed client, Codex
+and the five reviewed config.toml files. A missing receipt, mismatched kit,
+changed inputs or unavailable profile leaves the standard QA path intact.
+
+The sandboxed client checks the assigned branch and base before interaction.
+Inspect the screenshot and accessibility rows together. Prefer a unique
+frame-bound ID. Stop a stale session before opening a new build. Diagnostic
+sessions do not issue passing evidence. A lost relay cannot be replayed after
+executor restart. Preserve the job and use the existing broker recovery and
+separate final journey. To roll back, drain these turns and remove the
+simulator receipt before restoring matching binaries and kit.
+
 ### Independent VM broker
 
 Deploy only after the current guests and native turns drain. Back up the journal and

@@ -11,14 +11,23 @@ use std::{
     time::{Duration, Instant},
 };
 mod broker;
+mod checkout;
+mod registration;
+pub(in crate::factory) mod relay;
+#[cfg(test)]
+use registration::worker_command;
 pub(in crate::factory) mod supervisor;
 pub use supervisor::serve as serve_broker;
 mod core_retry;
+mod explore;
+mod fixture;
 mod guest;
 mod host;
 mod preflight;
 pub(in crate::factory) mod proof;
 mod qualification;
+mod stages;
+mod usage;
 pub(crate) use broker::Lease;
 pub(crate) use qualification::qualified;
 const ENV: &str = "BRAD_VM_LEASE";
@@ -154,7 +163,7 @@ fn send(url: &str, body: &Path, tree: &str) -> io::Result<Vec<u8>> {
                 "vm_budget" | "vm_checkpoint" | "vm_expired" | "vm_revoked"
             ) {
                 return Err(Error::other(format!(
-                    "{} run={} remaining_s={}. Stop VM attempts now (30 min required). Preserve the exact staged tree and prior private evidence for checkpoint. Report blocked with tree ID and outstanding QA. No pass or retry without fresh assignment and verification.",
+                    "{} run={} remaining_s={}. Stop VM attempts now. The broker requires 30 minutes of unused VM time and a live lease outside checkpoint. Preserve the exact staged tree and prior private evidence for checkpoint. Report blocked with tree ID and outstanding QA. No pass or retry without fresh assignment and verification.",
                     stop.reason, stop.run, stop.remaining_s)));
             }
         }
@@ -271,6 +280,21 @@ fn archive_args(tree: &str, core: bool) -> Vec<&str> {
     args
 }
 pub fn client(args: Vec<String>) -> io::Result<()> {
+    match args.as_slice() {
+        [flag, path] if flag == "--mcp-relay" => return relay::connect(Path::new(path)),
+        [flag, issue, run, head, dev, ino] if flag == "--assigned-mcp" => {
+            return explore::assigned(issue, run, head, dev, ino)
+        }
+        [flag] if flag == "--mcp" => return explore::serve(),
+        [flag, dir] if flag == "--explore" => return explore::start(Path::new(dir)),
+        [flag, dir, command] if flag == "--control" => {
+            return explore::control(Path::new(dir), command)
+        }
+        [flag, index] if flag == "--guest-step" => {
+            return explore::step(index.parse().map_err(Error::other)?)
+        }
+        _ => {}
+    }
     if args == ["--guest"] {
         return guest::main();
     }
@@ -298,6 +322,7 @@ pub fn client(args: Vec<String>) -> io::Result<()> {
         (1..=MAX_TEST).contains(&swift.len()) && !Path::new(dest).exists(),
         "empty/oversize journey or output already exists",
     )?;
+    fixture::read(std::str::from_utf8(&swift).map_err(Error::other)?)?;
     if let Err(e) = preflight::check(&swift) {
         eprintln!("Fixture warning (may be deliberate for adverse tests): {e}");
     }
@@ -469,11 +494,20 @@ pub(in crate::factory) mod integration {
             &tart,
             r#"#!/bin/sh
 echo "$@" >> operations
+if test "$1" = exec && test "$2" = -i; then
+    test "$5" = --guest-step || exit 2
+    test "$(cat)" = '{"operation":"inspect"}' || exit 3
+    echo '{"image":"iVBORw0KGgo=","hierarchy":"Profile"}'
+    exit 0
+fi
 case "$1:$3" in
 run:*) exec /bin/sleep 30 ;;
 exec:*/factory-vm)
   archive=$(find . -name source.tar.gz -print -quit)
-  if test -e supervised.json; then
+  if test -e explore-run; then
+    touch interactive-running
+    exec /bin/sleep 30
+  elif test -e supervised.json; then
     touch guest-running
     cat supervised.json
   elif test -e failed-journey; then

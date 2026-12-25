@@ -1,5 +1,8 @@
-use super::broker::Permit;
 use super::*;
+use super::{
+    broker::Permit,
+    stages::{Stage, Trace},
+};
 use std::{
     net::Shutdown,
     os::{fd::OwnedFd, unix::net::UnixDatagram},
@@ -40,17 +43,29 @@ struct Guest<'a> {
     _lock: File,
     running: Option<Child>,
     online: std::sync::Arc<()>,
+    trace: Option<&'a Trace>,
 }
-impl Drop for Guest<'_> {
-    fn drop(&mut self) {
+impl Guest<'_> {
+    fn teardown(&mut self) -> io::Result<()> {
         if let Some(child) = &mut self.running {
             let _ = child.kill();
             let _ = child.wait();
         }
-        // Never recycle a dirty disk, even when the executor died mid-request.
         // A failed deletion leaves the slot unavailable.
-        if let Ok(child) = tart(self.root, &["delete", self.name]).spawn() {
-            let _ = wait(child, 30, &Permit::new());
+        wait(
+            tart(self.root, &["delete", self.name]).spawn()?,
+            30,
+            &Permit::new(),
+        )
+    }
+}
+
+impl Drop for Guest<'_> {
+    fn drop(&mut self) {
+        if let Some(trace) = self.trace {
+            let _ = trace.run(Stage::Teardown, || self.teardown());
+        } else {
+            let _ = self.teardown();
         }
     }
 }
@@ -150,6 +165,7 @@ fn claim_before<'a>(
                 _lock: lock,
                 running: None,
                 online: std::sync::Arc::new(()),
+                trace: None,
             });
         }
         thread::sleep(Duration::from_secs(1));
@@ -166,11 +182,6 @@ fn network(c: &mut Command) -> io::Result<UnixDatagram> {
 fn boot(vm: &mut Guest, job: &Path, permit: &Permit) -> io::Result<()> {
     let root = vm.root;
     let name = vm.name;
-    wait(
-        tart(root, &["clone", "factory-base", name]).spawn()?,
-        90,
-        permit,
-    )?;
     let mut run = tart(
         root,
         &[
@@ -216,12 +227,37 @@ pub(super) fn run(
     root: &Path,
     permit: &Permit,
     body: &[u8],
+    controller: Option<&explore::Controller>,
+    usage: &usage::Usage,
     mut admit: impl FnMut() -> io::Result<()>,
+) -> io::Result<Vec<u8>> {
+    let trace = Trace::default();
+    let result = run_traced(root, permit, body, controller, usage, &mut admit, &trace);
+    eprintln!("VM QA host stages {}", trace.json());
+    result
+}
+
+fn run_traced(
+    root: &Path,
+    permit: &Permit,
+    body: &[u8],
+    controller: Option<&explore::Controller>,
+    usage: &usage::Usage,
+    mut admit: impl FnMut() -> io::Result<()>,
+    trace: &Trace,
 ) -> io::Result<Vec<u8>> {
     let (swift, archive) = unpack(body)?;
     let queued = Instant::now();
-    admit()?;
-    let mut vm = claim_before(root, permit, &mut admit)?;
+    // Keep the read-only job mounted until the guest relinquishes the slot.
+    let dir;
+    // Declare the guard first so teardown is charged on every exit path.
+    let _occupied;
+    let mut vm = trace.run(Stage::Queue, || {
+        admit()?;
+        claim_before(root, permit, &mut admit)
+    })?;
+    _occupied = usage.claim();
+    vm.trace = Some(trace);
     admit()?;
     eprintln!(
         "VM QA slot={} queue_ms={} source={} journey={}",
@@ -230,21 +266,95 @@ pub(super) fn run(
         hex(archive),
         hex(swift)
     );
-    let dir = tempfile::tempdir_in(root)?;
+    dir = tempfile::tempdir_in(root)?;
     let job = dir.path().join("job");
     fs::create_dir(&job)?;
     fs::write(job.join("source.tar.gz"), archive)?;
-    fs::write(job.join("Journey.swift"), swift)?;
-    boot(&mut vm, &job, permit)?;
-    let mut exec = tart(
+    fs::write(
+        job.join("Journey.swift"),
+        if controller.is_some() {
+            explore::SOURCE
+        } else {
+            swift
+        },
+    )?;
+    trace.run(Stage::Clone, || {
+        wait(
+            tart(root, &["clone", "factory-base", vm.name]).spawn()?,
+            90,
+            permit,
+        )
+    })?;
+    trace.run(Stage::Boot, || boot(&mut vm, &job, permit))?;
+    trace.run(Stage::Guest, || {
+        if let Some(controller) = controller {
+            let mut runner = tart(
+                root,
+                &[
+                    "exec",
+                    vm.name,
+                    "/Volumes/My Shared Files/kit/factory-vm",
+                    "--guest",
+                ],
+            )
+            .spawn()?;
+            let result = controller.drive(
+                queued,
+                || permit.active() && matches!(runner.try_wait(), Ok(None)),
+                |index, action| {
+                    // Frame actions through stdin. No mutable shared paths or
+                    // private text in host or guest process arguments.
+                    use std::io::Seek;
+                    let mut input = tempfile::tempfile_in(root)?;
+                    input.write_all(action)?;
+                    input.write_all(b"\n")?;
+                    input.rewind()?;
+                    let mut step = tart(
+                        root,
+                        &[
+                            "exec",
+                            "-i",
+                            vm.name,
+                            "/Volumes/My Shared Files/kit/factory-vm",
+                            "--guest-step",
+                            &index.to_string(),
+                        ],
+                    );
+                    step.stdin(input);
+                    capture(step, 35, permit)
+                },
+            );
+            let _ = runner.kill();
+            let _ = runner.wait();
+            return result;
+        }
+        collect(root, vm.name, permit, queued)
+    })
+}
+
+fn collect(root: &Path, name: &str, permit: &Permit, queued: Instant) -> io::Result<Vec<u8>> {
+    let exec = tart(
         root,
         &[
             "exec",
-            vm.name,
+            name,
             "/Volumes/My Shared Files/kit/factory-vm",
             "--guest",
         ],
     );
+    let reply = capture(exec, 1200, permit)?;
+    let evidence: Evidence = serde_json::from_slice(&reply)?;
+    eprintln!(
+        "VM QA slot={} reported_pass={} attachments={} elapsed_ms={}",
+        name,
+        evidence.passed,
+        evidence.images.len(),
+        queued.elapsed().as_millis()
+    );
+    Ok(reply)
+}
+
+fn capture(mut exec: Command, timeout: u64, permit: &Permit) -> io::Result<Vec<u8>> {
     let mut child = exec.stdout(Stdio::piped()).spawn()?;
     let stdout = child.stdout.take().unwrap();
     let reader = thread::spawn(move || {
@@ -253,18 +363,10 @@ pub(super) fn run(
         require(buf.len() <= MAX_REPLY, "VM reply exceeded limit")?;
         Ok::<_, Error>(buf)
     });
-    wait(child, 1200, permit)?;
+    wait(child, timeout, permit)?;
     let reply = reader
         .join()
         .map_err(|_| Error::other("VM output interrupted"))??;
-    let evidence: Evidence = serde_json::from_slice(&reply)?;
-    eprintln!(
-        "VM QA slot={} reported_pass={} attachments={} elapsed_ms={}",
-        vm.name,
-        evidence.passed,
-        evidence.images.len(),
-        queued.elapsed().as_millis()
-    );
     Ok(reply)
 }
 
