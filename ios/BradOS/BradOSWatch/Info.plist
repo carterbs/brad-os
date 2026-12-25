@@ -24,7 +24,7 @@
 	<string>Brad OS reads your heart rate during workouts to display real-time metrics.</string>
 	<key>NSHealthUpdateUsageDescription</key>
 	<string>Brad OS records workout sessions and calories burned to Apple Health.</string>
-	<key>UIBackgroundModes</key>
+	<key>WKBackgroundModes</key>
 	<array>
 		<string>workout-processing</string>
 	</array>

@@ -94,6 +94,7 @@ targets:
         LSApplicationQueriesSchemes:
           - spotify
         NSHealthShareUsageDescription: We use your HRV, sleep, and weight data to track recovery and provide personalized cycling training recommendations.
+        NSHealthUpdateUsageDescription: Brad OS saves workouts recorded on your Apple Watch and the active calories you burn to Apple Health.
         NSRemindersFullAccessUsageDescription: BradOS uses Reminders to export your weekly grocery shopping list.
         NSUserNotificationsUsageDescription: BradOS uses notifications to alert you when rest timers complete during workouts.
         NSCameraUsageDescription: BradOS uses the camera to scan barcode values into the wallet form.
@@ -139,6 +140,7 @@ targets:
     info:
       path: BradOSWidget/Info.plist
       properties:
+        CFBundleDisplayName: Brad OS Meal Plan
         AdultBreakfastEnabled: "$(ADULT_BREAKFAST_ENABLED)"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
@@ -179,7 +181,7 @@ targets:
         WKCompanionAppBundleIdentifier: com.bradcarter.brad-os
         WKApplication: true
         WKRunsIndependentlyOfCompanionApp: false
-        UIBackgroundModes:
+        WKBackgroundModes:
           - workout-processing
         NSHealthShareUsageDescription: Brad OS reads your heart rate during workouts to display real-time metrics.
         NSHealthUpdateUsageDescription: Brad OS records workout sessions and calories burned to Apple Health.
