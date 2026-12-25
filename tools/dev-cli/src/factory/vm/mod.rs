@@ -14,6 +14,7 @@ mod broker;
 pub(in crate::factory) mod supervisor;
 pub use supervisor::serve as serve_broker;
 mod core_retry;
+mod explore;
 mod fixture;
 mod guest;
 mod host;
@@ -273,6 +274,16 @@ fn archive_args(tree: &str, core: bool) -> Vec<&str> {
     args
 }
 pub fn client(args: Vec<String>) -> io::Result<()> {
+    match args.as_slice() {
+        [flag, dir] if flag == "--explore" => return explore::start(Path::new(dir)),
+        [flag, dir, command] if flag == "--control" => {
+            return explore::control(Path::new(dir), command)
+        }
+        [flag, index] if flag == "--guest-step" => {
+            return explore::step(index.parse().map_err(Error::other)?)
+        }
+        _ => {}
+    }
     if args == ["--guest"] {
         return guest::main();
     }
@@ -476,7 +487,14 @@ case "$1:$3" in
 run:*) exec /bin/sleep 30 ;;
 exec:*/factory-vm)
   archive=$(find . -name source.tar.gz -print -quit)
-  if test -e supervised.json; then
+  if test -e explore-run; then
+    if test "$4" = --guest-step; then
+      echo '{"image":"iVBORw0KGgo=","hierarchy":"Profile"}'
+    else
+      touch interactive-running
+      exec /bin/sleep 30
+    fi
+  elif test -e supervised.json; then
     touch guest-running
     cat supervised.json
   elif test -e failed-journey; then

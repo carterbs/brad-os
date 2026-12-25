@@ -143,7 +143,7 @@ pub(super) fn request(method: &str, url: &str, body: Value) -> io::Result<Value>
         "--noproxy",
         "*",
         "--max-time",
-        "10",
+        "45",
         "-fs",
         "-X",
         method,

@@ -31,7 +31,7 @@ impl Drop for Lease {
         self.permit.0.store(false, Ordering::Release);
     }
 }
-fn read(stream: impl Read, token: &str) -> io::Result<(Vec<u8>, Option<String>)> {
+pub(super) fn read(stream: impl Read, token: &str) -> io::Result<(Vec<u8>, Option<String>)> {
     let mut reader = BufReader::new(stream);
     let mut headers = String::new();
     loop {
@@ -83,7 +83,7 @@ fn read(stream: impl Read, token: &str) -> io::Result<(Vec<u8>, Option<String>)>
     unpack(&bytes)?;
     Ok((bytes, tree))
 }
-fn respond(mut socket: TcpStream, status: &str, body: &[u8]) -> io::Result<()> {
+pub(super) fn respond(mut socket: TcpStream, status: &str, body: &[u8]) -> io::Result<()> {
     write!(socket,"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len())?;
     socket.write_all(body)
 }
@@ -235,13 +235,25 @@ impl Lease {
                     )
                 };
                 let job = Permit(permit.0.clone(), Some(until - CHECKPOINT));
+                let Ok(exploring) = unpack(&body).and_then(|(swift, _)| explore::session(swift))
+                else {
+                    let _ = respond(stream, "409 Conflict", b"");
+                    continue;
+                };
+                let controller = exploring.map(|id| explore::Controller {
+                    listener: &listener,
+                    token: &token,
+                    tree: tree.as_deref().unwrap_or_default(),
+                    session: id,
+                    check: &check,
+                });
                 let mut queued_out = false;
                 let result = check()
                     .and_then(|_| {
                         if durable {
                             proof::begin(&root, run)?;
                         }
-                        host::run(&root, &job, &body, || {
+                        host::run(&root, &job, &body, controller.as_ref(), || {
                             ready()?;
                             queued_out = until.saturating_duration_since(Instant::now()) < JOB;
                             require(!queued_out && job.active(), "VM admission closed")
@@ -249,7 +261,7 @@ impl Lease {
                     })
                     .and_then(|data| {
                         check()?;
-                        if durable {
+                        if durable && controller.is_none() {
                             proof::record(
                                 &root,
                                 run,

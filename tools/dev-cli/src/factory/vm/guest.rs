@@ -388,6 +388,9 @@ fn journey(share: &str, bundles: &mut Vec<proof::Bundle>, timing: &Timing) -> io
     };
     let id = device.trim();
     let dest = format!("platform=iOS Simulator,id={id}");
+    if fs::read(format!("{share}/job/Journey.swift"))? == explore::SOURCE {
+        fs::write("explore-phone", id)?;
+    }
     timing.mark("ready_to_install");
     if let Some(pair) = &pair {
         timing.trace.run(Stage::WatchReady, || pair.register())?;

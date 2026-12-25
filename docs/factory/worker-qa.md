@@ -36,6 +36,37 @@ The service gives each eligible Code turn a random loopback bearer lease via the
 
 The MacSlots model covers five claimants, cancellation, restart and dirty disks. DirtyMac must fail when cleanup is bypassed. Never reassign a guest or share a guest between unrelated builds. A leftover clone fences its slot. Confirm no live owner and stop that exact guest before deleting a stale clone. Never remove a lock to recover capacity.
 
+### Interactive simulator diagnostics
+
+With matching qualified client, broker and guest binaries, stage the app and
+start `factory-vm --explore frames` in the repository root. Use a new private,
+untracked directory name. Leave that process running. From another terminal
+in the same assigned turn and checkout, run one command at a time.
+
+```sh
+factory-vm --control frames '{"operation":"inspect"}'
+factory-vm --control frames '{"operation":"tap","element":"button","label":"Profile"}'
+factory-vm --control frames '{"operation":"swipe","direction":"up"}'
+factory-vm --control frames '{"operation":"type","label":"Reps","text":"10"}'
+factory-vm --control frames '{"operation":"stop"}'
+```
+
+Choose each action from the current screen. Inspect can report unavailable
+during startup. Check the long-running process before trying again. Read
+`frame-N.png` and `frame-N.txt` together. A failed selector is reported in the
+text. Tap supports a unique visible button, static_text, text_field or cell.
+Use only synthetic text. Swipes support up, down, left and right. The worker
+cannot select a host window, device, shell command or network destination.
+
+One session occupies one exclusive guest. Its app state persists for up to
+four minutes of XCTest interaction within the twenty-minute guest operation
+limit. Stop promptly to release capacity. Wait for the original process to
+exit. Restart with a new directory to change builds or reset the scenario.
+The broker checks the turn, lease, session, tree and sequence before acting.
+Exploration invalidates prior proof and cannot issue a receipt. Run the final
+repeatable journey in a fresh guest on the exact staged tree, including all
+required screenshots, Core and hosted tests.
+
 ## Surviving executor restarts
 
 With the [independent broker](../../tools/dev-cli/factory-service.md#independent-vm-broker)

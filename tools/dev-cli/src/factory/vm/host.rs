@@ -227,10 +227,11 @@ pub(super) fn run(
     root: &Path,
     permit: &Permit,
     body: &[u8],
+    controller: Option<&explore::Controller>,
     mut admit: impl FnMut() -> io::Result<()>,
 ) -> io::Result<Vec<u8>> {
     let trace = Trace::default();
-    let result = run_traced(root, permit, body, &mut admit, &trace);
+    let result = run_traced(root, permit, body, controller, &mut admit, &trace);
     eprintln!("VM QA host stages {}", trace.json());
     result
 }
@@ -239,6 +240,7 @@ fn run_traced(
     root: &Path,
     permit: &Permit,
     body: &[u8],
+    controller: Option<&explore::Controller>,
     mut admit: impl FnMut() -> io::Result<()>,
     trace: &Trace,
 ) -> io::Result<Vec<u8>> {
@@ -263,7 +265,14 @@ fn run_traced(
     let job = dir.path().join("job");
     fs::create_dir(&job)?;
     fs::write(job.join("source.tar.gz"), archive)?;
-    fs::write(job.join("Journey.swift"), swift)?;
+    fs::write(
+        job.join("Journey.swift"),
+        if controller.is_some() {
+            explore::SOURCE
+        } else {
+            swift
+        },
+    )?;
     trace.run(Stage::Clone, || {
         wait(
             tart(root, &["clone", "factory-base", vm.name]).spawn()?,
@@ -272,11 +281,45 @@ fn run_traced(
         )
     })?;
     trace.run(Stage::Boot, || boot(&mut vm, &job, permit))?;
-    trace.run(Stage::Guest, || collect(root, vm.name, permit, queued))
+    trace.run(Stage::Guest, || {
+        if let Some(controller) = controller {
+            let mut runner = tart(
+                root,
+                &[
+                    "exec",
+                    vm.name,
+                    "/Volumes/My Shared Files/kit/factory-vm",
+                    "--guest",
+                ],
+            )
+            .spawn()?;
+            let result = controller.drive(
+                &job,
+                || permit.active() && matches!(runner.try_wait(), Ok(None)),
+                |index| {
+                    let step = tart(
+                        root,
+                        &[
+                            "exec",
+                            vm.name,
+                            "/Volumes/My Shared Files/kit/factory-vm",
+                            "--guest-step",
+                            &index.to_string(),
+                        ],
+                    );
+                    capture(step, 35, permit)
+                },
+            );
+            let _ = runner.kill();
+            let _ = runner.wait();
+            return result;
+        }
+        collect(root, vm.name, permit, queued)
+    })
 }
 
 fn collect(root: &Path, name: &str, permit: &Permit, queued: Instant) -> io::Result<Vec<u8>> {
-    let mut exec = tart(
+    let exec = tart(
         root,
         &[
             "exec",
@@ -285,18 +328,7 @@ fn collect(root: &Path, name: &str, permit: &Permit, queued: Instant) -> io::Res
             "--guest",
         ],
     );
-    let mut child = exec.stdout(Stdio::piped()).spawn()?;
-    let stdout = child.stdout.take().unwrap();
-    let reader = thread::spawn(move || {
-        let mut buf = Vec::new();
-        stdout.take(MAX_REPLY as u64 + 1).read_to_end(&mut buf)?;
-        require(buf.len() <= MAX_REPLY, "VM reply exceeded limit")?;
-        Ok::<_, Error>(buf)
-    });
-    wait(child, 1200, permit)?;
-    let reply = reader
-        .join()
-        .map_err(|_| Error::other("VM output interrupted"))??;
+    let reply = capture(exec, 1200, permit)?;
     let evidence: Evidence = serde_json::from_slice(&reply)?;
     eprintln!(
         "VM QA slot={} reported_pass={} attachments={} elapsed_ms={}",
@@ -305,6 +337,22 @@ fn collect(root: &Path, name: &str, permit: &Permit, queued: Instant) -> io::Res
         evidence.images.len(),
         queued.elapsed().as_millis()
     );
+    Ok(reply)
+}
+
+fn capture(mut exec: Command, timeout: u64, permit: &Permit) -> io::Result<Vec<u8>> {
+    let mut child = exec.stdout(Stdio::piped()).spawn()?;
+    let stdout = child.stdout.take().unwrap();
+    let reader = thread::spawn(move || {
+        let mut buf = Vec::new();
+        stdout.take(MAX_REPLY as u64 + 1).read_to_end(&mut buf)?;
+        require(buf.len() <= MAX_REPLY, "VM reply exceeded limit")?;
+        Ok::<_, Error>(buf)
+    });
+    wait(child, timeout, permit)?;
+    let reply = reader
+        .join()
+        .map_err(|_| Error::other("VM output interrupted"))??;
     Ok(reply)
 }
 
