@@ -1,0 +1,366 @@
+use super::*;
+use crate::factory::{fixtures, Phase};
+use std::process::Command;
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{args:?}: {:?}", out.stderr);
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+fn repository() -> (tempfile::TempDir, Config, String) {
+    let (t, mut c, _) = super::super::tests::fixture();
+    fs::create_dir(&c.root).unwrap();
+    let run = |args: &[&str]| git(&c.root, args);
+    run(&["init", "-qb", "integration"]);
+    run(&["config", "user.name", "Example"]);
+    run(&["config", "user.email", "factory@example.invalid"]);
+    run(&["commit", "-qm", "baseline", "--allow-empty"]);
+    let base = run(&["rev-parse", "HEAD"]);
+    let remote = t.path().join("remote.git").to_str().unwrap().to_string();
+    run(&["init", "--bare", &remote]);
+    run(&["push", &remote, "integration"]);
+    c.automatic = Some(Automatic {
+        database: t.path().join("db"),
+        policy: t.path().join("policy"),
+        previous_tag: "previous".into(),
+    });
+    let mut r = Receipt {
+        tag: "previous".into(),
+        source: Source {
+            object: base.clone(),
+            commit: base,
+            tree: run(&["rev-parse", "HEAD^{tree}"]),
+        },
+        destination: destination(&c),
+        version: "1.0".into(),
+        number: "1".into(),
+        acceptance_qa: "not_run".into(),
+        upload: WriteState::Confirmed,
+        build_id: Some("id".into()),
+        assignment: WriteState::Confirmed,
+        receipt: None,
+    };
+    save(t.path(), &receipt_path(&c, "previous"), &r).unwrap();
+    assert!(boundary(&c, "previous").is_err());
+    r.receipt = Some("available".into());
+    save(t.path(), &receipt_path(&c, "previous"), &r).unwrap();
+    (t, c, remote)
+}
+fn advance(c: &Config, remote: &str) -> String {
+    git(&c.root, &["commit", "-qm", "issue", "--allow-empty"]);
+    git(&c.root, &["push", remote, "integration"]);
+    git(&c.root, &["rev-parse", "HEAD"])
+}
+fn observed(merges: &[String], idle: bool) -> Observation {
+    Observation {
+        merges: merges.to_vec(),
+        quiet: idle,
+        threshold: 10,
+    }
+}
+fn never(_: &str, _: &Source) -> Result<Receipt, String> {
+    panic!("unexpected delivery")
+}
+
+#[test]
+fn threshold_idle_and_verified_factory_snapshot() {
+    let (_dir, c, _) = repository();
+    let a = c.automatic.as_ref().unwrap();
+    let policy = fixtures::policy();
+    fs::write(&a.policy, serde_json::to_vec(&policy).unwrap()).unwrap();
+    assert!(a.observe().is_err());
+    let mut store = Store::open(&a.database, policy.clone()).unwrap();
+    store.apply(&fixtures::agree(1)).unwrap();
+    let mut snapshot = store.snapshot().unwrap();
+    assert!(!a.observe().unwrap().quiet);
+    snapshot.issues.get_mut(&1).unwrap().phase = Phase::Merged("a".repeat(40));
+    snapshot.ledger.step(1, true, &policy, None).unwrap();
+    snapshot.now = 31;
+    // Marking an issue merged cannot make an outstanding worker claim disappear.
+    assert!(!Observation::new(&snapshot, &policy).quiet);
+    for run in snapshot.runs.values_mut() {
+        run.stopped = Some(1);
+    }
+    snapshot.now = 30;
+    assert!(!Observation::new(&snapshot, &policy).quiet);
+    snapshot.now = 31;
+    let status = Observation::new(&snapshot, &policy);
+    assert!(status.quiet);
+    assert_eq!(status.merges, vec!["a".repeat(40)]);
+    assert!(!observed(&[], true).ready(0));
+    assert!(!observed(&[], false).ready(9));
+    assert!(observed(&[], false).ready(10));
+    assert!(observed(&[], true).ready(1));
+    assert!(observed(&["x".into(), "x".into()], false)
+        .count(&["x"])
+        .is_err());
+}
+
+#[test]
+fn offline_tag_cycle_exact_origin_ci_crash_and_delivery_replay() {
+    let (_dir, c, remote) = repository();
+    let head = advance(&c, &remote);
+    let busy = observed(std::slice::from_ref(&head), false);
+    let fresh = observed(std::slice::from_ref(&head), true);
+    let yes = |_: &str| Ok(true);
+    for (obs, ci, execute) in [
+        (&busy, true, true),
+        (&fresh, false, true),
+        (&fresh, true, false),
+        (&observed(&[], true), true, true),
+    ] {
+        cycle(&c, &remote, execute, || Ok(obs.clone()), |_| Ok(ci), never).unwrap();
+        assert!(git(&c.root, &["ls-remote", "--tags", &remote]).is_empty());
+    }
+    let tag = tag_name(&head);
+    let green_count = std::cell::Cell::new(0);
+    let pending = cycle(
+        &c,
+        &remote,
+        true,
+        || Ok(fresh.clone()),
+        |_| {
+            green_count.set(green_count.get() + 1);
+            Ok(green_count.get() == 1)
+        },
+        never,
+    )
+    .unwrap();
+    assert_eq!(pending["state"], "waiting_for_ci");
+    assert!(git(&c.root, &["ls-remote", "--tags", &remote]).is_empty());
+    let fail = |_: &str, _: &Source| Err("interrupted".into());
+    assert!(cycle(&c, &remote, true, || Ok(fresh.clone()), yes, fail).is_err());
+    let src = resolve(&c.root, &remote, &tag).unwrap();
+    assert_eq!(src.commit, head);
+    assert_ne!(src.object, head);
+    assert!(cycle(&c, &remote, false, || Ok(fresh.clone()), yes, never).is_ok());
+    let mut other = super::super::tests::Apple::default();
+    let ship = |name: &str, source: &Source| {
+        assert_eq!(source, &src);
+        deliver(
+            &c,
+            name,
+            &mut other,
+            || resolve(&c.root, &remote, name),
+            |_| Ok(()),
+            |_, _| {
+                let ipa = c.directory.join("fake.ipa");
+                fs::write(&ipa, b"fake export").unwrap();
+                Ok(ipa)
+            },
+            || Err("timeout".into()),
+        )
+    };
+    cycle(&c, &remote, true, || Ok(fresh.clone()), yes, ship).unwrap();
+    cycle(&c, &remote, true, || Ok(fresh.clone()), yes, never).unwrap();
+    assert_eq!(other.uploads, 1);
+    assert_eq!(other.assignments, 1);
+    assert_eq!(resolve(&c.root, &remote, &tag).unwrap(), src);
+    assert_eq!(git(&c.root, &["branch", "--show-current"]), "integration");
+    assert!(!c.directory.join("active.json").exists());
+}
+
+#[test]
+fn foreign_preexisting_or_moved_tag_and_drift_do_not_deliver() {
+    let (_dir, c, remote) = repository();
+    let head = advance(&c, &remote);
+    let fresh = || Ok(observed(std::slice::from_ref(&head), true));
+    let yes = |_: &str| Ok(true);
+    let tag = tag_name(&head);
+    let reference = format!("refs/tags/{tag}");
+    git(&c.root, &["push", &remote, &format!("{head}:{reference}")]);
+    assert!(cycle(&c, &remote, true, fresh, yes, never).is_err());
+    git(&c.root, &["push", &remote, &format!(":{reference}")]);
+    assert!(cycle(&c, &remote, true, fresh, |_| Err("red".into()), never).is_err());
+    assert!(cycle(
+        &c,
+        &remote,
+        true,
+        fresh,
+        |_| {
+            advance(&c, &remote);
+            Ok(true)
+        },
+        never
+    )
+    .is_err());
+    let next = git(&c.root, &["rev-parse", "HEAD"]);
+    let active = || Ok(observed(std::slice::from_ref(&next), true));
+    assert!(cycle(&c, &remote, true, active, yes, |_, _| Err("hold".into())).is_err());
+    git(
+        &c.root,
+        &[
+            "push",
+            &remote,
+            &format!("+{head}:refs/tags/{}", tag_name(&next)),
+        ],
+    );
+    assert!(cycle(&c, &remote, true, active, yes, never).is_err());
+    assert!(matches_source(
+        &resolve(&c.root, &remote, &tag_name(&next)).unwrap(),
+        &Source {
+            object: next.clone(),
+            commit: next.clone(),
+            tree: next.clone()
+        }
+    )
+    .is_err());
+}
+
+#[test]
+fn damaged_state_or_another_scheduler_cannot_publish() {
+    use crate::factory::promotion::state::StateFile;
+    let (_dir, c, remote) = repository();
+    let head = advance(&c, &remote);
+    let path = c.directory.join("automatic.json");
+    let tick = || {
+        cycle(
+            &c,
+            &remote,
+            true,
+            || Ok(observed(std::slice::from_ref(&head), true)),
+            |_| Ok(true),
+            never,
+        )
+    };
+    assert!(StateFile::exclusive(c.directory.join("missing/lock.json")).is_err());
+    let lock = StateFile::exclusive(path.clone()).unwrap();
+    assert!(tick().is_err());
+    drop(lock);
+    fs::remove_file(path.with_extension("lock")).unwrap();
+    fs::create_dir(path.with_extension("lock")).unwrap();
+    assert!(tick().is_err());
+    fs::remove_dir(path.with_extension("lock")).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(tick().is_err());
+    fs::remove_dir(&path).unwrap();
+    fs::write(&path, "{").unwrap();
+    assert!(tick().is_err());
+    let mut state = Progress {
+        destination: "other".into(),
+        previous_tag: "previous".into(),
+        pending: None,
+    };
+    save(&c.directory, &path, &state).unwrap();
+    assert!(tick().unwrap_err().contains("destination"));
+    state.destination = destination(&c);
+    state.pending = Some(Pending {
+        tag: "untrusted".into(),
+        source: prepare(&c.root, &tag_name(&head), &head).unwrap(),
+        published: false,
+    });
+    save(&c.directory, &path, &state).unwrap();
+    assert!(tick().unwrap_err().contains("invalid pending"));
+    state.pending.as_mut().unwrap().tag = tag_name(&head);
+    save(&c.directory, &path, &state).unwrap();
+    advance(&c, &remote);
+    assert!(tick().unwrap_err().contains("integration changed"));
+    assert!(git(&c.root, &["ls-remote", "--tags", &remote]).is_empty());
+}
+
+#[test]
+fn divergent_history_and_missing_or_wrong_receipts_block_advancement() {
+    let (_dir, c, remote) = repository();
+    let head = advance(&c, &remote);
+    let observe = || Ok(observed(std::slice::from_ref(&head), true));
+    let r = cycle(
+        &c,
+        &remote,
+        true,
+        observe,
+        |_| Ok(true),
+        |_, source| {
+            let mut r = read(&receipt_path(&c, "previous")).unwrap().unwrap();
+            r.source = source.clone();
+            Ok(r)
+        },
+    );
+    assert!(r.unwrap_err().contains("receipt"));
+    let path = c.directory.join("automatic.json");
+    let mut progress: Progress = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(progress.previous_tag, "previous");
+    // A push completed, but the host died before recording confirmation.
+    progress.pending.as_mut().unwrap().published = false;
+    save(&c.directory, &path, &progress).unwrap();
+    assert!(cycle(
+        &c,
+        &remote,
+        true,
+        observe,
+        |_| panic!(),
+        |_, _| Err("resumed".into())
+    )
+    .unwrap_err()
+    .contains("resumed"));
+    git(&c.root, &["checkout", "--orphan", "unrelated"]);
+    for _ in 0..2 {
+        git(&c.root, &["commit", "--allow-empty", "-m", "new root"]);
+    }
+    git(&c.root, &["push", &remote, "+HEAD:refs/heads/integration"]);
+    let old = git(&c.root, &["rev-parse", "integration"]);
+    let mut unrelated = read(&receipt_path(&c, "previous")).unwrap().unwrap();
+    unrelated.source.commit = old;
+    save(&c.directory, &receipt_path(&c, "previous"), &unrelated).unwrap();
+    progress.pending = None;
+    save(&c.directory, &path, &progress).unwrap();
+    assert!(cycle(&c, &remote, true, observe, |_| Ok(true), never)
+        .unwrap_err()
+        .contains("descends"));
+}
+
+#[test]
+fn real_plan_reads_a_private_store_and_never_dispatches() {
+    let (_dir, mut c, remote) = repository();
+    let a = c.automatic.as_ref().unwrap();
+    fs::write(&a.policy, serde_json::to_vec(&fixtures::policy()).unwrap()).unwrap();
+    let _store = Store::open(&a.database, fixtures::policy()).unwrap();
+    git(
+        &c.root,
+        &[
+            "config",
+            &format!("url.{remote}.insteadOf"),
+            &format!("https://github.com/{}.git", c.repository),
+        ],
+    );
+    let result = run(&c, false).unwrap();
+    assert_eq!(result["issues"], 0);
+    assert!(run(&c, true).is_ok());
+    assert!(!c.directory.join("automatic.json").exists());
+    git(&c.root, &["push", &remote, ":refs/heads/integration"]);
+    assert!(run(&c, false).unwrap_err().contains("missing integration"));
+    c.automatic = None;
+    assert!(run(&c, true).is_err());
+}
+
+#[test]
+fn history_must_be_available_and_refusals_cannot_advance_the_cursor() {
+    let (_dir, c, remote) = repository();
+    let head = advance(&c, &remote);
+    let observe = || Ok(observed(std::slice::from_ref(&head), true));
+    let receipt_path = receipt_path(&c, "previous");
+    let mut previous = read(&receipt_path).unwrap().unwrap();
+    previous.source.commit = "a".repeat(40);
+    save(&c.directory, &receipt_path, &previous).unwrap();
+    assert!(cycle(&c, &remote, true, observe, |_| Ok(true), never).is_err());
+    let valid = git(&c.root, &["rev-parse", "HEAD^"]);
+    previous.source.commit = valid;
+    save(&c.directory, &receipt_path, &previous).unwrap();
+    assert!(count_merges(&c, "absent-remote", &head, &head, &observe().unwrap()).is_err());
+    assert!(prepare(&c.root, "bad tag", &head).is_err());
+    assert!(prepare(&c.root, "unused", &"a".repeat(40)).is_err());
+    let config = Path::new(&remote).join("hooks/pre-receive");
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(&config, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(cycle(&c, &remote, true, observe, |_| Ok(true), never).is_err());
+    let state: Progress =
+        serde_json::from_slice(&fs::read(c.directory.join("automatic.json")).unwrap()).unwrap();
+    assert!(!state.pending.unwrap().published);
+    assert_eq!(state.previous_tag, "previous");
+    assert!(git(&c.root, &["ls-remote", "--tags", &remote]).is_empty());
+}

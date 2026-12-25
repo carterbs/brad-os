@@ -458,6 +458,24 @@ impl Task {
     }
 }
 impl Snapshot {
+    pub(super) fn release_idle(&self) -> bool {
+        self.claims().is_empty()
+            && self.issues.values().all(|i| {
+                matches!(
+                    i.phase,
+                    Phase::Merged(_) | Phase::Verified | Phase::Cancelled | Phase::Blocked(_)
+                ) || i.tasks.values().all(|t| {
+                    matches!(
+                        t.status,
+                        Status::Blocked(_) | Status::Satisfied(_) | Status::Waiting
+                    )
+                }) && i
+                    .tasks
+                    .values()
+                    .any(|t| matches!(t.status, Status::Blocked(_)))
+            })
+    }
+
     pub fn claims(&self) -> Vec<(String, u32)> {
         self.runs
             .values()
@@ -1027,21 +1045,7 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
         }
     }
     reconcile::fence(state, &s)?;
-    let idle = s.claims().is_empty()
-        && s.issues.values().all(|i| {
-            matches!(
-                i.phase,
-                Phase::Merged(_) | Phase::Verified | Phase::Cancelled | Phase::Blocked(_)
-            ) || i.tasks.values().all(|t| {
-                matches!(
-                    t.status,
-                    Status::Blocked(_) | Status::Satisfied(_) | Status::Waiting
-                )
-            }) && i
-                .tasks
-                .values()
-                .any(|t| matches!(t.status, Status::Blocked(_)))
-        });
+    let idle = s.release_idle();
     let (effect, events) = s.ledger.step(s.now, idle, p, release)?;
     if effect.is_some() || !s.ledger.pending() {
         s.pending.retain(|_, e| !matches!(e, Effect::Release(_)));

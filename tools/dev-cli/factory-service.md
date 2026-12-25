@@ -1,6 +1,6 @@
 # Local factory service
 
-For the private BradOS deployment follow [worker-owned QA and frozen release verification](../../docs/factory/worker-qa.md). The executor derives the Integration step from approved worker jobs at admission. Prior journal entries remain readable for replay. Current-base PR preparation runs in Rust and the exceptional clean refresh uses the read profile. The generic service instructions below also cover other deployments.
+For the private BradOS deployment follow [worker-owned QA and tag delivery](../../docs/factory/worker-qa.md). The executor derives the Integration step from approved worker jobs at admission. Prior journal entries remain readable for replay. Current-base PR preparation runs in Rust and the exceptional clean refresh uses the read profile. The generic service instructions below also cover other deployments.
 
 Use `factory-service` to run the scheduler against a **dedicated local Codex App Server** and read GitHub evidence. The [operator CLI](factory-cli.md) creates and inspects the SQLite database. The [offline smoke test](factory-smoke.md) exercises scheduling and recovery without a model.
 

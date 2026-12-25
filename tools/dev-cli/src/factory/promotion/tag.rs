@@ -12,6 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "automatic.rs"]
+mod automatic;
 #[cfg(test)]
 #[path = "tag_tests.rs"]
 mod tests;
@@ -24,6 +26,7 @@ struct Config {
     repository: String,
     checks: Vec<RequiredCheck>,
     build: qa::MacBuildConfig,
+    automatic: Option<automatic::Automatic>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,7 +141,7 @@ fn read(path: &Path) -> Result<Option<Receipt>, String> {
     }
 }
 
-fn save(dir: &Path, path: &Path, receipt: &Receipt) -> Result<(), String> {
+fn save(dir: &Path, path: &Path, receipt: &impl Serialize) -> Result<(), String> {
     let tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
     serde_json::to_writer_pretty(tmp.as_file(), receipt).map_err(|e| e.to_string())?;
     tmp.as_file().sync_all().map_err(|e| e.to_string())?;
@@ -150,6 +153,19 @@ fn save(dir: &Path, path: &Path, receipt: &Receipt) -> Result<(), String> {
 
 fn receipt_path(c: &Config, tag: &str) -> PathBuf {
     c.directory.join(format!("tag-{}.json", hash(&tag)))
+}
+
+fn destination(c: &Config) -> String {
+    let tf = &c.build.testflight;
+    hash(&(
+        &c.repository,
+        &tf.bundle_id,
+        &tf.app_id,
+        &tf.group_id,
+        &tf.internal_group,
+        &tf.tester_id,
+        &tf.version,
+    ))
 }
 
 fn deliver(
@@ -164,15 +180,7 @@ fn deliver(
     let source = resolve()?;
     let tf = &c.build.testflight;
     let group = &tf.internal_group;
-    let destination = hash(&(
-        &c.repository,
-        &tf.bundle_id,
-        &tf.app_id,
-        &tf.group_id,
-        group,
-        &tf.tester_id,
-        &tf.version,
-    ));
+    let destination = destination(c);
     let dir = &c.directory;
     let path = receipt_path(c, tag);
     let checkpoint = |r: &Receipt| save(dir, &path, r);
@@ -354,20 +362,28 @@ fn pause(deadline: Instant) -> Result<(), String> {
     Ok(())
 }
 
+fn check_once(
+    c: &Config,
+    sha: &str,
+    get: &impl Fn(&str, Instant) -> Option<Value>,
+) -> Result<bool, String> {
+    let url = format!(
+        "repos/{}/commits/{sha}/check-runs?filter=latest&per_page=100",
+        c.repository
+    );
+    let results = get(&url, Instant::now() + Duration::from_secs(40))
+        .ok_or("cannot read required GitHub checks")?;
+    checked(&c.checks, sha, &results)
+}
+
 fn wait_checks(
     c: &Config,
     sha: &str,
     get: impl Fn(&str, Instant) -> Option<Value>,
     wait: impl Fn() -> Result<(), String>,
 ) -> Result<(), String> {
-    let url = format!(
-        "repos/{}/commits/{sha}/check-runs?filter=latest&per_page=100",
-        c.repository
-    );
     loop {
-        let results = get(&url, Instant::now() + Duration::from_secs(40))
-            .ok_or("cannot read required GitHub checks")?;
-        if checked(&c.checks, sha, &results)? {
+        if check_once(c, sha, &get)? {
             return Ok(());
         }
         eprintln!("Waiting for required checks on {sha}");
@@ -375,7 +391,7 @@ fn wait_checks(
     }
 }
 
-fn execute(c: &Config, tag: &str) -> Result<Receipt, String> {
+fn execute(c: &Config, tag: &str, expected: Option<&Source>) -> Result<Receipt, String> {
     let remote = format!("https://github.com/{}.git", c.repository);
     let mut apple = testflight::LiveTestFlight::new(c.build.testflight.clone())?;
     let deadline = Instant::now() + Duration::from_secs(3600);
@@ -383,7 +399,13 @@ fn execute(c: &Config, tag: &str) -> Result<Receipt, String> {
         c,
         tag,
         &mut apple,
-        || resolve(&c.root, &remote, tag),
+        || {
+            let current = resolve(&c.root, &remote, tag)?;
+            if let Some(pinned) = expected {
+                automatic::matches_source(&current, pinned)?;
+            }
+            Ok(current)
+        },
         |sha| wait_checks(c, sha, crate::factory::github::get, || pause(deadline)),
         |sha, number| archive(c, sha, number),
         || pause(deadline),
@@ -409,14 +431,14 @@ fn archive(_: &Config, _: &str, _: &str) -> Result<PathBuf, String> {
     Err("Xcode build host required".into())
 }
 
-const HELP: &str = "factory-release TAG\nfactory-release --check\nfactory-release --status TAG\nDeliver one GitHub tag to the configured internal TestFlight group.";
+const HELP: &str = "factory-release TAG\nfactory-release --check\nfactory-release --preflight\nfactory-release --plan\nfactory-release --auto\nfactory-release --status TAG\nDeliver one GitHub tag to the configured internal TestFlight group.";
 
 pub fn run(args: &[String]) -> Result<(), String> {
     if args == ["--help"] || args == ["-h"] {
         println!("{HELP}");
         return Ok(());
     }
-    if !matches!(args,[tag] if !tag.starts_with('-') || tag=="--check")
+    if !matches!(args,[tag] if !tag.starts_with('-') || matches!(tag.as_str(),"--check"|"--preflight"|"--auto"|"--plan"))
         && !matches!(args,[opt,_] if opt=="--status")
     {
         return Err(HELP.into());
@@ -437,12 +459,32 @@ fn command(args: &[String], config: &Path) -> Result<(), String> {
     let r = match args {
         [_, tag] => read(&receipt_path(&c, tag))?.ok_or("no local receipt for this tag")?,
         [tag] => {
+            if let Some(path) = &c.build.testflight.host_keys {
+                if path
+                    .canonicalize()
+                    .map_err(|_| "missing signing settings")?
+                    .starts_with(c.root.canonicalize().map_err(|_| "missing repository")?)
+                {
+                    return Err("signing settings must be outside the checkout".into());
+                }
+            }
             c.build.validate()?;
             if tag == "--check" {
                 println!("Internal TestFlight configuration valid. {} required checks. No provider calls.",c.checks.len());
                 return Ok(());
             }
-            execute(&c, tag)?
+            if tag == "--preflight" {
+                let tf = &c.build.testflight;
+                let mut apple = testflight::LiveTestFlight::new(tf.clone())?;
+                apple.verify_internal_destination(&tf.internal_group)?;
+                println!("Verified internal destination and sole configured tester. No writes.");
+                return Ok(());
+            }
+            if matches!(tag.as_str(), "--auto" | "--plan") {
+                println!("{}", automatic::run(&c, tag == "--auto")?);
+                return Ok(());
+            }
+            execute(&c, tag, None)?
         }
         _ => unreachable!(),
     };

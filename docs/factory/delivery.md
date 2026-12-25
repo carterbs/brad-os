@@ -42,124 +42,83 @@ For each Code task in a plan revision, the worker may modify up to two extra exi
 
 The host checks the published diff, file types, path ownership, limits and evidence before accepting the issue head. A worker can push a branch before this check. Preserve rejected refs for reconciliation. The worker remains responsible for the accuracy and relevance of the reproduction and observed result. Reconciliation carries forward accepted paths within the same revision. Changing the plan expires the allowance. Upgrade all journal readers before the executor can emit `PublishedRepair`.
 
-## Release state machine
+## Automatic internal TestFlight delivery
 
-BradOS ordinary issue PRs target `integration`. Only a separately authorized release can promote protected `integration` to protected `main`. An issue merge records its integration SHA. It cannot attest main inclusion or start distribution on its own. The batch controller binds the ordered integration receipts to the protected main merge and starts a separate delivery ledger with those issue IDs. Never relabel an integration receipt as a main commit. See the [cutover procedure](../../tools/dev-cli/factory-service.md#brados-integration-cutover).
+Issue PRs merge into `integration`. The trusted Mac runs `factory-release --auto` on a timer. It reads the verified factory snapshot without taking worker claims or changing the queue. It counts distinct factory issue merges on the first-parent path from the last confirmed internal delivery to the current integration tip. Maintenance merges can be included in that tip but do not count toward the threshold.
 
-The reducer tracks release state after merge. Separate executors must supply verified history, run QA and perform distribution. Each project has its own release ledger. The initial target is a tested build available to the intended TestFlight tester. Actual device installation is a separate observation. A future policy adds automated smoke tests after distribution. Backend deployment requires its own policy.
+The default deployment uses ten merged issues or at least one new merge and five continuous idle minutes. The existing factory policy supplies `release_count` and `idle` in seconds. The scheduler's idle clock resets on activity. No new issues means no new tag.
 
-- **Accumulate.** Walk verified main history from the last distributed boundary in first-parent order. Count distinct merged factory issues once, regardless of task or commit count. Map PRs to their main inclusion commits. Account explicitly for unrelated commits and reverts. Stop on unexplained history changes.
-- **Freeze.** On reaching N choose the Nth eligible inclusion commit. On idle or authenticated demand with fewer than N, choose the latest eligible commit. No empty batches. Proposed idle means no runnable or active work, pending integrations, outstanding plans or retry timers for a configured quiet interval. Explicitly blocked work alone need not delay a release. Recheck at expiry.
-- **Deduplicate.** Claim one active batch per project transactionally. Coalesce simultaneous triggers for the same boundary. Store the ordered issue list, trigger reasons, build identifiers and immutable commit. Later merges belong to subsequent batches. Re-evaluate immediately after completion.
-- **Build and verify.** Use a trusted Mac environment. Build from the frozen SHA, run unit, integration, regression and simulator QA, and bind reports to the candidate. Keep signing credentials local. Continue independent development during QA.
-- **Distribute.** Upload once per verified build identity. Reconcile ambiguous uploads with App Store Connect before retrying. Track processing and tester eligibility. Only confirmed availability for the intended group advances the distributed boundary and emits `release.available`.
-- **Recover.** On QA failure or rejection stop distribution and send Dot the evidence. Keep the frozen record and cursor. Retry an unchanged transient failure using the same release identity. A code change needs a new candidate and fresh QA, explicitly superseding the old candidate. Preserve outstanding membership without double counting. New product scope still needs agreement.
+The service checks the exact integration SHA against the configured GitHub checks and app IDs. Pending or failed checks stop publication. The host creates an annotated `factory/internal/<full-commit>` tag and records its object ID, commit, tree and destination in private state before pushing. The push cannot overwrite another tag. The timer only resumes an object it recorded. It never selects a tag by name pattern or adopts an existing tag. If the branch advances after publication, the service finishes that exact tag first.
 
-Example with N = 10. Issues 1–10 freeze at main commit M10. While QA runs, 11–13 merge. A duplicate callback for issue 10 changes nothing. Availability of M10 advances the cursor only through M10. If the queue then drains, idle can trigger a three-issue release. Never move the tested boundary to M13 because it is now the latest commit.
+Both scheduled and operator deliveries use the same archive, signature verification and Apple receipt logic. The app includes its Watch companion. The service rechecks the tag and required CI before upload and group assignment. The boundary advances only after Apple confirms the intended internal group and tester. A receipt records acceptance QA as `not_run`. Physical installation is a separate observation. No promotion PR, review request, main merge, backend deployment or public App Store submission occurs.
 
-## Deliver a GitHub tag to internal TestFlight
+### Operator commands
 
-Run `factory-release TAG` on the trusted build host. This command authorizes delivery of the real phone and Watch app to the configured internal group. Pushing a tag starts CI only. Review the tagged source before invoking the command. Build scripts run on the signing host.
+- `factory-release --check` validates local settings without contacting providers.
+- `factory-release --preflight` checks the internal destination and tester with read-only Apple requests.
+- `factory-release --plan` reads the scheduling decision, integration history and any required CI evidence. It cannot publish, sign or send a build.
+- `factory-release --auto` runs one scheduled decision and can deliver the exact factory-created tag.
+- `factory-release --status TAG` reads one private receipt.
+- `factory-release TAG` explicitly authorizes a manual delivery on the trusted host. Review the tagged source first. Build scripts run on this Mac. A tag push by itself never requests delivery.
 
-The command resolves the exact remote tag, waits for required checks on its commit, archives from a clean detached checkout and verifies the signed phone and embedded Watch package. It rechecks the tag and CI before upload and group assignment, then waits for Apple to confirm internal access. The receipt records acceptance QA as `not_run`. It makes no branch, PR, independent review, backend or App Store submission changes.
-
-Use `factory-release --status TAG` to see the local receipt. Repeat the original command to resume polling. A moved tag or changed audience requires a fresh tag. An ambiguous upload needs investigation before any further send. Preserve the receipts when moving the service.
+Keep the private directory, distribution lock, `automatic.json` and per-tag receipts across upgrades. An interrupted push must resolve to the recorded object. A changed destination, moved tag, divergent baseline or uncertain upload requires investigation. Do not delete state or resend an ambiguous upload. Retire the old promotion timer before enabling the tag timer. Retain historical batch evidence separately.
 
 ### Host setup
 
-Install the release binary in `bin/` and create `private/tag-release.json` under the same installation root. Restrict both directories and the binary to the operator, and the file to mode 0600. Keep the configuration, artifacts and Apple access outside all checkouts and worker environments. Run `factory-release --check` to validate local settings without contacting providers.
+Build `cargo build --locked -p dev-cli --release --bin factory-release`. Install under `bin/` and keep `private/tag-release.json` under the same root. Use operator-only directories and executables (0700), files (0600) and a dedicated repository checkout. Keep state, export options, Firebase settings, credentials and Mac login access outside all repositories and workers. The host needs Git push access for tags, authenticated GitHub CLI, Xcode and XcodeGen.
 
-The JSON object takes `repository` (GitHub owner/repo), `checks` (an array of required check names and numeric GitHub App IDs, for example `[{"name":"CI","app_id":1}]`), and the `root`, `directory` and `build` fields from the example below. Use the actual required checks for this repository. Use the same private directory for jobs sharing the distribution lock. The tag command uses neither the scheduler database nor its policy. Use the host Xcode account for provisioning and the App Store Connect key for the existing internal destination. Each release host needs Git, authenticated GitHub CLI, Xcode and XcodeGen.
-
-## On-demand integration promotion
-
-BradOS issue PRs target integration. The trusted Mac runs a separate release controller with a private checkout and state directory (mode 0700). It reads a single verified scheduler snapshot, counts distinct issue receipts on the integration first-parent history outside main, and freezes the policy threshold. An eleventh issue cannot change the tenth candidate. A revert or duplicate receipt stops the batch for reconciliation. When necessary a two-parent commit brings protected main into the frozen candidate. A one-time resolved_head must have those exact parents, take the product from the frozen commit and keep main’s tooling.
-
-Build factory-promotion and factory-batch-test side by side. The queue command fetches Git references without publishing. Schedule the cycle command on the trusted Mac. Each invocation locks active.json and resumes the recorded operation.
-
-```sh
-factory-promotion simulate
-factory-promotion queue --config /private/path/batch.json
-factory-promotion cycle --config /private/path/batch.json --execute-protected-merge --execute-internal-testflight
-```
-
-Keep the configuration outside the checkout. Omit build while provisioning the signing account. Delivery waits for it.
+The following example uses placeholders. Supply every required check and its actual GitHub App ID. To activate scheduling, set `automatic.previous_tag` to a confirmed local delivery to the same audience. Omit `automatic` for manual-only installations.
 
 ```json
 {
-  "root": "/Users/operator/workspaces/brad-os",
-  "directory": "/Users/operator/.local/share/brad-factory/batches",
-  "database": "/Users/operator/.local/share/brad-factory/project.db",
-  "policy": "/Users/operator/.local/share/brad-factory/policy.json",
+  "repository": "example/project",
+  "checks": [{"name": "Example check", "app_id": 1}],
+  "root": "/opt/example/checkout",
+  "directory": "/opt/example/private/receipts",
+  "automatic": {
+    "database": "/opt/example/private/factory.db",
+    "policy": "/opt/example/private/policy.json",
+    "previous_tag": "previous-internal-build"
+  },
   "build": {
-    "export_options": "/Users/operator/.local/share/brad-factory/ExportOptions.plist",
+    "export_options": "/opt/example/private/ExportOptions.plist",
     "testflight": {
-      "bundle_id": "com.bradcarter.brad-os",
+      "bundle_id": "org.example.app",
       "version": "1.0.0",
       "initial_build_number": 1,
       "app_id": "APP-ID",
       "group_id": "GROUP-ID",
       "tester_id": "TESTER-ID",
-      "internal_group": "BradOS Internal",
-      "key_id": "LOCAL_KEY_ID",
-      "issuer_id": "LOCAL_ISSUER_ID",
-      "private_key_path": "/Users/operator/.appstoreconnect/private_keys/AuthKey_LOCAL_KEY_ID.p8"
+      "internal_group": "Example internal",
+      "key_id": "SEND000001",
+      "issuer_id": "EXAMPLE-ISSUER",
+      "host_keys": "/opt/example/private/keys.json"
     }
   }
 }
 ```
 
-A create-only branch named factory/release-<integration SHA> feeds a protected main PR. Check the active batch’s candidate.json. Required CI and current review precede Mac QA. Before merge and again before signing, the controller builds and launches the app, runs BradOSTests on the leased simulator, verifies all cases passed without skips on the leased device in xcresult and verifies XcodeGen reproduced the project file. On a locked Mac only the [documented suspended test host](../guides/locked-mac-qa.md) can be resumed once. A 30-minute timeout fails the test step. The operator verifies the integration receipt and log, and requires evidence.json following [worker QA](worker-qa.md) for that exact manifest, including exploratory UI and all approved criteria. Failed evidence must be investigated. Recheck the tree, PR, protection and review before requesting the merge. Only an observed main merge with both expected parents may enter signing. Place the production GoogleService-Info.plist beside the private export options. Signing uses a separate checkout and verifies the archived Firebase configuration before export. Use an internal-testing-only export plist, an existing internal group with no public link and a local App Store Connect key. Confirm the exact processed build and group before archiving the batch. There is no App Store submission or backend deployment.
+### Headless signing
 
-State records a pending operation before each provider write and uses a local exclusive lock. If a PR, merge, upload or group-assignment response is uncertain, rerun the same command to reconcile provider state; it will not issue a second write while the first remains unresolved. Keep the state, Xcode export settings, QA artifacts and signing key outside the checkout with local-only permissions. Do not edit or delete a pending state record to retry a write. The required branch protection, GitHub write access, Mac simulator tools, signing key, app and existing internal group must already be available. The command stops when any evidence or permission is missing.
+Set `host_keys` to a private file in the installation's `private/` directory. Use separate signing and TestFlight references for the same Apple issuer. Pin numeric Secret Manager versions containing sealed payloads. The upload ID must match `key_id`. An installation using interactive Xcode provisioning can instead specify `private_key_path` for the TestFlight key. Mixed settings fail closed.
 
-### Repair a frozen iOS batch
-
-On the trusted host, preview one protected integration merge against the exact open promotion. The factory issue outcome must name the full failed head. Use the merge commit from the factory receipt.
-
-```sh
-factory-promotion repair --config "$config" --pr "$promotion" --previous "$failed_head" --merge "$repair_merge"
+```json
+{
+  "project": "example-project",
+  "gcloud": "/opt/example/bin/gcloud",
+  "keychain_service": "example.service",
+  "keychain_account": "example",
+  "context": "example/v1",
+  "signing": {"id": "SIGN000001", "secret": "example-export", "version": 1},
+  "testflight": {"id": "SEND000001", "secret": "example-upload", "version": 1}
+}
 ```
 
-The preview fetches refs and creates local Git objects. It leaves the branch and batch unchanged. Inspect the returned base, head, tree and manifest. A repair can include only regular Swift source or test additions and edits under the iOS app. The old and new file identities must match the protected change exactly. The service can sync a newer tooling-only main. It stops on conflicting code, changed membership, stale approval state or a product change on main. Route an incompatible repair to a worker with the exact failed head and source merge.
+For a new installation compile `swiftc -O tools/release-seal/HostSeal.swift tools/release-seal/main.swift -o bin/release-seal` on the Mac. The helper binds the sealed bytes to the configured context, role and key ID. Provisioning uses `seal ROLE KEY_ID` with the PEM on stdin, sealed output on stdout and `RELEASE_KEYCHAIN_SERVICE`, `RELEASE_KEYCHAIN_ACCOUNT` and `RELEASE_KEY_CONTEXT` set from the private settings. Keep those values and the original Keychain item stable. A replacement executable may need fresh Keychain authorization. Preserve an already authorized helper across upgrades.
 
-After checking the preview and existing holds, repeat the command with `--publish "$plan"` using the returned plan digest. The service checks the old branch tip and verifies the new one on the same PR. Retry the identical request after uncertain publication. The controller reconciles the remote head against the saved receipt and manifest before considering newer tooling. If the retry returns a reconciled commit and a new plan, verify the updated preview before publishing that plan. The prior digest cannot authorize another push. The previous batch retains its evidence. The replacement needs fresh checks, integration tests, independent UI evidence and review. This command cannot merge main or start distribution.
+The archive uses locally provisioned development profiles. Only export acquires the signing key. Apple requests and upload acquire the TestFlight key. The helper writes each temporary key to an owner-only directory for the consuming command. A hard crash can leave a temporary directory behind. Confirm delivery has stopped before removing it. Restrict the Mac login and Secret Manager access to trusted operators.
 
-## Replacing a closed batch on demand
-
-For an explicitly requested full integration snapshot, first check all intervening
-changes, reconcile any release-only fixes and close the unmerged promotion.
-Pin its observed head, its active batch ID, current main and current integration.
-Run on the trusted Mac with the private configuration.
-
-```sh
-factory-promotion replace --config FILE --pr NUMBER --batch ID --previous CLOSED_HEAD --base MAIN --through INTEGRATION
-```
-
-The controller verifies the closed PR and requires main ancestry, the existing
-receipt prefix and a fresh branch. It archives the previous state and keeps all
-prior evidence. A hold, pending decision or merge attempt blocks replacement.
-The ordinary cycle opens a new PR and requires fresh evidence. Later integration
-work stays out of the snapshot. The normal threshold applies again after delivery.
-
-## Expanding a held batch
-
-Use this operation only when an approved dependency cannot be replayed on the existing product. Obtain the active batch identity and the ordered, comma-separated issue IDs from the private release and queue readouts. Include every approved issue from the original cutoff through the selected merge, in first-parent order.
-
-```sh
-factory-promotion supersede --config "$config" --pr "$pr" --batch "$batch" \
-  --through "$merge" --issues "$ids"
-```
-
-The preview verifies the original manifest and each added protected product merge, including the required checks on its exact PR head. The existing PR keeps its branch name. The new product comes from the specified prefix plus the release fixes. The controller keeps protected main tooling and excludes later integration work.
-
-A conflict returns the paths and source revisions without a publishable plan. Have the factory reconcile the entire release delta in one protected integration PR. The approved repair outcome must name the full previous release head and through commit. A worker may edit the conflicts and must carry all other files exactly as merged. Repeat the preview with `--resolution "$repair_merge"` after protection confirms the repair. The repair provides provenance for existing criteria. If integration advanced after the worker branched, the controller verifies the protected merge and exact PR checks, then compares the worker’s original inputs with the frozen source. A later independent edit stays on integration. Ambiguous ancestry, changed inputs or a mismatched merge keep the hold in place.
-
-If the open release branch already contains a merge of the held head and protected main, the controller verifies both parents, the full merge tree and the tooling paths. A successful replacement retains that commit in its ancestry.
-
-A repair PR can also contain a later merge of integration to regenerate the Xcode project. The controller verifies both submitted trees against the same task and revision. It checks the final protected PR and allows only the generated project to differ from the automatic merge. It takes the release delta from the original submission after checking all inputs and clean outputs against the selected batch. Later integration features stay outside the release.
-
-Review the returned base, head, tree, issues and manifest before repeating the exact command with `--publish "$plan"`. Retry the same request on an uncertain response. Only a matching staged receipt and remote PR can confirm the replacement. If protected main advanced, inspect the reconciled head and authorize a fresh plan before syncing tooling. A later verified `repair` keeps the expanded membership and binds it to a fresh manifest. Keep prior evidence in its original directory. The operation stops before candidate checks, independent QA, approval, merge or distribution. These gates apply anew to the replacement. The normal queue threshold stays unchanged.
+Run `cargo test --locked -p dev-cli --lib factory::promotion::` for disposable Git and provider checks. On macOS run `swiftc tools/release-seal/HostSeal.swift tools/release-seal/tests/main.swift -o target/seal-test && target/seal-test` to exercise the helper with an in-memory Keychain.
 
 ## Dot and the local service
 
@@ -176,7 +135,6 @@ The event envelope carries a stable ID, project, sequence, type, entity revision
 | Task progress, normal merge, release started | Record locally. Suppress routine interruptions. |
 | Blocked task, unknown worker, release failure | Dot investigates and resolves within agreed intent. |
 | Confirmed merge conflict | The implementation worker resolves compatible changes in its scope and retests the new head. Ask the foreman about incompatible intent or missing authority. A clean advance only refreshes the protected gate. |
-| Promotion conflict | Hold TestFlight. Use the reported frozen and main commits for a private worker repair. The batch controller does not launch a worker or permit a product-tree override. Require protected integration and fresh candidate QA before delivery. |
 | Missing prerequisite | Return `DOT: PREREQUISITE: ...` with evidence and the smallest proposal. The foreman decides whether to pursue it. Expanding scope requires owner approval. |
 | Missing unpublished work | Require a stopped owner, evidence of a missing job, an independent assessment and current ref checks. Permit one redo per task revision. Foremen can read `get_blockers.recovery_notices` and `get_usage.delivery.lost_unpublished_redos`. A stopped successor is flagged separately. |
 | Changed product scope | Dot requests an explicit owner decision. |
