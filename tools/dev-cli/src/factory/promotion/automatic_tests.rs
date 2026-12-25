@@ -103,7 +103,7 @@ fn threshold_idle_and_verified_factory_snapshot() {
 
 #[test]
 fn offline_tag_cycle_exact_origin_ci_crash_and_delivery_replay() {
-    let (_dir, c, remote) = repository();
+    let (_dir, mut c, remote) = repository();
     let head = advance(&c, &remote);
     let busy = observed(std::slice::from_ref(&head), false);
     let fresh = observed(std::slice::from_ref(&head), true);
@@ -139,6 +139,13 @@ fn offline_tag_cycle_exact_origin_ci_crash_and_delivery_replay() {
     assert_eq!(src.commit, head);
     assert_ne!(src.object, head);
     assert!(cycle(&c, &remote, false, || Ok(fresh.clone()), yes, never).is_ok());
+    c.build.testflight.version = "2.0".into();
+    assert!(cycle(&c, &remote, true, || Ok(fresh.clone()), yes, never)
+        .unwrap_err()
+        .contains("version"));
+    c.build.testflight.version = "1.0".into();
+    let state_path = c.directory.join("automatic.json");
+    let before_confirming = fs::read(&state_path).unwrap();
     let mut other = super::super::tests::Apple::default();
     let ship = |name: &str, source: &Source| {
         assert_eq!(source, &src);
@@ -158,6 +165,18 @@ fn offline_tag_cycle_exact_origin_ci_crash_and_delivery_replay() {
     };
     cycle(&c, &remote, true, || Ok(fresh.clone()), yes, ship).unwrap();
     cycle(&c, &remote, true, || Ok(fresh.clone()), yes, never).unwrap();
+    c.build.testflight.version = "2.0".into();
+    assert_eq!(boundary(&c, &tag).unwrap(), head);
+    // Simulate a restart between saving the Apple receipt and advancing the cursor.
+    fs::write(&state_path, before_confirming).unwrap();
+    let recovered = cycle(&c, &remote, true, || Ok(fresh.clone()), yes, never).unwrap();
+    assert_eq!(recovered["state"], "delivered");
+    assert_eq!(recovered["version"], "1.0");
+    let after_bump = cycle(&c, &remote, true, || Ok(fresh.clone()), yes, never).unwrap();
+    assert_eq!(after_bump["issues"], 0);
+    c.build.testflight.tester_id = "changed".into();
+    assert!(boundary(&c, &tag).is_err());
+    assert!(cycle(&c, &remote, true, || Ok(fresh.clone()), yes, never).is_err());
     assert_eq!(other.uploads, 1);
     assert_eq!(other.assignments, 1);
     assert_eq!(resolve(&c.root, &remote, &tag).unwrap(), src);
@@ -248,9 +267,10 @@ fn damaged_state_or_another_scheduler_cannot_publish() {
     };
     save(&c.directory, &path, &state).unwrap();
     assert!(tick().unwrap_err().contains("destination"));
-    state.destination = destination(&c);
+    state.destination = hash(&audience(&c));
     state.pending = Some(Pending {
         tag: "untrusted".into(),
+        version: c.build.testflight.version.clone(),
         source: prepare(&c.root, &tag_name(&head), &head).unwrap(),
         published: false,
     });
@@ -363,4 +383,38 @@ fn history_must_be_available_and_refusals_cannot_advance_the_cursor() {
     assert!(!state.pending.unwrap().published);
     assert_eq!(state.previous_tag, "previous");
     assert!(git(&c.root, &["ls-remote", "--tags", &remote]).is_empty());
+}
+
+#[test]
+fn scheduled_restart_rechecks_host_credentials_before_resuming() {
+    let (_dir, mut c, remote) = repository();
+    let a = c.automatic.as_ref().unwrap();
+    fs::write(&a.policy, serde_json::to_vec(&fixtures::policy()).unwrap()).unwrap();
+    let _store = Store::open(&a.database, fixtures::policy()).unwrap();
+    git(
+        &c.root,
+        &[
+            "config",
+            &format!("url.{remote}.insteadOf"),
+            &format!("https://github.com/{}.git", c.repository),
+        ],
+    );
+    let head = advance(&c, &remote);
+    let status = cycle(
+        &c,
+        &remote,
+        true,
+        || Ok(observed(std::slice::from_ref(&head), true)),
+        |_| Ok(true),
+        |_, _| Err("interrupted".into()),
+    );
+    assert_eq!(status.unwrap_err(), "interrupted");
+    let path = c.directory.join("automatic.json");
+    let pending = fs::read(&path).unwrap();
+    c.build.testflight.private_key_path = c.directory.join("absent/AuthKey_KEY.p8");
+    assert!(run(&c, true)
+        .unwrap_err()
+        .contains("local App Store Connect key"));
+    assert_eq!(fs::read(&path).unwrap(), pending);
+    assert!(!receipt_path(&c, &tag_name(&head)).exists());
 }

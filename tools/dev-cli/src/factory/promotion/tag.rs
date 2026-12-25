@@ -155,17 +155,26 @@ fn receipt_path(c: &Config, tag: &str) -> PathBuf {
     c.directory.join(format!("tag-{}.json", hash(&tag)))
 }
 
-fn destination(c: &Config) -> String {
+fn audience(c: &Config) -> [&str; 6] {
     let tf = &c.build.testflight;
-    hash(&(
+    [
         &c.repository,
         &tf.bundle_id,
         &tf.app_id,
         &tf.group_id,
         &tf.internal_group,
         &tf.tester_id,
-        &tf.version,
-    ))
+    ]
+}
+
+// Preserve the original seven-element receipt encoding across app upgrades.
+fn receipt_destination(c: &Config, version: &str) -> String {
+    let [repo, bundle, app, group, name, tester] = audience(c);
+    hash(&[repo, bundle, app, group, name, tester, version])
+}
+
+fn destination(c: &Config) -> String {
+    receipt_destination(c, &c.build.testflight.version)
 }
 
 fn deliver(

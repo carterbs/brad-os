@@ -72,6 +72,7 @@ impl Automatic {
 #[serde(deny_unknown_fields)]
 struct Pending {
     tag: String,
+    version: String,
     source: Source,
     published: bool,
 }
@@ -87,7 +88,7 @@ struct Progress {
 fn boundary(c: &Config, tag: &str) -> Result<String, String> {
     let r = read(&receipt_path(c, tag))?.ok_or("missing previous release receipt")?;
     if r.tag != tag
-        || r.destination != destination(c)
+        || r.destination != receipt_destination(c, &r.version)
         || !git::valid_sha(&r.source.commit)
         || r.upload != WriteState::Confirmed
         || r.assignment != WriteState::Confirmed
@@ -244,13 +245,13 @@ fn cycle(
             serde_json::from_slice(&bytes).map_err(|_| "invalid automatic release state")?
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Progress {
-            destination: destination(c),
+            destination: hash(&audience(c)),
             previous_tag: a.previous_tag.clone(),
             pending: None,
         },
         _ => return Err("cannot read automatic release state".into()),
     };
-    if state.destination != destination(c) {
+    if state.destination != hash(&audience(c)) {
         return Err("automatic destination changed".into());
     }
     let last = boundary(c, &state.previous_tag)?;
@@ -275,6 +276,7 @@ fn cycle(
         }
         state.pending = Some(Pending {
             source: prepare(&c.root, &tag, &head)?,
+            version: c.build.testflight.version.clone(),
             tag,
             published: false,
         });
@@ -288,6 +290,10 @@ fn cycle(
         || tag != tag_name(&source.commit)
     {
         return Err("invalid pending tag".into());
+    }
+    let completed = read(&receipt_path(c, &tag))?.filter(|r| r.receipt.is_some());
+    if pending.version != c.build.testflight.version && completed.is_none() {
+        return Err("in-flight tag version changed".into());
     }
     let reference = format!("refs/tags/{tag}");
     if !execute {
@@ -320,7 +326,10 @@ fn cycle(
         save(&c.directory, &path, &state)?;
     }
     matches_source(&resolve(&c.root, remote, &tag)?, &source)?;
-    let receipt = ship(&tag, &source)?;
+    let receipt = match completed {
+        Some(r) => r,
+        None => ship(&tag, &source)?,
+    };
     matches_source(&receipt.source, &source)?;
     if receipt.tag != tag || boundary(c, &tag)? != source.commit {
         return Err("missing matching automatic delivery receipt".into());
