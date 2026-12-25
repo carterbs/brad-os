@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   createPlanDayExerciseSchema,
+  planDayExerciseOrderSchema,
   createPlanDaySchema,
   createPlanSchema,
   updatePlanDayExerciseSchema,
@@ -158,6 +159,33 @@ describe('plan schemas', () => {
 
       expect(invalidSets.success).toBe(false);
       expect(invalidReps.success).toBe(false);
+    });
+  });
+
+  describe('plan day exercise order schema', () => {
+    it('accepts a unique ordered list of exercise ids', () => {
+      const result = planDayExerciseOrderSchema.safeParse({
+        exercise_ids: ['exercise-a', 'exercise_b'],
+      });
+
+      expect(result.success).toBe(true);
+    });
+
+    it('rejects duplicate, malformed, and unexpected order fields', () => {
+      const duplicate = planDayExerciseOrderSchema.safeParse({
+        exercise_ids: ['exercise-a', 'exercise-a'],
+      });
+      const malformed = planDayExerciseOrderSchema.safeParse({
+        exercise_ids: ['exercise with spaces'],
+      });
+      const extraField = planDayExerciseOrderSchema.safeParse({
+        exercise_ids: ['exercise-a'],
+        name: 'Changed program name',
+      });
+
+      expect(duplicate.success).toBe(false);
+      expect(malformed.success).toBe(false);
+      expect(extraField.success).toBe(false);
     });
   });
 });

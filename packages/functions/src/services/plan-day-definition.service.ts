@@ -6,7 +6,7 @@ import type {
 } from 'firebase-admin/firestore';
 import { getCollectionName } from '../firebase.js';
 import type { PlanDayDefinition } from '../schemas/plan.schema.js';
-import { ConflictError, NotFoundError } from '../types/errors.js';
+import { ConflictError, NotFoundError, ValidationError } from '../types/errors.js';
 import {
   calculateProgression,
   calculateScheduledDate,
@@ -262,5 +262,96 @@ export async function savePlanDay(
       id: day.id,
       workout_ids: sessions.map((session) => session.ref.id),
     };
+  });
+}
+
+export async function reorderPlanDayExercises(
+  db: Firestore,
+  planId: string,
+  dayId: string,
+  exerciseIds: string[],
+  today: string
+): Promise<{ id: string; workout_ids: string[] }> {
+  const dayRef = db.collection(getCollectionName('plan_days')).doc(dayId);
+  const entryCollection = db.collection(getCollectionName('plan_day_exercises'));
+
+  return db.runTransaction(async (tx) => {
+    const plan = await tx.get(db.collection(getCollectionName('plans')).doc(planId));
+    if (!plan.exists) throw new NotFoundError('Plan', planId);
+
+    const day = await tx.get(dayRef);
+    if (!day.exists || day.get('plan_id') !== planId) {
+      throw new NotFoundError('PlanDay', dayId);
+    }
+
+    const entries = await tx.get(entryCollection.where('plan_day_id', '==', dayId));
+    const currentRows = [...entries.docs].sort(
+      (left, right) => Number(left.get('sort_order')) - Number(right.get('sort_order'))
+    );
+    const currentIds = currentRows.map((row) => String(row.get('exercise_id')));
+    const requestedIds = new Set(exerciseIds);
+    if (
+      requestedIds.size !== exerciseIds.length ||
+      currentIds.length !== exerciseIds.length ||
+      new Set(currentIds).size !== currentIds.length ||
+      currentIds.some((id) => !requestedIds.has(id))
+    ) {
+      throw new ValidationError(
+        'Exercise order must contain every current plan-day exercise exactly once'
+      );
+    }
+
+    const definition: PlanDayDefinition = {
+      name: String(day.get('name')),
+      day_of_week: Number(day.get('day_of_week')) as PlanDayDefinition['day_of_week'],
+      sort_order: Number(day.get('sort_order')),
+      exercises: exerciseIds.map((exerciseId) => {
+        const row = currentRows.find((item) => item.get('exercise_id') === exerciseId);
+        if (!row) {
+          throw new ValidationError(
+            'Exercise order must contain every current plan-day exercise exactly once'
+          );
+        }
+        return {
+          exercise_id: exerciseId,
+          sets: Number(row.get('sets')),
+          reps: Number(row.get('reps')),
+          weight: Number(row.get('weight')),
+          rest_seconds: Number(row.get('rest_seconds') ?? 60),
+          min_reps: Number(row.get('min_reps') ?? 8),
+          max_reps: Number(row.get('max_reps') ?? 12),
+        };
+      }),
+    };
+    const sessions = await upcomingSessions(db, tx, planId, dayId, definition, false, today);
+    const result = { id: dayId, workout_ids: sessions.map((session) => session.ref.id) };
+    if (currentIds.every((id, index) => id === exerciseIds[index])) return result;
+
+    const workouts = await tx.get(
+      db.collection(getCollectionName('workouts')).where('plan_day_id', '==', dayId)
+    );
+    const changing = new Set(result.workout_ids);
+    const snapshot = {
+      name: String(day.get('name')),
+      exercises: currentRows.map((row) => ({
+        exercise_id: String(row.get('exercise_id')),
+        rest_seconds: Number(row.get('rest_seconds') ?? 60),
+      })),
+    };
+    for (const workout of workouts.docs) {
+      if (!changing.has(workout.id) && !workout.get('plan_day_snapshot')) {
+        tx.update(workout.ref, { plan_day_snapshot: snapshot });
+      }
+    }
+
+    const rowsByExerciseId = new Map(
+      currentRows.map((row) => [String(row.get('exercise_id')), row])
+    );
+    exerciseIds.forEach((exerciseId, sortOrder) => {
+      const row = rowsByExerciseId.get(exerciseId);
+      if (row) tx.update(row.ref, { sort_order: sortOrder });
+    });
+
+    return result;
   });
 }

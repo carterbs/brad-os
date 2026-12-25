@@ -162,6 +162,7 @@ struct PlanDetailView: View {
     @State private var showingEditComingSoon: Bool = false
     @State private var isDeleting: Bool = false
     @State private var hasActiveMesocycle: Bool = false
+    @State private var editingDay: PlanDay?
 
     var body: some View {
         ScrollView {
@@ -227,6 +228,13 @@ struct PlanDetailView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text("Plan editing is not yet available. This feature is coming in a future update.")
+        }
+        .sheet(item: $editingDay) { day in
+            PlanDayExerciseOrderEditor(planId: planId, day: day) {
+                Task { await loadPlan() }
+            }
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
         }
         .task {
             await loadPlan()
@@ -306,7 +314,9 @@ struct PlanDetailView: View {
             SectionHeader(title: "Workout Days")
 
             ForEach(days) { day in
-                PlanDayCard(day: day)
+                PlanDayCard(day: day) {
+                    editingDay = day
+                }
             }
         }
     }

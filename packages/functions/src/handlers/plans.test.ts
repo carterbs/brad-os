@@ -20,6 +20,10 @@ const mockPlanDayRepo = createMockPlanDayRepository();
 const mockPlanDayExerciseRepo = createMockPlanDayExerciseRepository();
 const mockMesocycleRepo = createMockMesocycleRepository();
 const mockExerciseRepo = createMockExerciseRepository();
+const mockPlanDayDefinitionService = vi.hoisted(() => ({
+  savePlanDay: vi.fn(),
+  reorderPlanDayExercises: vi.fn(),
+}));
 
 vi.mock('../repositories/index.js', () => ({
   PlanRepository: vi.fn().mockImplementation(() => mockPlanRepo),
@@ -37,6 +41,8 @@ const mockPlanModificationService = {
 vi.mock('../services/index.js', () => ({
   getPlanModificationService: (): typeof mockPlanModificationService => mockPlanModificationService,
 }));
+
+vi.mock('../services/plan-day-definition.service.js', () => mockPlanDayDefinitionService);
 
 // Import after mocks
 import { plansApp } from './plans.js';
@@ -683,6 +689,42 @@ describe('Plans Handler', () => {
 
       expect(response.status).toBe(404);
       expect(body.error?.code).toBe('NOT_FOUND');
+    });
+  });
+
+  describe('PUT /plans/:planId/days/:dayId/exercise-order', () => {
+    it('persists an order-only update with the local day boundary', async () => {
+      mockPlanDayDefinitionService.reorderPlanDayExercises.mockClear();
+      const result = { id: 'day-123', workout_ids: ['workout-1'] };
+      mockPlanDayDefinitionService.reorderPlanDayExercises.mockResolvedValue(result);
+
+      const response = await request(plansApp)
+        .put('/plan-123/days/day-123/exercise-order')
+        .set('x-timezone-offset', '0')
+        .send({ exercise_ids: ['exercise-b', 'exercise-a'] });
+
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({ success: true, data: result });
+      expect(mockPlanDayDefinitionService.reorderPlanDayExercises).toHaveBeenCalledWith(
+        undefined,
+        'plan-123',
+        'day-123',
+        ['exercise-b', 'exercise-a'],
+        expect.any(String)
+      );
+    });
+
+    it('rejects duplicate or unsupported fields before opening a transaction', async () => {
+      mockPlanDayDefinitionService.reorderPlanDayExercises.mockClear();
+      const response = await request(plansApp)
+        .put('/plan-123/days/day-123/exercise-order')
+        .set('x-timezone-offset', '0')
+        .send({ exercise_ids: ['exercise-a', 'exercise-a'], name: 'Changed plan' });
+      const body = response.body as ApiResponse;
+
+      expect(response.status).toBe(400);
+      expect(body.error?.code).toBe('VALIDATION_ERROR');
+      expect(mockPlanDayDefinitionService.reorderPlanDayExercises).not.toHaveBeenCalled();
     });
   });
 });

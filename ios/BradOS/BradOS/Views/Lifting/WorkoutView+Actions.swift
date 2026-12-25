@@ -11,8 +11,9 @@ extension WorkoutView {
         error = nil
 
         do {
-            workout = try await apiClient.getWorkout(id: workoutId)
+            let loadedWorkout = try await apiClient.getWorkout(id: workoutId)
             let storedState = stateManager.loadState(for: workoutId)
+            workout = loadedWorkout.applyingExerciseOrder(storedState?.exerciseOrder)
 
             // Handle state based on workout status
             if let workout = workout {

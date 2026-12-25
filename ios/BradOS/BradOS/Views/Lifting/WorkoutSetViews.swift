@@ -36,6 +36,7 @@ struct ExerciseCard: View {
                     Text(exercise.exerciseName)
                         .font(.headline)
                         .foregroundColor(Theme.textPrimary)
+                        .accessibilityIdentifier("exercise-name-\(exercise.exerciseId)")
 
                     Text("Rest: \(exercise.formattedRestTime)")
                         .font(.caption)
@@ -302,6 +303,7 @@ struct SetRow: View {
                     .foregroundColor(Theme.textSecondary)
             }
             .frame(width: 44)
+            .accessibilityIdentifier("set-log-\(workoutSet.id)")
         } else if workoutSet.status == .pending && isEditable && !canLog {
             // Show disabled circle for pending sets that can't be logged yet
             Image(systemName: "circle")
