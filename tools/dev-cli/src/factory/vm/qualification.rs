@@ -23,6 +23,8 @@ pub(super) fn version(root: &Path) -> io::Result<String> {
     digest.update(include_bytes!("usage.rs"));
     digest.update(include_bytes!("explore.rs"));
     digest.update(explore::SOURCE);
+    digest.update(include_bytes!("explore/telemetry.rs"));
+    digest.update(include_bytes!("explore/mcp.rs"));
     digest.update(include_bytes!("supervisor.rs"));
     digest.update(include_bytes!("proof.rs"));
     for input in INPUTS {

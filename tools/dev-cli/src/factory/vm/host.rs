@@ -299,19 +299,28 @@ fn run_traced(
             )
             .spawn()?;
             let result = controller.drive(
-                &job,
+                queued,
                 || permit.active() && matches!(runner.try_wait(), Ok(None)),
-                |index| {
-                    let step = tart(
+                |index, action| {
+                    // Frame actions through stdin. No mutable shared paths or
+                    // private text in host or guest process arguments.
+                    use std::io::Seek;
+                    let mut input = tempfile::tempfile_in(root)?;
+                    input.write_all(action)?;
+                    input.write_all(b"\n")?;
+                    input.rewind()?;
+                    let mut step = tart(
                         root,
                         &[
                             "exec",
+                            "-i",
                             vm.name,
                             "/Volumes/My Shared Files/kit/factory-vm",
                             "--guest-step",
                             &index.to_string(),
                         ],
                     );
+                    step.stdin(input);
                     capture(step, 35, permit)
                 },
             );

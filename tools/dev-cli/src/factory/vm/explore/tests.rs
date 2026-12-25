@@ -4,6 +4,8 @@ use super::*;
 fn accept_only_named_simulator_interactions() {
     for input in [
         r#"{"operation":"inspect"}"#,
+        r#"{"operation":"tap_at","frame":0,"x":0.5,"y":0.3}"#,
+        r#"{"operation":"type_focused","frame":1,"text":"42"}"#,
         r#"{"operation":"tap","label":"Profile","element":"button"}"#,
         r#"{"operation":"type","label":"Reps","text":"10"}"#,
         r#"{"operation":"swipe","direction":"up"}"#,
@@ -13,6 +15,9 @@ fn accept_only_named_simulator_interactions() {
     }
     for input in [
         r#"{"operation":"shell"}"#,
+        r#"{"operation":"tap_at","frame":0,"x":-0.1,"y":0.3}"#,
+        r#"{"operation":"tap_at","frame":0,"x":0.5,"y":1}"#,
+        r#"{"operation":"type_focused","frame":1,"text":""}"#,
         r#"{"operation":"inspect","device":"other"}"#,
         r#"{"operation":"tap","label":"","element":"button"}"#,
         r#"{"operation":"tap","label":"a","element":"unknown"}"#,
@@ -54,7 +59,13 @@ fn diagnostic_round_trip_is_bound_to_worker_tree_and_sequence() {
     git(&["add", "package.json"]);
     fs::write(repo.join("explore-run"), "").unwrap();
     let dir = repo.join("session");
-    let lease = integration::synthetic_lease(repo, "owner".into());
+    integration::synthetic_guest(repo);
+    fs::create_dir_all(repo.join("receipts/0")).unwrap();
+    let receipt = repo.join("receipts/0/latest");
+    fs::write(&receipt, "previous").unwrap();
+    let (mut lease, listener) = Lease::reserve().unwrap();
+    lease.durable = true;
+    lease.lab(listener, "owner".into(), repo.to_owned());
     let key = lease.credential();
     std::thread::scope(|scope| {
         let run = scope.spawn(|| start_with(key, &dir, repo));
@@ -73,6 +84,7 @@ fn diagnostic_round_trip_is_bound_to_worker_tree_and_sequence() {
         fs::write(dir.join("session"), session).unwrap();
         assert!(call(r#"{"operation":"swipe","direction":"up"}"#).is_err());
         call(inspect).unwrap();
+        assert!(call(r#"{"operation":"tap_at","frame":1,"x":0.5,"y":0.5}"#).is_err());
         assert_eq!(fs::read(dir.join("frame-0.txt")).unwrap(), b"Profile");
         fs::write(dir.join("next"), "0").unwrap();
         assert!(call(inspect).is_err());
@@ -80,12 +92,14 @@ fn diagnostic_round_trip_is_bound_to_worker_tree_and_sequence() {
         fs::write(repo.join("package.json"), "[]").unwrap();
         git(&["add", "package.json"]);
         assert!(call(inspect).is_err());
+        call(r#"{"operation":"stop"}"#).unwrap();
         fs::write(repo.join("package.json"), "{}").unwrap();
         git(&["add", "package.json"]);
-        call(r#"{"operation":"stop"}"#).unwrap();
         run.join().unwrap().unwrap();
         assert!(call(inspect).is_err());
         assert!(!dir.join("proof").exists());
+        assert_eq!(fs::read(&receipt).unwrap(), b"pending");
+        assert_eq!(fs::read_dir(repo.join("receipts/0")).unwrap().count(), 1);
     });
 }
 
@@ -147,14 +161,35 @@ fn sandbox_exploration() {
             }
         }
         eprintln!("First frame after {}s", start.elapsed().as_secs());
+        // A human or visual agent can choose each next action from the PNG
+        // instead of replaying the scripted lab journey. Never accept argv.
+        if std::env::var("VM_VISUAL_LAB").as_deref() == Ok("1") {
+            let frames = work.join("frames");
+            let opened = Instant::now();
+            for index in 0.. {
+                let file = frames.join(format!("after-{index}.json"));
+                while !file.exists() {
+                    assert!(
+                        opened.elapsed().as_secs() < 220 && runner.try_wait().unwrap().is_none()
+                    );
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                let command = action(&bounded(&file, 4096).unwrap()).unwrap();
+                if matches!(command, Action::Stop {}) {
+                    assert!(index > 0);
+                    return;
+                }
+                assert!(call(&serde_json::to_string(&command).unwrap()));
+            }
+        }
         let commands = [
             (
                 r#"{"operation":"tap","element":"button","label":"Profile"}"#,
                 "Strava",
             ),
             (
-                r#"{"operation":"tap","element":"button","label":"Strava"}"#,
-                "Developer: Inject Tokens",
+                r#"{"operation":"tap_at","frame":1,"x":0.38,"y":0.304}"#,
+                "Connect with Strava",
             ),
             (
                 r#"{"operation":"swipe","direction":"up"}"#,
@@ -162,7 +197,7 @@ fn sandbox_exploration() {
             ),
             (
                 r#"{"operation":"tap","element":"button","label":"Developer: Inject Tokens"}"#,
-                "Athlete ID",
+                "Developer: Inject Tokens",
             ),
             (r#"{"operation":"swipe","direction":"up"}"#, "Athlete ID"),
             (
@@ -170,15 +205,26 @@ fn sandbox_exploration() {
                 "424242",
             ),
         ];
+        let mut frame = 0;
         for (i, (cmd, expected)) in commands.iter().enumerate() {
             let step = Instant::now();
-            assert!(call(cmd));
-            let tree =
-                fs::read_to_string(work.join(format!("frames/frame-{}.txt", i + 1))).unwrap();
-            assert!(
-                tree.contains(expected) && !tree.starts_with("Action failed"),
-                "unexpected screen at {i}"
-            );
+            let mut input: serde_json::Value = serde_json::from_str(cmd).unwrap();
+            if input.get("frame").is_some() {
+                input["frame"] = frame.into();
+            }
+            assert!(call(&input.to_string()));
+            loop {
+                frame += 1;
+                let tree =
+                    fs::read_to_string(work.join(format!("frames/frame-{frame}.txt"))).unwrap();
+                assert!(!tree.starts_with("Action failed"), "action failed at {i}");
+                if tree.contains(expected) {
+                    break;
+                }
+                assert!(step.elapsed().as_secs() < 18, "unexpected screen at {i}");
+                // Poll only the postcondition. Never repeat the input.
+                assert!(call(r#"{"operation":"inspect"}"#));
+            }
             eprintln!("Step {i} took {}ms", step.elapsed().as_millis());
         }
     }));
@@ -211,12 +257,12 @@ fn fixed_guest_step_binds_the_created_phone_and_test_container() {
         Ok(dir.to_str().unwrap().as_bytes().to_vec())
     };
     fs::write(dir.join("Journey.swift"), "other").unwrap();
-    assert!(step_in(0, dir, &phone, resolve, io::sink()).is_err());
+    assert!(step_in(0, dir, &phone, resolve, io::empty(), io::sink()).is_err());
     fs::write(dir.join("Journey.swift"), SOURCE).unwrap();
     fs::write(&phone, "booted").unwrap();
-    assert!(step_in(0, dir, &phone, resolve, io::sink()).is_err());
+    assert!(step_in(0, dir, &phone, resolve, io::empty(), io::sink()).is_err());
     fs::write(&phone, device).unwrap();
-    fs::write(dir.join("action.json"), br#"{"operation":"inspect"}"#).unwrap();
+    let input = br#"{"operation":"inspect"}"#;
     fs::create_dir(dir.join("tmp")).unwrap();
     let mut reply = Vec::new();
     std::thread::scope(|scope| {
@@ -225,8 +271,50 @@ fn fixed_guest_step_binds_the_created_phone_and_test_container() {
             fs::write(dir.join("tmp/image-0.png"), b"\x89PNG\r\n\x1a\n").unwrap();
             fs::write(dir.join("tmp/tree-0.txt"), "screen").unwrap();
         });
-        step_in(0, dir, &phone, resolve, &mut reply).unwrap();
+        step_in(0, dir, &phone, resolve, &input[..], &mut reply).unwrap();
     });
     save(dir, 0, &reply).unwrap();
     assert_eq!(fs::read(dir.join("frame-0.txt")).unwrap(), b"screen");
+}
+
+#[test]
+fn two_clients_cannot_take_the_same_simulator_and_disconnect_releases_it() {
+    use std::net::TcpStream;
+    let root = tempfile::tempdir().unwrap();
+    let repo = root.path();
+    let lease = integration::synthetic_lease(repo, "single-owner".into());
+    fs::write(repo.join("explore-run"), "").unwrap();
+    let (port, token) = lease.credential().split_once('.').unwrap();
+    let open = |client: &[u8]| {
+        let mut stream = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(15)))
+            .unwrap();
+        let marker = format!("\0factory-explore-v1 {}", hex(client));
+        let body = [
+            &(marker.len() as u32).to_be_bytes()[..],
+            marker.as_bytes(),
+            b"archive",
+        ]
+        .concat();
+        write!(stream,"POST /qa HTTP/1.1\r\nAuthorization: Bearer {token}\r\nX-Factory-Tree: {}\r\nContent-Length: {}\r\n\r\n","a".repeat(40),body.len()).unwrap();
+        stream.write_all(&body).unwrap();
+        stream
+    };
+    let first = open(b"one");
+    let mut second = open(b"two");
+    let mut reply = String::new();
+    second.read_to_string(&mut reply).unwrap();
+    assert!(reply.starts_with("HTTP/1.1 403"));
+    drop(first);
+    let start = Instant::now();
+    loop {
+        let ops = fs::read_to_string(repo.join("operations")).unwrap();
+        if ops.contains("delete factory-qa-1") {
+            assert_eq!(ops.matches("clone factory-base").count(), 1);
+            break;
+        }
+        assert!(start.elapsed().as_secs() < 10);
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }

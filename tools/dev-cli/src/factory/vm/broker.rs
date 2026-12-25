@@ -241,7 +241,11 @@ impl Lease {
                     let _ = respond(stream, "409 Conflict", b"");
                     continue;
                 };
+                if exploring.is_some() && stream.set_nonblocking(true).is_err() {
+                    continue;
+                }
                 let controller = exploring.map(|id| explore::Controller {
+                    owner: &stream,
                     listener: &listener,
                     token: &token,
                     tree: tree.as_deref().unwrap_or_default(),
@@ -256,7 +260,10 @@ impl Lease {
                         }
                         host::run(&root, &job, &body, controller.as_ref(), &usage, || {
                             ready()?;
-                            require(job.active(), "VM admission closed")
+                            require(
+                                job.active() && controller.as_ref().is_none_or(|c| c.connected()),
+                                "VM admission closed",
+                            )
                         })
                     })
                     .and_then(|data| {
@@ -274,6 +281,9 @@ impl Lease {
                         }
                         Ok(data)
                     });
+                if exploring.is_some() && stream.set_nonblocking(false).is_err() {
+                    continue;
+                }
                 finish(stream, run, &permit, until, started, result);
                 last_attempt = Some(Instant::now());
             }

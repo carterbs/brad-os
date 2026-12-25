@@ -1,13 +1,22 @@
 //! Diagnostic-only simulator interactions. These frames are never evidence.
 use super::*;
 
+mod mcp;
+mod telemetry;
 #[cfg(test)]
 mod tests;
+
+pub(super) fn serve() -> io::Result<()> {
+    mcp::serve()
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
     Inspect {},
+    TapId { frame: u32, label: String },
+    TapAt { frame: u32, x: f64, y: f64 },
+    TypeFocused { frame: u32, text: String },
     Tap { element: Element, label: String },
     Type { label: String, text: String },
     Swipe { direction: Direction },
@@ -37,11 +46,13 @@ fn action(bytes: &[u8]) -> io::Result<Action> {
         serde_json::from_slice(bytes).map_err(|_| Error::other("invalid simulator action"))?;
     let valid = |s: &str| !s.trim().is_empty() && s.len() <= 256 && !s.contains(char::is_control);
     let ok = match &action {
-        Action::Tap { label, .. } => valid(label),
+        Action::TapAt { x, y, .. } => *x > 0.0 && *x < 1.0 && *y > 0.0 && *y < 1.0,
+        Action::TypeFocused { text, .. } => valid(text),
+        Action::TapId { label, .. } | Action::Tap { label, .. } => valid(label),
         Action::Type { label, text } => valid(label) && valid(text),
         _ => true,
     };
-    require(ok, "invalid simulator label or text")?;
+    require(ok, "invalid simulator coordinates, label or text")?;
     Ok(action)
 }
 
@@ -98,6 +109,7 @@ pub(super) fn step(index: u32) -> io::Result<()> {
         Path::new("/Volumes/My Shared Files/job"),
         Path::new("/private/tmp/qa/explore-phone"),
         output,
+        io::stdin(),
         io::stdout(),
     )
 }
@@ -107,6 +119,7 @@ fn step_in(
     job: &Path,
     phone: &Path,
     resolve: impl FnOnce(&mut Command) -> io::Result<Vec<u8>>,
+    input: impl Read,
     writer: impl Write,
 ) -> io::Result<()> {
     require(
@@ -131,7 +144,11 @@ fn step_in(
     ]))?;
     let folder = Path::new(std::str::from_utf8(&path).map_err(Error::other)?.trim()).join("tmp");
     require(folder.is_absolute(), "invalid simulator container")?;
-    let command = action(&bounded(&job.join("action.json"), 4096)?)?;
+    let mut bytes = Vec::new();
+    use io::BufRead;
+    io::BufReader::new(input.take(4097)).read_until(b'\n', &mut bytes)?;
+    require(bytes.len() <= 4096, "oversized action")?;
+    let command = action(&bytes)?;
     serde_json::to_writer(writer, &exchange(&folder, index, command)?)?;
     Ok(())
 }
@@ -154,17 +171,21 @@ pub(super) fn control(dir: &Path, command: &str) -> io::Result<()> {
 fn control_with(lease: &str, dir: &Path, command: &str, repo: &Path) -> io::Result<()> {
     let session = fs::read_to_string(dir.join("session"))?;
     let tree = fs::read_to_string(dir.join("tree"))?;
-    let checked = git_output(
-        Command::new("/usr/bin/git")
-            .current_dir(repo)
-            .env_remove(ENV)
-            .arg("write-tree"),
-        "staged tree",
-    )?;
-    require(
-        checked == format!("{tree}\n").as_bytes(),
-        "changed staged tree, restart exploration",
-    )?;
+    let command = action(command.as_bytes())?;
+    // A stale build must still be releasable by its original owner.
+    if !matches!(command, Action::Stop {}) {
+        let checked = git_output(
+            Command::new("/usr/bin/git")
+                .current_dir(repo)
+                .env_remove(ENV)
+                .arg("write-tree"),
+            "staged tree",
+        )?;
+        require(
+            checked == format!("{tree}\n").as_bytes(),
+            "changed staged tree, restart exploration",
+        )?;
+    }
     let next = dir.join("next");
     let index = fs::read_to_string(&next)?
         .parse::<u32>()
@@ -172,7 +193,7 @@ fn control_with(lease: &str, dir: &Path, command: &str, repo: &Path) -> io::Resu
     let input = Input {
         session,
         index,
-        command: action(command.as_bytes())?,
+        command,
     };
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
     file.write_all(&(CONTROL.len() as u32).to_be_bytes())?;
@@ -192,7 +213,7 @@ fn control_with(lease: &str, dir: &Path, command: &str, repo: &Path) -> io::Resu
             .ok_or(Error::other("sequence overflow"))?
             .to_string(),
     )?;
-    println!("Diagnostic frame {index} saved");
+    eprintln!("Diagnostic frame {index} saved");
     Ok(())
 }
 
@@ -258,6 +279,7 @@ pub(super) fn session(swift: &[u8]) -> io::Result<Option<&str>> {
 }
 
 pub(super) struct Controller<'a> {
+    pub(super) owner: &'a std::net::TcpStream,
     pub(super) listener: &'a std::net::TcpListener,
     pub(super) token: &'a str,
     pub(super) tree: &'a str,
@@ -292,18 +314,33 @@ impl Controller<'_> {
             input.session == self.session && input.index == index,
             "stale diagnostic request",
         )?;
+        if let Action::TapId { frame, .. }
+        | Action::TapAt { frame, .. }
+        | Action::TypeFocused { frame, .. } = &input.command
+        {
+            require(
+                index.checked_sub(1) == Some(*frame),
+                "stale simulator frame",
+            )?;
+        }
         action(&serde_json::to_vec(&input.command)?)
+    }
+
+    pub(super) fn connected(&self) -> bool {
+        // The original POST is complete. Its client must still be waiting.
+        matches!(self.owner.peek(&mut [0]), Err(e) if e.kind()==io::ErrorKind::WouldBlock)
     }
 
     pub(super) fn drive(
         &self,
-        job: &Path,
+        queued: Instant,
         mut active: impl FnMut() -> bool,
-        mut step: impl FnMut(u32) -> io::Result<Vec<u8>>,
+        mut step: impl FnMut(u32, &[u8]) -> io::Result<Vec<u8>>,
     ) -> io::Result<Vec<u8>> {
+        let mut telemetry = telemetry::Telemetry::since(queued);
         let mut index = 0;
         let start = Instant::now();
-        while start.elapsed().as_secs() < 1200 && active() {
+        while start.elapsed().as_secs() < 1200 && active() && self.connected() {
             let stream = match self.listener.accept() {
                 Ok((stream, _)) => stream,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -317,20 +354,22 @@ impl Controller<'_> {
                 continue;
             };
             (self.check)()?;
-            require(active(), "exploration ended")?;
+            require(active() && self.connected(), "exploration ended")?;
+            let step_started = Instant::now();
             if matches!(command, Action::Stop {}) {
                 broker::respond(stream, "200 OK", b"closed")?;
-                return Ok(b"closed".to_vec());
+                let result = Ok(b"closed".to_vec());
+                telemetry.record(index, &command, step_started.elapsed(), &result);
+                return result;
             }
             if index == 0 && !matches!(command, Action::Inspect {}) {
                 broker::respond(stream, "409 Conflict", b"")?;
                 continue;
             }
-            fs::write(job.join("action.json"), serde_json::to_vec(&command)?)?;
-            let result = step(index);
-            fs::remove_file(job.join("action.json"))?;
+            let result = step(index, &serde_json::to_vec(&command)?);
             (self.check)()?;
-            require(active(), "exploration ended")?;
+            require(active() && self.connected(), "exploration ended")?;
+            telemetry.record(index, &command, step_started.elapsed(), &result);
             match result {
                 Ok(bytes) => {
                     broker::respond(stream, "200 OK", &bytes)?;
