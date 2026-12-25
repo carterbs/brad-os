@@ -144,7 +144,7 @@ fn enroll_at(
         activation: Some(activation),
     };
     require(owner.valid(), "invalid candidate run or source")?;
-    journal::transact(&ledger(root), |prior: Option<Registered>| {
+    journal::ownership_transact(&ledger(root), |prior: Option<Registered>| {
         if let Some(record) = prior {
             if record.active(&record.owner, at)
                 && record.owner.qa_run == qa_run
@@ -182,7 +182,7 @@ fn exact(prior: Option<Registered>, enrollment: &Enrollment, utc: u64) -> io::Re
 
 pub(in crate::factory) fn reserve(root: &Path, enrollment: &Enrollment) -> io::Result<Lease> {
     exact(
-        journal::read(&ledger(root)).map_err(Error::other)?,
+        journal::ownership_read(&ledger(root)).map_err(Error::other)?,
         enrollment,
         now()?,
     )?;
@@ -212,9 +212,9 @@ pub(in crate::factory) fn bind(
         "candidate run binding mismatch",
     )?;
     private(&receipt_path(root, enrollment.id()))?;
-    let utc = now()?;
-    journal::transact(&ledger(root), |prior: Option<Registered>| {
-        let mut record = exact(prior, enrollment, utc).map_err(|error| error.to_string())?;
+    journal::ownership_transact(&ledger(root), |prior: Option<Registered>| {
+        let mut record = exact(prior, enrollment, now().map_err(|e| e.to_string())?)
+            .map_err(|error| error.to_string())?;
         if record
             .binding
             .as_ref()
@@ -234,7 +234,7 @@ pub(in crate::factory) fn status(
     binding: &Binding,
 ) -> io::Result<()> {
     let record = exact(
-        journal::read(&ledger(root)).map_err(Error::other)?,
+        journal::ownership_read(&ledger(root)).map_err(Error::other)?,
         enrollment,
         now()?,
     )?;
@@ -254,7 +254,7 @@ pub(in crate::factory) fn binding_for_proof(
     root: &Path,
     enrollment: &Enrollment,
 ) -> io::Result<Binding> {
-    journal::read::<Registered>(&ledger(root))
+    journal::ownership_read::<Registered>(&ledger(root))
         .map_err(Error::other)?
         .filter(|record| record.owner == *enrollment)
         .and_then(|record| record.binding)
@@ -263,7 +263,7 @@ pub(in crate::factory) fn binding_for_proof(
 }
 
 pub(in crate::factory) fn revoke(root: &Path, enrollment: &Enrollment) -> io::Result<()> {
-    journal::transact(&ledger(root), |prior: Option<Registered>| {
+    journal::ownership_transact(&ledger(root), |prior: Option<Registered>| {
         let mut record = prior
             .filter(|record| record.owner == *enrollment)
             .ok_or("wrong candidate revocation owner")?;

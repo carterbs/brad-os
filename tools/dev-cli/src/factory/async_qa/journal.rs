@@ -120,6 +120,35 @@ fn save<T: Serialize>(directory: &Path, dir: &File, state: &T) -> Result<(), Str
         .map_err(|_| "uncertain QA journal commit, reload before sending effects".into())
 }
 
+// Only the candidate owner competes with a continuously polling supervisor.
+// Wait for the lock before reading any identity or executing a transition.
+// The supervisor itself and all ordinary journal operations remain nonblocking.
+fn ownership_lock(dir: &File) -> Result<LockedDirectory, String> {
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    loop {
+        match acquire(dir) {
+            Err(e) if e == LOCKED && start.elapsed() < Duration::from_millis(250) => {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            result => return result,
+        }
+    }
+}
+
+pub(crate) fn ownership_read<T: DeserializeOwned>(directory: &Path) -> Result<Option<T>, String> {
+    let dir = owned_directory(directory)?;
+    let _lock = ownership_lock(&dir)?;
+    load(&dir)
+}
+
+pub(crate) fn ownership_transact<T: Serialize + DeserializeOwned, R>(
+    directory: &Path,
+    operation: impl FnOnce(Option<T>) -> Result<(T, R), String>,
+) -> Result<R, String> {
+    transition(directory, ownership_lock, operation)
+}
+
 /// Read the committed snapshot while holding the same lock as writers.
 pub fn read<T: DeserializeOwned>(directory: &Path) -> Result<Option<T>, String> {
     let dir = owned_directory(directory)?;
@@ -132,8 +161,16 @@ pub fn transact<T: Serialize + DeserializeOwned, R>(
     directory: &Path,
     operation: impl FnOnce(Option<T>) -> Result<(T, R), String>,
 ) -> Result<R, String> {
+    transition(directory, acquire, operation)
+}
+
+fn transition<T: Serialize + DeserializeOwned, R>(
+    directory: &Path,
+    lock: fn(&File) -> Result<LockedDirectory, String>,
+    operation: impl FnOnce(Option<T>) -> Result<(T, R), String>,
+) -> Result<R, String> {
     let dir = owned_directory(directory)?;
-    let _lock = acquire(&dir)?;
+    let _lock = lock(&dir)?;
     let (state, result) = operation(load(&dir)?)?;
     save(directory, &dir, &state)?;
     Ok(result)

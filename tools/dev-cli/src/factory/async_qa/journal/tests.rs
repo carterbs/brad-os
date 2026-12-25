@@ -199,3 +199,27 @@ fn crash_before_commit_recovers_previous_state() {
         Some(Counter { count: 2 })
     );
 }
+
+#[test]
+fn ownership_wait_is_bounded_and_never_replays_a_transition() {
+    let temp = private();
+    let path = temp.path();
+    let guard = acquire(&owned_directory(path).unwrap()).unwrap();
+    assert_eq!(ownership_read::<Counter>(path).unwrap_err(), LOCKED);
+    assert_eq!(
+        ownership_transact::<Counter, ()>(path, |_| panic!("locked")).unwrap_err(),
+        LOCKED
+    );
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            drop(guard);
+        });
+        ownership_transact(path, |prior: Option<Counter>| {
+            assert!(prior.is_none());
+            Ok((Counter { count: 1 }, ()))
+        })
+        .unwrap();
+    });
+    assert_eq!(ownership_read::<Counter>(path).unwrap().unwrap().count, 1);
+}
