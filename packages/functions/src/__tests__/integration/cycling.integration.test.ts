@@ -12,17 +12,22 @@
  */
 
 import { createHash } from 'node:crypto';
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, vi } from 'vitest';
 import { type ApiResponse } from '../utils/index.js';
 import { HEALTH_URL, integrationApiUrl } from './api-config.js';
 import { getFirestoreDb } from '../../firebase.js';
 import { CyclingActivityRepository, cyclingActivityIdentityFingerprint } from '../../repositories/cycling-activity.repository.js';
 import { runWithEnvironment } from '../../runtime/environment-context.js';
 import { ConflictError } from '../../types/errors.js';
+import { processStravaActivityEvent } from '../../handlers/strava-webhook.js';
+import * as cyclingService from '../../services/firestore-cycling.service.js';
+import * as stravaService from '../../services/strava.service.js';
 import type {
+  ActivityStreams,
   ActivityStreamData,
   CyclingActivityIdentityEvidence,
   CyclingActivityImport,
+  StravaActivity,
 } from '../../types/cycling.js';
 
 const CYCLING_URL = integrationApiUrl('cycling');
@@ -45,6 +50,8 @@ interface CyclingActivity {
   source: string;
   sourceIdentities?: Record<string, string>;
   identityEvidence?: Record<string, unknown>;
+  peak5MinPower?: number;
+  peak20MinPower?: number;
   createdAt: string;
 }
 
@@ -566,6 +573,392 @@ describe('Cycling API (Integration)', () => {
       distanceMeters: 30500,
       totalWorkKilojoules: 800,
     };
+
+    it('recalculates and invalidates peaks through the authoritative webhook transaction', async () => {
+      const repository = new CyclingActivityRepository();
+      const userId = makeUserId('strava-webhook-peak-refresh');
+      const athleteId = 7246801;
+      const stravaId = 7246802;
+      const startDate = '2026-12-24T12:00:00.000Z';
+      const activityFor = (
+        durationSeconds: number,
+        watts: number,
+        distanceMeters: number,
+        totalWorkKilojoules: number
+      ): StravaActivity => ({
+        id: stravaId,
+        type: 'Ride',
+        moving_time: durationSeconds,
+        elapsed_time: durationSeconds,
+        average_watts: watts,
+        weighted_average_watts: watts,
+        max_watts: watts,
+        distance: distanceMeters,
+        kilojoules: totalWorkKilojoules,
+        start_date: startDate,
+      });
+      const stream = (data: number[]) => ({
+        data,
+        series_type: 'time',
+        original_size: data.length,
+        resolution: 'high',
+      });
+      const streamsFor = (durationSeconds: number, watts: number): ActivityStreams => {
+        const time = Array.from({ length: durationSeconds + 1 }, (_, index) => index);
+        const sampleCount = durationSeconds + 1;
+        return {
+          watts: stream(Array.from({ length: sampleCount }, () => watts)),
+          time: stream(time),
+        };
+      };
+
+      const initialActivity = activityFor(1800, 200, 32000, 840);
+      const initialEvidence: CyclingActivityIdentityEvidence = {
+        startTime: startDate,
+        elapsedSeconds: 1800,
+        distanceMeters: 32000,
+        totalWorkKilojoules: 840,
+      };
+      const ride = await inDevEnvironment(() =>
+        repository.create(
+          userId,
+          createCyclingImport(userId, 'strava', String(stravaId), initialEvidence, {
+            durationMinutes: 30,
+            peak5MinPower: 100,
+            peak20MinPower: 90,
+          })
+        )
+      );
+      const unrelated = await inDevEnvironment(() =>
+        repository.create(
+          userId,
+          createCyclingImport(userId, 'garmin', 'unrelated-ride', nearbyEvidence, {
+            peak5MinPower: 333,
+            peak20MinPower: 300,
+          })
+        )
+      );
+      const unrelatedStreams: Omit<ActivityStreamData, 'createdAt'> = {
+        activityId: unrelated.id,
+        stravaActivityId: 8123456,
+        watts: [155, 160, 165],
+        time: [0, 1, 2],
+        sampleCount: 3,
+      };
+      await inDevEnvironment(() =>
+        repository.saveStreams(userId, unrelated.id, unrelatedStreams)
+      );
+      await inDevEnvironment(() =>
+        cyclingService.setStravaTokens(userId, {
+          accessToken: 'synthetic-access-token',
+          refreshToken: 'synthetic-refresh-token',
+          expiresAt: Math.floor(Date.now() / 1000) + 3600,
+          athleteId,
+        })
+      );
+      await inDevEnvironment(() =>
+        cyclingService.setAthleteToUserMapping(athleteId, userId)
+      );
+
+      let currentActivity = initialActivity;
+      let currentStreams: ActivityStreams = streamsFor(1800, 200);
+      const activityFetch = vi
+        .spyOn(stravaService, 'fetchStravaActivity')
+        .mockImplementation(async () => currentActivity);
+      const streamsFetch = vi
+        .spyOn(stravaService, 'fetchActivityStreams')
+        .mockImplementation(async () => currentStreams);
+
+      const sendUpdate = async (): Promise<void> =>
+        inDevEnvironment(() =>
+          processStravaActivityEvent({
+            aspect_type: 'update',
+            event_time: 1798113600,
+            object_id: stravaId,
+            object_type: 'activity',
+            owner_id: athleteId,
+            subscription_id: 1,
+          })
+        );
+      const readState = async (label: string): Promise<Record<string, unknown>> => {
+        const stored = await inDevEnvironment(() =>
+          repository.findById(userId, ride.id)
+        );
+        const storedStreams = await inDevEnvironment(() =>
+          repository.getStreams(userId, ride.id)
+        );
+        const activityResponse = await fetch(`${CYCLING_URL}/activities/${ride.id}`, {
+          headers: buildJsonHeaders(userId),
+        });
+        const activityBody =
+          (await activityResponse.json()) as ApiResponse<CyclingActivity>;
+        const streamsResponse = await fetch(
+          `${CYCLING_URL}/activities/${ride.id}/streams`,
+          { headers: buildJsonHeaders(userId) }
+        );
+        const streamsBody =
+          (await streamsResponse.json()) as ApiResponse<ActivityStreamData>;
+        expect(activityResponse.status).toBe(200);
+        expect(streamsResponse.status).toBe(200);
+        const firestoreWatts = storedStreams?.watts ?? [];
+        const apiWatts = streamsBody.data.watts ?? [];
+        return {
+          label,
+          activityId: stored?.id ?? null,
+          firestorePeak5MinPower: stored?.peak5MinPower ?? null,
+          firestorePeak20MinPower: stored?.peak20MinPower ?? null,
+          apiPeak5MinPower: activityBody.data.peak5MinPower ?? null,
+          apiPeak20MinPower: activityBody.data.peak20MinPower ?? null,
+          apiHasPeak5MinPower: Object.prototype.hasOwnProperty.call(
+            activityBody.data,
+            'peak5MinPower'
+          ),
+          apiHasPeak20MinPower: Object.prototype.hasOwnProperty.call(
+            activityBody.data,
+            'peak20MinPower'
+          ),
+          firestoreSampleCount: storedStreams?.sampleCount ?? null,
+          apiSampleCount: streamsBody.data.sampleCount,
+          firestoreFirstWatts: firestoreWatts[0] ?? null,
+          firestoreLastWatts: firestoreWatts[firestoreWatts.length - 1] ?? null,
+          apiFirstWatts: apiWatts[0] ?? null,
+          apiLastWatts: apiWatts[apiWatts.length - 1] ?? null,
+          source: stored?.source ?? null,
+          stravaId: stored?.stravaId ?? null,
+        };
+      };
+
+      const observations: Record<string, unknown>[] = [];
+      try {
+        await sendUpdate();
+        observations.push(await readState('1800s-200w'));
+
+        currentStreams = {};
+        await sendUpdate();
+        observations.push(await readState('missing-streams'));
+
+        currentActivity = activityFor(600, 210, 10500, 126);
+        currentStreams = streamsFor(600, 210);
+        await sendUpdate();
+        observations.push(await readState('600s-210w'));
+
+        currentActivity = activityFor(180, 220, 3000, 36);
+        currentStreams = streamsFor(180, 220);
+        await sendUpdate();
+        observations.push(await readState('180s-220w'));
+        await sendUpdate();
+        observations.push(await readState('repeated-180s-220w'));
+
+        const collisionEvidence: CyclingActivityIdentityEvidence = {
+          startTime: '2026-12-24T12:30:00.000Z',
+          elapsedSeconds: 900,
+          distanceMeters: 15000,
+          totalWorkKilojoules: 300,
+        };
+        const collisionOwner = await inDevEnvironment(() =>
+          repository.create(
+            userId,
+            createCyclingImport(
+              userId,
+              'garmin',
+              'identity-collision-owner',
+              collisionEvidence
+            )
+          )
+        );
+        const collisionRefresh = createCyclingImport(
+          userId,
+          'strava',
+          String(stravaId),
+          collisionEvidence
+        );
+        await expect(
+          inDevEnvironment(() =>
+            repository.replaceFromStrava(
+              userId,
+              ride.id,
+              collisionRefresh,
+              {
+                activityId: ride.id,
+                stravaActivityId: stravaId,
+                watts: [220, 220],
+                time: [0, 1],
+                sampleCount: 2,
+              },
+              { peak5MinPower: null, peak20MinPower: null }
+            )
+          )
+        ).rejects.toBeInstanceOf(ConflictError);
+
+        const finalMain = await inDevEnvironment(() =>
+          repository.findById(userId, ride.id)
+        );
+        const finalMainStreams = await inDevEnvironment(() =>
+          repository.getStreams(userId, ride.id)
+        );
+        const finalMainWatts = finalMainStreams?.watts ?? [];
+        const finalMainSnapshot = await inDevEnvironment(() =>
+          getFirestoreDb()
+            .collection('dev_users')
+            .doc(userId)
+            .collection('cyclingActivities')
+            .doc(ride.id)
+            .get()
+        );
+        const finalMainData = finalMainSnapshot.data();
+        const finalUnrelated = await inDevEnvironment(() =>
+          repository.findById(userId, unrelated.id)
+        );
+        const finalUnrelatedStreams = await inDevEnvironment(() =>
+          repository.getStreams(userId, unrelated.id)
+        );
+        const allActivities = await inDevEnvironment(() =>
+          repository.findAllByUser(userId)
+        );
+        const activeIdentity = await inDevEnvironment(() =>
+          identityIndexRef(userId, {
+            startTime: startDate,
+            elapsedSeconds: 180,
+            distanceMeters: 3000,
+            totalWorkKilojoules: 36,
+          }).get()
+        );
+        const activeSource = await inDevEnvironment(() =>
+          sourceIndexRef(userId, 'strava', String(stravaId)).get()
+        );
+        const initialIdentity = await inDevEnvironment(() =>
+          identityIndexRef(userId, initialEvidence).get()
+        );
+        const collisionIdentity = await inDevEnvironment(() =>
+          identityIndexRef(userId, collisionEvidence).get()
+        );
+
+        expect(observations).toEqual([
+          {
+            label: '1800s-200w',
+            activityId: ride.id,
+            firestorePeak5MinPower: 200,
+            firestorePeak20MinPower: 200,
+            apiPeak5MinPower: 200,
+            apiPeak20MinPower: 200,
+            apiHasPeak5MinPower: true,
+            apiHasPeak20MinPower: true,
+            firestoreSampleCount: 1801,
+            apiSampleCount: 1801,
+            firestoreFirstWatts: 200,
+            firestoreLastWatts: 200,
+            apiFirstWatts: 200,
+            apiLastWatts: 200,
+            source: 'strava',
+            stravaId,
+          },
+          {
+            label: 'missing-streams',
+            activityId: ride.id,
+            firestorePeak5MinPower: 200,
+            firestorePeak20MinPower: 200,
+            apiPeak5MinPower: 200,
+            apiPeak20MinPower: 200,
+            apiHasPeak5MinPower: true,
+            apiHasPeak20MinPower: true,
+            firestoreSampleCount: 1801,
+            apiSampleCount: 1801,
+            firestoreFirstWatts: 200,
+            firestoreLastWatts: 200,
+            apiFirstWatts: 200,
+            apiLastWatts: 200,
+            source: 'strava',
+            stravaId,
+          },
+          {
+            label: '600s-210w',
+            activityId: ride.id,
+            firestorePeak5MinPower: 210,
+            firestorePeak20MinPower: null,
+            apiPeak5MinPower: 210,
+            apiPeak20MinPower: null,
+            apiHasPeak5MinPower: true,
+            apiHasPeak20MinPower: false,
+            firestoreSampleCount: 601,
+            apiSampleCount: 601,
+            firestoreFirstWatts: 210,
+            firestoreLastWatts: 210,
+            apiFirstWatts: 210,
+            apiLastWatts: 210,
+            source: 'strava',
+            stravaId,
+          },
+          {
+            label: '180s-220w',
+            activityId: ride.id,
+            firestorePeak5MinPower: null,
+            firestorePeak20MinPower: null,
+            apiPeak5MinPower: null,
+            apiPeak20MinPower: null,
+            apiHasPeak5MinPower: false,
+            apiHasPeak20MinPower: false,
+            firestoreSampleCount: 181,
+            apiSampleCount: 181,
+            firestoreFirstWatts: 220,
+            firestoreLastWatts: 220,
+            apiFirstWatts: 220,
+            apiLastWatts: 220,
+            source: 'strava',
+            stravaId,
+          },
+          {
+            label: 'repeated-180s-220w',
+            activityId: ride.id,
+            firestorePeak5MinPower: null,
+            firestorePeak20MinPower: null,
+            apiPeak5MinPower: null,
+            apiPeak20MinPower: null,
+            apiHasPeak5MinPower: false,
+            apiHasPeak20MinPower: false,
+            firestoreSampleCount: 181,
+            apiSampleCount: 181,
+            firestoreFirstWatts: 220,
+            firestoreLastWatts: 220,
+            apiFirstWatts: 220,
+            apiLastWatts: 220,
+            source: 'strava',
+            stravaId,
+          },
+        ]);
+        expect(finalMain).toMatchObject({
+          id: ride.id,
+          source: 'strava',
+          stravaId,
+        });
+        expect(finalMain?.peak5MinPower).toBeUndefined();
+        expect(finalMain?.peak20MinPower).toBeUndefined();
+        expect(finalMainData).not.toHaveProperty('peak5MinPower');
+        expect(finalMainData).not.toHaveProperty('peak20MinPower');
+        expect(finalMainStreams?.sampleCount).toBe(181);
+        expect(activeIdentity.data()?.['activityId']).toBe(ride.id);
+        expect(initialIdentity.exists).toBe(false);
+        expect(activeSource.data()?.['activityId']).toBe(ride.id);
+        expect(collisionIdentity.data()?.['activityId']).toBe(collisionOwner.id);
+        expect(finalUnrelated).toMatchObject({
+          id: unrelated.id,
+          peak5MinPower: 333,
+          peak20MinPower: 300,
+        });
+        expect(finalUnrelatedStreams).toMatchObject({
+          activityId: unrelated.id,
+          watts: [155, 160, 165],
+          sampleCount: 3,
+        });
+        expect(finalMainWatts[0]).toBe(220);
+        expect(finalMainWatts[finalMainWatts.length - 1]).toBe(220);
+        expect(collisionOwner.id).not.toBe(ride.id);
+        expect(allActivities.filter((activity) => activity.stravaId === stravaId))
+          .toHaveLength(1);
+      } finally {
+        activityFetch.mockRestore();
+        streamsFetch.mockRestore();
+      }
+    });
 
     it('refreshes the same Strava ride and reconciles identity indexes atomically', async () => {
       const repository = new CyclingActivityRepository();

@@ -27,6 +27,7 @@ import { errorHandler } from '../middleware/error-handler.js';
 import { stripPathPrefix } from '../middleware/strip-path-prefix.js';
 import { requireAppCheck } from '../middleware/app-check.js';
 import { asyncHandler } from '../middleware/async-handler.js';
+import type { StravaPeakPowerRefresh } from '../types/cycling.js';
 
 const TAG = '[Strava Webhook]';
 
@@ -705,8 +706,12 @@ async function handleActivityUpdate(
     streams.heartrate?.data.length ??
     0;
   const replacement = { ...processedActivity };
+  let peakPowerRefresh: StravaPeakPowerRefresh | undefined;
 
-  if (streams.watts && streams.time) {
+  if (
+    streams.watts?.data.length &&
+    streams.time?.data.length
+  ) {
     const peak5MinPower = stravaService.calculatePeakPower(
       streams.watts.data,
       streams.time.data,
@@ -717,8 +722,16 @@ async function handleActivityUpdate(
       streams.time.data,
       1200
     );
-    if (peak5MinPower > 0) replacement.peak5MinPower = peak5MinPower;
-    if (peak20MinPower > 0) replacement.peak20MinPower = peak20MinPower;
+    peakPowerRefresh = {
+      peak5MinPower: peak5MinPower > 0 ? peak5MinPower : null,
+      peak20MinPower: peak20MinPower > 0 ? peak20MinPower : null,
+    };
+    if (peakPowerRefresh.peak5MinPower !== null) {
+      replacement.peak5MinPower = peakPowerRefresh.peak5MinPower;
+    }
+    if (peakPowerRefresh.peak20MinPower !== null) {
+      replacement.peak20MinPower = peakPowerRefresh.peak20MinPower;
+    }
   }
   if (streams.heartrate) {
     replacement.hrCompleteness = stravaService.calculateHRCompleteness(
@@ -731,10 +744,16 @@ async function handleActivityUpdate(
       ? {
           activityId: existing.id,
           stravaActivityId: activityId,
-          watts: streams.watts?.data,
-          heartrate: streams.heartrate?.data,
-          time: streams.time?.data,
-          cadence: streams.cadence?.data,
+          ...(streams.watts === undefined
+            ? {}
+            : { watts: streams.watts.data }),
+          ...(streams.heartrate === undefined
+            ? {}
+            : { heartrate: streams.heartrate.data }),
+          ...(streams.time === undefined ? {} : { time: streams.time.data }),
+          ...(streams.cadence === undefined
+            ? {}
+            : { cadence: streams.cadence.data }),
           sampleCount,
         }
       : undefined;
@@ -742,7 +761,8 @@ async function handleActivityUpdate(
     userId,
     existing.id,
     replacement,
-    streamData
+    streamData,
+    peakPowerRefresh
   );
   if (!replaced) {
     return false;
