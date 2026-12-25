@@ -162,12 +162,27 @@ extension APIClient {
         DebugLogger.info("getPlanDays: fetching days for plan \(planId)", attributes: ["source": "APIClient"])
         let days: [PlanDay] = try await get("/plans/\(planId)/days")
         DebugLogger.info("getPlanDays: got \(days.count) days for plan \(planId)", attributes: ["source": "APIClient"])
+        var exerciseNamesById: [String: String] = [:]
+        do {
+            let exercises = try await getExercises()
+            exerciseNamesById = Dictionary(uniqueKeysWithValues: exercises.map { ($0.id, $0.name) })
+        } catch {
+            DebugLogger.error(
+                "getPlanDays: failed to load exercise names: \(error)",
+                attributes: ["source": "APIClient"]
+            )
+        }
         var enrichedDays: [PlanDay] = []
         for var day in days {
             do {
-                let exercises: [PlanDayExercise] = try await get("/plans/\(planId)/days/\(day.id)/exercises")
-                day.exercises = exercises
-                DebugLogger.info("getPlanDays: day \(day.id) has \(exercises.count) exercises", attributes: ["source": "APIClient"])
+                let dayExercises: [PlanDayExercise] = try await get("/plans/\(planId)/days/\(day.id)/exercises")
+                day.exercises = dayExercises.map { dayExercise in
+                    var enrichedExercise = dayExercise
+                    enrichedExercise.exerciseName = exerciseNamesById[dayExercise.exerciseId]
+                        ?? dayExercise.exerciseName
+                    return enrichedExercise
+                }
+                DebugLogger.info("getPlanDays: day \(day.id) has \(dayExercises.count) exercises", attributes: ["source": "APIClient"])
             } catch {
                 DebugLogger.error("getPlanDays: FAILED to decode exercises for day \(day.id): \(error)", attributes: ["source": "APIClient"])
                 // Continue with empty exercises rather than failing the entire plan
@@ -176,6 +191,25 @@ extension APIClient {
             enrichedDays.append(day)
         }
         return enrichedDays
+    }
+
+    func updatePlanDayExerciseOrder(
+        planId: String,
+        dayId: String,
+        exerciseIds: [String]
+    ) async throws -> PlanDayExerciseOrderResult {
+        struct ExerciseOrderBody: Encodable {
+            let exerciseIds: [String]
+        }
+
+        let result: PlanDayExerciseOrderResult = try await put(
+            "/plans/\(planId)/days/\(dayId)/exercise-order",
+            body: ExerciseOrderBody(exerciseIds: exerciseIds),
+            encoder: snakeCaseEncoder
+        )
+        invalidateCache(matching: "/plans")
+        invalidateCache(matching: "/workouts")
+        return result
     }
 
     // MARK: - Mesocycles

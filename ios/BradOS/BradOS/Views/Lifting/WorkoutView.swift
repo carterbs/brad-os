@@ -39,6 +39,7 @@ struct WorkoutView: View {
     // Barcode wallet
     @State var showingBarcodeSheet = false
     @State var walletBarcodes: [Barcode] = []
+    @State var showingExerciseOrderEditor = false
 
     // Managers for persistence and timer
     var body: some View {
@@ -112,6 +113,18 @@ struct WorkoutView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
         .toolbar {
+            if workout?.status == .inProgress {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
+                        showingExerciseOrderEditor = true
+                    } label: {
+                        Image(systemName: "arrow.up.arrow.down")
+                            .foregroundColor(Theme.textPrimary)
+                    }
+                    .accessibilityLabel("Reorder Exercises")
+                    .accessibilityIdentifier("workout-reorder-exercises")
+                }
+            }
             if !walletBarcodes.isEmpty {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button(
@@ -126,6 +139,22 @@ struct WorkoutView: View {
         }
         .sheet(isPresented: $showingBarcodeSheet) {
             BarcodeDisplaySheet(barcodes: walletBarcodes)
+        }
+        .sheet(isPresented: $showingExerciseOrderEditor) {
+            if let workout, let exercises = workout.exercises {
+                WorkoutExerciseOrderEditor(exercises: exercises) { exerciseIds in
+                    guard stateManager.updateExerciseOrder(
+                        exerciseIds,
+                        forWorkoutId: workoutId
+                    ) else {
+                        return false
+                    }
+                    self.workout = workout.applyingExerciseOrder(exerciseIds)
+                    return true
+                }
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+            }
         }
         .task {
             // Load barcodes silently for quick access

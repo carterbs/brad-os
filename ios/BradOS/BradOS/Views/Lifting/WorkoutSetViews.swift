@@ -34,6 +34,7 @@ struct ExerciseCard: View {
                     Text(exercise.exerciseName)
                         .font(.headline)
                         .foregroundColor(Theme.textPrimary)
+                        .accessibilityIdentifier("exercise-name-\(exercise.exerciseId)")
 
                     Text("Rest: \(exercise.formattedRestTime)")
                         .font(.caption)
@@ -205,6 +206,7 @@ struct SetRow: View {
                 .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous))
                 .disabled(!canEdit)
                 .frame(maxWidth: .infinity)
+                .accessibilityIdentifier("set-weight-\(workoutSet.id)")
                 .onChange(of: weightText) { _, newValue in
                     if isUserEditingWeight, let weight = Double(newValue) {
                         onEdited(weight, Int(repsText) ?? workoutSet.targetReps, .weight)
@@ -224,6 +226,7 @@ struct SetRow: View {
                 .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous))
                 .disabled(!canEdit)
                 .frame(maxWidth: .infinity)
+                .accessibilityIdentifier("set-reps-\(workoutSet.id)")
                 .onChange(of: repsText) { _, newValue in
                     if isUserEditingReps, let reps = Int(newValue) {
                         onEdited(Double(weightText) ?? workoutSet.targetWeight, reps, .reps)
@@ -284,6 +287,7 @@ struct SetRow: View {
                     .foregroundColor(Theme.textSecondary)
             }
             .frame(width: 44)
+            .accessibilityIdentifier("set-log-\(workoutSet.id)")
         } else if workoutSet.status == .pending && isEditable && !canLog {
             // Show disabled circle for pending sets that can't be logged yet
             Image(systemName: "circle")

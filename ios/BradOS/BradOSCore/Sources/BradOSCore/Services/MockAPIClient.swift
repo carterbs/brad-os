@@ -339,6 +339,40 @@ public final class MockAPIClient: APIClientProtocol, @unchecked Sendable {
         return plan.days ?? []
     }
 
+    public func updatePlanDayExerciseOrder(
+        planId: String,
+        dayId: String,
+        exerciseIds: [String]
+    ) async throws -> PlanDayExerciseOrderResult {
+        await simulateDelay()
+        try checkForError()
+        guard let planIndex = mockPlans.firstIndex(where: { $0.id == planId }),
+              var days = mockPlans[planIndex].days,
+              let dayIndex = days.firstIndex(where: { $0.id == dayId }) else {
+            throw APIError.notFound("Plan day \(dayId) not found")
+        }
+
+        var exercises = days[dayIndex].exercises ?? []
+        let existingIds = exercises.map(\.exerciseId)
+        guard Set(exerciseIds).count == exerciseIds.count,
+              Set(existingIds).count == existingIds.count,
+              exerciseIds.count == existingIds.count,
+              Set(exerciseIds) == Set(existingIds) else {
+            throw APIError.validation("Exercise order must match the current plan day")
+        }
+
+        for (sortOrder, exerciseId) in exerciseIds.enumerated() {
+            guard let index = exercises.firstIndex(where: { $0.exerciseId == exerciseId }) else {
+                throw APIError.validation("Exercise order must match the current plan day")
+            }
+            exercises[index].sortOrder = sortOrder
+        }
+        exercises.sort { $0.sortOrder < $1.sortOrder }
+        days[dayIndex].exercises = exercises
+        mockPlans[planIndex].days = days
+        return PlanDayExerciseOrderResult(id: dayId, workoutIds: [])
+    }
+
     // MARK: - Mesocycles
 
     public func getMesocycles() async throws -> [Mesocycle] {

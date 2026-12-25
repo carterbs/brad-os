@@ -77,6 +77,13 @@ public protocol APIClientProtocol: Sendable {
     /// Get days for a plan (with exercises populated)
     func getPlanDays(planId: String) async throws -> [PlanDay]
 
+    /// Save an order-only update for the exercises in one plan day.
+    func updatePlanDayExerciseOrder(
+        planId: String,
+        dayId: String,
+        exerciseIds: [String]
+    ) async throws -> PlanDayExerciseOrderResult
+
     // MARK: - Mesocycles
 
     /// Get all mesocycles
