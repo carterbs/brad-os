@@ -121,3 +121,20 @@ fn app_uses_offline_inputs_and_signed_emulator() {
         ));
     }
 }
+
+#[test]
+fn post_boot_health_failure_precedes_missing_screenshots() {
+    let trace = Trace::default();
+    recheck(&trace, || true).unwrap();
+    assert!(recheck(&trace, || false).is_err());
+    assert!(trace
+        .run(Stage::Evidence, || require(false, "missing screenshots"))
+        .is_err());
+    let report: serde_json::Value = serde_json::from_str(&trace.json()).unwrap();
+    assert_eq!(
+        report["first_failure"],
+        serde_json::json!({"stage":"backend_recheck","kind":"operation"})
+    );
+    assert_eq!(report["stages"][0]["passed"], true);
+    assert_eq!(report["stages"][1]["passed"], false);
+}

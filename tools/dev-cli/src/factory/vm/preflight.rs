@@ -86,6 +86,10 @@ pub(super) fn failure(log: &str) -> Error {
         "inspect core.log for the failing Swift test or build diagnostic"
     } else if first.contains("prepare offline") {
         "check staged dependency pins against the offline kit"
+    } else if first.contains("guest service health check failed")
+        || first.contains("guest services stopped before installation")
+    {
+        "check the loopback services after simulator boot. The app was never installed"
     } else if first.contains("start synthetic") {
         "inspect synthetic service startup and TypeScript diagnostics before changing the XCTest"
     } else if first.contains("fixture") || first.contains("seed rejected") {
@@ -192,6 +196,11 @@ mod tests {
         for (log, hint) in [
             ("BradOSCore tests failed", "core.log"),
             ("start synthetic services: timeout", "synthetic"),
+            ("guest services stopped before installation", "loopback"),
+            (
+                "guest service health check failed before installation",
+                "never installed",
+            ),
             ("prepare offline inputs", "pins"),
             ("workout GET incompatible with fixture", "schema"),
             ("WatchConnectivity unavailable", "reachability"),

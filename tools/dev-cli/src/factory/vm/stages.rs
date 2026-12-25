@@ -14,6 +14,7 @@ pub(super) enum Stage {
     Inputs,
     BackendCompile,
     BackendReady,
+    BackendRecheck,
     Fixture,
     Core,
     Simulator,

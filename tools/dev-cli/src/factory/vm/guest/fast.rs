@@ -34,6 +34,15 @@ pub(super) fn eligible(share: &str) -> io::Result<bool> {
     Ok(plain(&journey, &members))
 }
 
+fn recheck(trace: &Trace, probe: impl FnOnce() -> bool) -> io::Result<()> {
+    trace.run(Stage::BackendRecheck, || {
+        require(
+            probe(),
+            "guest service health check failed before installation",
+        )
+    })
+}
+
 fn schedule(
     create: impl FnOnce() -> io::Result<String> + Send,
     prepare: impl FnOnce() -> io::Result<()>,
@@ -151,6 +160,6 @@ pub(super) fn start(share: &str, timing: &Timing) -> io::Result<String> {
             timing.mark("booted");
             Ok(())
         },
-        || require(healthy(), "guest services stopped before installation"),
+        || recheck(&timing.trace, healthy),
     )
 }
