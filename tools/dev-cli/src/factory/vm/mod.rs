@@ -22,6 +22,7 @@ mod preflight;
 pub(in crate::factory) mod proof;
 mod qualification;
 mod stages;
+mod usage;
 pub(crate) use broker::Lease;
 pub(crate) use qualification::qualified;
 const ENV: &str = "BRAD_VM_LEASE";
@@ -157,7 +158,7 @@ fn send(url: &str, body: &Path, tree: &str) -> io::Result<Vec<u8>> {
                 "vm_budget" | "vm_checkpoint" | "vm_expired" | "vm_revoked"
             ) {
                 return Err(Error::other(format!(
-                    "{} run={} remaining_s={}. Stop VM attempts now (30 min required). Preserve the exact staged tree and prior private evidence for checkpoint. Report blocked with tree ID and outstanding QA. No pass or retry without fresh assignment and verification.",
+                    "{} run={} remaining_s={}. Stop VM attempts now. The broker requires 30 minutes of unused VM time and a live lease outside checkpoint. Preserve the exact staged tree and prior private evidence for checkpoint. Report blocked with tree ID and outstanding QA. No pass or retry without fresh assignment and verification.",
                     stop.reason, stop.run, stop.remaining_s)));
             }
         }

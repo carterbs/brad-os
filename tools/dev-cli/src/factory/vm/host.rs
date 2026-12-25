@@ -228,10 +228,11 @@ pub(super) fn run(
     permit: &Permit,
     body: &[u8],
     controller: Option<&explore::Controller>,
+    usage: &usage::Usage,
     mut admit: impl FnMut() -> io::Result<()>,
 ) -> io::Result<Vec<u8>> {
     let trace = Trace::default();
-    let result = run_traced(root, permit, body, controller, &mut admit, &trace);
+    let result = run_traced(root, permit, body, controller, usage, &mut admit, &trace);
     eprintln!("VM QA host stages {}", trace.json());
     result
 }
@@ -241,6 +242,7 @@ fn run_traced(
     permit: &Permit,
     body: &[u8],
     controller: Option<&explore::Controller>,
+    usage: &usage::Usage,
     mut admit: impl FnMut() -> io::Result<()>,
     trace: &Trace,
 ) -> io::Result<Vec<u8>> {
@@ -248,10 +250,13 @@ fn run_traced(
     let queued = Instant::now();
     // Keep the read-only job mounted until the guest relinquishes the slot.
     let dir;
+    // Declare the guard first so teardown is charged on every exit path.
+    let _occupied;
     let mut vm = trace.run(Stage::Queue, || {
         admit()?;
         claim_before(root, permit, &mut admit)
     })?;
+    _occupied = usage.claim();
     vm.trace = Some(trace);
     admit()?;
     eprintln!(

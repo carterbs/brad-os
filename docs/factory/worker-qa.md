@@ -36,6 +36,21 @@ The service gives each eligible Code turn a random loopback bearer lease via the
 
 The MacSlots model covers five claimants, cancellation, restart and dirty disks. DirtyMac must fail when cleanup is bypassed. Never reassign a guest or share a guest between unrelated builds. A leftover clone fences its slot. Confirm no live owner and stop that exact guest before deleting a stale clone. Never remove a lock to recover capacity.
 
+### VM time and expiry
+
+Each bound broker meters up to 7,200 seconds of slot occupation. Admission
+requires 1,800 seconds of unused VM time. Charges start at exclusive claim
+and include setup, failed jobs, interactive idle time and teardown. Coding
+between requests and waiting in the host queue consume no VM time. The
+broker keeps this meter through executor recovery. It never transfers to a
+different owner.
+
+The original two-hour authorization still runs from assignment. The final
+120 seconds remain reserved for checkpointing. A late request may start with
+less than 30 minutes on the wall clock, and will be cut off at checkpoint
+even if it has unused VM time. Cancellation and lost ownership take priority.
+No request extends the deadline or authorizes a replacement lease.
+
 ### Interactive simulator diagnostics
 
 With matching qualified client, broker and guest binaries, stage the app and

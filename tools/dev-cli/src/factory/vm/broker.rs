@@ -87,16 +87,16 @@ pub(super) fn respond(mut socket: TcpStream, status: &str, body: &[u8]) -> io::R
     write!(socket,"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len())?;
     socket.write_all(body)
 }
-// 20 min execution, 90s clone, 10 x 23s boot, cleanup and checkpoint.
-// Queue time is extra. Recheck before creating a disposable guest.
-const JOB: Duration = Duration::from_secs(1800);
+// Absolute authorization bounds never slide. Admission charges the independent
+// occupation meter. The hard checkpoint can still interrupt an admitted job.
+const LEASE_LIFETIME: Duration = Duration::from_secs(7200);
 const CHECKPOINT: Duration = Duration::from_secs(120);
 
 fn stop_reason(
     permit: &Permit,
     until: Instant,
     now: Instant,
-    admission: bool,
+    budget_exhausted: bool,
 ) -> Option<&'static str> {
     if now >= until {
         Some("vm_expired")
@@ -104,7 +104,7 @@ fn stop_reason(
         Some("vm_revoked")
     } else if until - now <= CHECKPOINT {
         Some("vm_checkpoint")
-    } else if admission && until - now < JOB {
+    } else if budget_exhausted {
         Some("vm_budget")
     } else {
         None
@@ -124,7 +124,7 @@ impl Lease {
             credential,
             binding,
             permit: Permit::new(),
-            until: Instant::now() + Duration::from_secs(7200),
+            until: Instant::now() + LEASE_LIFETIME,
             durable: true,
             suspended: Arc::new(AtomicBool::new(false)),
         }
@@ -145,7 +145,7 @@ impl Lease {
                 binding: String::new(),
                 suspended: Arc::new(AtomicBool::new(false)),
                 durable: false,
-                until: Instant::now() + Duration::from_secs(7200),
+                until: Instant::now() + LEASE_LIFETIME,
             },
             listener,
         ))
@@ -182,6 +182,7 @@ impl Lease {
         let permit = self.permit.clone();
         let until = self.until;
         thread::spawn(move || {
+            let usage = usage::Usage::default();
             let mut last_attempt: Option<Instant> = None;
             let mut attempt = 0u64;
             while permit.active() && Instant::now() < until {
@@ -202,7 +203,7 @@ impl Lease {
                     let _ = respond(stream, "403 Forbidden", b"");
                     continue;
                 };
-                if let Some(reason) = stop_reason(&permit, until, Instant::now(), true) {
+                if let Some(reason) = stop_reason(&permit, until, Instant::now(), !usage.admits()) {
                     reject(stream, run, reason, until);
                     continue;
                 }
@@ -247,16 +248,15 @@ impl Lease {
                     session: id,
                     check: &check,
                 });
-                let mut queued_out = false;
+
                 let result = check()
                     .and_then(|_| {
                         if durable {
                             proof::begin(&root, run)?;
                         }
-                        host::run(&root, &job, &body, controller.as_ref(), || {
+                        host::run(&root, &job, &body, controller.as_ref(), &usage, || {
                             ready()?;
-                            queued_out = until.saturating_duration_since(Instant::now()) < JOB;
-                            require(!queued_out && job.active(), "VM admission closed")
+                            require(job.active(), "VM admission closed")
                         })
                     })
                     .and_then(|data| {
@@ -274,7 +274,7 @@ impl Lease {
                         }
                         Ok(data)
                     });
-                finish(stream, run, &permit, until, queued_out, started, result);
+                finish(stream, run, &permit, until, started, result);
                 last_attempt = Some(Instant::now());
             }
         });
@@ -286,11 +286,10 @@ fn finish(
     run: u64,
     permit: &Permit,
     until: Instant,
-    queued_out: bool,
     started: Instant,
     result: io::Result<Vec<u8>>,
 ) {
-    if let Some(reason) = stop_reason(permit, until, Instant::now(), queued_out) {
+    if let Some(reason) = stop_reason(permit, until, Instant::now(), false) {
         reject(stream, run, reason, until);
         return;
     }
@@ -382,12 +381,29 @@ mod budget_tests {
     use super::*;
 
     #[test]
+    fn late_first_request_uses_occupation_not_elapsed_assignment_time() {
+        let root = tempfile::tempdir().unwrap();
+        integration::synthetic_guest(root.path());
+        let body = root.path().join("body");
+        fs::write(&body, b"\0\0\0\x01st").unwrap();
+        let (mut lease, listener) = Lease::reserve().unwrap();
+        let hard_limit = Instant::now() + Duration::from_secs(170);
+        lease.until = hard_limit;
+        lease.lab(listener, "synthetic".into(), root.path().into());
+        let reply = request(lease.credential(), &body).unwrap();
+        assert!(serde_json::from_slice::<Evidence>(&reply).unwrap().passed);
+        assert_eq!(lease.until, hard_limit);
+        let operations = fs::read_to_string(root.path().join("operations")).unwrap();
+        assert!(operations.contains("delete factory-qa-1"));
+    }
+
+    #[test]
     fn near_deadline_request_stops_before_host_and_replays_safely() {
         let root = tempfile::tempdir().unwrap();
         let body = root.path().join("body");
         fs::write(&body, b"\0\0\0\x01st").unwrap();
         let (mut lease, listener) = Lease::reserve().unwrap();
-        lease.until = Instant::now() + Duration::from_secs(170);
+        lease.until = Instant::now() + CHECKPOINT;
         lease.start(
             listener,
             "private-session".into(),
@@ -398,7 +414,7 @@ mod budget_tests {
         for _ in 0..2 {
             let msg = request(lease.credential(), &body).unwrap_err().to_string();
             assert!(
-                msg.contains("vm_budget") && msg.contains("289") && msg.contains("checkpoint"),
+                msg.contains("vm_checkpoint") && msg.contains("289") && msg.contains("checkpoint"),
                 "{msg}"
             );
             assert!(!msg.contains(lease.credential()) && !msg.contains("private-session"));
@@ -418,7 +434,7 @@ mod budget_tests {
                 now
             } else {
                 permit.0.store(false, Ordering::Release);
-                now + JOB
+                now + LEASE_LIFETIME
             };
             let job = Permit(permit.0.clone(), Some(until - CHECKPOINT));
             assert!(!job.active());
@@ -427,7 +443,6 @@ mod budget_tests {
                 289,
                 &permit,
                 until,
-                false,
                 now,
                 Ok(b"private-result".to_vec()),
             );
@@ -444,18 +459,21 @@ mod budget_tests {
         let now = Instant::now();
         let permit = Permit::new();
         assert_eq!(stop_reason(&permit, now, now, false), Some("vm_expired"));
-        assert_eq!(stop_reason(&permit, now + JOB, now, true), None);
+        assert_eq!(
+            stop_reason(&permit, now + Duration::from_secs(170), now, false),
+            None
+        );
         assert_eq!(
             stop_reason(&permit, now + CHECKPOINT, now, false),
             Some("vm_checkpoint")
         );
         assert_eq!(
-            stop_reason(&permit, now + JOB - Duration::from_secs(1), now, true),
+            stop_reason(&permit, now + LEASE_LIFETIME, now, true),
             Some("vm_budget")
         );
         permit.0.store(false, Ordering::Release);
         assert_eq!(
-            stop_reason(&permit, now + JOB, now, false),
+            stop_reason(&permit, now + LEASE_LIFETIME, now, false),
             Some("vm_revoked")
         );
         assert!(Permit::new().active());
