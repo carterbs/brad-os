@@ -262,6 +262,76 @@ describe('WorkoutSetService', () => {
     });
   });
 
+  describe('correctCompletedSet', () => {
+    it('updates the same completed set with a fractional weight and accepts an identical retry', async () => {
+      const correctedSet = createWorkoutSet({
+        ...workoutSetDefaults,
+        actual_reps: 12,
+        actual_weight: 50.5,
+        status: 'completed',
+      });
+      mockWorkoutSetRepo.correctCompletedSet.mockResolvedValue({
+        kind: 'updated',
+        set: correctedSet,
+      });
+
+      const first = await service.correctCompletedSet('set-1', {
+        actual_reps: 12,
+        actual_weight: 50.5,
+      });
+      const retry = await service.correctCompletedSet('set-1', {
+        actual_reps: 12,
+        actual_weight: 50.5,
+      });
+
+      expect(first).toEqual(correctedSet);
+      expect(retry.id).toBe(first.id);
+      expect(mockWorkoutSetRepo.correctCompletedSet).toHaveBeenCalledTimes(2);
+      expect(mockWorkoutSetRepo.correctCompletedSet).toHaveBeenNthCalledWith(
+        1,
+        'set-1',
+        12,
+        50.5
+      );
+      expect(mockWorkoutSetRepo.update).not.toHaveBeenCalled();
+    });
+
+    it('rejects invalid values before writing', async () => {
+      await expect(service.correctCompletedSet('set-1', {
+        actual_reps: 1.5,
+        actual_weight: 50,
+      })).rejects.toThrow('Reps must be a non-negative whole number');
+      await expect(service.correctCompletedSet('set-1', {
+        actual_reps: 10,
+        actual_weight: Number.POSITIVE_INFINITY,
+      })).rejects.toThrow('Weight must be a finite non-negative number');
+
+      expect(mockWorkoutSetRepo.correctCompletedSet).not.toHaveBeenCalled();
+    });
+
+    it('rejects a pending or skipped set', async () => {
+      mockWorkoutSetRepo.correctCompletedSet.mockResolvedValue({
+        kind: 'set_not_completed',
+      });
+
+      await expect(service.correctCompletedSet('set-1', {
+        actual_reps: 10,
+        actual_weight: 50,
+      })).rejects.toThrow('Only a completed set can be corrected');
+    });
+
+    it('rejects a set from a workout that is not completed', async () => {
+      mockWorkoutSetRepo.correctCompletedSet.mockResolvedValue({
+        kind: 'workout_not_completed',
+      });
+
+      await expect(service.correctCompletedSet('set-1', {
+        actual_reps: 10,
+        actual_weight: 50,
+      })).rejects.toThrow('Only sets in a completed workout can be corrected');
+    });
+  });
+
   describe('skip', () => {
     it('should throw error if workout set not found', async () => {
       mockWorkoutSetRepo.findById.mockResolvedValue(null);

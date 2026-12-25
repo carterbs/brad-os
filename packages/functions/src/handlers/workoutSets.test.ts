@@ -1,5 +1,5 @@
 import '../__tests__/supertest-loopback.setup.js';
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import request from 'supertest';
 import type { Response } from 'supertest';
 import { NotFoundError, ValidationError } from '../middleware/error-handler.js';
@@ -20,6 +20,7 @@ const mockWorkoutSetService = {
   log: vi.fn(),
   skip: vi.fn(),
   unlog: vi.fn(),
+  correctCompletedSet: vi.fn(),
 };
 
 vi.mock('../services/index.js', () => ({
@@ -30,6 +31,10 @@ vi.mock('../services/index.js', () => ({
 import { workoutSetsApp } from './workoutSets.js';
 
 describe('WorkoutSets Handler', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
 
   describe('PUT /workout-sets/:id/log', () => {
     it('should log set with valid data', async () => {
@@ -223,6 +228,54 @@ describe('WorkoutSets Handler', () => {
       expect(response.status).toBe(400);
       expect(body.success).toBe(false);
       expect(body.error?.code).toBe('VALIDATION_ERROR');
+    });
+  });
+
+  describe('PUT /workout-sets/:id/correction', () => {
+    it('corrects only the recorded actual values', async () => {
+      const correctedSet = createWorkoutSet({
+        id: 'set-123',
+        status: 'completed',
+        actual_reps: 12,
+        actual_weight: 50.5,
+      });
+      mockWorkoutSetService.correctCompletedSet.mockResolvedValue(correctedSet);
+
+      const response = await request(workoutSetsApp)
+        .put('/set-123/correction')
+        .send({ actual_reps: 12, actual_weight: 50.5 });
+
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({ success: true, data: correctedSet });
+      expect(mockWorkoutSetService.correctCompletedSet).toHaveBeenCalledWith('set-123', {
+        actual_reps: 12,
+        actual_weight: 50.5,
+      });
+    });
+
+    it('rejects fractional reps before calling the service', async () => {
+      const response = await request(workoutSetsApp)
+        .put('/set-123/correction')
+        .send({ actual_reps: 12.5, actual_weight: 50.5 });
+      const body = response.body as ApiResponse;
+
+      expect(response.status).toBe(400);
+      expect(body.success).toBe(false);
+      expect(body.error?.code).toBe('VALIDATION_ERROR');
+      expect(mockWorkoutSetService.correctCompletedSet).not.toHaveBeenCalled();
+    });
+
+    it('returns not found when the set does not exist', async () => {
+      mockWorkoutSetService.correctCompletedSet.mockRejectedValue(
+        new NotFoundError('WorkoutSet', 'missing-set')
+      );
+
+      const response = await request(workoutSetsApp)
+        .put('/missing-set/correction')
+        .send({ actual_reps: 12, actual_weight: 50.5 });
+
+      expect(response.status).toBe(404);
+      expect(response.body.error.code).toBe('NOT_FOUND');
     });
   });
 

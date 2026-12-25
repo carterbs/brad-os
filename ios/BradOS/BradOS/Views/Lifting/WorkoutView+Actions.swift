@@ -203,6 +203,28 @@ extension WorkoutView {
         }
     }
 
+    func correctCompletedSet(
+        _ set: WorkoutSet,
+        actualReps: Int,
+        actualWeight: Double
+    ) async throws {
+        guard let correctionClient = apiClient as? CompletedWorkoutSetCorrectionClient else {
+            throw APIError.internalError("Completed set correction is unavailable")
+        }
+
+        let correctedSet = try await correctionClient.correctCompletedSet(
+            id: set.id,
+            actualReps: actualReps,
+            actualWeight: actualWeight
+        )
+        updateSetInWorkout(
+            setId: correctedSet.id,
+            status: correctedSet.status,
+            actualWeight: correctedSet.actualWeight,
+            actualReps: correctedSet.actualReps
+        )
+    }
+
     func unlogSet(_ set: WorkoutSet) async {
         // Optimistic update
         updateSetInWorkout(setId: set.id, status: .pending, actualWeight: nil, actualReps: nil)
