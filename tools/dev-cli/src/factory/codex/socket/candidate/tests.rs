@@ -672,3 +672,52 @@ fn scripted_handoff_requires_a_completed_turn_and_confirmed_simulator_stop() {
         server.join().unwrap();
     }
 }
+
+#[test]
+fn candidate_events_fails_only_its_simulator_start_and_preserves_other_requests() {
+    let request = json!({
+        "id":42,"method":"mcpServer/elicitation/request",
+        "params":{"threadId":"qa-thread","turnId":"explore","serverName":"simulator","mode":"form",
+            "_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"simulator_start","tool_params":{}}}
+    });
+    let mut other_worker = request.clone();
+    other_worker["id"] = json!(13);
+    other_worker["params"]["threadId"] = json!("unrelated");
+    let mut other_tool = request.clone();
+    other_tool["id"] = json!("new");
+    other_tool["params"]["_meta"]["tool_name"] = json!("simulator_stop");
+    let genuine = json!({"id":99,"method":"item/permissions/requestApproval",
+        "params":{"threadId":"qa-thread","turnId":"explore"}});
+    let expected = vec![other_worker, other_tool, genuine];
+    let unrelated = expected.clone();
+    let (socket, peer) = serve(move |ws| {
+        init(ws);
+        let r = take(ws, "thread/read");
+        for event in unrelated.into_iter().chain([
+            json!({"method":"thread/status/changed","params":{"threadId":"qa-thread"}}),
+            request,
+        ]) {
+            ws.send(Message::text(event.to_string())).unwrap();
+        }
+        reply(ws, &r, json!({"thread":{"id":"qa-thread"}}));
+        let response: Value = serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(
+            response,
+            json!({"id":42,"error":{"code":-32000,"message":"simulator_start_unavailable"}})
+        );
+    });
+    let mut socket = socket.unwrap();
+    socket.read("qa-thread").unwrap();
+    let stale = Binding::new(1, "qa-thread".into(), "stale".into()).unwrap();
+    assert!(socket.candidate_events(&stale).is_ok());
+    let binding = Binding::new(1, "qa-thread".into(), "explore".into()).unwrap();
+    assert_eq!(
+        socket.candidate_events(&binding).unwrap_err(),
+        "simulator_start_unavailable"
+    );
+    assert_eq!(socket.events(), expected);
+    peer.join().unwrap();
+}
+
+#[cfg(target_os = "macos")]
+mod approval;

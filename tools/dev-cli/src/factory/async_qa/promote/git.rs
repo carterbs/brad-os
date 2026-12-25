@@ -9,11 +9,16 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
-fn git(repo: &Path) -> Command {
-    let mut command = Command::new("git");
+pub(super) fn command(repo: &Path) -> Command {
+    let mut command = Command::new("/usr/bin/git");
     command
+        .env_clear()
         .current_dir(repo)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("LC_ALL", "C")
+        .args(["-c", "core.hooksPath=/dev/null"])
         .stdin(Stdio::null())
         .stderr(Stdio::null());
     command
@@ -31,7 +36,7 @@ pub(super) fn contains(repo: &Path, parent: &str, head: &str) -> Result<bool, St
     if !valid_sha(parent) || !valid_sha(head) {
         return Err("invalid Git ancestry input".into());
     }
-    match git(repo)
+    match command(repo)
         .args(["merge-base", "--is-ancestor", parent, head])
         .status()
         .map_err(|_| "Git could not check candidate ancestry")?
@@ -48,7 +53,7 @@ pub(super) fn object(repo: &Path, head: &str) -> Result<Commit, String> {
         return Err("invalid Git candidate identity".into());
     }
     let line = checked(
-        git(repo)
+        command(repo)
             .args(["show", "-s", "--format=%H %T %P", head, "--"])
             .output()
             .map_err(|_| "Git could not inspect candidate commit")?,
@@ -125,7 +130,7 @@ pub fn carry_forward(
 }
 
 fn clean_merge_tree(repo: &Path, target: &Target) -> Result<String, String> {
-    let output = git(repo)
+    let output = command(repo)
         .args([
             "merge-tree",
             "--write-tree",
@@ -145,9 +150,13 @@ fn clean_merge_tree(repo: &Path, target: &Target) -> Result<String, String> {
     Ok(tree)
 }
 
-fn build_commit(repo: &Path, target: &Target, expected_tree: &str) -> Result<Carrier, String> {
+pub(super) fn build_commit(
+    repo: &Path,
+    target: &Target,
+    expected_tree: &str,
+) -> Result<Carrier, String> {
     let seconds = checked(
-        git(repo)
+        command(repo)
             .args(["show", "-s", "--format=%ct", &target.head, "--"])
             .output()
             .map_err(|_| "Git could not read candidate timestamp")?,
@@ -161,7 +170,7 @@ fn build_commit(repo: &Path, target: &Target, expected_tree: &str) -> Result<Car
         target.head, target.candidate_id
     );
     let head = checked(
-        git(repo)
+        command(repo)
             .env("GIT_AUTHOR_NAME", "BradOS Factory")
             .env("GIT_COMMITTER_NAME", "BradOS Factory")
             .env("GIT_AUTHOR_EMAIL", "factory@brados.invalid")

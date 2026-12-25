@@ -2,7 +2,10 @@
 //! turn. Both assignment records must agree before accepting worker activity.
 use super::*;
 use crate::factory::{
-    codex::{socket::Socket, Binding},
+    codex::{
+        socket::{CandidateLaunch, Socket},
+        Binding,
+    },
     vm::{supervisor::candidate, Lease},
 };
 
@@ -57,8 +60,12 @@ impl Prepared {
                 Ok((relay, lease))
             },
             |launch| {
-                let (thread, turn) =
-                    socket.launch_candidate(launch.socket_assignment(model, effort), arm)?;
+                let (thread, turn) = start_turn(
+                    socket,
+                    deployment,
+                    launch.socket_assignment(model, effort),
+                    arm,
+                )?;
                 let binding = Binding::new(enrollment.id(), thread, turn)?;
                 started(&binding)?;
                 candidate::bind(&pool, enrollment, &binding)
@@ -69,4 +76,25 @@ impl Prepared {
             },
         )
     }
+}
+
+/// Keep the trusted production root pinned. Tests use the same request builder
+/// against an isolated operator root and a local App Server protocol peer.
+fn start_turn(
+    socket: &mut Socket,
+    deployment: &Path,
+    assignment: CandidateLaunch<'_>,
+    arm: impl FnOnce(&str) -> Result<String, String>,
+) -> Result<(String, String), String> {
+    let operator_root = Path::new(crate::factory::service::identity::ROOT);
+    if deployment == operator_root {
+        return socket.launch_candidate(assignment, arm);
+    }
+    #[cfg(test)]
+    {
+        let home = std::env::var_os("HOME").ok_or("missing test home")?;
+        socket.launch_candidate_test(assignment, deployment, Path::new(&home), arm)
+    }
+    #[cfg(not(test))]
+    Err("unexpected candidate QA operator root".into())
 }

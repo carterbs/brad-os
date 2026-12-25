@@ -292,3 +292,21 @@ fn unbound_enrollment_is_suspended_only_within_launch_grace() {
     fs::write(ledger(root).join("qa.json"), b"partial").unwrap();
     assert!(!observe(slot, root, owner.id(), started));
 }
+
+#[test]
+fn fixture_exercises_public_activation_and_status_over_the_control_socket() {
+    let temp = tempfile::tempdir_in(Path::new("/tmp").canonicalize().unwrap()).unwrap();
+    let root = temp.path().join("pool");
+    let broker = test_support::start(&root, b"{}").unwrap();
+    let owner = enroll(&root, 1, &"a".repeat(40), &"b".repeat(40)).unwrap();
+    let lease = reserve(&root, &owner).unwrap();
+    let binding = assignment(&owner, "fixture-thread", "fixture-turn");
+    bind(&root, &owner, &binding).unwrap();
+    status(&root, &owner, &binding).unwrap();
+    assert!(reserve(&root, &owner).is_err());
+    assert!(!lease.credential().is_empty());
+    revoke(&root, &owner).unwrap();
+    assert!(status(&root, &owner, &binding).is_err());
+    assert_eq!(binding_for_proof(&root, &owner).unwrap(), binding);
+    broker.stop().unwrap();
+}

@@ -7,6 +7,7 @@ pub mod journal;
 mod lifecycle;
 pub mod pipeline;
 pub mod promote;
+mod qualification;
 pub mod runtime;
 pub mod shadow;
 pub mod status;
@@ -28,6 +29,8 @@ use std::collections::BTreeSet;
 pub struct Coordinator {
     queue: Backlog,
     activation: Option<(String, u64)>,
+    #[serde(default)]
+    last_poll: Option<u64>,
     sent: BTreeMap<String, promote::Action>,
     defects: Defects,
     sequence: u64,
@@ -44,6 +47,7 @@ impl Coordinator {
         Ok(Self {
             queue: Backlog::from_baseline(baseline)?,
             activation: None,
+            last_poll: None,
             sent: BTreeMap::new(),
             defects: Defects::default(),
             sequence: 0,

@@ -375,3 +375,6 @@ pub(super) fn control(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(in crate::factory) mod test_support;

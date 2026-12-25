@@ -9,8 +9,10 @@ pub(super) fn includes(repo: &std::path::Path, a: &str, b: &str) -> Result<bool,
     git::contains(repo, a, b)
 }
 mod github;
+mod local;
 pub use git::{carrier, carry_forward};
 pub use github::Github;
+pub use local::Local;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]

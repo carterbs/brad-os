@@ -232,6 +232,33 @@ impl Socket {
         Ok((thread.to_owned(), id(&turn["turn"]["id"])?.to_owned()))
     }
 
+    /// Consume wake notifications on the dedicated candidate connection.
+    /// Keep all requests except the exact unavailable bound simulator start.
+    pub(in crate::factory) fn candidate_events(&mut self, binding: &Binding) -> Result<(), String> {
+        self.pending.retain(|event| event.get("id").is_some());
+        self.buffered = self
+            .pending
+            .iter()
+            .map(|event| event.to_string().len())
+            .sum();
+        for index in 0..self.pending.len() {
+            let event = &self.pending[index];
+            if event["method"] != "mcpServer/elicitation/request"
+                || event["params"]["threadId"] != binding.thread()
+                || event["params"]["turnId"] != binding.turn()
+            {
+                continue;
+            }
+            let event = event.clone();
+            if self.fail_unavailable_simulator_start(&event, [binding.clone()])? {
+                self.pending.remove(index);
+                self.buffered = self.buffered.saturating_sub(event.to_string().len());
+                return Err("simulator_start_unavailable".into());
+            }
+        }
+        Ok(())
+    }
+
     /// Confirm the assigned exploratory simulator is idle before scheduling
     /// a scripted journey. The original enrollment remains the evidence owner.
     pub(in crate::factory) fn close_candidate_simulator(

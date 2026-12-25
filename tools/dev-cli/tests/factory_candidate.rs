@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    os::unix::fs::DirBuilderExt,
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Command as Process, Output},
 };
@@ -58,7 +58,10 @@ struct Lab {
 
 impl Lab {
     fn new(policy_value: &Policy) -> (Self, Store) {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(Path::new("/tmp").canonicalize().unwrap())
+            .unwrap();
         let root = dir.path().canonicalize().unwrap();
         let repo = root.join("repo");
         fs::create_dir(&repo).unwrap();
@@ -75,8 +78,8 @@ impl Lab {
         git(&repo, &["branch", "main", &baseline]);
         let (policy, journal, state) = (
             root.join("policy.json"),
-            root.join("factory.sqlite"),
-            root.join("candidate-state"),
+            root.join("factory.db"),
+            root.join("candidate-qa"),
         );
         fs::DirBuilder::new().mode(0o700).create(&state).unwrap();
         fs::write(&policy, serde_json::to_vec(policy_value).unwrap()).unwrap();
@@ -333,15 +336,7 @@ impl RemoteWriter for RemoteFixture<'_> {
     }
 }
 
-#[test]
-fn enrolled_consumer_publishes_one_exact_batch_and_awaits_its_ci_across_restart() {
-    let policy = Policy {
-        project: "brados-live".into(),
-        ..fixtures::policy()
-    };
-    let (lab, mut db) = Lab::new(&policy);
-    let receipts = lab.state.parent().unwrap().join("receipts");
-    fs::DirBuilder::new().mode(0o700).create(&receipts).unwrap();
+fn enroll(lab: &Lab, policy: &Policy) {
     let baseline = MainQaClearance {
         repository: "carterbs/brad-os".into(),
         commit: lab.baseline.clone(),
@@ -356,12 +351,24 @@ fn enrolled_consumer_publishes_one_exact_batch_and_awaits_its_ci_across_restart(
         evidence_digest: baseline.evidence_digest.clone(),
     })
     .unwrap();
-    state.enroll(&policy, 1, &baseline).unwrap();
+    state.enroll(policy, 1, &baseline).unwrap();
     journal::transact(&lab.state, |old: Option<Coordinator>| {
         assert!(old.is_none());
         Ok((state, ()))
     })
     .unwrap();
+}
+
+#[test]
+fn enrolled_consumer_publishes_one_exact_batch_and_awaits_its_ci_across_restart() {
+    let policy = Policy {
+        project: "brados-live".into(),
+        ..fixtures::policy()
+    };
+    let (lab, mut db) = Lab::new(&policy);
+    let receipts = lab.state.parent().unwrap().join("receipts");
+    fs::DirBuilder::new().mode(0o700).create(&receipts).unwrap();
+    enroll(&lab, &policy);
 
     let mut remote = RemoteFixture {
         repository: &lab.repo,
@@ -459,5 +466,171 @@ fn enrolled_consumer_publishes_one_exact_batch_and_awaits_its_ci_across_restart(
     assert_eq!(again.candidate().unwrap(), pinned);
     assert_eq!(remote.sends.len(), 2);
     assert_eq!(remote.tip("main").unwrap().unwrap(), lab.baseline);
+    assert_eq!(fs::read_dir(&receipts).unwrap().count(), 0);
+}
+
+const PROTECTED_CHECKS: [&str; 5] = [
+    "Factory safety (TLC and Rust)",
+    "Validate (typecheck + lint + test + architecture)",
+    "Cloud Run tooling contracts",
+    "Production Cloud Run container",
+    "Credential-free Firestore integration",
+];
+
+fn fixture_record(repo: &Path, reference: &str, value: Value) {
+    let file = tempfile::NamedTempFile::new_in(repo).unwrap();
+    serde_json::to_writer(file.as_file(), &value).unwrap();
+    let oid = git(repo, &["hash-object", "-w", file.path().to_str().unwrap()]);
+    git(repo, &["update-ref", reference, &oid]);
+}
+
+fn fetch_lab_heads(lab: &Lab, bare: &Path) {
+    git(
+        bare,
+        &[
+            "fetch",
+            "--no-tags",
+            lab.repo.to_str().unwrap(),
+            "refs/heads/main:refs/heads/main",
+            "refs/heads/integration:refs/heads/integration",
+        ],
+    );
+}
+
+#[test]
+fn qualification_cli_uses_bare_refs_and_refuses_missing_or_mismatched_authority() {
+    let policy = Policy {
+        project: "brados-live".into(),
+        checks: PROTECTED_CHECKS.into_iter().map(str::to_owned).collect(),
+        ..fixtures::policy()
+    };
+    let (lab, mut db) = Lab::new(&policy);
+    let root = lab.state.parent().unwrap();
+    let bare = root.join("remote.git");
+    let receipts = root.join("receipts");
+    for directory in [&bare, &receipts, &root.join("vm")] {
+        fs::DirBuilder::new().mode(0o700).create(directory).unwrap();
+    }
+    git(&bare, &["init", "--bare", "-q", "--initial-branch=main"]);
+    fetch_lab_heads(&lab, &bare);
+    let qualify = |maintenance: &[&str]| {
+        Process::new(env!("CARGO_BIN_EXE_factory-candidate"))
+            .arg("qualify")
+            .arg(root)
+            .args(maintenance)
+            .output()
+            .unwrap()
+    };
+    let policy_ref = "refs/factory/qualification/policy";
+    let configure = |required_reviews: u32| {
+        fixture_record(
+            &bare,
+            policy_ref,
+            json!({"version": 1, "required_reviews": required_reviews, "checks": PROTECTED_CHECKS}),
+        );
+    };
+    let refs = || {
+        git(
+            &bare,
+            &[
+                "for-each-ref",
+                "--format=%(refname) %(objectname)",
+                "refs/heads",
+            ],
+        )
+    };
+    let initial_refs = refs();
+    assert!(!qualify(&[]).status.success());
+    configure(0);
+    assert!(!qualify(&[]).status.success());
+    configure(1);
+    assert!(!qualify(&[]).status.success());
+    assert_eq!(refs(), initial_refs);
+
+    enroll(&lab, &policy);
+    let wrong_policy = Policy {
+        idle: policy.idle + 1,
+        ..policy.clone()
+    };
+    fs::write(&lab.policy, serde_json::to_vec(&wrong_policy).unwrap()).unwrap();
+    assert!(!qualify(&[]).status.success());
+    fs::write(&lab.policy, serde_json::to_vec(&policy).unwrap()).unwrap();
+    let before_unknown = ok(qualify(&[]));
+    assert_eq!(before_unknown["mode"], "qualification");
+    assert_eq!(before_unknown["state"], "collecting");
+
+    let maintenance = commit(&lab.repo, "maintenance-with-empty-factory-journal");
+    let empty = db.snapshot().unwrap();
+    assert!(empty.issues.is_empty());
+    fetch_lab_heads(&lab, &bare);
+    let after_git = refs();
+    assert!(!qualify(&[]).status.success());
+    assert_eq!(refs(), after_git);
+    assert_eq!(empty, db.snapshot().unwrap());
+    assert_eq!(ok(qualify(&[&maintenance]))["state"], "collecting");
+
+    let feature = merged(&lab, &mut db, &policy, 1);
+    db.verify_replay().unwrap();
+    let snapshot = db.snapshot().unwrap();
+    fetch_lab_heads(&lab, &bare);
+    let untrusted_refs = refs();
+    configure(0);
+    assert!(!qualify(&[]).status.success());
+    assert_eq!(refs(), untrusted_refs);
+
+    configure(1);
+    let published = ok(qualify(&[]));
+    assert_eq!(published["state"], "published");
+    assert_eq!(published["observed_tip"], feature);
+    assert_eq!(published["candidate"]["head"], feature);
+    assert_eq!(published["candidate"]["commits"], 2);
+    assert_eq!(published["candidate"]["issues"], json!([1]));
+    let recorded: Coordinator = journal::read(&lab.state).unwrap().unwrap();
+    let candidate = recorded.candidate().unwrap();
+    let branch = format!("factory/release-{}", candidate.id());
+    assert_eq!(
+        git(&bare, &["rev-parse", &format!("refs/heads/{branch}")]),
+        feature
+    );
+    assert_eq!(ok(qualify(&[]))["state"], "opened");
+    assert_eq!(ok(qualify(&[]))["state"], "checks");
+    let ci = |head: &str, reported: &str, passed: &[&str]| {
+        fixture_record(
+            &bare,
+            &format!("refs/factory/qualification/ci/{head}"),
+            json!({"commit": reported, "passed": passed}),
+        );
+    };
+    ci(&lab.baseline, &lab.baseline, &PROTECTED_CHECKS);
+    assert_eq!(ok(qualify(&[]))["state"], "checks");
+    ci(&feature, &lab.baseline, &PROTECTED_CHECKS);
+    assert!(!qualify(&[]).status.success());
+    ci(&feature, &feature, &PROTECTED_CHECKS[..4]);
+    assert_eq!(ok(qualify(&[]))["state"], "checks");
+    ci(&feature, &feature, &PROTECTED_CHECKS);
+    let verify = ok(qualify(&[]));
+    assert_eq!(verify["state"], "verify");
+    assert_eq!(verify["candidate"], published["candidate"]);
+    assert_eq!(ok(qualify(&[]))["state"], "verify");
+
+    let mut local = promote::Local::open(&bare).unwrap();
+    let pull = local.pull(&branch).unwrap().unwrap();
+    assert_eq!(pull.state, PullState::Open { clean: false });
+    let protection = local.protection().unwrap();
+    assert!(local
+        .send(&PromotionAction::MergePull {
+            target: promote::Target {
+                candidate_id: candidate.id(),
+                predecessor: lab.baseline.clone(),
+                head: candidate.head.clone(),
+                tree: candidate.tree.clone(),
+            },
+            number: pull.number,
+            protection,
+        })
+        .is_err());
+    assert_eq!(local.tip("main").unwrap().unwrap(), lab.baseline);
+    assert_eq!(git(&lab.repo, &["rev-parse", "main"]), lab.baseline);
+    assert_eq!(db.snapshot().unwrap(), snapshot);
     assert_eq!(fs::read_dir(&receipts).unwrap().count(), 0);
 }

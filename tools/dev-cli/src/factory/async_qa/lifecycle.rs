@@ -37,6 +37,35 @@ impl Coordinator {
         })
     }
 
+    /// A journal proves enrollment, but not that an independent consumer is running.
+    pub(in crate::factory) fn consumer_ready(
+        &self,
+        policy: &Policy,
+        planner: u64,
+        now: u64,
+    ) -> bool {
+        self.allows_deferred(policy, planner)
+            && self
+                .last_poll
+                .and_then(|at| now.checked_sub(at))
+                .is_some_and(|age| age < 120)
+    }
+
+    pub(in crate::factory) fn record_poll(
+        &mut self,
+        policy: &Policy,
+        now: u64,
+    ) -> Result<(), String> {
+        if now == 0
+            || !self.allows_deferred(policy, u64::MAX)
+            || self.last_poll.is_some_and(|at| at > now)
+        {
+            return Err("consumer clock or enrollment changed".into());
+        }
+        self.last_poll = Some(now);
+        Ok(())
+    }
+
     fn target(&self) -> Result<Target, String> {
         let c = self.candidate()?;
         Ok(Target {

@@ -38,6 +38,17 @@ const BEFORE_MERGE: &[&str] = &[
     "before commit",
     "prior to merge",
     "prior to publication",
+    "prior to integration",
+    "before opening the pr",
+    "before requesting merge",
+    "do not merge until",
+    "merge only after",
+    "merge requires",
+    "publish only after",
+    "publish only with",
+    "publish after",
+    "publication requires",
+    "publication only with",
 ];
 
 fn first_planner(s: &Snapshot, run: u64, policy: &Policy, profile: Option<&str>) -> Option<u64> {
@@ -97,6 +108,7 @@ fn enrolled(
     private: &Path,
     policy: &Policy,
     planner: u64,
+    at: u64,
     certified_release: impl FnOnce(&Path) -> bool,
     broker_ready: impl FnOnce() -> bool,
 ) -> bool {
@@ -105,7 +117,7 @@ fn enrolled(
     else {
         return false;
     };
-    coordinator.allows_deferred(policy, planner)
+    coordinator.consumer_ready(policy, planner, at)
         && certified_release(&private.join("tag-release.json"))
         && broker_ready()
 }
@@ -121,11 +133,13 @@ pub(in crate::factory::service) fn live_post_merge_qa(
     let Some(planner) = first_planner(s, run, policy, profile) else {
         return false;
     };
+    let Ok(at) = now() else { return false };
     let private = Path::new(identity::ROOT).join("private");
     enrolled(
         &private,
         policy,
         planner,
+        at,
         |path| promotion::certified_main_enabled(path, github::BRADOS),
         || {
             private
@@ -347,10 +361,12 @@ mod tests {
         let private = root.path().canonicalize().unwrap();
         let directory = private.join("candidate-qa");
         let p = live_policy();
+        const POLL_TIME: u64 = 1000;
         assert!(!enrolled(
             &private,
             &p,
             7,
+            POLL_TIME,
             |_| unreachable!(),
             || unreachable!()
         ));
@@ -360,6 +376,7 @@ mod tests {
             &private,
             &p,
             7,
+            POLL_TIME,
             |_| unreachable!(),
             || unreachable!()
         ));
@@ -382,6 +399,7 @@ mod tests {
             &private,
             &p,
             7,
+            POLL_TIME,
             |_| unreachable!(),
             || unreachable!()
         ));
@@ -394,9 +412,42 @@ mod tests {
         assert!(!enrolled(
             &private,
             &p,
-            6,
+            7,
+            POLL_TIME,
             |_| unreachable!(),
             || unreachable!()
+        ));
+        journal::transact::<Coordinator, _>(&directory, |state| {
+            let mut coordinator = state.unwrap();
+            coordinator.record_poll(&p, POLL_TIME)?;
+            Ok((coordinator, ()))
+        })
+        .unwrap();
+        for at in [POLL_TIME - 1, POLL_TIME + 120] {
+            assert!(!enrolled(
+                &private,
+                &p,
+                7,
+                at,
+                |_| unreachable!(),
+                || unreachable!()
+            ));
+        }
+        assert!(!enrolled(
+            &private,
+            &p,
+            6,
+            POLL_TIME,
+            |_| unreachable!(),
+            || unreachable!()
+        ));
+        assert!(enrolled(
+            &private,
+            &p,
+            7,
+            POLL_TIME + 119,
+            |_| true,
+            || true
         ));
         let mut changed = p.clone();
         changed.aging += 1;
@@ -404,15 +455,24 @@ mod tests {
             &private,
             &changed,
             7,
+            POLL_TIME,
             |_| unreachable!(),
             || unreachable!()
         ));
-        assert!(!enrolled(&private, &p, 7, |_| false, || unreachable!()));
-        assert!(!enrolled(&private, &p, 7, |_| true, || false));
+        assert!(!enrolled(
+            &private,
+            &p,
+            7,
+            POLL_TIME,
+            |_| false,
+            || unreachable!()
+        ));
+        assert!(!enrolled(&private, &p, 7, POLL_TIME, |_| true, || false));
         assert!(enrolled(
             &private,
             &p,
             7,
+            POLL_TIME,
             |release| {
                 assert_eq!(release, private.join("tag-release.json"));
                 true
@@ -424,6 +484,7 @@ mod tests {
             &private,
             &p,
             7,
+            POLL_TIME,
             |_| unreachable!(),
             || unreachable!()
         ));
@@ -478,6 +539,8 @@ mod tests {
             "Pre-merge simulator verification is required",
             "Complete the acceptance review before committing",
             "Pre-merge QA is required",
+            "Do not merge until you capture the workout screenshot",
+            "Publish only with passing QA evidence from the simulator",
             "Before publication run the UI journey",
             "Run BradOSTests for the changed view model",
             "Run swift test",
@@ -547,6 +610,9 @@ mod tests {
         }
         assert!(!text.contains("submitted` means every assigned criterion has evidence"));
         assert!(text.contains("QA-UI: Deferred to independent candidate QA"));
+        assert!(text.contains("If no simulator MCP is assigned"));
+        assert!(text.contains("simulator_start_unavailable"));
+        assert!(text.contains("independent acceptance evidence"));
         assert!(!text.contains("Required before merge: native QA"));
     }
 

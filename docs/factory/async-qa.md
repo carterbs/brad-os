@@ -23,6 +23,32 @@ maintenance. A pending factory merge cannot be classified this way. Unknown
 history, orphaned receipts, backwards movement and ambiguous merges stop
 observation. Shadow retains the first selection and shows arrivals behind it.
 
+## Exercise protected transitions offline
+
+`factory-candidate qualify PRIVATE_LAB [MAINTENANCE_SHA ...]` advances one
+transition in an existing private qualification fixture. It accepts a canonical
+operator-owned directory below the system's canonical `/tmp` with mode 0700.
+It checks the enrolled `candidate-qa` journal, `policy.json`, disposable
+`factory.db`, `receipts`, isolated `vm` proof store and private bare
+`remote.git`. A local policy record, PR review and CI results are supplied
+independently. The command cannot grant review, run inference or select a
+network remote. It can move only the fixture's refs. The observer's shadow
+cursor is incompatible with this command.
+
+The local transaction pins the expected main and candidate heads, approval,
+policy and checks together. Changed inputs abort the transaction. A second
+independent CI result on the promoted main is required before exporting a
+receipt. Never copy lab receipts or state into an operator installation.
+
+Run the combined canary on a disposable test host with the repository test
+wrapper. It exercises both the successful promotion and defect mailbox paths
+using a simulated guest and scripted App Server replies.
+
+```sh
+cargo build --locked -p dev-cli --bin factory-vm
+FACTORY_CANDIDATE_VM_TEST_CLIENT="$PWD/target/debug/factory-vm" scripts/factory-worker-test cargo test --locked -p dev-cli --lib candidate_operator_canary_runs_verified_script_and_adjudication -- --ignored
+```
+
 ## What the consumer does
 
 1. Join protected first-parent integration history to the factory's verified
@@ -58,11 +84,25 @@ observation. Shadow retains the first selection and shows arrivals behind it.
 ## Activation prerequisites
 
 The consumer library exposes `runtime::cycle`, `Consumer::poll` and durable
-promotion transitions. The CLI exposes observation only. The GitHub adapter
+promotion transitions. The CLI exposes observation and private lab qualification. The GitHub adapter
 reads protected state. The disposable Git test writer atomically checks both
 heads. The GitHub PR merge API accepts only an expected head. A separate
 protected merge mechanism must fence the expected base as well before
 unattended writes can be enabled.
+
+A consumer poll must be less than 120 seconds old. During a running job the
+dispatcher renews its own claim every 30 seconds. A missing, stale or
+future-dated heartbeat preserves the original pre-merge path. Jobs run
+outside the denied operator directory in a temporary private checkout.
+Only the separate scratch directory is writable by the QA model.
+
+With the pinned App Server, an unapproved simulator start under the QA
+profile's `never` policy fails before invoking MCP. Under `on-request`, an
+exact bound simulator start elicitation receives the bounded error
+`simulator_start_unavailable`. The model may see a rejected call. The host
+must see a successful start and real inspection item on the bound turn before
+scripted adjudication. A rejected call is infrastructure failure. Other
+approvals stay with the user. No automatic simulator approval is configured.
 
 Before cutover, qualify that mechanism, the independent consumer service and
 its reviewed per-candidate journey inputs. Check that the scheduler forwards each verified defect to its

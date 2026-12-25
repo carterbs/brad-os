@@ -21,6 +21,8 @@ pub use scripted::ScriptedRun;
 pub(in crate::factory) use scripted::{read_receipts, ScriptedJourney};
 
 #[cfg(test)]
+mod combined;
+#[cfg(test)]
 mod tests;
 
 const INSTRUCTIONS: &str = include_str!("../../../../../factory/prompts/candidate-qa.md");

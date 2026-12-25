@@ -87,14 +87,74 @@ impl Coordinator {
     }
 }
 
-fn answer(socket: &mut Socket, binding: &Binding, until: Instant) -> Result<Evidence, String> {
+/// Consume only actual App Server tool items from the verified terminal turn.
+/// Model text is never a substitute for a successful start and visible frame.
+fn explored(thread: &serde_json::Value) -> Result<(), String> {
+    let items = thread["turns"]
+        .as_array()
+        .and_then(|turns| turns.last())
+        .and_then(|turn| turn["items"].as_array())
+        .ok_or("missing exploration transcript")?;
+    let mut started = false;
+    for item in items {
+        if item["type"] != "mcpToolCall" || item["server"] != "simulator" {
+            continue;
+        }
+        let successful = item["status"] == "completed"
+            && item["error"].is_null()
+            && item["result"]["isError"] != true;
+        if item["tool"] == "simulator_start" {
+            if !successful
+                || item["arguments"] != serde_json::json!({})
+                || item["result"]["content"][0]["text"] != "starting"
+            {
+                return Err("simulator_start_unavailable".into());
+            }
+            started = true;
+        } else if started && successful && item["tool"] == "simulator_inspect" {
+            let parts = &item["result"]["content"];
+            if parts[0]["text"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("Diagnostic frame "))
+                && parts[1]["type"] == "image"
+                && parts[1]["mimeType"] == "image/png"
+                && parts[1]["data"]
+                    .as_str()
+                    .is_some_and(|data| !data.is_empty())
+            {
+                return Ok(());
+            }
+        }
+    }
+    Err(if started {
+        "simulator_frame_unavailable"
+    } else {
+        "simulator_start_unavailable"
+    }
+    .into())
+}
+
+fn answer(
+    socket: &mut Socket,
+    binding: &Binding,
+    until: Instant,
+    exploration: bool,
+) -> Result<Evidence, String> {
     loop {
         if Instant::now() >= until {
             return Err("QA turn deadline reached; reconcile before releasing ownership".into());
         }
         let thread = socket.read(binding.thread())?;
+        if exploration {
+            socket.candidate_events(binding)?;
+        }
         match snapshot::terminal(&thread, binding.thread(), binding.turn()) {
-            Ok(text) => return serde_json::from_str(text).map_err(|_| "invalid QA result".into()),
+            Ok(text) => {
+                if exploration {
+                    explored(&thread)?;
+                }
+                return serde_json::from_str(text).map_err(|_| "invalid QA result".into());
+            }
             Err(Signal::Running) => std::thread::sleep(Duration::from_secs(2)),
             _ => return Err("QA turn state ambiguous; retain assignment".into()),
         }
@@ -220,46 +280,107 @@ pub fn cycle<'a>(
     {
         return Err("candidate delivery is not enrolled".into());
     }
-    let clock = || {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .map_err(|_| "invalid clock")
-    };
-    let next = consumer.poll(remote, clock()?)?;
+    let next = consumer.poll(remote, now()?)?;
     if let pipeline::Next::Verify(id) = next {
         let journey = recipe(&id)?;
         if journey.candidate_id != id {
             return Err("stale reviewed journey".into());
         }
-        verify(
+        let jobs = job_root(Path::new("/private/tmp"))?;
+        let mut socket = Socket::connect_host()?;
+        verify_at(
+            deployment,
             consumer.repository,
-            &private.join("candidate-jobs"),
+            jobs.path(),
             consumer.policy,
             journey,
             model,
             effort,
+            &mut socket,
+            |batch, owner| {
+                evidence::host::collect(batch, owner, Instant::now() + Duration::from_secs(60))
+            },
         )?;
-        return consumer.poll(remote, clock()?);
+        return consumer.poll(remote, now()?);
+    }
+    if !matches!(next, pipeline::Next::Assigned(_)) {
+        transition(consumer.directory, |state| {
+            state.record_poll(consumer.policy, now()?)
+        })?;
     }
     Ok(next)
 }
 
-/// Run after protected CI, in a separately provisioned host process. A missing
-/// recipe or an uncertain result cannot complete a candidate or release it.
-fn verify(
+fn now() -> Result<u64, String> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .map_err(|_| "invalid clock".into())
+}
+
+/// Only the dispatcher holding the private lock may renew a running claim.
+/// Stop renewal on lost identity, timeout, or the first unhealthy host operation.
+fn with_heartbeat<T>(
+    dir: &Path,
+    policy: &Policy,
+    run: u64,
+    until: Instant,
+    work: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let pulse = || {
+        transition(dir, |qa| {
+            qa.current(run)?;
+            qa.record_poll(policy, now()?)
+        })
+    };
+    pulse()?;
+    let (done, stop) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            while matches!(
+                stop.recv_timeout(Duration::from_secs(30)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ) {
+                if Instant::now() >= until || pulse().is_err() {
+                    break;
+                }
+            }
+        });
+        let _stop_on_unwind = done;
+        let result = work();
+        drop(_stop_on_unwind);
+        result
+    })
+}
+
+fn job_root(parent: &Path) -> Result<tempfile::TempDir, String> {
+    use std::os::unix::fs::PermissionsExt;
+    tempfile::Builder::new()
+        .prefix("brados-qa-jobs.")
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(parent)
+        .map_err(|_| "could not provision isolated candidate jobs".into())
+}
+
+/// Run after protected CI, in a separately provisioned host process.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn verify_at(
+    deployment: &Path,
     repo: &Path,
     jobs: &Path,
     policy: &Policy,
     recipe: Recipe<'_>,
     model: &str,
     effort: &str,
+    socket: &mut Socket,
+    collect: impl FnOnce(&Candidate, &Enrollment) -> Result<TrustedProof, String>,
 ) -> Result<(), String> {
-    let deployment = Path::new(ROOT);
+    if jobs.starts_with(deployment) || deployment.starts_with(jobs) {
+        return Err("candidate jobs must be outside the deployment".into());
+    }
     let dir = deployment.join("private/candidate-qa");
     let _exclusive = journal::dispatcher(&dir)?;
-    let pool = supervisor::pool();
-    let mut socket = Socket::connect_host()?;
+    let pool = deployment.join("private/vm");
     let (batch, run) = transition(&dir, |state| {
         if !state.allows_deferred(policy, u64::MAX)
             || !recipe.matches(state.candidate()?)
@@ -270,71 +391,82 @@ fn verify(
         state.claim()
     })?;
     let until = Instant::now() + Duration::from_secs(7200);
-    let prepared = (|| {
-        let job = worker::prepare(&batch, run, repo, jobs)?;
-        let owner = candidate::enroll(&pool, run, &batch.head, &batch.tree)
-            .map_err(|_| "could not enroll candidate".to_owned())?;
-        Ok::<_, String>((job, owner))
-    })();
-    let (job, owner) = match prepared {
-        Ok(pair) => pair,
-        Err(reason) => {
-            transition(&dir, |qa| qa.retire(run))?;
-            return Err(reason);
-        }
-    };
-    // Drop revokes on all error paths. Never release an ambiguous turn claim.
-    let mut lease = Revocation {
-        pool: &pool,
-        owner: &owner,
-        pending: true,
-    };
-    transition(&dir, |qa| {
-        qa.current(run)?.owner = Some(owner.clone());
-        Ok(())
-    })?;
-    let running = job.launch_enrolled(
-        worker::EnrolledLaunch {
-            deployment,
-            enrollment: &owner,
-            model,
-            effort,
-        },
-        &mut socket,
-        |thread| transition(&dir, |qa| qa.arm_turn(run, thread, false)),
-        |binding| transition(&dir, |qa| qa.bind_turn(run, binding, false)),
-    )?;
-    let exploration = answer(&mut socket, running.turn(), until)?;
-    running.verify()?;
-    let scripted = running.run_scripted(
-        worker::ScriptedJourney {
-            deployment,
-            evidence_root: &deployment.join("private/candidate-evidence"),
-            swift: recipe.swift,
-            brados_core: recipe.brados_core,
-        },
-        &owner,
-        &mut socket,
-    )?;
-    lease.revoke()?;
-    let proof = evidence::host::collect(&batch, &owner, Instant::now() + Duration::from_secs(60))?;
-    let scoped = worker::read_receipts(&scripted, &recipe.criteria, &proof)?;
-    let review = running.receipt_review(&exploration, &proof, scoped)?;
-    let (thread, turn) = socket.continue_candidate(
-        review.socket_continuation(running.turn(), model, effort),
-        |id| transition(&dir, |qa| qa.arm_turn(run, id, true)),
-    )?;
-    let binding = Binding::new(owner.id(), thread, turn)?;
-    transition(&dir, |qa| qa.bind_turn(run, &binding, true))?;
-    let report = answer(&mut socket, &binding, until)?;
-    running.verify()?;
-    review.verify_scope(&report)?;
-    transition(&dir, |qa| {
-        if qa.current(run)?.review.as_ref() != Some(&binding) {
-            return Err("QA review identity changed".into());
-        }
-        qa.finish(&report, &proof, |a, b| promote::includes(repo, a, b))
-    })
+    let result = with_heartbeat(&dir, policy, run, until, || {
+        let prepared = (|| {
+            let job = worker::prepare(&batch, run, repo, jobs)?;
+            let owner = candidate::enroll(&pool, run, &batch.head, &batch.tree)
+                .map_err(|_| "could not enroll candidate".to_owned())?;
+            Ok::<_, String>((job, owner))
+        })();
+        let (job, owner) = match prepared {
+            Ok(pair) => pair,
+            Err(reason) => {
+                transition(&dir, |qa| qa.retire(run))?;
+                return Err(reason);
+            }
+        };
+        // Drop revokes on all error paths. Never release an ambiguous turn claim.
+        let mut lease = Revocation {
+            pool: &pool,
+            owner: &owner,
+            pending: true,
+        };
+        transition(&dir, |qa| {
+            qa.current(run)?.owner = Some(owner.clone());
+            Ok(())
+        })?;
+        let running = job.launch_enrolled(
+            worker::EnrolledLaunch {
+                deployment,
+                enrollment: &owner,
+                model,
+                effort,
+            },
+            socket,
+            |thread| transition(&dir, |qa| qa.arm_turn(run, thread, false)),
+            |binding| transition(&dir, |qa| qa.bind_turn(run, binding, false)),
+        )?;
+        let exploration = answer(socket, running.turn(), until, true)?;
+        running.verify()?;
+        let scripted = running.run_scripted(
+            worker::ScriptedJourney {
+                deployment,
+                evidence_root: &deployment.join("private/candidate-evidence"),
+                swift: recipe.swift,
+                brados_core: recipe.brados_core,
+            },
+            &owner,
+            socket,
+        )?;
+        lease.revoke()?;
+        let proof = collect(&batch, &owner)?;
+        let scoped = worker::read_receipts(&scripted, &recipe.criteria, &proof)?;
+        let review = running.receipt_review(&exploration, &proof, scoped)?;
+        let (thread, turn) = socket.continue_candidate(
+            review.socket_continuation(running.turn(), model, effort),
+            |id| transition(&dir, |qa| qa.arm_turn(run, id, true)),
+        )?;
+        let binding = Binding::new(owner.id(), thread, turn)?;
+        transition(&dir, |qa| qa.bind_turn(run, &binding, true))?;
+        let report = answer(socket, &binding, until, false)?;
+        running.verify()?;
+        review.verify_scope(&report)?;
+        transition(&dir, |qa| {
+            if qa.current(run)?.review.as_ref() != Some(&binding) {
+                return Err("QA review identity changed".into());
+            }
+            qa.finish(&report, &proof, |a, b| promote::includes(repo, a, b))
+        })
+    });
+    if result.is_err() {
+        transition(&dir, |qa| {
+            if qa.sequence == run {
+                qa.last_poll = None;
+            }
+            Ok(())
+        })?;
+    }
+    result
 }
 
 #[cfg(test)]
@@ -342,6 +474,39 @@ mod tests {
     use super::*;
     use crate::factory::async_qa::tests::{feature, new, private};
     use std::{fs, os::unix::fs::PermissionsExt};
+    #[test]
+    fn requires_real_mcp_history_before_scripted_qa() {
+        use serde_json::json;
+        let start = json!({"type":"mcpToolCall","server":"simulator","tool":"simulator_start","arguments":{},
+        "status":"completed","result":{"content":[{"type":"text","text":"starting"}]}});
+        let frame = json!({"type":"mcpToolCall","server":"simulator","tool":"simulator_inspect",
+        "status":"completed","result":{"content":[{"type":"text","text":"Diagnostic frame 0\n{}"},{"type":"image","mimeType":"image/png","data":"marker"}]}});
+        let history = |items| json!({"turns":[{"items":items}]});
+        assert!(explored(&json!({})).is_err());
+        assert!(explored(&history(json!([start, frame]))).is_ok());
+        assert!(explored(&history(json!([frame, start]))).is_err());
+        for (key, value) in [
+            ("status", json!("failed")),
+            ("server", json!("other")),
+            ("arguments", json!({"other":1})),
+            ("type", json!("agentMessage")),
+            ("error", json!("rejected")),
+        ] {
+            let mut invalid = start.clone();
+            invalid[key] = value;
+            assert_eq!(
+                explored(&history(json!([invalid, frame]))).unwrap_err(),
+                "simulator_start_unavailable"
+            );
+        }
+        let mut missing = frame.clone();
+        missing["result"]["content"][1]["data"] = json!("");
+        assert_eq!(
+            explored(&history(json!([start, missing]))).unwrap_err(),
+            "simulator_frame_unavailable"
+        );
+    }
+
     #[test]
     fn duplicate_launch_replaced_turn_and_stale_review_stay_fenced() {
         let dir = private();

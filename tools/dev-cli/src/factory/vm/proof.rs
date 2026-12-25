@@ -494,7 +494,7 @@ fn verified_at(
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(in crate::factory) mod tests {
     use super::*;
     use serde_json::json;
     fn suite(name: &str, id: &str) -> Value {
@@ -525,11 +525,39 @@ pub(super) mod tests {
             "devicesAndConfigurations": [{"device":{"deviceId":"phone"}}],
             "testFailures": [{
                 "targetName": "Checks",
-                "testIdentifierString": "HistoryTests/testHistory()",
+                "testIdentifierString": "HistoryTests/testOpensHistory()",
                 "failureText": format!("XCTAssertTrue failed - FACTORY_PRODUCT_DEFECT:{scope}"),
             }]
         });
         failed
+    }
+
+    /// Synthetic reply for tests that exercise the actual client, broker and
+    /// protected evidence store without booting a VM.
+    pub(in crate::factory) fn scripted_phone_fixture(
+        product_scope: Option<&str>,
+    ) -> (Vec<u8>, Vec<u8>) {
+        let (assertion, mut evidence, outcome) = match product_scope {
+            Some(scope) => (
+                format!("XCTAssertTrue(false, \"FACTORY_PRODUCT_DEFECT:{scope}\")"),
+                failed_reply(scope),
+                "failed",
+            ),
+            None => {
+                let mut evidence = reply();
+                evidence["bundles"][0]["summary"]["passedTests"] = json!(1);
+                evidence["bundles"][0]["summary"]["totalTestCount"] = json!(1);
+                ("XCTAssertTrue(true)".into(), evidence, "passed")
+            }
+        };
+        let swift = format!(
+            "import XCTest\nfinal class HistoryTests: XCTestCase {{\n    func testOpensHistory() {{\n        {assertion}\n    }}\n}}\n",
+        );
+        let log = evidence["log"].as_str().unwrap();
+        evidence["log"] = json!(format!(
+            "{log}Test Case '-[Checks.HistoryTests testOpensHistory]' {outcome} (0.1 seconds).\n",
+        ));
+        (swift.into_bytes(), serde_json::to_vec(&evidence).unwrap())
     }
 
     #[test]
@@ -812,9 +840,10 @@ pub(super) mod tests {
         assert!(candidate(candidate_id, &session, &sha, &tree)
             .unwrap()
             .is_empty());
-        let mut body = b"\0\0\0\x01s".to_vec();
+        let (swift, result) = scripted_phone_fixture(None);
+        let mut body = (swift.len() as u32).to_be_bytes().to_vec();
+        body.extend(swift);
         body.extend(git(&archive_args(&tree, false)));
-        let result = serde_json::to_vec(&reply()).unwrap();
         let submit = |body: &[u8]| {
             record(root, 5, "session", &tree, body, &result).unwrap();
             record(root, candidate_id, &session, &tree, body, &result).unwrap()
@@ -866,7 +895,7 @@ pub(super) mod tests {
         begin(root, 5).unwrap();
         assert!(!exclude("QA-UI: N/A: no UI"));
         submit(&body);
-        let guest = reply();
+        let guest: Value = serde_json::from_slice(&result).unwrap();
         let screenshot = STANDARD
             .decode(guest["images"][0].as_str().unwrap())
             .unwrap();
@@ -919,12 +948,11 @@ pub(super) mod tests {
         assert!(load(&dir, 5, "other", &tree).is_err());
 
         let scope = product_scope(1, "opens history");
-        let swift = format!("XCTAssertTrue(false, \"FACTORY_PRODUCT_DEFECT:{scope}\")");
+        let (swift, failure_bytes) = scripted_phone_fixture(Some(&scope));
         let mut failure_body = (swift.len() as u32).to_be_bytes().to_vec();
-        failure_body.extend(swift.as_bytes());
+        failure_body.extend(swift);
         failure_body.extend(unpack(&body).unwrap().1);
-        let failure = failed_reply(&scope);
-        let failure_bytes = serde_json::to_vec(&failure).unwrap();
+        let failure: Value = serde_json::from_slice(&failure_bytes).unwrap();
         begin(root, candidate_id).unwrap();
         record(
             root,
