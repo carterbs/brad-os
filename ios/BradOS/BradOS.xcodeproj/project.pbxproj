@@ -67,7 +67,6 @@
 		492A066764F9296B5A4D2297 /* MeditationSetupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 23CC9E869207D94370E11D97 /* MeditationSetupView.swift */; };
 		493F8544615F1805E8F33A78 /* GuidedMeditationPreparingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4643A92CCBE1B9470038D7D /* GuidedMeditationPreparingView.swift */; };
 		497D515CA9E2E7DFB5D83223 /* MealPlanWidgetEntryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C159B8B81190EC9E4AFAD81D /* MealPlanWidgetEntryView.swift */; };
-		4B5D69DA4A17D87F547B0B2D /* FoodScannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8A1A73EC80514BA87B64890 /* FoodScannerView.swift */; };
 		4BF4AC8189DD2E6AAA0816B1 /* ExerciseHistoryViewModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70099C4465BC94ABA77089D /* ExerciseHistoryViewModelTests.swift */; };
 		4FC24427E23484BFB0EFC406 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 790EDD2DC8055ECD51D01B37 /* Theme.swift */; };
 		50150160D92E0DDE3DC350A0 /* MeditationCategoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B37E86AF5C7D66DFC52BB9D /* MeditationCategoryView.swift */; };
@@ -406,7 +405,6 @@
 		F25403C11555696C27102274 /* HealthView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthView.swift; sourceTree = "<group>"; };
 		F2A81A4BB6E628562A8FAB14 /* StretchSessionDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StretchSessionDetailView.swift; sourceTree = "<group>"; };
 		F69CAA121AED52C509D3E5B9 /* MeditationActiveView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeditationActiveView.swift; sourceTree = "<group>"; };
-		F8A1A73EC80514BA87B64890 /* FoodScannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FoodScannerView.swift; sourceTree = "<group>"; };
 		F957A5A2A6637FCA0986D7B0 /* HealthMetricHistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthMetricHistoryView.swift; sourceTree = "<group>"; };
 		FCF9024EC3591AA567184228 /* RecipeServingPreviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecipeServingPreviewView.swift; sourceTree = "<group>"; };
 		FD45B75A479093507100918B /* LiftingTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiftingTabView.swift; sourceTree = "<group>"; };
@@ -628,7 +626,6 @@
 		44459151F9276D8E826962C3 /* Profile */ = {
 			isa = PBXGroup;
 			children = (
-				F8A1A73EC80514BA87B64890 /* FoodScannerView.swift */,
 				F957A5A2A6637FCA0986D7B0 /* HealthMetricHistoryView.swift */,
 				98BC0F42E331525748292A4A /* HealthSyncView.swift */,
 				C23F6F8043584A903D01FF2C /* ProfileView.swift */,
@@ -1122,7 +1119,6 @@
 				19C523F33A7F173EACC49E91 /* ExerciseHistoryView.swift in Sources */,
 				5DBD6ED9E515440B32826C1C /* ExerciseHistoryViewModel.swift in Sources */,
 				EF3DE62491AFC6D450158AD6 /* ExercisesView.swift in Sources */,
-				4B5D69DA4A17D87F547B0B2D /* FoodScannerView.swift in Sources */,
 				7086760953A967D06F2BAF10 /* GuidedMeditation.swift in Sources */,
 				E7B6E4C82CD2069428B57207 /* GuidedMeditationActiveView.swift in Sources */,
 				DE8D731276860F8A088742B1 /* GuidedMeditationBrowserView.swift in Sources */,
