@@ -39,9 +39,16 @@ impl Observation {
                     _ => None,
                 })
                 .collect(),
-            // The worker clock stops ticking when there is no work. Measure
-            // elapsed idle time on the host, never before the last factory event.
-            quiet: observed_at >= s.now && s.release_idle() && s.ledger.quiet(observed_at, p.idle),
+            // A dependency-only wait clears the historical batch clock. The
+            // last committed transition then bounds the start of quiet time,
+            // even if there is no future scheduler tick to start that clock.
+            quiet: observed_at >= s.now
+                && s.release_idle()
+                && if s.batch_idle() {
+                    s.ledger.quiet(observed_at, p.idle)
+                } else {
+                    observed_at - s.now >= p.idle
+                },
             threshold: p.release_count as usize,
         }
     }

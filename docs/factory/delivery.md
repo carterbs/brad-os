@@ -46,7 +46,9 @@ The host checks the published diff, file types, path ownership, limits and evide
 
 Issue PRs merge into `integration`. The trusted Mac runs `factory-release --auto` on a timer. It reads the verified factory snapshot without taking worker claims or changing the queue. It counts distinct factory issue merges on the first-parent path from the last confirmed internal delivery to the current integration tip. Maintenance merges can be included in that tip but do not count toward the threshold.
 
-The default deployment uses ten merged issues or at least one new merge and five continuous idle minutes. The existing factory policy supplies `release_count` and `idle` in seconds. The scheduler's idle clock resets on activity. No new issues means no new tag.
+The default deployment uses ten merged issues or at least one new merge and five continuous idle minutes. The existing factory policy supplies `release_count` and `idle` in seconds. No new issues means no new tag.
+
+The timer checks every open task. Waiting counts as idle only when its outstanding dependencies lead to a confirmed blocker. A runnable sibling, unresolved ownership, a pending source check or an unknown or cyclic dependency keeps the timer waiting. The historical batch ledger has no idle timestamp for an issue waiting entirely on another issue. In that case the timer measures from the latest committed scheduler time. New activity restarts the interval, and no further worker tick is needed. The timer never rewrites the journal.
 
 The service checks the exact integration SHA against the configured GitHub checks and app IDs. Pending or failed checks stop publication. The host creates an annotated `factory/internal/<full-commit>` tag and records its object ID, commit, tree and destination in private state before pushing. The push cannot overwrite another tag. The timer only resumes an object it recorded. It never selects a tag by name pattern or adopts an existing tag. If the branch advances after publication, the service finishes that exact tag first.
 

@@ -320,7 +320,7 @@ impl Plan {
 }
 
 // Iterative Kahn traversal avoids stack exhaustion on untrusted deep plans.
-fn check_dependencies(graph: &BTreeMap<&String, &Spec>) -> Result<(), String> {
+pub(super) fn check_dependencies(graph: &BTreeMap<&String, &Spec>) -> Result<(), String> {
     let mut dependents: BTreeMap<_, Vec<_>> = BTreeMap::new();
     let mut counts = BTreeMap::new();
     let mut ready = Vec::new();

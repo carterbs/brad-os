@@ -86,7 +86,9 @@ fn threshold_idle_and_verified_factory_snapshot() {
     assert!(!Observation::new(&snapshot, &policy, 301).quiet);
     for run in snapshot.runs.values_mut() {
         run.stopped = Some(1);
+        run.phase = crate::factory::RunPhase::Stopped("submitted".into());
     }
+    snapshot.pending.clear();
     // The factory stops recording ticks when there is no work. Two release
     // polls on that same snapshot must still cross the idle deadline.
     assert!(!Observation::new(&snapshot, &policy, 300).quiet);
@@ -422,3 +424,6 @@ fn scheduled_restart_rechecks_host_credentials_before_resuming() {
     assert_eq!(fs::read(&path).unwrap(), pending);
     assert!(!receipt_path(&c, &tag_name(&head)).exists());
 }
+
+#[path = "idle_tests.rs"]
+mod idle;

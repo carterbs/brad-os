@@ -35,6 +35,76 @@ pub enum Action {
     Decision,
 }
 impl Snapshot {
+    /// Only a closed, acyclic graph of waits can inherit a blocker. Check every
+    /// open task, so one blocked branch cannot hide an independent runnable root.
+    pub(super) fn release_idle(&self) -> bool {
+        self.attention.is_empty()
+            && self.recovering.is_empty()
+            && self.runs.values().all(|r| {
+                r.stopped.is_some()
+                    && matches!(r.phase, RunPhase::Stopped(_))
+                    && r.quarantine.is_none()
+            })
+            && self
+                .reconciliations
+                .values()
+                .all(|c| c.observed_base.is_some())
+            && self
+                .pending
+                .values()
+                .all(|e| matches!(e, Effect::Release(_)))
+            && self.issues.iter().all(|(&id, i)| match i.phase {
+                Phase::Merged(_) | Phase::Verified | Phase::Cancelled => true,
+                Phase::Active | Phase::Planning | Phase::Blocked(_) => self.held_for_release(id, i),
+                Phase::Candidate | Phase::Merging | Phase::Cancelling => false,
+            })
+    }
+
+    fn held_for_release(&self, id: u64, i: &Issue) -> bool {
+        let graph = i.tasks.iter().map(|(k, t)| (k, &t.spec)).collect();
+        if plan::check_dependencies(&graph).is_err() {
+            return false;
+        }
+        let mut held = matches!(i.phase, Phase::Blocked(_));
+        let mut available = None;
+        for (key, task) in &i.tasks {
+            // Admission excludes stale references and cycles across issues.
+            // A retry must use its frozen receipts, never a newer producer.
+            if let Some(contract) = task.spec.contract.as_ref().filter(|c| !c.inputs.is_empty()) {
+                if task.last.is_some() {
+                    if self.resolved_inputs(id, &task.spec).is_none() {
+                        return false;
+                    }
+                } else {
+                    let inputs = available
+                        .get_or_insert_with(|| self.available_inputs(id).into_iter().collect());
+                    if !contract.inputs.is_subset(inputs) {
+                        return false;
+                    }
+                }
+            }
+            match task.status {
+                Status::Satisfied(_) => continue,
+                Status::Blocked(_)
+                    if !task
+                        .last
+                        .is_some_and(|n| service::ownership::eligible(self, id, key, n)) => {}
+                Status::Waiting => match self.pending_input(id, task) {
+                    Some(Action::WaitForInput(_)) => {}
+                    None if task
+                        .spec
+                        .deps
+                        .iter()
+                        .any(|k| !matches!(i.tasks[k].status, Status::Satisfied(_))) => {}
+                    _ => return false,
+                },
+                _ => return false,
+            }
+            held = true;
+        }
+        held
+    }
+
     fn pending_input(&self, id: u64, t: &Task) -> Option<Action> {
         let i = &self.issues[&id];
         let source = self.needs_source(id);

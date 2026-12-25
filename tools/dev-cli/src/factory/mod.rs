@@ -458,7 +458,9 @@ impl Task {
     }
 }
 impl Snapshot {
-    pub(super) fn release_idle(&self) -> bool {
+    // Keep the historical batch ledger deterministic on journal replay.
+    // Automatic tags use the current dependency graph independently.
+    fn batch_idle(&self) -> bool {
         self.claims().is_empty()
             && self.issues.values().all(|i| {
                 matches!(
@@ -1045,7 +1047,7 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
         }
     }
     reconcile::fence(state, &s)?;
-    let idle = s.release_idle();
+    let idle = s.batch_idle();
     let (effect, events) = s.ledger.step(s.now, idle, p, release)?;
     if effect.is_some() || !s.ledger.pending() {
         s.pending.retain(|_, e| !matches!(e, Effect::Release(_)));
