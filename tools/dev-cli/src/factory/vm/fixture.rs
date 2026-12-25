@@ -164,6 +164,39 @@ pub(super) fn request(method: &str, url: &str, body: Value) -> io::Result<Value>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn loopback_transport_checks_status_and_json_for_both_methods() {
+        use std::net::TcpListener;
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/fixture", server.local_addr().unwrap());
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for (method, status, body) in [
+                    ("PATCH", "200 OK", "{}"),
+                    ("GET", "200 OK", "[]"),
+                    ("GET", "404 Not Found", "{}"),
+                    ("GET", "200 OK", "invalid"),
+                ] {
+                    let (mut stream, _) = server.accept().unwrap();
+                    stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                    let mut request = Vec::new();
+                    let suffix = if method == "PATCH" { "\r\n\r\n{}" } else { "\r\n\r\n" };
+                    while !request.ends_with(suffix.as_bytes()) {
+                        let mut byte = [0];
+                        stream.read_exact(&mut byte).unwrap();
+                        request.push(byte[0]);
+                    }
+                    assert!(request.starts_with(format!("{method} /fixture ").as_bytes()));
+                    write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                }
+            });
+            assert_eq!(request("PATCH", &url, json!({})).unwrap(), json!({}));
+            assert_eq!(request("GET", &url, Value::Null).unwrap(), json!([]));
+            assert!(request("GET", &url, Value::Null).is_err());
+            assert!(request("GET", &url, Value::Null).is_err());
+        });
+    }
+
     fn parse(body: &str) -> io::Result<Fixture> {
         read(&format!("{MARKER} {body}"))?.ok_or(Error::other("missing fixture"))
     }
