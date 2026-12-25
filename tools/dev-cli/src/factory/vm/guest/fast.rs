@@ -43,13 +43,13 @@ fn recheck(trace: &Trace, probe: impl FnOnce() -> bool) -> io::Result<()> {
     })
 }
 
-fn schedule(
+fn schedule<B: Send>(
     create: impl FnOnce() -> io::Result<String> + Send,
     prepare: impl FnOnce() -> io::Result<()>,
-    services: impl FnOnce() -> io::Result<()> + Send,
+    services: impl FnOnce() -> io::Result<B> + Send,
     build_and_boot: impl FnOnce(&str) -> io::Result<()>,
     health: impl FnOnce() -> io::Result<()>,
-) -> io::Result<String> {
+) -> io::Result<(String, B)> {
     std::thread::scope(|scope| {
         let device = scope.spawn(create);
         prepare()?;
@@ -67,9 +67,9 @@ fn schedule(
             .join()
             .map_err(|_| Error::other("backend startup interrupted"));
         let id = built?;
-        joined??;
+        let backend = joined??;
         health()?;
-        Ok(id)
+        Ok((id, backend))
     })
 }
 
@@ -121,7 +121,7 @@ fn create() -> io::Result<String> {
     Ok(device)
 }
 
-pub(super) fn start(share: &str, timing: &Timing) -> io::Result<String> {
+pub(super) fn start(share: &str, timing: &Timing) -> io::Result<(String, batched::Backend)> {
     schedule(
         || timing.trace.run(Stage::Simulator, create),
         || {
@@ -135,9 +135,9 @@ pub(super) fn start(share: &str, timing: &Timing) -> io::Result<String> {
             Ok(())
         },
         || {
-            timing.trace.run(Stage::BackendReady, start_backend)?;
+            let backend = timing.trace.run(Stage::BackendReady, start_backend)?;
             timing.mark("services");
-            Ok(())
+            Ok(backend)
         },
         |id| {
             let start = Instant::now();

@@ -3,6 +3,10 @@
 //! of superseded, repository-owned workflow text are replaced.
 use super::*;
 
+#[path = "async_contract.rs"]
+mod async_contract;
+pub(super) use async_contract::{forward_defects, live_post_merge_qa, post_merge_qa};
+
 const WORKER: &str = include_str!("../../../../../factory/prompts/worker.md");
 const INSPECTOR: &str = include_str!("../../../../../factory/prompts/inspector.md");
 const ASSIGNMENT: &str = include_str!("../../../../../factory/prompts/assignment.md");

@@ -5,6 +5,7 @@ use super::{
     *,
 };
 use std::thread::sleep;
+mod batched;
 mod fast;
 mod meals;
 mod watch;
@@ -26,7 +27,7 @@ fn cmd(name: &str, args: &[&str]) -> Command {
     );
     c
 }
-fn logged(mut c: Command, background: bool) -> io::Result<()> {
+fn logged_command(mut c: Command) -> io::Result<(Command, String)> {
     // The attachment exporter can print hundreds of hierarchy filenames.
     // Never let them evict the test failure from the bounded result.
     let name = Path::new(c.get_program())
@@ -43,10 +44,12 @@ fn logged(mut c: Command, background: bool) -> io::Result<()> {
         _ => (name.as_str(), "qa.log"),
     };
     let log = File::options().create(true).append(true).open(file)?;
+    c.stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
+    Ok((c, step.to_owned()))
+}
+fn logged(c: Command, background: bool) -> io::Result<()> {
+    let (mut c, step) = logged_command(c)?;
     let mut child = c
-        .stdin(Stdio::null())
-        .stdout(log.try_clone()?)
-        .stderr(log)
         .spawn()
         .map_err(|e| Error::new(e.kind(), format!("{step}: {e}")))?;
     if !background {
@@ -175,7 +178,7 @@ fn prepare(share: &str) -> io::Result<()> {
     generate.current_dir("Journey");
     logged(generate, false)
 }
-fn services(trace: &Trace) -> io::Result<()> {
+fn services(trace: &Trace) -> io::Result<batched::Backend> {
     trace.run(Stage::BackendCompile, compile_backend)?;
     trace.run(Stage::BackendReady, start_backend)
 }
@@ -192,9 +195,10 @@ fn compile_backend() -> io::Result<()> {
         false,
     )
 }
-fn start_backend() -> io::Result<()> {
-    logged(
-        cmd(
+fn start_backend() -> io::Result<batched::Backend> {
+    let mut backend = batched::Backend::new();
+    backend.start(
+        logged_command(cmd(
             "jdk/bin/java",
             &[
                 "-Xmx384m",
@@ -207,8 +211,8 @@ fn start_backend() -> io::Result<()> {
                 "--project_id",
                 "demo-brad-factory",
             ],
-        ),
-        true,
+        ))?
+        .0,
     )?;
     fs::create_dir_all("otel")?;
     let mut otel = cmd(
@@ -217,7 +221,7 @@ fn start_backend() -> io::Result<()> {
     );
     otel.env("OTEL_OUTPUT_DIR", std::env::current_dir()?.join("otel"))
         .env("OTEL_COLLECTOR_PORT", "18224");
-    logged(otel, true)?;
+    backend.start(logged_command(otel)?.0)?;
     let mut api = cmd("./node", &["packages/functions/lib/server.js"]);
     api.envs([
         ("PORT", "18221"),
@@ -238,14 +242,14 @@ fn start_backend() -> io::Result<()> {
         let log = File::create("api.log")?;
         api.stdin(Stdio::null())
             .stdout(log.try_clone()?)
-            .stderr(log)
-            .spawn()?;
+            .stderr(log);
     } else {
-        logged(api, true)?;
+        api = logged_command(api)?.0;
     }
+    backend.start(api)?;
     for _ in 0..120 {
         if healthy() {
-            return Ok(());
+            return Ok(backend);
         }
         sleep(Duration::from_secs(1));
     }
@@ -300,7 +304,10 @@ fn app_build(dest: &str, jobs: &str, packages: &str) -> Command {
     )
 }
 
-fn standard_start(share: &str, trace: &Trace) -> io::Result<(String, Option<watch::Pair>)> {
+fn standard_start(
+    share: &str,
+    trace: &Trace,
+) -> io::Result<(String, Option<watch::Pair>, batched::Backend)> {
     trace
         .run(Stage::Inputs, || prepare(share))
         .map_err(|e| Error::new(e.kind(), format!("prepare offline inputs: {e}")))?;
@@ -321,7 +328,8 @@ fn standard_start(share: &str, trace: &Trace) -> io::Result<(String, Option<watc
     })?;
     let id = device.trim();
     let dest = format!("platform=iOS Simulator,id={id}");
-    services(trace).map_err(|e| Error::new(e.kind(), format!("start synthetic services: {e}")))?;
+    let backend = services(trace)
+        .map_err(|e| Error::new(e.kind(), format!("start synthetic services: {e}")))?;
     if let Some(fixture) = fixture::read(&fs::read_to_string("Journey/Checks/Journey.swift")?)? {
         trace.run(Stage::Fixture, || fixture.seed(fixture::request))?;
     }
@@ -331,7 +339,7 @@ fn standard_start(share: &str, trace: &Trace) -> io::Result<(String, Option<watc
     trace.run(Stage::Simulator, || {
         logged(cmd("xcrun", &["simctl", "bootstatus", id, "-b"]), false)
     })?;
-    Ok((device, pair))
+    Ok((device, pair, backend))
 }
 
 fn core_tests() -> io::Result<()> {
@@ -380,17 +388,20 @@ impl Timing {
 }
 
 fn journey(share: &str, bundles: &mut Vec<proof::Bundle>, timing: &Timing) -> io::Result<()> {
-    let (device, pair) = if fast::eligible(share)? {
-        (fast::start(share, timing)?, None)
+    let (device, pair, backend) = if fast::eligible(share)? {
+        let (device, backend) = fast::start(share, timing)?;
+        (device, None, backend)
     } else {
         timing.mark("standard");
         standard_start(share, &timing.trace)?
     };
     let id = device.trim();
     let dest = format!("platform=iOS Simulator,id={id}");
-    if fs::read(format!("{share}/job/Journey.swift"))? == explore::SOURCE {
-        fs::write("explore-phone", id)?;
-    }
+    let exploring = fs::read(format!("{share}/job/Journey.swift"))? == explore::SOURCE;
+    require(
+        !exploring || pair.is_none(),
+        "unexpected paired exploration",
+    )?;
     timing.mark("ready_to_install");
     if let Some(pair) = &pair {
         timing.trace.run(Stage::WatchReady, || pair.register())?;
@@ -406,6 +417,10 @@ fn journey(share: &str, bundles: &mut Vec<proof::Bundle>, timing: &Timing) -> io
         false,
     )?;
     timing.mark("first_screenshot");
+    if exploring {
+        return batched::drive(id, &dest, backend, &timing.trace);
+    }
+    let _backend = backend;
     let phone_tests = || {
         timing
             .trace
@@ -429,7 +444,11 @@ fn journey(share: &str, bundles: &mut Vec<proof::Bundle>, timing: &Timing) -> io
             timing.trace.run(Stage::WatchVerification, || pair.verify())
         })?;
     } else {
-        phone_tests()?;
+        let phone = phone_tests();
+        if phone.is_err() {
+            capture_product_failure(share, id, bundles);
+        }
+        phone?;
     }
     if hosted_requested(&fs::read(format!("{share}/job/Journey.swift"))?) {
         bundles.push(timing.trace.with_log(Stage::Hosted, "hosted.log", || {
@@ -445,7 +464,30 @@ fn journey(share: &str, bundles: &mut Vec<proof::Bundle>, timing: &Timing) -> io
         Ok(())
     })
 }
+fn capture_product_failure(share: &str, device: &str, bundles: &mut Vec<proof::Bundle>) {
+    let Ok(swift) = fs::read_to_string(Path::new(share).join("job/Journey.swift")) else {
+        return;
+    };
+    if !swift.contains("FACTORY_PRODUCT_DEFECT:") {
+        return;
+    }
+    if let Ok(bundle) = raw_bundle("journey.xcresult", device) {
+        if proof::product_failures(&swift, &bundle).is_some() {
+            bundles.push(bundle);
+        }
+    }
+}
+
 fn bundle(name: &str, device: &str) -> io::Result<proof::Bundle> {
+    let bundle = raw_bundle(name, device)?;
+    require(
+        crate::factory::promotion::locked_mac::passes(&bundle.summary, device),
+        "invalid UI result bundle",
+    )?;
+    Ok(bundle)
+}
+
+fn raw_bundle(name: &str, device: &str) -> io::Result<proof::Bundle> {
     let summary = serde_json::from_slice(&output(&mut cmd(
         "xcrun",
         &[
@@ -457,10 +499,6 @@ fn bundle(name: &str, device: &str) -> io::Result<proof::Bundle> {
             name,
         ],
     ))?)?;
-    require(
-        crate::factory::promotion::locked_mac::passes(&summary, device),
-        "invalid UI result bundle",
-    )?;
     Ok(proof::Bundle {
         name: name.to_owned(),
         device: device.to_owned(),
@@ -498,32 +536,36 @@ fn launch_phone(id: &str) -> io::Result<()> {
     logged(launch, false)
 }
 
+fn phone_test_command(action: &str, dest: &str) -> Command {
+    cmd(
+        "xcodebuild",
+        &[
+            action,
+            "-project",
+            "Journey/Journey.xcodeproj",
+            "-scheme",
+            "Journey",
+            "-destination",
+            dest,
+            "-parallel-testing-enabled",
+            "NO",
+            "-derivedDataPath",
+            "JourneyDD",
+        ],
+    )
+}
+
 fn phone_tests(dest: &str) -> io::Result<()> {
-    let result = logged(
-        cmd(
-            "xcodebuild",
-            &[
-                "test",
-                "-project",
-                "Journey/Journey.xcodeproj",
-                "-scheme",
-                "Journey",
-                "-destination",
-                dest,
-                "-parallel-testing-enabled",
-                "NO",
-                "-derivedDataPath",
-                "JourneyDD",
-                "-resultBundlePath",
-                "journey.xcresult",
-                "-test-timeouts-enabled",
-                "YES",
-                "-default-test-execution-time-allowance",
-                "300",
-            ],
-        ),
-        false,
-    );
+    let mut test = phone_test_command("test", dest);
+    test.args([
+        "-resultBundlePath",
+        "journey.xcresult",
+        "-test-timeouts-enabled",
+        "YES",
+        "-default-test-execution-time-allowance",
+        "300",
+    ]);
+    let result = logged(test, false);
     let export = logged(
         cmd(
             "xcrun",

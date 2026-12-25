@@ -61,7 +61,7 @@ fn upgrade_restarts_and_flaps_coalesce_both_triggers_at_six_hours() {
         || Ok(stamp(time.get())),
         || Ok(observed(&merges, false)),
         green,
-        |tag, source| {
+        |tag, source, _| {
             assert_eq!(source.commit, head);
             let mut receipt = read(&receipt_path(&c, "previous")).unwrap().unwrap();
             receipt.tag = tag.into();
@@ -237,7 +237,7 @@ fn ambiguous_upload_stays_on_the_published_object_even_after_six_hours() {
         true,
         || Ok(observed(std::slice::from_ref(&head), true)),
         |_| Ok(true),
-        |tag, source| {
+        |tag, source, _| {
             let mut r = read(&receipt_path(&c, "previous"))?.unwrap();
             r.tag = tag.into();
             r.source = source.clone();
@@ -260,7 +260,7 @@ fn ambiguous_upload_stays_on_the_published_object_even_after_six_hours() {
         || Ok(stamp(99_000)),
         || Ok(observed(std::slice::from_ref(&next), true)),
         |_| panic!(),
-        |name, source| {
+        |name, source, _| {
             assert_eq!(source, &before);
             deliver(
                 &c,

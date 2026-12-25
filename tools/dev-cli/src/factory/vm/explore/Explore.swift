@@ -13,6 +13,11 @@ final class Explore: XCTestCase {
         let text: String?
     }
 
+    struct Step: Decodable {
+        let index: UInt32
+        let command: Command
+    }
+
     enum Failure: Error { case invalidInput }
 
     @MainActor
@@ -21,17 +26,26 @@ final class Explore: XCTestCase {
         let app = XCUIApplication(bundleIdentifier: "com.bradcarter.brad-os")
         app.activate()
         let folder = FileManager.default.temporaryDirectory
-        let deadline = ProcessInfo.processInfo.systemUptime + 240
-        var index: UInt32 = 0
+        let deadline = ProcessInfo.processInfo.systemUptime + 1_200
+        var previous: UInt32?
         var targets: [String: Control] = [:]
         while ProcessInfo.processInfo.systemUptime < deadline {
-            let request = folder.appendingPathComponent("request-\(index).json")
+            let request = folder.appendingPathComponent("request.json")
             guard let data = try? Data(contentsOf: request) else {
                 RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
                 continue
             }
             try FileManager.default.removeItem(at: request)
-            let command = try JSONDecoder().decode(Command.self, from: data)
+            let step = try JSONDecoder().decode(Step.self, from: data)
+            let index = step.index
+            let command = step.command
+            if let previous {
+                // Only the startup inspection can be retried after a lost response.
+                if index == previous && command.operation == "inspect" { continue }
+                guard index > previous && index - previous == 1 else { throw Failure.invalidInput }
+            } else {
+                guard command.operation == "inspect" else { throw Failure.invalidInput }
+            }
             guard app.state == .runningForeground else { throw Failure.invalidInput }
             var errorMessage = ""
             do {
@@ -40,7 +54,7 @@ final class Explore: XCTestCase {
                 errorMessage = "Action failed. Inspect visible controls before retrying.\n"
             }
             targets = try capture(app, index: index, folder: folder, error: errorMessage)
-            index += 1
+            previous = index
         }
         XCTFail("Exploration ended")
     }

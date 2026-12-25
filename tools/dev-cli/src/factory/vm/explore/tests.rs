@@ -4,6 +4,7 @@ use super::*;
 fn accept_only_named_simulator_interactions() {
     for input in [
         r#"{"operation":"inspect"}"#,
+        r#"{"operation":"reset"}"#,
         r#"{"operation":"tap_at","frame":0,"x":0.5,"y":0.3}"#,
         r#"{"operation":"type_focused","frame":1,"text":"42"}"#,
         r#"{"operation":"tap","label":"Profile","element":"button"}"#,
@@ -19,6 +20,7 @@ fn accept_only_named_simulator_interactions() {
         r#"{"operation":"tap_at","frame":0,"x":0.5,"y":1}"#,
         r#"{"operation":"type_focused","frame":1,"text":""}"#,
         r#"{"operation":"inspect","device":"other"}"#,
+        r#"{"operation":"reset","device":"other"}"#,
         r#"{"operation":"tap","label":"","element":"button"}"#,
         r#"{"operation":"tap","label":"a","element":"unknown"}"#,
         r#"{"operation":"type","label":"x","text":"a\nb"}"#,
@@ -83,12 +85,17 @@ fn diagnostic_round_trip_is_bound_to_worker_tree_and_sequence() {
         assert!(call(inspect).is_err());
         fs::write(dir.join("session"), session).unwrap();
         assert!(call(r#"{"operation":"swipe","direction":"up"}"#).is_err());
+        let reset = r#"{"operation":"reset"}"#;
+        assert!(call(reset).is_err());
         call(inspect).unwrap();
         assert!(call(r#"{"operation":"tap_at","frame":1,"x":0.5,"y":0.5}"#).is_err());
         assert_eq!(fs::read(dir.join("frame-0.txt")).unwrap(), b"Profile");
         fs::write(dir.join("next"), "0").unwrap();
         assert!(call(inspect).is_err());
         fs::write(dir.join("next"), "1").unwrap();
+        call(reset).unwrap();
+        assert_eq!(fs::read(dir.join("frame-1.txt")).unwrap(), b"Today");
+        assert!(call(r#"{"operation":"tap_at","frame":0,"x":0.5,"y":0.5}"#).is_err());
         fs::write(repo.join("package.json"), "[]").unwrap();
         git(&["add", "package.json"]);
         assert!(call(inspect).is_err());
@@ -114,11 +121,37 @@ fn only_complete_diagnostic_frames_are_saved() {
     assert!(bounded(&dir.join("tree-0.txt"), 3).is_err());
     let mut frame = exchange(dir, 0, Action::Inspect {}).unwrap();
     assert!(!dir.join("image-0.png").exists());
+    fs::write(dir.join("tree-0.txt"), "Profile").unwrap();
     assert!(exchange(dir, 0, Action::Inspect {}).is_err());
     save(dir, 0, &serde_json::to_vec(&frame).unwrap()).unwrap();
     frame.hierarchy.clear();
     assert!(save(dir, 1, &serde_json::to_vec(&frame).unwrap()).is_err());
     assert!(!dir.join("frame-1.png").exists());
+}
+
+#[test]
+fn reset_requires_a_fresh_matching_acknowledgement() {
+    let root = tempfile::tempdir().unwrap();
+    let request = root.path().join("reset-request");
+    let ready = root.path().join("reset-ready");
+    fs::write(&ready, "1").unwrap();
+    assert!(reset_guest(root.path(), 1).is_err());
+    assert!(!request.exists());
+    fs::remove_file(&ready).unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let start = Instant::now();
+            while !request.exists() {
+                assert!(start.elapsed() < Duration::from_secs(2));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(fs::read_to_string(&request).unwrap(), "2");
+            fs::remove_file(&request).unwrap();
+            fs::write(&ready, "2").unwrap();
+        });
+        reset_guest(root.path(), 2).unwrap();
+    });
+    assert!(!ready.exists());
 }
 
 #[test]

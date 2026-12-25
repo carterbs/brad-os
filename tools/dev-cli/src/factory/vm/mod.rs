@@ -283,7 +283,10 @@ pub fn client(args: Vec<String>) -> io::Result<()> {
     match args.as_slice() {
         [flag, path] if flag == "--mcp-relay" => return relay::connect(Path::new(path)),
         [flag, issue, run, head, dev, ino] if flag == "--assigned-mcp" => {
-            return explore::assigned(issue, run, head, dev, ino)
+            return explore::assigned(issue, run, head, dev, ino, None)
+        }
+        [flag, issue, run, head, dev, ino, tree] if flag == "--assigned-candidate-mcp" => {
+            return explore::assigned(issue, run, head, dev, ino, Some(tree))
         }
         [flag] if flag == "--mcp" => return explore::serve(),
         [flag, dir] if flag == "--explore" => return explore::start(Path::new(dir)),
@@ -496,8 +499,14 @@ pub(in crate::factory) mod integration {
 echo "$@" >> operations
 if test "$1" = exec && test "$2" = -i; then
     test "$5" = --guest-step || exit 2
-    test "$(cat)" = '{"operation":"inspect"}' || exit 3
-    echo '{"image":"iVBORw0KGgo=","hierarchy":"Profile"}'
+    case "$(cat)" in
+      '{"operation":"inspect"}')
+        echo '{"image":"iVBORw0KGgo=","hierarchy":"Profile"}' ;;
+      '{"operation":"reset"}')
+        test ! -e reset-fails || exit 3
+        echo '{"image":"iVBORw0KGgo=","hierarchy":"Today"}' ;;
+      *) exit 3 ;;
+    esac
     exit 0
 fi
 case "$1:$3" in

@@ -90,7 +90,7 @@ pub(super) fn respond(mut socket: TcpStream, status: &str, body: &[u8]) -> io::R
 }
 // Absolute authorization bounds never slide. Admission charges the independent
 // occupation meter. The hard checkpoint can still interrupt an admitted job.
-const LEASE_LIFETIME: Duration = Duration::from_secs(7200);
+pub(super) const LEASE_LIFETIME: Duration = Duration::from_secs(7200);
 const CHECKPOINT: Duration = Duration::from_secs(120);
 
 fn stop_reason(
@@ -163,11 +163,22 @@ impl Lease {
             && run.session.as_ref() == Some(&self.binding)
     }
     pub(crate) fn bind(&mut self, listener: TcpListener, binding: String, root: PathBuf, run: u64) {
-        self.start(listener, binding, root, true, run);
+        self.start(listener, binding, root, true, run, None);
     }
+    pub(super) fn bind_candidate(
+        &mut self,
+        listener: TcpListener,
+        binding: String,
+        root: PathBuf,
+        run: u64,
+        tree: String,
+    ) {
+        self.start(listener, binding, root, true, run, Some(tree));
+    }
+
     #[cfg(test)]
     pub(super) fn lab(&mut self, listener: TcpListener, binding: String, root: PathBuf) {
-        self.start(listener, binding, root, false, 0);
+        self.start(listener, binding, root, false, 0, None);
     }
     fn start(
         &mut self,
@@ -176,6 +187,7 @@ impl Lease {
         root: PathBuf,
         production: bool,
         run: u64,
+        expected_tree: Option<String>,
     ) {
         self.binding = binding;
         let token = self.credential.split_once('.').unwrap().1.to_owned();
@@ -233,6 +245,12 @@ impl Lease {
                 let check = || {
                     ready()?;
                     require(!durable || tree.is_some(), "missing staged tree")?;
+                    require(
+                        expected_tree
+                            .as_ref()
+                            .is_none_or(|expected| tree.as_ref() == Some(expected)),
+                        "candidate tree changed",
+                    )?;
                     require(
                         !production || qualified(&root),
                         "guest requires qualification",
@@ -424,6 +442,7 @@ mod budget_tests {
             root.path().into(),
             false,
             289,
+            None,
         );
         for _ in 0..2 {
             let msg = request(lease.credential(), &body).unwrap_err().to_string();

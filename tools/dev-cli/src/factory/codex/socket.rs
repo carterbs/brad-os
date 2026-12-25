@@ -7,6 +7,11 @@ use std::time::{Duration, Instant};
 use tungstenite::client::IntoClientRequest;
 use tungstenite::{client::client_with_config, protocol::WebSocketConfig, Message, WebSocket};
 
+mod candidate;
+#[cfg(test)]
+pub(in crate::factory) use candidate::tests::{candidate_inventory, candidate_settings};
+pub(in crate::factory) use candidate::{CandidateContinuation, CandidateLaunch};
+
 pub(crate) enum ArtifactAccess {
     Source,
     Output(std::path::PathBuf),
@@ -411,7 +416,7 @@ pub(in crate::factory) mod tests {
     };
 
     // A duplex byte stream exercises WebSocket framing without binding a port.
-    struct Pipe {
+    pub(in crate::factory) struct Pipe {
         tx: Sender<Vec<u8>>,
         rx: Receiver<Vec<u8>>,
         timeout: Cell<Duration>,
@@ -446,9 +451,9 @@ pub(in crate::factory) mod tests {
             Ok(())
         }
     }
-    type Peer = WebSocket<Pipe>;
+    pub(in crate::factory) type Peer = WebSocket<Pipe>;
 
-    fn serve(
+    pub(in crate::factory) fn serve(
         f: impl FnOnce(&mut Peer) + Send + 'static,
     ) -> (Result<Socket, String>, std::thread::JoinHandle<()>) {
         let (tx1, rx1) = channel();
@@ -471,18 +476,18 @@ pub(in crate::factory) mod tests {
         )
     }
 
-    fn take(ws: &mut Peer, method: &str) -> Value {
+    pub(in crate::factory) fn take(ws: &mut Peer, method: &str) -> Value {
         let m: Value = serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
         assert_eq!(m["method"], method);
         m
     }
-    fn reply(ws: &mut Peer, r: &Value, result: Value) {
+    pub(in crate::factory) fn reply(ws: &mut Peer, r: &Value, result: Value) {
         ws.send(Message::text(
             json!({"id":r["id"],"result":result}).to_string(),
         ))
         .unwrap();
     }
-    fn init(ws: &mut Peer) {
+    pub(in crate::factory) fn init(ws: &mut Peer) {
         let r = take(ws, "initialize");
         reply(
             ws,

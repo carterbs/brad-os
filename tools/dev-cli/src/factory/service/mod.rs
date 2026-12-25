@@ -36,11 +36,11 @@ pub fn stopped_after_redo(state: &Snapshot, run: u64) -> bool {
         .is_some_and(|r| continuation::already_redone(state, r))
 }
 mod assignment;
-mod pinned;
 mod handoff;
 mod merge;
 mod observe;
 pub(super) mod ownership;
+mod pinned;
 mod planner;
 mod qa_route;
 pub(super) mod refill;
@@ -730,14 +730,20 @@ impl Service {
         let proposal = legacy.then(|| conflict::target(&state, attempt)).flatten();
         if let Some(x) = proposal.as_ref() {
             if self.db.check_carried(&state, run, x).is_err() {
-                return self.report(run, Report::Blocked("Cannot verify carried QA journal".into()));
+                return self.report(
+                    run,
+                    Report::Blocked("Cannot verify carried QA journal".into()),
+                );
             }
             if let Some(original) = reconcile::carried::receipt(&state, attempt, x) {
                 let deadline = Instant::now() + Duration::from_secs(45);
                 if github::carry_refs(original, x, attempt.parent.unwrap(), true, |path| {
                     github::get(path, deadline)
-                }).is_none() {
-                    return self.report(run, Report::Blocked("Cannot verify carried QA refs".into()));
+                })
+                .is_none()
+                {
+                    return self
+                        .report(run, Report::Blocked("Cannot verify carried QA refs".into()));
                 }
             }
         }
@@ -890,13 +896,25 @@ impl Service {
         let tools_only = profile == Some("code")
             && state.project == "brados-live"
             && !refresh
-            && (tooling_checks(&state.issues[&issue], attempt)
-                || published_tooling)
+            && (tooling_checks(&state.issues[&issue], attempt) || published_tooling)
             && !state.recheck_parent(attempt.parent)
             && !refill::required(&state, attempt.parent);
+        let post_merge_qa = !refresh
+            && !review
+            && !tools_only
+            && verification.is_none()
+            && private.is_none()
+            && proposal.is_none()
+            && resume.is_none()
+            && self.merge_enabled
+            && self.host_delivery()
+            && assignment::live_post_merge_qa(&state, run, &self.policy, profile);
         let check_vm = native_check(&spec, profile, refresh) || verification.is_some();
-        let native =
-            check_vm || (profile == Some("code") && !tools_only && spec.kind == Kind::Code);
+        let native = check_vm
+            || (profile == Some("code")
+                && !tools_only
+                && !post_merge_qa
+                && spec.kind == Kind::Code);
         let needs = infra::Needs::route(tools_only, native);
         let pins = std::cell::OnceCell::new();
         let installed = || *pins.get_or_init(pinned::installed);
@@ -1036,8 +1054,13 @@ impl Service {
                                 attempt,
                             );
                             if let (Some(root), Some(base)) = (job, prompt["head"].as_str()) {
-                                if let Err(e) = lease.register(deployment, &root, attempt.issue, run, base) {
-                                    eprintln!("worker {run} simulator registration unavailable ({:?})", e.kind());
+                                if let Err(e) =
+                                    lease.register(deployment, &root, attempt.issue, run, base)
+                                {
+                                    eprintln!(
+                                        "worker {run} simulator registration unavailable ({:?})",
+                                        e.kind()
+                                    );
                                 }
                             }
                         }
@@ -1068,6 +1091,16 @@ impl Service {
             resolution::verification::restrict(&mut prompt, &v);
             instructions.push_str("\nThis read-only verification of previously merged work supersedes Code publication instructions. Follow recheck and local_vm. Use the pinned recheck.integration commit as the test source. Report successful verification as submitted with the original assignment head, tested integration tree and criterion observations. This is evidence for later-head review only. Never publish, request a merge, or modify the assigned source.");
         }
+        if post_merge_qa {
+            assignment::post_merge_qa(
+                &state,
+                run,
+                spec.kind == Kind::Code,
+                spec.kind == Kind::Planning,
+                &mut prompt,
+                &mut instructions,
+            );
+        }
         // Refresh and recovery can replace the entire packet. Add verified
         // references only after those transformations, before launch hashing.
         pinned::attach(
@@ -1077,7 +1110,13 @@ impl Service {
             installed,
         );
         let simulator = reserved.as_ref().and_then(|(lease, _)| lease.simulator());
-        if !assignment::simulator(profile, reserved.is_some(), simulator.is_some(), &mut prompt, &mut instructions) {
+        if !assignment::simulator(
+            profile,
+            reserved.is_some(),
+            simulator.is_some(),
+            &mut prompt,
+            &mut instructions,
+        ) {
             eprintln!("worker preflight for {run}: simulator MCP unavailable");
             return self.report(run, needs.wait(park));
         }
@@ -1383,10 +1422,18 @@ impl Service {
             self.next_batch = clock() + Duration::from_secs(30);
             self.bind_inputs(&state)?;
             state = self.db.snapshot()?;
+            if self.policy.project == "brados-live"
+                && self.host_delivery()
+                && assignment::forward_defects(&mut self.db, &state, &self.policy).is_err()
+            {
+                eprintln!("candidate QA defect forwarding pending reconciliation");
+            }
             if self.host_delivery() && self.db.ingress_count()? == 0 {
                 let deadline = Instant::now() + Duration::from_secs(20);
                 if let Some(e) = ownership::recover_live(
-                    &state, &self.policy, now()?,
+                    &state,
+                    &self.policy,
+                    now()?,
                     |path| github::get(path, deadline),
                     |n, why| guest::verified(&self.db, &state, n, why),
                 ) {
@@ -1667,7 +1714,9 @@ pub(super) mod tests {
         for id in [1, 2] {
             let mut input = agree(id);
             input.at = now().unwrap();
-            let Command::Agree { head, .. } = &mut input.command else { unreachable!() };
+            let Command::Agree { head, .. } = &mut input.command else {
+                unreachable!()
+            };
             *head = "a".repeat(40);
             let proof = TaskProof {
                 head: head.clone(),

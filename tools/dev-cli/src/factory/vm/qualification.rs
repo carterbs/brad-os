@@ -28,7 +28,9 @@ pub(super) fn version(root: &Path) -> io::Result<String> {
     digest.update(explore::SOURCE);
     digest.update(include_bytes!("explore/telemetry.rs"));
     digest.update(include_bytes!("explore/mcp.rs"));
+    digest.update(include_bytes!("guest/batched.rs"));
     digest.update(include_bytes!("supervisor.rs"));
+    digest.update(include_bytes!("supervisor/candidate.rs"));
     digest.update(include_bytes!("proof.rs"));
     for input in INPUTS {
         let m = root.join(input).symlink_metadata()?;

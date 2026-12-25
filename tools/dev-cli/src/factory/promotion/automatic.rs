@@ -88,6 +88,8 @@ struct Pending {
     version: String,
     source: Source,
     published: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    clearance: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -185,18 +187,14 @@ fn remote_ref(root: &Path, remote: &str, reference: &str) -> Result<Option<Strin
     Ok(Some(sha.to_string()))
 }
 
-fn integration(c: &Config, remote: &str) -> Result<String, String> {
-    remote_ref(&c.root, remote, "refs/heads/integration")?
-        .ok_or_else(|| "missing integration".into())
+pub(super) fn release_tip(c: &Config, remote: &str) -> Result<String, String> {
+    let branch = c.release_branch();
+    remote_ref(&c.root, remote, &format!("refs/heads/{branch}"))?
+        .ok_or_else(|| format!("missing {branch}"))
 }
 
 fn prepare(root: &Path, tag: &str, head: &str) -> Result<Source, String> {
-    let tree = git::git_text(
-        root,
-        &["rev-parse", "--verify", &format!("{head}^{{tree}}")],
-    )?
-    .trim()
-    .to_owned();
+    let tree = certified::tree(root, head)?;
     // A fresh opaque marker binds crash recovery to the annotation made on this host.
     let marker = tempfile::Builder::new()
         .rand_bytes(24)
@@ -221,7 +219,7 @@ fn prepare(root: &Path, tag: &str, head: &str) -> Result<Source, String> {
         .wait_with_output()
         .map_err(|_| "cannot verify tag creation")?;
     let object = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    if !sent || !output.status.success() || !git::valid_sha(&object) || !git::valid_sha(&tree) {
+    if !sent || !output.status.success() || !git::valid_sha(&object) {
         return Err("invalid factory tag object".into());
     }
     Ok(Source {
@@ -232,16 +230,23 @@ fn prepare(root: &Path, tag: &str, head: &str) -> Result<Source, String> {
 }
 
 fn merge_history(c: &Config, remote: &str, last: &str, head: &str) -> Result<String, String> {
-    git::git_text(
-        &c.root,
-        &[
-            "fetch",
-            "--no-tags",
-            "--no-write-fetch-head",
-            remote,
-            "refs/heads/integration",
-        ],
-    )?;
+    certified::fetch_branch(c, remote)?;
+    // Protected promotion may retain integration commits through the second
+    // parent. The previously delivered source must still be an ancestor.
+    if c.certified_main.is_some() {
+        if !certified::descends(&c.root, last, head)? {
+            return Err("main no longer descends from the delivered boundary".into());
+        }
+        return git::git_text(
+            &c.root,
+            &[
+                "--no-replace-objects",
+                "rev-list",
+                "--reverse",
+                &format!("{last}..{head}"),
+            ],
+        );
+    }
     let history = git::git_text(
         &c.root,
         &[
@@ -281,7 +286,7 @@ fn cycle_at(
     clock: impl Fn() -> Result<ReleaseTime, String>,
     observe: impl Fn() -> Result<Observation, String>,
     green: impl Fn(&str) -> Result<bool, String>,
-    ship: impl FnOnce(&str, &Source) -> Result<Receipt, String>,
+    ship: impl FnOnce(&str, &Source, Option<&str>) -> Result<Receipt, String>,
 ) -> Result<Value, String> {
     let a = c
         .automatic
@@ -312,20 +317,26 @@ fn cycle_at(
     let observation = observe()?;
     let planned_history = if state.pending.is_none() {
         let remaining = state.cooldown(c, clock()?, execute)?;
-        let head = integration(c, remote)?;
+        let head = release_tip(c, remote)?;
         let history = merge_history(c, remote, &last, &head)?;
+        let clearance = if c.certified_main.is_some() {
+            let tree = certified::tree(&c.root, &head)?;
+            certified::digest(c, &head, &tree)?
+        } else {
+            None
+        };
         let count = observation.count(&history)?;
         let due = observation.ready(count);
         if remaining > 0 {
             return Ok(
-                json!({"integration":head,"issues":count,"threshold":observation.threshold,
+                json!({(c.release_branch()):head,"issues":count,"threshold":observation.threshold,
                 "idle":observation.quiet,"state":"cooldown","remaining_seconds":remaining}),
             );
         }
         let ready = due && green(&head)?;
         if !ready || !execute {
             return Ok(
-                json!({"integration":head,"issues":count,"threshold":observation.threshold,"idle":observation.quiet,
+                json!({(c.release_branch()):head,"issues":count,"threshold":observation.threshold,"idle":observation.quiet,
                 "state":if ready {"ready"}else if due {"waiting_for_ci"}else{"waiting_for_merges_or_idle"}}),
             );
         }
@@ -334,14 +345,18 @@ fn cycle_at(
             return Err("refusing to adopt an existing tag".into());
         }
         let current = observe()?;
-        if integration(c, remote)? != head || !current.ready(current.count(&history)?) {
-            return Err("integration or factory activity changed before tagging".into());
+        if release_tip(c, remote)? != head || !current.ready(current.count(&history)?) {
+            return Err(format!(
+                "{} or factory activity changed before tagging",
+                c.release_branch()
+            ));
         }
         state.pending = Some(Pending {
             source: prepare(&c.root, &tag, &head)?,
             version: c.build.testflight.version.clone(),
             tag,
             published: false,
+            clearance,
         });
         save(&c.directory, &path, &state)?;
         Some(history)
@@ -356,6 +371,10 @@ fn cycle_at(
         || tag != tag_name(&source.commit)
     {
         return Err("invalid pending tag".into());
+    }
+    let clearance = certified::verify(c, remote, &source)?;
+    if pending.clearance != clearance {
+        return Err("pending tag QA clearance changed; keep its original delivery mode".into());
     }
     let existing = read(&receipt_path(c, &tag))?;
     let has_receipt = existing.is_some();
@@ -372,11 +391,11 @@ fn cycle_at(
             if has_receipt {
                 return Err("missing remote tag for existing delivery attempt".into());
             }
-            if integration(c, remote)? != source.commit {
+            if release_tip(c, remote)? != source.commit {
                 // No remote tag exists. Drop the obsolete local proposal and reconsider next tick.
                 state.pending = None;
                 save(&c.directory, &path, &state)?;
-                return Err("integration changed before publication".into());
+                return Err(format!("{} changed before publication", c.release_branch()));
             }
             // A local proposal may predate this version, or have waited
             // through a CI failure. Only an actual remote tag is in flight.
@@ -391,10 +410,16 @@ fn cycle_at(
             if !green(&source.commit)? {
                 return Ok(json!({"state":"waiting_for_ci"}));
             }
-            let tip = integration(c, remote)?;
+            let tip = release_tip(c, remote)?;
             let current = observe()?;
             if tip != source.commit || !current.ready(current.count(&history)?) {
-                return Err("integration or factory activity changed before publication".into());
+                return Err(format!(
+                    "{} or factory activity changed before publication",
+                    c.release_branch()
+                ));
+            }
+            if certified::digest(c, &source.commit, &source.tree)? != clearance {
+                return Err("Main QA clearance changed before tag publication".into());
             }
             // Create only. Always reconcile against the remote, including a lost push response.
             git::run_git(
@@ -416,12 +441,18 @@ fn cycle_at(
         save(&c.directory, &path, &state)?;
     }
     matches_source(&resolve(&c.root, remote, &tag)?, &source)?;
+    if certified::verify(c, remote, &source)? != clearance {
+        return Err("Main QA clearance changed before delivery".into());
+    }
     let receipt = match completed {
         Some(r) => r,
-        None => ship(&tag, &source)?,
+        None => ship(&tag, &source, clearance.as_deref())?,
     };
     matches_source(&receipt.source, &source)?;
-    if receipt.tag != tag || boundary(c, &tag)? != source.commit {
+    if receipt.tag != tag
+        || receipt.acceptance_qa != clearance.as_deref().unwrap_or("not_run")
+        || boundary(c, &tag)? != source.commit
+    {
         return Err("missing matching automatic delivery receipt".into());
     }
     // Sample after confirmation, even on recovery after a lost response.
@@ -446,6 +477,6 @@ pub(super) fn run(c: &Config, execute_cycle: bool) -> Result<Value, String> {
         ReleaseTime::now,
         || a.observe(),
         |sha| check_once(c, sha, &crate::factory::github::get),
-        |tag, source| execute(c, tag, Some(source)),
+        |tag, source, clearance| execute(c, tag, Some((source, clearance))),
     )
 }

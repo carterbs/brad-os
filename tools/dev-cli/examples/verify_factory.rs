@@ -133,6 +133,11 @@ const CASES: &[TlcCase] = &[
     tlc_case!("Queue1", 3744),
     tlc_case!("Queue2", 13728),
     tlc_case!("Delivery", 1888),
+    tlc_case!("CandidateQa", 31724),
+    tlc_case!("SkippedCandidateQa", 0),
+    tlc_case!("StaleCandidateQa", 0),
+    tlc_case!("UnverifiedCandidatePromotion", 0),
+    tlc_case!("LostCandidatePromotion", 0),
     tlc_case!("Blind", 0),
 ];
 
@@ -253,6 +258,11 @@ fn spec_for(case: &str) -> &'static str {
         "FloorProgress" | "NoWatchdog" | "FalseGreen" => "FloorProgress.tla",
         "FailureJournal" | "LostFailure" | "ErasedFailure" => "FailureJournal.tla",
         "Delivery" => "Delivery.tla",
+        "CandidateQa"
+        | "SkippedCandidateQa"
+        | "StaleCandidateQa"
+        | "UnverifiedCandidatePromotion"
+        | "LostCandidatePromotion" => "CandidateQa.tla",
         _ => "Queue.tla",
     }
 }
@@ -408,6 +418,23 @@ fn case_passes(case: TlcCase, status: &ExitStatus, log: &str) -> bool {
         status.code() == Some(12)
             && log.contains("Invariant Safety is violated.")
             && log.contains("State 4: <Acquire")
+    } else if case.name == "SkippedCandidateQa" {
+        status.code() == Some(12)
+            && log.contains("Invariant Ordered is violated.")
+            && log.contains("State 6: <Freeze ")
+    } else if case.name == "StaleCandidateQa" {
+        status.code() == Some(12)
+            && log.contains("Invariant ExactEvidence is violated.")
+            && log.contains("State 9: <Repair ")
+    } else if case.name == "UnverifiedCandidatePromotion" {
+        status.code() == Some(12)
+            && log.contains("Invariant Protected is violated.")
+            && log.contains("State 7: <Arm ")
+    } else if case.name == "LostCandidatePromotion" {
+        status.code() == Some(12)
+            && log.contains("Invariant Protected is violated.")
+            && log.contains("State 11: <WriteMain ")
+            && log.contains("State 12: <Crash ")
     } else if case.name == "StaleQA" {
         status.code() == Some(12)
             && log.contains("Invariant Safety is violated.")

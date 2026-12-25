@@ -44,6 +44,7 @@ impl Telemetry {
     ) -> Value {
         let operation = match action {
             Action::Inspect {} => "inspect",
+            Action::Reset {} => "reset",
             Action::Tap { .. } => "tap",
             Action::TapAt { .. } => "tap_at",
             Action::TapId { .. } => "tap_id",
@@ -54,6 +55,7 @@ impl Telemetry {
         };
         let outcome = match result {
             Err(_) if index == 0 => "unavailable",
+            Err(_) if matches!(action, Action::Reset {}) => "reset_unconfirmed",
             Err(_) => "lost_response",
             Ok(_) if matches!(action, Action::Stop {}) => "closed",
             Ok(bytes) => frame_outcome(bytes),
@@ -132,6 +134,9 @@ mod tests {
             stats.event(2, &inspect, latency, &error)["outcome"],
             "lost_response"
         );
+        let reset = stats.event(3, &Action::Reset {}, latency, &error);
+        assert_eq!(reset["action"], "reset");
+        assert_eq!(reset["outcome"], "reset_unconfirmed");
         stats.record(2, &Action::Stop {}, latency, &Ok(b"closed".to_vec()));
     }
 

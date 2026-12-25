@@ -76,7 +76,7 @@ fn cycle(
     execute: bool,
     observe: impl Fn() -> Result<Observation, String>,
     green: impl Fn(&str) -> Result<bool, String>,
-    ship: impl FnOnce(&str, &Source) -> Result<Receipt, String>,
+    ship: impl FnOnce(&str, &Source, Option<&str>) -> Result<Receipt, String>,
 ) -> Result<Value, String> {
     cycle_at(
         c,
@@ -101,7 +101,7 @@ fn observed(merges: &[String], idle: bool) -> Observation {
         threshold: 10,
     }
 }
-fn never(_: &str, _: &Source) -> Result<Receipt, String> {
+fn never(_: &str, _: &Source, _: Option<&str>) -> Result<Receipt, String> {
     panic!("unexpected delivery")
 }
 
@@ -177,7 +177,7 @@ fn offline_tag_cycle_exact_origin_ci_crash_and_delivery_replay() {
     .unwrap();
     assert_eq!(pending["state"], "waiting_for_ci");
     assert!(git(&c.root, &["ls-remote", "--tags", &remote]).is_empty());
-    let fail = |_: &str, _: &Source| Err("interrupted".into());
+    let fail = |_: &str, _: &Source, _: Option<&str>| Err("interrupted".into());
     assert!(cycle(&c, &remote, true, || Ok(fresh.clone()), yes, fail).is_err());
     let src = resolve(&c.root, &remote, &tag).unwrap();
     assert_eq!(src.commit, head);
@@ -191,7 +191,8 @@ fn offline_tag_cycle_exact_origin_ci_crash_and_delivery_replay() {
     let state_path = c.directory.join("automatic.json");
     let before_confirming = fs::read(&state_path).unwrap();
     let mut other = super::super::tests::Apple::default();
-    let ship = |name: &str, source: &Source| {
+    let ship = |name: &str, source: &Source, clearance: Option<&str>| {
+        assert!(clearance.is_none());
         assert_eq!(source, &src);
         deliver(
             &c,
@@ -255,7 +256,7 @@ fn foreign_preexisting_or_moved_tag_and_drift_do_not_deliver() {
     .is_err());
     let next = git(&c.root, &["rev-parse", "HEAD"]);
     let active = || Ok(observed(std::slice::from_ref(&next), true));
-    assert!(cycle(&c, &remote, true, active, yes, |_, _| Err("hold".into())).is_err());
+    assert!(cycle(&c, &remote, true, active, yes, |_, _, _| Err("hold".into())).is_err());
     git(
         &c.root,
         &[
@@ -319,6 +320,7 @@ fn damaged_state_or_another_scheduler_cannot_publish() {
         version: c.build.testflight.version.clone(),
         source: prepare(&c.root, &tag_name(&head), &head).unwrap(),
         published: false,
+        clearance: None,
     });
     save(&c.directory, &path, &state).unwrap();
     assert!(tick().unwrap_err().contains("invalid pending"));
@@ -340,7 +342,7 @@ fn divergent_history_and_missing_or_wrong_receipts_block_advancement() {
         true,
         observe,
         |_| Ok(true),
-        |_, source| {
+        |_, source, _| {
             let mut r = read(&receipt_path(&c, "previous")).unwrap().unwrap();
             r.source = source.clone();
             Ok(r)
@@ -360,7 +362,7 @@ fn divergent_history_and_missing_or_wrong_receipts_block_advancement() {
         true,
         observe,
         |_| panic!(),
-        |_, _| Err("resumed".into())
+        |_, _, _| Err("resumed".into())
     )
     .unwrap_err()
     .contains("resumed"));
@@ -455,7 +457,7 @@ fn scheduled_restart_rechecks_host_credentials_before_resuming() {
         true,
         || Ok(observed(std::slice::from_ref(&head), true)),
         |_| Ok(true),
-        |_, _| Err("interrupted".into()),
+        |_, _, _| Err("interrupted".into()),
     );
     assert_eq!(status.unwrap_err(), "interrupted");
     let path = c.directory.join("automatic.json");
@@ -494,3 +496,6 @@ fn recent_activity_overrides_stale_batch_idle_time() {
 
 #[path = "cooldown_tests.rs"]
 mod cooldown;
+
+#[path = "certified_tests.rs"]
+mod certified_tests;

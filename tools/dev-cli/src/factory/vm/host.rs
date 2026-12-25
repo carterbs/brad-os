@@ -301,7 +301,7 @@ fn run_traced(
             let result = controller.drive(
                 queued,
                 || permit.active() && matches!(runner.try_wait(), Ok(None)),
-                |index, action| {
+                |index, action, timeout| {
                     // Frame actions through stdin. No mutable shared paths or
                     // private text in host or guest process arguments.
                     use std::io::Seek;
@@ -321,7 +321,7 @@ fn run_traced(
                         ],
                     );
                     step.stdin(input);
-                    capture(step, 35, permit)
+                    capture(step, timeout.as_secs(), permit)
                 },
             );
             let _ = runner.kill();

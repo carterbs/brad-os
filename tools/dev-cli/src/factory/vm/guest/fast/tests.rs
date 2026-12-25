@@ -27,7 +27,7 @@ fn two_branches_really_overlap() {
     let (started, starting) = mpsc::channel();
     let (built, building) = mpsc::channel();
     let timeout = Duration::from_secs(5);
-    let id = schedule(
+    let (id, ()) = schedule(
         move || {
             created.send(()).unwrap();
             preparing.recv_timeout(timeout).unwrap();

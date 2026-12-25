@@ -18,6 +18,7 @@ pub(super) fn worker_command(
     run: u64,
     head: &str,
     credential: &str,
+    tree: Option<&str>,
 ) -> io::Result<Command> {
     let meta = root.symlink_metadata()?;
     require(
@@ -35,6 +36,9 @@ pub(super) fn worker_command(
             ),
         "invalid simulator registration",
     )?;
+    if let Some(tree) = tree {
+        checkout::Candidate::new(root, tree)?;
+    }
     let mut command = Command::new(sandbox.join("codex-aarch64-apple-darwin"));
     command
         .env_clear()
@@ -48,13 +52,18 @@ pub(super) fn worker_command(
         .current_dir(root)
         .args(["sandbox", "-P", "code", "--"])
         .arg(binary)
-        .arg("--assigned-mcp")
+        .arg(if tree.is_some() {
+            "--assigned-candidate-mcp"
+        } else {
+            "--assigned-mcp"
+        })
         .arg(issue.to_string())
         .arg(run.to_string())
         .arg(head)
         .arg(meta.dev().to_string())
         .arg(meta.ino().to_string())
         .stderr(Stdio::null());
+    command.args(tree);
     Ok(command)
 }
 
@@ -112,6 +121,28 @@ impl Lease {
         run: u64,
         head: &str,
     ) -> io::Result<()> {
+        self.register_worker(deployment, job, issue, run, head, None)
+    }
+    pub(in crate::factory) fn register_candidate(
+        &mut self,
+        deployment: &Path,
+        job: &Path,
+        issue: u64,
+        run: u64,
+        head: &str,
+        tree: &str,
+    ) -> io::Result<()> {
+        self.register_worker(deployment, job, issue, run, head, Some(tree))
+    }
+    fn register_worker(
+        &mut self,
+        deployment: &Path,
+        job: &Path,
+        issue: u64,
+        run: u64,
+        head: &str,
+        tree: Option<&str>,
+    ) -> io::Result<()> {
         let private = deployment.join("private");
         let sandbox = private.join("simulator");
         let binary = deployment.join("bin/factory-vm");
@@ -125,6 +156,7 @@ impl Lease {
             run,
             head,
             self.credential(),
+            tree,
         )?;
         let relay = relay::Registration::new(&private, command)?;
         self.registration = Some(Worker { relay, _slot: lock });
@@ -190,12 +222,46 @@ mod tests {
             1,
             &head,
             "private-marker",
+            None,
         )
         .unwrap();
         assert!(command.get_args().all(|v| v != "private-marker"));
         assert_eq!(command.get_envs().count(), 4);
+        let mut lease = Lease::proxy("private-marker".into(), "test".into());
+        let tree = "b".repeat(40);
+        assert!(lease
+            .register_candidate(&root, &root, 101, 1, &head, &tree)
+            .is_err());
+        let scratch = root.join("scratch");
+        fs::create_dir(&scratch).unwrap();
+        fs::set_permissions(&scratch, fs::Permissions::from_mode(0o700)).unwrap();
+        let candidate = worker_command(
+            &sandbox,
+            "profile1",
+            &binary,
+            &root,
+            101,
+            1,
+            &head,
+            "private-marker",
+            Some(&tree),
+        )
+        .unwrap();
+        assert!(candidate
+            .get_args()
+            .any(|v| v == "--assigned-candidate-mcp"));
+        assert_eq!(candidate.get_args().last().unwrap(), tree.as_str());
+        assert!(candidate.get_args().all(|v| v != "private-marker"));
+        lease
+            .register_candidate(&root, &root, 101, 1, &head, &tree)
+            .unwrap();
+        let path = lease.simulator().unwrap().to_owned();
+        assert!(path.exists());
+        drop(lease);
+        assert!(!path.exists());
         assert!(
-            worker_command(&sandbox, "../code", &binary, &root, 101, 1, &head, "dummy").is_err()
+            worker_command(&sandbox, "../code", &binary, &root, 101, 1, &head, "dummy", None)
+                .is_err()
         );
         fs::write(&kit, b"changed").unwrap();
         assert!(slot(&sandbox, &binary, &kit).is_err());

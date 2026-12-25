@@ -60,7 +60,11 @@ fn stdio_negotiates_and_denies_unbound_or_arbitrary_input() {
     assert_eq!(rows[0]["error"]["code"], -32700);
     assert_eq!(rows[1]["error"]["code"], -32002);
     assert_eq!(rows[5]["result"]["protocolVersion"], VERSIONS[0]);
-    assert_eq!(rows[7]["result"]["tools"].as_array().unwrap().len(), 10);
+    assert_eq!(rows[7]["result"]["tools"].as_array().unwrap().len(), 11);
+    assert!(client
+        .route(call(20, "simulator_reset", json!({"device":"other"})))
+        .unwrap()["error"]
+        .is_object());
     assert_eq!(rows[8]["result"], json!({}));
     assert_eq!(rows[9]["error"]["code"], -32601);
     for i in [10, 11, 12, 13, 16, 17, 19] {
@@ -184,14 +188,34 @@ fn sandbox_mcp() {
     let lab = var("VM_LAB");
     let (mut lease, socket) = Lease::reserve().unwrap();
     lease.lab(socket, "diagnostic".into(), var("VM_ROOT"));
-    let mut child = Command::new(lab.join("codex-aarch64-apple-darwin"))
-        .current_dir(var("VM_WORK"))
-        .env_clear()
-        .env("HOME", std::env::var_os("HOME").unwrap())
-        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
-        .env("CODEX_HOME", lab.join("profile1"))
-        .env(ENV, lease.credential())
-        .args(["sandbox", "-P", "code", "--", "./factory-vm", "--mcp"])
+    let work = var("VM_WORK");
+    let mut command = if let Ok(tree) = std::env::var("VM_CANDIDATE_TREE") {
+        let head = std::env::var("VM_CANDIDATE_HEAD").unwrap();
+        crate::factory::vm::registration::worker_command(
+            &lab,
+            "profile1",
+            &work.join("factory-vm"),
+            &work,
+            1,
+            1,
+            &head,
+            lease.credential(),
+            Some(&tree),
+        )
+        .unwrap()
+    } else {
+        let mut command = Command::new(lab.join("codex-aarch64-apple-darwin"));
+        command
+            .current_dir(&work)
+            .env_clear()
+            .env("HOME", std::env::var_os("HOME").unwrap())
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .env("CODEX_HOME", lab.join("profile1"))
+            .env(ENV, lease.credential())
+            .args(["sandbox", "-P", "code", "--", "./factory-vm", "--mcp"]);
+        command
+    };
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -214,7 +238,7 @@ fn sandbox_mcp() {
     assert!(send(init())["capabilities"]["tools"].is_object());
     send(initialized());
     let list = send(rpc("tools/list"));
-    assert_eq!(list["tools"].as_array().unwrap().len(), 10);
+    assert_eq!(list["tools"].as_array().unwrap().len(), 11);
     assert_eq!(
         send(call(3, "simulator_start", json!({})))["isError"],
         false
@@ -298,6 +322,33 @@ fn sandbox_mcp() {
     }
     check(&result, "Strava");
     eprintln!("MCP Profile tap after {}ms", step.elapsed().as_millis());
+    let old_frame = result["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .next()
+        .unwrap()
+        .strip_prefix("Diagnostic frame ")
+        .unwrap()
+        .parse::<u32>()
+        .unwrap();
+    let reset_started = Instant::now();
+    let clean = send(call(9, "simulator_reset", json!({})));
+    check(&clean, "Today");
+    let hierarchy = clean["content"][0]["text"].as_str().unwrap();
+    assert!(hierarchy.starts_with(&format!("Diagnostic frame {}\n", old_frame + 1)));
+    assert!(!hierarchy.contains("Strava"));
+    eprintln!(
+        "MCP clean scenario after {}ms",
+        reset_started.elapsed().as_millis()
+    );
+    let stale = send(call(
+        10,
+        "simulator_tap_at",
+        json!({"frame":old_frame,"x":0.5,"y":0.5}),
+    ));
+    assert_eq!(stale["isError"], true);
+    check(&send(call(11, "simulator_inspect", json!({}))), "Today");
     assert_eq!(send(call(7, "simulator_stop", json!({})))["isError"], false);
     drop(input);
     assert!(child.wait().unwrap().success());
@@ -423,5 +474,45 @@ fn assigned_client_checks_checkout_at_first_use_and_again_before_actions() {
         .as_str()
         .unwrap()
         .contains("checkout_mismatch"));
-    assert!(super::super::assigned("1", "1", "invalid", "0", "0").is_err());
+    assert!(super::super::assigned("1", "1", "invalid", "0", "0", None).is_err());
+}
+
+#[test]
+fn candidate_relay_uses_pinned_tree_and_separate_scratch() {
+    use std::os::unix::fs::DirBuilderExt;
+    let (_dir, assignment) = checkout::tests::job();
+    let root = assignment.root.clone();
+    let scratch = root.join("scratch");
+    fs::DirBuilder::new().mode(0o700).create(&scratch).unwrap();
+    let repo = root.join("worktree");
+    let tree = String::from_utf8(
+        git_output(
+            checkout::pinned_git(&repo).args(["rev-parse", "HEAD^{tree}"]),
+            "test tree",
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let mut client = Client::new("unused".into(), root.clone());
+    client.assignment = Some((assignment, File::open(&root).unwrap()));
+    client.candidate = Some(checkout::Candidate::new(&root, tree.trim()).unwrap());
+    assert_eq!(
+        client.call("simulator_start", json!({})).unwrap()["isError"],
+        false
+    );
+    let active = client.active.as_ref().unwrap();
+    assert_eq!(active.pinned_tree.as_deref(), Some(tree.trim()));
+    assert_eq!(active._root.path().parent(), Some(scratch.as_path()));
+    fs::write(repo.join("replacement"), "mutated").unwrap();
+    git_output(
+        checkout::pinned_git(&repo).args(["add", "replacement"]),
+        "test mutation",
+    )
+    .unwrap();
+    let denied = client.call("simulator_inspect", json!({})).unwrap();
+    assert_eq!(denied["isError"], true);
+    assert!(denied["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("checkout_mismatch"));
 }

@@ -29,6 +29,7 @@ fn tools() -> Value {
         tool("start","Launch a private diagnostic simulator from the staged tree. Poll inspect while starting.",json!({})),
         tool("status","Read the local session state. Use inspect to confirm the current screen.",json!({})),
         tool("inspect","Get an app screenshot and its accessibility hierarchy. Retry this observation while starting.",json!({})),
+        tool("reset","Erase the assigned simulator and restart its synthetic services for a clean scenario on the same immutable build. Returns a fresh diagnostic frame.",json!({})),
         tool("tap_id","Preferred tap by visible accessibility ID from the latest frame.",json!({"label":string,"frame":frame})),
         tool("tap","Preferred tap by unique visible accessibility label.",json!({"element":{"type":"string","enum":["button","static_text","text_field","cell"]},"label":string})),
         tool("type","Replace text in a unique visible accessibility field. Synthetic text only.",json!({"label":string,"text":string})),
@@ -76,24 +77,35 @@ struct Session {
     worker: JoinHandle<io::Result<()>>,
     probe: Option<JoinHandle<io::Result<()>>>,
     index: u32,
+    pinned_tree: Option<String>,
 }
 
 impl Session {
-    fn start(lease: String, repo: PathBuf) -> io::Result<Self> {
+    fn start(
+        lease: String,
+        repo: PathBuf,
+        candidate: Option<&checkout::Candidate>,
+    ) -> io::Result<Self> {
         // Sandboxed workers may have no writable system temporary directory.
         // Keep ephemeral frames private and invisible to normal Git staging.
         use std::os::unix::fs::PermissionsExt;
+        let scratch = candidate
+            .map(checkout::Candidate::scratch)
+            .transpose()?
+            .unwrap_or(&repo);
         let root = tempfile::Builder::new()
             .prefix(".simulator-")
             .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir_in(&repo)?;
+            .tempdir_in(scratch)?;
         fs::write(root.path().join(".gitignore"), b"*\n")?;
         let dir = root.path().join("frames");
         let folder = dir.clone();
         let reason = Arc::new(OnceLock::new());
         let stop = reason.clone();
+        let pinned_tree = candidate.map(|c| c.tree().to_owned());
+        let tree = pinned_tree.clone();
         let worker = thread::Builder::new().spawn(move || {
-            let result = start_with(&lease, &folder, &repo);
+            let result = start_for(&lease, &folder, &repo, tree.as_deref());
             if let Some(code) = result.as_ref().err().and_then(checkpoint) {
                 let _ = stop.set(code);
             }
@@ -106,6 +118,7 @@ impl Session {
             worker,
             probe: None,
             index: 0,
+            pinned_tree,
         })
     }
 
@@ -130,10 +143,11 @@ impl Session {
                     self.dir.clone(),
                     command.to_owned(),
                 );
-                self.probe = Some(
-                    thread::Builder::new()
-                        .spawn(move || control_with(&lease, &dir, &command, &repo))?,
-                );
+                let tree = self.pinned_tree.clone();
+                self.probe =
+                    Some(thread::Builder::new().spawn(move || {
+                        control_for(&lease, &dir, &command, &repo, tree.as_deref())
+                    })?);
             }
             if self.probe.as_ref().is_some_and(|p| !p.is_finished()) {
                 return Ok(text("starting", false));
@@ -154,7 +168,7 @@ impl Session {
                 ));
             }
         } else {
-            control_with(lease, &self.dir, command, repo)?;
+            control_for(lease, &self.dir, command, repo, self.pinned_tree.as_deref())?;
         }
         let index = self.index;
         self.index = index
@@ -174,6 +188,7 @@ enum Phase {
 
 struct Client {
     assignment: Option<(checkout::Assignment, File)>,
+    candidate: Option<checkout::Candidate>,
     bound: Option<checkout::BoundCheckout>,
     lease: String,
     repo: PathBuf,
@@ -188,6 +203,7 @@ impl Client {
             repo,
             active: None,
             assignment: None,
+            candidate: None,
             bound: None,
             phase: Phase::New,
             tools: tools(),
@@ -208,6 +224,10 @@ impl Client {
                 self.bound = Some(assignment.bind()?);
                 assignment.root.join("worktree")
             };
+        }
+        if let Some(candidate) = &self.candidate {
+            candidate.scratch()?;
+            checkout::exact_tree(&self.repo, candidate.tree())?;
         }
         Ok(())
     }
@@ -230,7 +250,7 @@ impl Client {
         }
         let op = name.strip_prefix("simulator_")?;
         let empty = args.as_object()?.is_empty();
-        if matches!(op, "start" | "status" | "stop") && !empty {
+        if matches!(op, "start" | "status" | "stop" | "reset") && !empty {
             return None;
         }
         if op != "stop" {
@@ -262,7 +282,12 @@ impl Client {
             if self.active.is_some() {
                 return Some(text("Stop the previous session first.", true));
             }
-            self.active = Session::start(self.lease.clone(), self.repo.clone()).ok();
+            self.active = Session::start(
+                self.lease.clone(),
+                self.repo.clone(),
+                self.candidate.as_ref(),
+            )
+            .ok();
             return Some(if self.active.is_some() {
                 text("starting", false)
             } else {
@@ -290,6 +315,9 @@ impl Client {
                 .unwrap_or_else(|e| {
                     if e.get_ref().is_some_and(|v| v.is::<StaleTree>()) {
                         return text(&StaleTree.to_string(), true);
+                    }
+                    if op == "reset" {
+                        return text("Scenario reset unconfirmed. Stop the session and report incomplete QA.", true);
                     }
                     text(
                         "Simulator action unavailable. Inspect the session before continuing.",
@@ -397,9 +425,13 @@ fn stream(client: &mut Client, mut reader: impl BufRead, mut writer: impl Write)
     }
 }
 
-pub(super) fn serve(assignment: Option<(checkout::Assignment, File)>) -> io::Result<()> {
+pub(super) fn serve(
+    assignment: Option<(checkout::Assignment, File)>,
+    candidate: Option<checkout::Candidate>,
+) -> io::Result<()> {
     let lease = std::env::var(ENV).map_err(|_| Error::other("no VM lease"))?;
     let mut client = Client::new(lease, std::env::current_dir()?);
     client.assignment = assignment;
+    client.candidate = candidate;
     stream(&mut client, io::stdin().lock(), io::stdout().lock())
 }
