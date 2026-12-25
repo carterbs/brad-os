@@ -322,6 +322,14 @@ mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
 
+    fn echo_fixture() -> Command {
+        use std::os::unix::process::CommandExt;
+        // Linux can install cat as a symlink to a multicall executable.
+        let mut command = Command::new(fs::canonicalize("/bin/cat").unwrap());
+        command.arg0("cat");
+        command
+    }
+
     fn private() -> tempfile::TempDir {
         let dir = tempfile::tempdir_in("/tmp").unwrap();
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
@@ -333,6 +341,9 @@ mod tests {
         let dir = private();
         let root = dir.path().canonicalize().unwrap();
         assert!(Registration::new(&root, Command::new("cat")).is_err());
+        let linked = root.join("linked-cat");
+        symlink("/bin/cat", &linked).unwrap();
+        assert!(Registration::new(&root, Command::new(linked)).is_err());
         let alias = root.join("alias");
         symlink(&root, &alias).unwrap();
         assert!(private_dir(&alias).is_err());
@@ -367,7 +378,7 @@ mod tests {
         assert!(!path.exists());
         assert!(!path.with_extension("auth").exists());
 
-        let registration = Registration::new(&root, Command::new("/bin/cat")).unwrap();
+        let registration = Registration::new(&root, echo_fixture()).unwrap();
         let path = registration.path().to_owned();
         drop(registration);
         assert!(!path.exists());
@@ -378,7 +389,7 @@ mod tests {
     fn two_independent_clients_reject_replay_and_revoke_only_the_owner() {
         let dir = private();
         let root = dir.path().canonicalize().unwrap();
-        let register = || Registration::new(&root, Command::new("/bin/cat")).unwrap();
+        let register = || Registration::new(&root, echo_fixture()).unwrap();
         let first = register();
         let second = register();
         assert_ne!(first.path(), second.path());
@@ -416,7 +427,7 @@ mod tests {
     fn wrong_truncated_and_idle_clients_cannot_consume_the_registration() {
         let dir = private();
         let root = dir.path().canonicalize().unwrap();
-        let registration = Registration::new(&root, Command::new("/bin/cat")).unwrap();
+        let registration = Registration::new(&root, echo_fixture()).unwrap();
         let path = registration.path();
         let marker = path.with_extension("auth");
         assert_eq!(marker.metadata().unwrap().mode() & 0o777, 0o600);
