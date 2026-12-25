@@ -29,7 +29,7 @@ struct Observation {
 }
 
 impl Observation {
-    fn new(s: &Snapshot, p: &Policy) -> Self {
+    fn new(s: &Snapshot, p: &Policy, observed_at: u64) -> Self {
         Self {
             merges: s
                 .issues
@@ -39,7 +39,9 @@ impl Observation {
                     _ => None,
                 })
                 .collect(),
-            quiet: s.release_idle() && s.ledger.quiet(s.now, p.idle),
+            // The worker clock stops ticking when there is no work. Measure
+            // elapsed idle time on the host, never before the last factory event.
+            quiet: observed_at >= s.now && s.release_idle() && s.ledger.quiet(observed_at, p.idle),
             threshold: p.release_count as usize,
         }
     }
@@ -58,13 +60,20 @@ impl Observation {
     }
 }
 
+fn unix_seconds() -> Result<u64, String> {
+    Ok(std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| "invalid clock")?
+        .as_secs())
+}
+
 impl Automatic {
     fn observe(&self) -> Result<Observation, String> {
         let policy: Policy =
             serde_json::from_slice(&fs::read(&self.policy).map_err(|_| "missing factory policy")?)
                 .map_err(|_| "invalid factory policy")?;
         let snapshot = Store::release_snapshot(&self.database, &policy)?;
-        Ok(Observation::new(&snapshot, &policy))
+        Ok(Observation::new(&snapshot, &policy, unix_seconds()?))
     }
 }
 
@@ -141,10 +150,7 @@ fn prepare(root: &Path, tag: &str, head: &str) -> Result<Source, String> {
         .tempfile()
         .map_err(|_| "cannot allocate tag marker")?;
     let nonce = hash(&marker.path());
-    let at = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|_| "invalid clock")?
-        .as_secs();
+    let at = unix_seconds()?;
     let mut child = Command::new("git")
         .arg("mktag")
         .current_dir(root)

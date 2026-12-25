@@ -71,7 +71,8 @@ fn never(_: &str, _: &Source) -> Result<Receipt, String> {
 fn threshold_idle_and_verified_factory_snapshot() {
     let (_dir, c, _) = repository();
     let a = c.automatic.as_ref().unwrap();
-    let policy = fixtures::policy();
+    let mut policy = fixtures::policy();
+    policy.idle = 300;
     fs::write(&a.policy, serde_json::to_vec(&policy).unwrap()).unwrap();
     assert!(a.observe().is_err());
     let mut store = Store::open(&a.database, policy.clone()).unwrap();
@@ -80,16 +81,19 @@ fn threshold_idle_and_verified_factory_snapshot() {
     assert!(!a.observe().unwrap().quiet);
     snapshot.issues.get_mut(&1).unwrap().phase = Phase::Merged("a".repeat(40));
     snapshot.ledger.step(1, true, &policy, None).unwrap();
-    snapshot.now = 31;
+    snapshot.now = 1;
     // Marking an issue merged cannot make an outstanding worker claim disappear.
-    assert!(!Observation::new(&snapshot, &policy).quiet);
+    assert!(!Observation::new(&snapshot, &policy, 301).quiet);
     for run in snapshot.runs.values_mut() {
         run.stopped = Some(1);
     }
-    snapshot.now = 30;
-    assert!(!Observation::new(&snapshot, &policy).quiet);
-    snapshot.now = 31;
-    let status = Observation::new(&snapshot, &policy);
+    // The factory stops recording ticks when there is no work. Two release
+    // polls on that same snapshot must still cross the idle deadline.
+    assert!(!Observation::new(&snapshot, &policy, 300).quiet);
+    let status = Observation::new(&snapshot, &policy, 301);
+    assert_eq!(snapshot.now, 1);
+    snapshot.now = 302;
+    assert!(!Observation::new(&snapshot, &policy, 301).quiet);
     assert!(status.quiet);
     assert_eq!(status.merges, vec!["a".repeat(40)]);
     assert!(!observed(&[], true).ready(0));
