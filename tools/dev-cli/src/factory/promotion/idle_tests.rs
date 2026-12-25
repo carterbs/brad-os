@@ -293,5 +293,7 @@ fn held_chain_still_requires_exact_green_ci_and_stable_activity() {
         .unwrap_err()
         .contains("activity changed"));
     assert!(git(&c.root, &["ls-remote", "--tags", &remote]).is_empty());
-    assert!(!c.directory.join("automatic.json").exists());
+    let progress: Progress =
+        serde_json::from_slice(&fs::read(c.directory.join("automatic.json")).unwrap()).unwrap();
+    assert!(progress.pending.is_none());
 }
