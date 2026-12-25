@@ -39,20 +39,24 @@ impl Observation {
                     _ => None,
                 })
                 .collect(),
-            // The worker clock stops ticking when there is no work. Measure
-            // elapsed idle time on the host, never before the last factory event.
-            quiet: observed_at >= s.now && s.release_idle() && s.ledger.quiet(observed_at, p.idle),
+            // The batch ledger can be stale or unset for dependency waits.
+            // Never backdate quietness past the latest scheduler transition.
+            quiet: observed_at
+                .checked_sub(s.now)
+                .is_some_and(|age| age >= p.idle)
+                && s.release_idle()
+                && (!s.batch_idle() || s.ledger.quiet(observed_at, p.idle)),
             threshold: p.release_count as usize,
         }
     }
-    fn count(&self, history: &[&str]) -> Result<usize, String> {
+    fn count(&self, history: &str) -> Result<usize, String> {
         let receipts: BTreeSet<_> = self.merges.iter().map(String::as_str).collect();
         if receipts.len() != self.merges.len() {
             return Err("duplicate issue merge receipt".into());
         }
         Ok(history
-            .iter()
-            .filter(|sha| receipts.contains(**sha))
+            .lines()
+            .filter(|sha| receipts.contains(*sha))
             .count())
     }
     fn ready(&self, n: usize) -> bool {
@@ -92,6 +96,55 @@ struct Progress {
     destination: String,
     previous_tag: String,
     pending: Option<Pending>,
+    // Older receipts prove delivery but contain no trustworthy delivery time.
+    #[serde(default)]
+    cooldown_start: Option<ReleaseTime>,
+}
+
+const INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReleaseTime {
+    wall: Duration,
+    uptime: Duration,
+}
+
+impl ReleaseTime {
+    fn now() -> Result<Self, String> {
+        use rustix::time::{clock_gettime, ClockId};
+        Ok(Self {
+            wall: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| "invalid clock")?,
+            uptime: clock_gettime(ClockId::Monotonic)
+                .try_into()
+                .map_err(|_| "invalid monotonic clock")?,
+        })
+    }
+}
+
+impl Progress {
+    fn cooldown(&mut self, c: &Config, now: ReleaseTime, execute: bool) -> Result<u64, String> {
+        // Both clocks must advance six hours. Uptime survives process restart.
+        // A reboot can only shorten the measured elapsed time. If either
+        // reading regresses past the boundary, start a fresh conservative wait.
+        let elapsed = self.cooldown_start.and_then(|start| {
+            Some(
+                now.wall
+                    .checked_sub(start.wall)?
+                    .min(now.uptime.checked_sub(start.uptime)?),
+            )
+        });
+        let Some(elapsed) = elapsed else {
+            if execute {
+                self.cooldown_start = Some(now);
+                save(&c.directory, &c.directory.join("automatic.json"), self)?;
+            }
+            return Ok(INTERVAL.as_secs());
+        };
+        Ok(INTERVAL.as_secs().saturating_sub(elapsed.as_secs()))
+    }
 }
 
 fn boundary(c: &Config, tag: &str) -> Result<String, String> {
@@ -178,13 +231,7 @@ fn prepare(root: &Path, tag: &str, head: &str) -> Result<Source, String> {
     })
 }
 
-fn count_merges(
-    c: &Config,
-    remote: &str,
-    last: &str,
-    head: &str,
-    observation: &Observation,
-) -> Result<usize, String> {
+fn merge_history(c: &Config, remote: &str, last: &str, head: &str) -> Result<String, String> {
     git::git_text(
         &c.root,
         &[
@@ -205,8 +252,7 @@ fn count_merges(
             &format!("{last}..{head}"),
         ],
     )?;
-    let list = history.lines().collect::<Vec<_>>();
-    let first = list.first().copied().unwrap_or(head);
+    let first = history.lines().next().unwrap_or(head);
     if head != last
         && git::git_text(
             &c.root,
@@ -225,13 +271,14 @@ fn count_merges(
     {
         return Err("integration no longer descends from the delivered boundary".into());
     }
-    observation.count(&list)
+    Ok(history)
 }
 
-fn cycle(
+fn cycle_at(
     c: &Config,
     remote: &str,
     execute: bool,
+    clock: impl Fn() -> Result<ReleaseTime, String>,
     observe: impl Fn() -> Result<Observation, String>,
     green: impl Fn(&str) -> Result<bool, String>,
     ship: impl FnOnce(&str, &Source) -> Result<Receipt, String>,
@@ -254,6 +301,7 @@ fn cycle(
             destination: hash(&audience(c)),
             previous_tag: a.previous_tag.clone(),
             pending: None,
+            cooldown_start: None,
         },
         _ => return Err("cannot read automatic release state".into()),
     };
@@ -262,10 +310,18 @@ fn cycle(
     }
     let last = boundary(c, &state.previous_tag)?;
     let observation = observe()?;
-    if state.pending.is_none() {
+    let planned_history = if state.pending.is_none() {
+        let remaining = state.cooldown(c, clock()?, execute)?;
         let head = integration(c, remote)?;
-        let count = count_merges(c, remote, &last, &head, &observation)?;
+        let history = merge_history(c, remote, &last, &head)?;
+        let count = observation.count(&history)?;
         let due = observation.ready(count);
+        if remaining > 0 {
+            return Ok(
+                json!({"integration":head,"issues":count,"threshold":observation.threshold,
+                "idle":observation.quiet,"state":"cooldown","remaining_seconds":remaining}),
+            );
+        }
         let ready = due && green(&head)?;
         if !ready || !execute {
             return Ok(
@@ -277,7 +333,8 @@ fn cycle(
         if remote_ref(&c.root, remote, &format!("refs/tags/{tag}"))?.is_some() {
             return Err("refusing to adopt an existing tag".into());
         }
-        if integration(c, remote)? != head || !observe()?.ready(count) {
+        let current = observe()?;
+        if integration(c, remote)? != head || !current.ready(current.count(&history)?) {
             return Err("integration or factory activity changed before tagging".into());
         }
         state.pending = Some(Pending {
@@ -287,8 +344,11 @@ fn cycle(
             published: false,
         });
         save(&c.directory, &path, &state)?;
-    }
-    let pending = state.pending.as_mut().ok_or("missing automatic release")?;
+        Some(history)
+    } else {
+        None
+    };
+    let pending = state.pending.as_ref().ok_or("missing automatic release")?;
     let tag = pending.tag.clone();
     let source = pending.source.clone();
     if !git::valid_sha(&source.commit)
@@ -297,7 +357,9 @@ fn cycle(
     {
         return Err("invalid pending tag".into());
     }
-    let completed = read(&receipt_path(c, &tag))?.filter(|r| r.receipt.is_some());
+    let existing = read(&receipt_path(c, &tag))?;
+    let has_receipt = existing.is_some();
+    let completed = existing.filter(|r| r.receipt.is_some());
     if pending.version != c.build.testflight.version && completed.is_none() {
         return Err("in-flight tag version changed".into());
     }
@@ -307,14 +369,32 @@ fn cycle(
     }
     if !pending.published {
         if remote_ref(&c.root, remote, &reference)?.is_none() {
+            if has_receipt {
+                return Err("missing remote tag for existing delivery attempt".into());
+            }
             if integration(c, remote)? != source.commit {
                 // No remote tag exists. Drop the obsolete local proposal and reconsider next tick.
                 state.pending = None;
                 save(&c.directory, &path, &state)?;
                 return Err("integration changed before publication".into());
             }
+            // A local proposal may predate this version, or have waited
+            // through a CI failure. Only an actual remote tag is in flight.
+            let remaining = state.cooldown(c, clock()?, true)?;
+            if remaining > 0 {
+                return Ok(json!({"state":"cooldown","remaining_seconds":remaining}));
+            }
+            let history = match planned_history {
+                Some(history) => history,
+                None => merge_history(c, remote, &last, &source.commit)?,
+            };
             if !green(&source.commit)? {
                 return Ok(json!({"state":"waiting_for_ci"}));
+            }
+            let tip = integration(c, remote)?;
+            let current = observe()?;
+            if tip != source.commit || !current.ready(current.count(&history)?) {
+                return Err("integration or factory activity changed before publication".into());
             }
             // Create only. Always reconcile against the remote, including a lost push response.
             git::run_git(
@@ -328,7 +408,11 @@ fn cycle(
             )?;
         }
         matches_source(&resolve(&c.root, remote, &tag)?, &source)?;
-        pending.published = true;
+        state
+            .pending
+            .as_mut()
+            .ok_or("missing automatic release")?
+            .published = true;
         save(&c.directory, &path, &state)?;
     }
     matches_source(&resolve(&c.root, remote, &tag)?, &source)?;
@@ -340,6 +424,9 @@ fn cycle(
     if receipt.tag != tag || boundary(c, &tag)? != source.commit {
         return Err("missing matching automatic delivery receipt".into());
     }
+    // Sample after confirmation, even on recovery after a lost response.
+    // Save the boundary and time together under the same exclusive lock.
+    state.cooldown_start = Some(clock()?);
     state.previous_tag = tag.clone();
     state.pending = None;
     save(&c.directory, &path, &state)?;
@@ -352,10 +439,11 @@ pub(super) fn run(c: &Config, execute_cycle: bool) -> Result<Value, String> {
         .automatic
         .as_ref()
         .ok_or("automatic delivery is not configured")?;
-    cycle(
+    cycle_at(
         c,
         &remote,
         execute_cycle,
+        ReleaseTime::now,
         || a.observe(),
         |sha| check_once(c, sha, &crate::factory::github::get),
         |tag, source| execute(c, tag, Some(source)),

@@ -12,7 +12,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }
 
-fn repository() -> (tempfile::TempDir, Config, String) {
+fn legacy_repository() -> (tempfile::TempDir, Config, String) {
     let (t, mut c, _) = super::super::tests::fixture();
     fs::create_dir(&c.root).unwrap();
     let run = |args: &[&str]| git(&c.root, args);
@@ -51,6 +51,44 @@ fn repository() -> (tempfile::TempDir, Config, String) {
     save(t.path(), &receipt_path(&c, "previous"), &r).unwrap();
     (t, c, remote)
 }
+fn stamp(seconds: u64) -> ReleaseTime {
+    ReleaseTime {
+        wall: Duration::from_secs(1_700_000_000 + seconds),
+        uptime: Duration::from_secs(100_000 + seconds),
+    }
+}
+
+fn repository() -> (tempfile::TempDir, Config, String) {
+    let (dir, c, remote) = legacy_repository();
+    let progress = Progress {
+        destination: hash(&audience(&c)),
+        previous_tag: "previous".into(),
+        cooldown_start: Some(stamp(0)),
+        pending: None,
+    };
+    save(&c.directory, &c.directory.join("automatic.json"), &progress).unwrap();
+    (dir, c, remote)
+}
+
+fn cycle(
+    c: &Config,
+    remote: &str,
+    execute: bool,
+    observe: impl Fn() -> Result<Observation, String>,
+    green: impl Fn(&str) -> Result<bool, String>,
+    ship: impl FnOnce(&str, &Source) -> Result<Receipt, String>,
+) -> Result<Value, String> {
+    cycle_at(
+        c,
+        remote,
+        execute,
+        || Ok(stamp(21_600)),
+        observe,
+        green,
+        ship,
+    )
+}
+
 fn advance(c: &Config, remote: &str) -> String {
     git(&c.root, &["commit", "-qm", "issue", "--allow-empty"]);
     git(&c.root, &["push", remote, "integration"]);
@@ -86,7 +124,9 @@ fn threshold_idle_and_verified_factory_snapshot() {
     assert!(!Observation::new(&snapshot, &policy, 301).quiet);
     for run in snapshot.runs.values_mut() {
         run.stopped = Some(1);
+        run.phase = crate::factory::RunPhase::Stopped("submitted".into());
     }
+    snapshot.pending.clear();
     // The factory stops recording ticks when there is no work. Two release
     // polls on that same snapshot must still cross the idle deadline.
     assert!(!Observation::new(&snapshot, &policy, 300).quiet);
@@ -101,7 +141,7 @@ fn threshold_idle_and_verified_factory_snapshot() {
     assert!(observed(&[], false).ready(10));
     assert!(observed(&[], true).ready(1));
     assert!(observed(&["x".into(), "x".into()], false)
-        .count(&["x"])
+        .count("x")
         .is_err());
 }
 
@@ -178,6 +218,7 @@ fn offline_tag_cycle_exact_origin_ci_crash_and_delivery_replay() {
     assert_eq!(recovered["version"], "1.0");
     let after_bump = cycle(&c, &remote, true, || Ok(fresh.clone()), yes, never).unwrap();
     assert_eq!(after_bump["issues"], 0);
+    assert_eq!(after_bump["remaining_seconds"], 21_600);
     c.build.testflight.tester_id = "changed".into();
     assert!(boundary(&c, &tag).is_err());
     assert!(cycle(&c, &remote, true, || Ok(fresh.clone()), yes, never).is_err());
@@ -238,7 +279,7 @@ fn foreign_preexisting_or_moved_tag_and_drift_do_not_deliver() {
 #[test]
 fn damaged_state_or_another_scheduler_cannot_publish() {
     use crate::factory::promotion::state::StateFile;
-    let (_dir, c, remote) = repository();
+    let (_dir, c, remote) = legacy_repository();
     let head = advance(&c, &remote);
     let path = c.directory.join("automatic.json");
     let tick = || {
@@ -266,6 +307,7 @@ fn damaged_state_or_another_scheduler_cannot_publish() {
     assert!(tick().is_err());
     let mut state = Progress {
         destination: "other".into(),
+        cooldown_start: None,
         previous_tag: "previous".into(),
         pending: None,
     };
@@ -310,6 +352,7 @@ fn divergent_history_and_missing_or_wrong_receipts_block_advancement() {
     assert_eq!(progress.previous_tag, "previous");
     // A push completed, but the host died before recording confirmation.
     progress.pending.as_mut().unwrap().published = false;
+    progress.cooldown_start = None;
     save(&c.directory, &path, &progress).unwrap();
     assert!(cycle(
         &c,
@@ -339,7 +382,7 @@ fn divergent_history_and_missing_or_wrong_receipts_block_advancement() {
 
 #[test]
 fn real_plan_reads_a_private_store_and_never_dispatches() {
-    let (_dir, mut c, remote) = repository();
+    let (_dir, mut c, remote) = legacy_repository();
     let a = c.automatic.as_ref().unwrap();
     fs::write(&a.policy, serde_json::to_vec(&fixtures::policy()).unwrap()).unwrap();
     let _store = Store::open(&a.database, fixtures::policy()).unwrap();
@@ -353,8 +396,10 @@ fn real_plan_reads_a_private_store_and_never_dispatches() {
     );
     let result = run(&c, false).unwrap();
     assert_eq!(result["issues"], 0);
-    assert!(run(&c, true).is_ok());
     assert!(!c.directory.join("automatic.json").exists());
+    assert_eq!(run(&c, true).unwrap()["state"], "cooldown");
+    assert!(c.directory.join("automatic.json").exists());
+    assert!(git(&c.root, &["ls-remote", "--tags", &remote]).is_empty());
     git(&c.root, &["push", &remote, ":refs/heads/integration"]);
     assert!(run(&c, false).unwrap_err().contains("missing integration"));
     c.automatic = None;
@@ -374,7 +419,7 @@ fn history_must_be_available_and_refusals_cannot_advance_the_cursor() {
     let valid = git(&c.root, &["rev-parse", "HEAD^"]);
     previous.source.commit = valid;
     save(&c.directory, &receipt_path, &previous).unwrap();
-    assert!(count_merges(&c, "absent-remote", &head, &head, &observe().unwrap()).is_err());
+    assert!(merge_history(&c, "absent-remote", &head, &head).is_err());
     assert!(prepare(&c.root, "bad tag", &head).is_err());
     assert!(prepare(&c.root, "unused", &"a".repeat(40)).is_err());
     let config = Path::new(&remote).join("hooks/pre-receive");
@@ -422,3 +467,30 @@ fn scheduled_restart_rechecks_host_credentials_before_resuming() {
     assert_eq!(fs::read(&path).unwrap(), pending);
     assert!(!receipt_path(&c, &tag_name(&head)).exists());
 }
+
+#[path = "idle_tests.rs"]
+mod idle;
+
+#[test]
+fn legacy_delivery_cannot_immediately_start_another_release() {
+    let (_dir, c, remote) = legacy_repository();
+    let head = advance(&c, &remote);
+    let obs = || Ok(observed(std::slice::from_ref(&head), true));
+    let status = cycle(&c, &remote, false, obs, |_| Ok(true), never).unwrap();
+    assert_eq!(status["state"], "cooldown");
+    assert!(!c.directory.join("automatic.json").exists());
+}
+
+#[test]
+fn recent_activity_overrides_stale_batch_idle_time() {
+    let mut s = Snapshot::default();
+    let mut policy = fixtures::policy();
+    policy.idle = 300;
+    s.ledger.step(10, true, &policy, None).unwrap();
+    s.now = 500;
+    assert!(!Observation::new(&s, &policy, 799).quiet);
+    assert!(Observation::new(&s, &policy, 800).quiet);
+}
+
+#[path = "cooldown_tests.rs"]
+mod cooldown;
