@@ -18,10 +18,12 @@ struct ExerciseCard: View {
     let exercise: WorkoutExercise
     let lastSet: HistorySet?
     let isEditable: Bool
+    let isCompletedWorkout: Bool
     let localEdits: [String: SetEditState]
     let onSetEdited: (String, Double, Int, EditedField) -> Void
     let onLogSet: (WorkoutSet) -> Void
     let onUnlogSet: (WorkoutSet) -> Void
+    let onCorrectSet: (WorkoutSet) -> Void
     let onSkipSet: (WorkoutSet) -> Void
     let onAddSet: () -> Void
     let onRemoveSet: () -> Void
@@ -90,6 +92,7 @@ struct ExerciseCard: View {
                     SetRow(
                         workoutSet: workoutSet,
                         isEditable: isEditable,
+                        canCorrectCompletedSet: isCompletedWorkout,
                         canLog: canLogSet(workoutSet),
                         localEdit: localEdits[workoutSet.id],
                         onEdited: { weight, reps, editedField in
@@ -97,6 +100,7 @@ struct ExerciseCard: View {
                         },
                         onLog: { onLogSet(workoutSet) },
                         onUnlog: { onUnlogSet(workoutSet) },
+                        onCorrect: { onCorrectSet(workoutSet) },
                         onSkip: { onSkipSet(workoutSet) }
                     )
                 }
@@ -163,11 +167,13 @@ struct ExerciseCard: View {
 struct SetRow: View {
     let workoutSet: WorkoutSet
     let isEditable: Bool
+    let canCorrectCompletedSet: Bool
     let canLog: Bool
     let localEdit: SetEditState?
     let onEdited: (Double, Int, EditedField) -> Void
     let onLog: () -> Void
     let onUnlog: () -> Void
+    let onCorrect: () -> Void
     let onSkip: () -> Void
 
     @State private var weightText: String = ""
@@ -206,7 +212,7 @@ struct SetRow: View {
                 .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous))
                 .disabled(!canEdit)
                 .frame(maxWidth: .infinity)
-                .accessibilityIdentifier("set-weight-\(workoutSet.id)")
+                .accessibilityIdentifier("workout-set-weight-\(workoutSet.id)")
                 .onChange(of: weightText) { _, newValue in
                     if isUserEditingWeight, let weight = Double(newValue) {
                         onEdited(weight, Int(repsText) ?? workoutSet.targetReps, .weight)
@@ -226,7 +232,7 @@ struct SetRow: View {
                 .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous))
                 .disabled(!canEdit)
                 .frame(maxWidth: .infinity)
-                .accessibilityIdentifier("set-reps-\(workoutSet.id)")
+                .accessibilityIdentifier("workout-set-reps-\(workoutSet.id)")
                 .onChange(of: repsText) { _, newValue in
                     if isUserEditingReps, let reps = Int(newValue) {
                         onEdited(Double(weightText) ?? workoutSet.targetWeight, reps, .reps)
@@ -251,6 +257,16 @@ struct SetRow: View {
                     repsText = "\(Int(edit.reps))"
                 }
             }
+        }
+        .onChange(of: workoutSet.actualWeight) { _, newWeight in
+            guard workoutSet.status == .completed, !isUserEditingWeight,
+                  let newWeight else { return }
+            weightText = formatWeight(newWeight)
+        }
+        .onChange(of: workoutSet.actualReps) { _, newReps in
+            guard workoutSet.status == .completed, !isUserEditingReps,
+                  let newReps else { return }
+            repsText = "\(newReps)"
         }
         .confirmationDialog("Set Actions", isPresented: $showingActions) {
             if workoutSet.status == .completed {
@@ -294,6 +310,16 @@ struct SetRow: View {
                 .font(.title2)
                 .foregroundColor(Theme.textSecondary.opacity(0.3))
                 .frame(width: 44)
+        } else if workoutSet.status == .completed && canCorrectCompletedSet &&
+            workoutSet.actualReps != nil && workoutSet.actualWeight != nil {
+            Button(action: onCorrect) {
+                Image(systemName: "pencil.circle.fill")
+                    .font(.title2)
+                    .foregroundColor(Theme.interactivePrimary)
+            }
+            .accessibilityLabel("Correct set")
+            .accessibilityIdentifier("correct-set-\(workoutSet.id)")
+            .frame(width: 44)
         } else if workoutSet.status == .completed {
             Button(
                 action: { showingActions = true },
@@ -392,4 +418,89 @@ struct WarmupSetRow: View {
     .environment(\.apiClient, MockAPIClient())
     .preferredColorScheme(.dark)
     .background(AuroraBackground().ignoresSafeArea())
+}
+
+/// Allows correcting the measured values of one completed workout set.
+struct CompletedSetCorrectionSheet: View {
+    let set: WorkoutSet
+    let onSave: (Int, Double) async throws -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var repsText: String
+    @State private var weightText: String
+    @State private var isSaving = false
+    @State private var errorMessage: String?
+
+    init(set: WorkoutSet, onSave: @escaping (Int, Double) async throws -> Void) {
+        self.set = set
+        self.onSave = onSave
+        _repsText = State(initialValue: String(set.actualReps ?? set.targetReps))
+        _weightText = State(initialValue: Self.formattedWeight(set.actualWeight ?? set.targetWeight))
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Set \(set.setNumber)") {
+                    TextField("Reps", text: $repsText)
+                        .keyboardType(.numberPad)
+                        .accessibilityIdentifier("completed-set-reps")
+                    TextField("Weight (lbs)", text: $weightText)
+                        .keyboardType(.decimalPad)
+                        .accessibilityIdentifier("completed-set-weight")
+                }
+
+                if let errorMessage {
+                    Text(errorMessage)
+                        .font(.footnote)
+                        .foregroundColor(Theme.destructive)
+                        .accessibilityIdentifier("completed-set-error")
+                }
+            }
+            .navigationTitle("Correct Set")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                        .disabled(isSaving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save Correction") {
+                        Task { await saveCorrection() }
+                    }
+                    .disabled(isSaving)
+                    .accessibilityIdentifier("save-set-correction")
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func saveCorrection() async {
+        guard !isSaving else { return }
+        guard let reps = Int(repsText), reps >= 0 else {
+            errorMessage = "Enter a whole number of reps that is zero or greater."
+            return
+        }
+        guard let weight = Double(weightText), weight.isFinite, weight >= 0 else {
+            errorMessage = "Enter a valid weight that is zero or greater."
+            return
+        }
+
+        isSaving = true
+        errorMessage = nil
+        do {
+            try await onSave(reps, weight)
+            dismiss()
+        } catch {
+            errorMessage = "Could not save the correction. Your draft is still here. Try again."
+            isSaving = false
+        }
+    }
+
+    private static func formattedWeight(_ weight: Double) -> String {
+        let formatted = String(weight)
+        guard formatted.hasSuffix(".0") else { return formatted }
+        return String(formatted.dropLast(2))
+    }
 }

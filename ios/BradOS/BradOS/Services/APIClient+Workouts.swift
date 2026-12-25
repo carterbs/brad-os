@@ -1,14 +1,77 @@
 import Foundation
 import BradOSCore
 
+protocol CompletedWorkoutSetCorrectionClient {
+    func correctCompletedSet(id: String, actualReps: Int, actualWeight: Double) async throws -> WorkoutSet
+}
+
 // MARK: - Workouts, Sets, Exercises, Plans, Mesocycles
 
-extension APIClient {
+extension APIClient: CompletedWorkoutSetCorrectionClient {
 
     // MARK: - Workouts
 
+    /// Compatibility helper for callers that do not have a captured dashboard date.
+    /// Dashboard requests pass their device-local date explicitly.
     func getTodaysWorkout() async throws -> Workout? {
-        try await getOptional("/workouts/today", cacheTTL: CacheTTL.short)
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar.current
+        formatter.timeZone = Calendar.current.timeZone
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return try await getTodaysWorkout(localDate: formatter.string(from: Date()))
+    }
+
+    func getTodaysWorkout(localDate: String) async throws -> Workout? {
+        try await getOptional(
+            "/workouts/today",
+            queryItems: [URLQueryItem(name: "date", value: localDate)],
+            cacheTTL: CacheTTL.short
+        )
+    }
+
+    func getWorkoutSchedule(startDate: String, endDate: String) async throws -> [Workout] {
+        try await get(
+            "/workouts/schedule",
+            queryItems: [
+                URLQueryItem(name: "startDate", value: startDate),
+                URLQueryItem(name: "endDate", value: endDate),
+            ],
+            cacheTTL: CacheTTL.short
+        )
+    }
+
+    func getIntervalsPlannedRides(
+        startDate: String,
+        endDate: String,
+        forceRefresh: Bool
+    ) async throws -> IntervalsPlannedRidesResponse {
+        try await get(
+            "/cycling/planned-rides",
+            queryItems: [
+                URLQueryItem(name: "startDate", value: startDate),
+                URLQueryItem(name: "endDate", value: endDate),
+                URLQueryItem(name: "refresh", value: forceRefresh ? "true" : "false"),
+            ],
+            cacheTTL: forceRefresh ? nil : CacheTTL.short
+        )
+    }
+
+    func confirmIntervalsPlannedRide(
+        providerId: String,
+        activityId: String,
+        startDate: String,
+        endDate: String
+    ) async throws -> IntervalsPlannedRide {
+        struct ConfirmBody: Encodable { let activityId: String }
+        return try await post(
+            "/cycling/planned-rides/\(providerId)/confirm",
+            body: ConfirmBody(activityId: activityId),
+            queryItems: [
+                URLQueryItem(name: "startDate", value: startDate),
+                URLQueryItem(name: "endDate", value: endDate),
+            ]
+        )
     }
 
     func getWorkout(id: String) async throws -> Workout {
@@ -46,6 +109,22 @@ extension APIClient {
             encoder: snakeCaseEncoder
         )
         invalidateCache(matching: "/workouts")
+        return result
+    }
+
+    func correctCompletedSet(id: String, actualReps: Int, actualWeight: Double) async throws -> WorkoutSet {
+        struct CorrectionBody: Encodable {
+            let actualReps: Int
+            let actualWeight: Double
+        }
+        let result: WorkoutSet = try await put(
+            "/workout-sets/\(id)/correction",
+            body: CorrectionBody(actualReps: actualReps, actualWeight: actualWeight),
+            encoder: snakeCaseEncoder
+        )
+        invalidateCache(matching: "/workouts")
+        invalidateCache(matching: "/calendar")
+        invalidateCache(matching: "/exercises")
         return result
     }
 

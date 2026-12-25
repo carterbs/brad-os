@@ -15,6 +15,13 @@ import {
   readString,
 } from './firestore-type-guards.js';
 
+type CorrectCompletedSetResult =
+  | { kind: 'updated'; set: WorkoutSet }
+  | { kind: 'set_not_found' }
+  | { kind: 'workout_not_found'; workoutId: string }
+  | { kind: 'set_not_completed' }
+  | { kind: 'workout_not_completed' };
+
 type CompletedSetWithValues = Omit<WorkoutSet, 'actual_reps' | 'actual_weight'> & {
   actual_reps: number;
   actual_weight: number;
@@ -152,6 +159,57 @@ export class WorkoutSetRepository extends BaseRepository<
       week_number: weekNumber,
       mesocycle_id: mesocycleId,
     };
+  }
+
+  async correctCompletedSet(
+    id: string,
+    actualReps: number,
+    actualWeight: number
+  ): Promise<CorrectCompletedSetResult> {
+    const setRef = this.collection.doc(id);
+    const workoutsCollection = this.db.collection(getCollectionName('workouts'));
+
+    return this.db.runTransaction(async (transaction): Promise<CorrectCompletedSetResult> => {
+      const setSnapshot = await transaction.get(setRef);
+      if (!setSnapshot.exists) {
+        return { kind: 'set_not_found' };
+      }
+
+      const setData = setSnapshot.data();
+      if (!isRecord(setData)) {
+        return { kind: 'set_not_completed' };
+      }
+      const set = this.parseEntity(setSnapshot.id, setData);
+      if (
+        set === null ||
+        set.status !== 'completed' ||
+        set.actual_reps === null ||
+        set.actual_weight === null
+      ) {
+        return { kind: 'set_not_completed' };
+      }
+
+      const workoutId = set.workout_id;
+      const workoutRef = workoutsCollection.doc(workoutId);
+      const workoutSnapshot = await transaction.get(workoutRef);
+      if (!workoutSnapshot.exists) {
+        return { kind: 'workout_not_found', workoutId };
+      }
+      const workoutData = workoutSnapshot.data();
+      if (!isRecord(workoutData) || workoutData['status'] !== 'completed') {
+        return { kind: 'workout_not_completed' };
+      }
+
+      transaction.update(setRef, {
+        actual_reps: actualReps,
+        actual_weight: actualWeight,
+      });
+
+      return {
+        kind: 'updated',
+        set: { ...set, actual_reps: actualReps, actual_weight: actualWeight },
+      };
+    });
   }
 
   async findByWorkoutId(workoutId: string): Promise<WorkoutSet[]> {

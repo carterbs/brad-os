@@ -29,6 +29,7 @@ struct WorkoutView: View {
 
     // Local edit state (set ID -> edited values)
     @State var localSetEdits: [String: SetEditState] = [:]
+    @State var selectedCompletedSet: WorkoutSet?
 
     // Most recent completed set by exercise ID, loaded independently of logging
     @State private var lastSetByExerciseID: [String: HistorySet] = [:]
@@ -59,6 +60,22 @@ struct WorkoutView: View {
                             }
                     } else {
                         emptyContent
+                    }
+                }
+                .sheet(isPresented: $showingExerciseOrderEditor) {
+                    if let workout, let exercises = workout.exercises {
+                        WorkoutExerciseOrderEditor(exercises: exercises) { exerciseIds in
+                            guard stateManager.updateExerciseOrder(
+                                exerciseIds,
+                                forWorkoutId: workoutId
+                            ) else {
+                                return false
+                            }
+                            self.workout = workout.applyingExerciseOrder(exerciseIds)
+                            return true
+                        }
+                        .presentationDetents([.large])
+                        .presentationDragIndicator(.visible)
                     }
                 }
             }
@@ -140,21 +157,12 @@ struct WorkoutView: View {
         .sheet(isPresented: $showingBarcodeSheet) {
             BarcodeDisplaySheet(barcodes: walletBarcodes)
         }
-        .sheet(isPresented: $showingExerciseOrderEditor) {
-            if let workout, let exercises = workout.exercises {
-                WorkoutExerciseOrderEditor(exercises: exercises) { exerciseIds in
-                    guard stateManager.updateExerciseOrder(
-                        exerciseIds,
-                        forWorkoutId: workoutId
-                    ) else {
-                        return false
-                    }
-                    self.workout = workout.applyingExerciseOrder(exerciseIds)
-                    return true
-                }
-                .presentationDetents([.large])
-                .presentationDragIndicator(.visible)
+        .sheet(item: $selectedCompletedSet) { set in
+            CompletedSetCorrectionSheet(set: set) { reps, weight in
+                try await correctCompletedSet(set, actualReps: reps, actualWeight: weight)
             }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
         }
         .task {
             // Load barcodes silently for quick access
@@ -398,6 +406,7 @@ struct WorkoutView: View {
                     exercise: exercise,
                     lastSet: lastSetByExerciseID[exercise.exerciseId],
                     isEditable: workoutStatus == .inProgress,
+                    isCompletedWorkout: workoutStatus == .completed,
                     localEdits: localSetEditsForExercise(exercise.exerciseId),
                     onSetEdited: { setId, weight, reps, editedField in
                         updateLocalEdit(setId: setId, weight: weight, reps: reps)
@@ -408,6 +417,9 @@ struct WorkoutView: View {
                     },
                     onUnlogSet: { set in
                         Task { await unlogSet(set) }
+                    },
+                    onCorrectSet: { set in
+                        selectedCompletedSet = set
                     },
                     onSkipSet: { set in
                         Task { await skipSet(set) }

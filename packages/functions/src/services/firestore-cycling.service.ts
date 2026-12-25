@@ -32,6 +32,7 @@ import type {
   StravaSyncErrorCode,
   StravaSyncHistoryState,
   StravaSyncStatus,
+  StravaPeakPowerRefresh,
 } from '../shared.js';
 
 const STRAVA_SYNC_ERROR_MESSAGES: Record<StravaSyncErrorCode, string> = {
@@ -319,10 +320,20 @@ export async function replaceCyclingActivityFromStrava(
   userId: string,
   activityId: string,
   activity: CyclingActivityImport,
-  streams?: Omit<ActivityStreamData, 'createdAt'>
+  streams?: Omit<ActivityStreamData, 'createdAt'>,
+  peakPowerRefresh?: StravaPeakPowerRefresh
 ): Promise<boolean> {
   const repository = getCyclingActivityRepository();
-  return repository.replaceFromStrava(userId, activityId, activity, streams);
+  if (peakPowerRefresh === undefined) {
+    return repository.replaceFromStrava(userId, activityId, activity, streams);
+  }
+  return repository.replaceFromStrava(
+    userId,
+    activityId,
+    activity,
+    streams,
+    peakPowerRefresh
+  );
 }
 
 /**

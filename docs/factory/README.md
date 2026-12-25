@@ -1,6 +1,6 @@
 # Software factory architecture
 
-For the private BradOS deployment follow [worker-owned QA and frozen release verification](worker-qa.md). The Integration role remains in the persisted graph for compatibility. Current-base PR preparation runs in Rust and the exceptional clean refresh uses the read profile. The generic service instructions below also cover other deployments.
+For the private BradOS deployment follow [worker-owned QA and tag delivery](worker-qa.md). The Integration role remains in the persisted graph for compatibility. Current-base PR preparation runs in Rust and the exceptional clean refresh uses the read profile. The generic service instructions below also cover other deployments.
 
 **Design record • 18 December 2026 • Local scheduler implemented • No production runtime deployed**
 
@@ -28,17 +28,17 @@ Mac      Factory service ---- SQLite state + transactional outbox
              +------------------------+
                 |             |                |
           AgentRuntime    Git and CI      macOS QA and signing
-          local/cloud     one issue PR    batched TestFlight release
+          local/cloud     one issue PR    tagged TestFlight release
 ```
 
 1. Dot curates proposals. Only explicit owner agreement with Dot creates a local issue. After that the owner has no review, approval or merge duties. Changes to product intent go back to the owner.
 2. Sol reads the relevant revision and creates a plan. Rust validates its structure, persists it atomically and starts eligible tasks immediately. No second planning review. Dot handles a blocked plan.
 3. The scheduler assigns capacity without calling a model. Workers iterate in isolation, integrate into the issue branch and respond to feedback. Each code issue produces one PR to the configured base. Evidence-only work can reach `Verified` without a PR.
-4. Protected merge requests are opt-in. By default the service observes merges. Dot independently resolves exceptions. A verified merge closes the issue. Release QA, distribution and notification run on a separate clock.
+4. Protected merge requests are opt-in. By default the service observes merges. Dot independently resolves exceptions. A verified merge closes the issue. Tag selection, distribution and notification run on a separate clock.
 
 For file deliverables, use a [private artifact task](artifacts.md). Dot retrieves the output and can request another iteration on the same issue.
 
-**Example.** The owner agrees to add a workout history filter. Sol plans a filter implementation, an independent UI task against an agreed interface and an integration check depending on both. Two agents run concurrently. A test finds a date boundary error. The original implementer fixes it, and the affected checks run again. A worker notices an unrelated chart problem and submits a proposal. Only the filter ships in this PR. If it is the tenth eligible merge, the release process freezes that commit while work continues on the next issue.
+**Example.** The owner agrees to add a workout history filter. Sol plans a filter implementation, an independent UI task against an agreed interface and an integration check depending on both. Two agents run concurrently. A test finds a date boundary error. The original implementer fixes it, and the affected checks run again. A worker notices an unrelated chart problem and submits a proposal. Only the filter ships in this PR. The release service tags the green integration tip once ten issues merge or the factory goes idle with new work.
 
 ## Configuration and runtime boundaries
 

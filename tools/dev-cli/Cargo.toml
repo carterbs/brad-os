@@ -36,10 +36,6 @@ name = "brad-qa-stop"
 path = "src/bin/qa-stop.rs"
 
 [[bin]]
-name = "factory-promotion"
-path = "src/bin/factory-promotion.rs"
-
-[[bin]]
 name = "brad-deploy-cloud-run"
 path = "src/bin/deploy-cloud-run.rs"
 
@@ -49,7 +45,7 @@ path = "src/bin/container-tests.rs"
 
 [dependencies]
 base64 = "0.22"
-rustix = {version="1", features=["fs"]}
+rustix = {version="1", features=["fs", "process"]}
 toml_edit = "0.25"
 tungstenite = "0.28"
 owo-colors = { version = "4", features = ["supports-colors"] }
