@@ -268,6 +268,23 @@ impl Drop for Registration {
     }
 }
 
+// A peer may wait for a reply after just a few bytes. Forward each
+// successful read before reading again, including on Linux socket/pipe pairs.
+fn forward(input: &mut impl Read, output: &mut impl Write) -> io::Result<()> {
+    let mut bytes = [0u8; 16384];
+    loop {
+        match input.read(&mut bytes) {
+            Ok(0) => return Ok(()),
+            Ok(n) => {
+                output.write_all(&bytes[..n])?;
+                output.flush()?;
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 fn supervise(client: UnixStream, command: &mut Command, run: &Receiver<()>) -> io::Result<()> {
     let mut source = client.try_clone()?;
     let mut dest = client.try_clone()?;
@@ -280,8 +297,8 @@ fn supervise(client: UnixStream, command: &mut Command, run: &Receiver<()>) -> i
     let mut output = child.stdout.take().unwrap();
     // Relay EOF closes the child's stdin. Only wait briefly for an orderly
     // exit before terminating the owned process group, including pending I/O.
-    let incoming = thread::Builder::new().spawn(move || io::copy(&mut source, &mut input));
-    let outgoing = thread::Builder::new().spawn(move || io::copy(&mut output, &mut dest));
+    let incoming = thread::Builder::new().spawn(move || forward(&mut source, &mut input));
+    let outgoing = thread::Builder::new().spawn(move || forward(&mut output, &mut dest));
     if let (Ok(rx), Ok(tx)) = (&incoming, &outgoing) {
         let mut closing = None;
         while !tx.is_finished() && matches!(run.recv_timeout(TICK), Err(RecvTimeoutError::Timeout))
@@ -306,10 +323,10 @@ fn pipe(
 ) -> io::Result<()> {
     let mut source = stream.try_clone()?;
     thread::Builder::new().spawn(move || {
-        let _ = io::copy(&mut input, &mut source);
+        let _ = forward(&mut input, &mut source);
         let _ = source.shutdown(Shutdown::Write);
     })?;
-    io::copy(&mut &stream, &mut output)?;
+    forward(&mut &stream, &mut output)?;
     output.flush()
 }
 
@@ -321,6 +338,23 @@ pub(in crate::factory) fn connect(path: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn forwards_each_short_read_before_the_peer_sends_more() {
+        let (mut a, mut b) = UnixStream::pair().unwrap();
+        b.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut reader = a.try_clone().unwrap();
+        let worker = thread::spawn(move || forward(&mut reader, &mut io::BufWriter::new(&mut a)));
+        for byte in b"ab" {
+            b.write_all(&[*byte]).unwrap();
+            let mut reply = [0];
+            b.read_exact(&mut reply).unwrap();
+            assert_eq!(reply, [*byte]);
+        }
+        b.shutdown(Shutdown::Write).unwrap();
+        worker.join().unwrap().unwrap();
+        assert!(forward(&mut &b"x"[..], &mut &mut [][..]).is_err());
+    }
 
     fn echo_fixture() -> Command {
         // Echo each read immediately, even without a newline or EOF.
