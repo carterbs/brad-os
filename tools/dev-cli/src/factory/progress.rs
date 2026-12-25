@@ -41,9 +41,14 @@ impl Snapshot {
         self.attention.is_empty()
             && self.recovering.is_empty()
             && self.runs.values().all(|r| {
+                // A cancelled issue retains the identity mismatch for audit after termination.
                 r.stopped.is_some()
                     && matches!(r.phase, RunPhase::Stopped(_))
-                    && r.quarantine.is_none()
+                    && (r.quarantine.is_none()
+                        || self
+                            .issues
+                            .get(&r.issue)
+                            .is_some_and(|i| i.phase == Phase::Cancelled))
             })
             && self
                 .reconciliations

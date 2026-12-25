@@ -106,6 +106,81 @@ fn blocked_chain_without_scheduler_ticks_and_activity_restart() {
 }
 
 #[test]
+fn quarantined_attempt_needs_both_termination_and_cancellation_after_restart() {
+    for cancel_first in [false, true] {
+        let (_dir, c, _) = repository();
+        let a = c.automatic.as_ref().unwrap();
+        let (mut db, p, _) = held(a);
+        let mut request = fixtures::agree(4);
+        request.at = 50;
+        let state = db.apply(&request).unwrap().state;
+        let run = state.issues[&4].tasks["plan"].last.unwrap();
+        let mismatch = Report::Started {
+            session: "worker".into(),
+            model: crate::factory::Model::Luna,
+        };
+        let draining = observe(&mut db, run, mismatch, 60);
+        assert!(draining.runs[&run].quarantine.is_some());
+        assert!(!draining.claims().is_empty());
+        drop(db);
+
+        let cancel = (Actor::Dot, Command::Cancel(4));
+        let stop = (
+            Actor::Provider,
+            Command::Observe {
+                run,
+                report: Report::Cancelled,
+            },
+        );
+        let steps = if cancel_first {
+            [cancel, stop]
+        } else {
+            [stop, cancel]
+        };
+        for (at, (actor, command)) in [70, 80].into_iter().zip(steps) {
+            let mut db = Store::open(&a.database, p.clone()).unwrap();
+            db.verify_replay().unwrap();
+            assert!(!a.observe().unwrap().quiet);
+            let s = db
+                .apply(&Envelope {
+                    actor,
+                    command,
+                    at,
+                    id: format!("settle-{at}"),
+                    expected: Some(db.snapshot().unwrap().version),
+                    ..fixtures::agree(4)
+                })
+                .unwrap()
+                .state;
+            if at == 70 {
+                assert_eq!(s.claims().is_empty(), !cancel_first);
+                assert!(!s.release_idle());
+            }
+        }
+
+        let db = Store::open(&a.database, p.clone()).unwrap();
+        db.verify_replay().unwrap();
+        let s = Store::release_snapshot(&a.database, &p).unwrap();
+        assert_eq!(s.issues[&4].phase, Phase::Cancelled);
+        assert!(s.claims().is_empty() && s.runs[&run].quarantine.is_some());
+        assert!(!Observation::new(&s, &p, 379).quiet);
+        assert!(Observation::new(&s, &p, 380).quiet);
+        assert!(a.observe().unwrap().quiet);
+
+        // Cancellation alone cannot substitute for evidence of termination.
+        let mut missing = s.clone();
+        missing.runs.get_mut(&run).unwrap().stopped = None;
+        assert!(!missing.release_idle());
+        let mut unknown = s.clone();
+        unknown.runs.get_mut(&run).unwrap().phase = crate::factory::RunPhase::Unknown;
+        assert!(!unknown.release_idle());
+        let mut orphan = s;
+        orphan.issues.remove(&4);
+        assert!(!orphan.release_idle());
+    }
+}
+
+#[test]
 fn uncertain_work_cannot_inherit_a_blocker() {
     use crate::factory::{Effect, RunPhase};
     let (_dir, c, _) = repository();
