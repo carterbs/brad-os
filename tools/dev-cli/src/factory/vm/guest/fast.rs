@@ -114,19 +114,19 @@ fn create() -> io::Result<String> {
 
 pub(super) fn start(share: &str, timing: &Timing) -> io::Result<String> {
     schedule(
-        create,
+        || timing.trace.run(Stage::Simulator, create),
         || {
-            prepare(share)?;
+            timing.trace.run(Stage::Inputs, || prepare(share))?;
             require(
                 !Path::new(".nvmrc").try_exists()?,
                 "unexpected Core test inputs",
             )?;
-            compile_backend()?;
+            timing.trace.run(Stage::BackendCompile, compile_backend)?;
             timing.mark("typescript");
             Ok(())
         },
         || {
-            start_backend()?;
+            timing.trace.run(Stage::BackendReady, start_backend)?;
             timing.mark("services");
             Ok(())
         },
@@ -136,14 +136,18 @@ pub(super) fn start(share: &str, timing: &Timing) -> io::Result<String> {
             let native = project::install()?;
             timing.mark(if native { "native" } else { "swiftpm" });
             let dest = format!("platform=iOS Simulator,id={id}");
-            logged(phone_build(&dest, native), false)?;
+            timing.trace.with_log(Stage::AppBuild, "qa.log", || {
+                logged(phone_build(&dest, native), false)
+            })?;
             timing.mark("build_end");
             timing.record("cold_build", start.elapsed());
             if native {
                 project::verify()?;
             }
-            logged(cmd("xcrun", &["simctl", "boot", id]), false)?;
-            logged(cmd("xcrun", &["simctl", "bootstatus", id]), false)?;
+            timing.trace.run(Stage::Simulator, || {
+                logged(cmd("xcrun", &["simctl", "boot", id]), false)?;
+                logged(cmd("xcrun", &["simctl", "bootstatus", id]), false)
+            })?;
             timing.mark("booted");
             Ok(())
         },

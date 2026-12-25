@@ -8,7 +8,7 @@ BRAD_OS_OTEL_BASE_URL=http://127.0.0.1:18224
 BRAD_OS_SKIP_SYSTEM_PROMPTS=1
 FIRESTORE_EMULATOR_HOST=127.0.0.1:18223 project=demo-brad-factory
 Firestore REST http://127.0.0.1:18223/v1/projects/demo-brad-factory/databases/(default)/documents
-Each guest starts empty. Seed synthetic data with the dev API or its dev_ collection schema.
+The guest starts empty unless you declare a factory-vm Fixture. Use synthetic dev API or dev_ collections.
 Check the write AND the app's GET response before relying on UI state. Relaunch after seeding if needed.";
 
 // Literal mistakes only. Dynamic expressions and deliberate offline/error
@@ -19,6 +19,7 @@ pub(super) fn check(swift: &[u8]) -> io::Result<()> {
         "empty or oversize journey",
     )?;
     let text = std::str::from_utf8(swift).map_err(Error::other)?;
+    fixture::read(text)?;
     let settings = Regex::new(r#""(BRAD_OS_API_URL|BRAD_OS_OTEL_BASE_URL|BRAD_OS_SKIP_SYSTEM_PROMPTS|FIRESTORE_EMULATOR_HOST)"\s*(?:\]\s*=|:)\s*"([^"\\]*)""#).unwrap();
     let endpoint = Regex::new(r#""(https?://(?:localhost|127\.0\.0\.1):[0-9]+)(/api/dev\b|/v1/projects/([\w.-]+)(?:/|"))"#).unwrap();
     let mut problems = Vec::new();
@@ -87,6 +88,10 @@ pub(super) fn failure(log: &str) -> Error {
         "check staged dependency pins against the offline kit"
     } else if first.contains("start synthetic") {
         "inspect synthetic service startup and TypeScript diagnostics before changing the XCTest"
+    } else if first.contains("fixture") || first.contains("seed rejected") {
+        "check the staged repository schema and synthetic API readback before navigating"
+    } else if first.contains("WatchConnectivity") || first.contains("simulator pair") {
+        "check the assigned pair, companion registration and reachability before UI tests"
     } else if first.contains("build app") {
         "inspect the first build or lint error before changing the XCTest"
     } else if first.contains("BradOSTests") {
@@ -188,6 +193,8 @@ mod tests {
             ("BradOSCore tests failed", "core.log"),
             ("start synthetic services: timeout", "synthetic"),
             ("prepare offline inputs", "pins"),
+            ("workout GET incompatible with fixture", "schema"),
+            ("WatchConnectivity unavailable", "reachability"),
             ("build app: 65", "build"),
             ("BradOSTests command failed", "hosted"),
             ("UI tests: exit status: 65", "XCTest"),

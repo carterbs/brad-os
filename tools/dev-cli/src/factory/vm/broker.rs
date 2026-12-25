@@ -182,6 +182,8 @@ impl Lease {
         let permit = self.permit.clone();
         let until = self.until;
         thread::spawn(move || {
+            let mut last_attempt: Option<Instant> = None;
+            let mut attempt = 0u64;
             while permit.active() && Instant::now() < until {
                 let (stream, _) = match listener.accept() {
                     Ok(pair) => pair,
@@ -219,6 +221,11 @@ impl Lease {
                     )
                 };
                 let started = Instant::now();
+                attempt = attempt.saturating_add(1);
+                let retry_gap_ms = last_attempt.map(|ended| ended.elapsed().as_millis());
+                eprintln!(
+                    "VM QA attempt run={run} ordinal={attempt} retry_gap_ms={retry_gap_ms:?}"
+                );
                 let check = || {
                     ready()?;
                     require(!durable || tree.is_some(), "missing staged tree")?;
@@ -256,6 +263,7 @@ impl Lease {
                         Ok(data)
                     });
                 finish(stream, run, &permit, until, queued_out, started, result);
+                last_attempt = Some(Instant::now());
             }
         });
     }

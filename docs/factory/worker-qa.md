@@ -197,3 +197,30 @@ Large immutable files are identified by filesystem identity, size and
 modification time. This detects operational drift and assumes trusted host
 storage. It does not authenticate a hostile replacement. Keep VM_ROOT private
 and run qualification from a trusted checkout with the approved client.
+
+### Synthetic journey fixtures and timings
+
+Run `factory-vm --preflight Journey.swift` before admission. The optional
+single-line fixture declaration goes below any required hosted marker.
+See the [workout](../../tools/dev-cli/tests/fixtures/WorkoutJourney.swift)
+and [health](../../tools/dev-cli/tests/fixtures/HealthJourney.swift) examples.
+The guest seeds its disposable emulator and checks the app API before the
+app build. The workout uses explicit document IDs in working order. Three
+working sets at 100 lb produce two additional warmups. The recovery example
+uses 2026-02-09 and checks score, HRV and resting heart rate. Choose a
+custom journey for other dates or intentionally empty scenarios.
+
+The phone target includes [FactoryQA](../../tools/dev-cli/src/factory/vm/JourneySupport.swift).
+Use control for a unique hittable element, navigate for a screen that might
+already be restored, replace for plain text fields and relaunch for the guest
+environment. For local SDK typechecking pass JourneySupport.swift alongside
+Journey.swift. Watch journeys use the existing Watch marker and require the
+exact connected pair and a reachable companion before either test starts.
+
+The broker records attempt number and elapsed gap since the previous reply.
+This gap includes worker review and repair time. Host stage durations include
+queue, clone, boot, guest command and cleanup. Inspect the VM QA stages JSON
+in private journey.log for guest durations and the first failure category.
+Overlapping stages run concurrently. The app build includes SwiftLint.
+Diagnostics confer no QA credit. Check requested bundles, screenshots,
+actual product assertions and the final staged tree separately.

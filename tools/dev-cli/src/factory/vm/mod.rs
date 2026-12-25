@@ -14,11 +14,13 @@ mod broker;
 pub(in crate::factory) mod supervisor;
 pub use supervisor::serve as serve_broker;
 mod core_retry;
+mod fixture;
 mod guest;
 mod host;
 mod preflight;
 pub(in crate::factory) mod proof;
 mod qualification;
+mod stages;
 pub(crate) use broker::Lease;
 pub(crate) use qualification::qualified;
 const ENV: &str = "BRAD_VM_LEASE";
@@ -298,6 +300,7 @@ pub fn client(args: Vec<String>) -> io::Result<()> {
         (1..=MAX_TEST).contains(&swift.len()) && !Path::new(dest).exists(),
         "empty/oversize journey or output already exists",
     )?;
+    fixture::read(std::str::from_utf8(&swift).map_err(Error::other)?)?;
     if let Err(e) = preflight::check(&swift) {
         eprintln!("Fixture warning (may be deliberate for adverse tests): {e}");
     }

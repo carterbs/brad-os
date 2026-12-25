@@ -1,6 +1,9 @@
 //! Runs only in the disposable guest. Everything the guest reports, including
 //! attachments, is worker evidence and has no authority over release gates.
-use super::*;
+use super::{
+    stages::{Stage, Trace},
+    *,
+};
 use std::thread::sleep;
 mod fast;
 mod meals;
@@ -153,6 +156,10 @@ fn prepare(share: &str) -> io::Result<()> {
         )?,
     )?;
     fs::create_dir_all("Journey/Checks")?;
+    fs::write(
+        "Journey/Checks/JourneySupport.swift",
+        include_str!("JourneySupport.swift"),
+    )?;
     fs::write("Journey/project.yml", include_str!("Journey.yml"))?;
     fs::copy(
         format!("{share}/job/Journey.swift"),
@@ -168,9 +175,9 @@ fn prepare(share: &str) -> io::Result<()> {
     generate.current_dir("Journey");
     logged(generate, false)
 }
-fn services() -> io::Result<()> {
-    compile_backend()?;
-    start_backend()
+fn services(trace: &Trace) -> io::Result<()> {
+    trace.run(Stage::BackendCompile, compile_backend)?;
+    trace.run(Stage::BackendReady, start_backend)
 }
 fn compile_backend() -> io::Result<()> {
     logged(
@@ -293,44 +300,58 @@ fn app_build(dest: &str, jobs: &str, packages: &str) -> Command {
     )
 }
 
-fn standard_start(share: &str) -> io::Result<(String, Option<watch::Pair>)> {
-    prepare(share).map_err(|e| Error::new(e.kind(), format!("prepare offline inputs: {e}")))?;
+fn standard_start(share: &str, trace: &Trace) -> io::Result<(String, Option<watch::Pair>)> {
+    trace
+        .run(Stage::Inputs, || prepare(share))
+        .map_err(|e| Error::new(e.kind(), format!("prepare offline inputs: {e}")))?;
     // Only the opt-in archive includes the wrapper. Run it inside this
     // disposable guest, before starting any backend or simulator processes.
     if Path::new(".nvmrc").try_exists()? {
-        let log = File::create("core.log")?;
-        let status = cmd(
-            "./scripts/factory-worker-test",
-            &[
-                "swift",
-                "test",
-                "--package-path",
-                "ios/BradOS/BradOSCore",
-                "--jobs",
-                "3",
-            ],
-        )
-        .stdin(Stdio::null())
-        .stdout(log.try_clone()?)
-        .stderr(log)
-        .status()?;
-        require(status.success(), "BradOSCore tests failed")?;
+        trace.with_log(Stage::Core, "core.log", core_tests)?;
     }
-    let device =
-        String::from_utf8(output(&mut cmd("xcrun", CREATE_PHONE))?).map_err(Error::other)?;
+    let (device, pair) = trace.run(Stage::Simulator, || {
+        let device =
+            String::from_utf8(output(&mut cmd("xcrun", CREATE_PHONE))?).map_err(Error::other)?;
+        let pair = watch::Pair::create(device.trim())?;
+        logged(cmd("xcrun", &["simctl", "boot", device.trim()]), false)?;
+        if let Some(pair) = &pair {
+            pair.boot()?;
+        }
+        Ok((device, pair))
+    })?;
     let id = device.trim();
-    let pair = watch::Pair::create(id)?;
     let dest = format!("platform=iOS Simulator,id={id}");
-    logged(cmd("xcrun", &["simctl", "boot", id]), false)?;
-    if let Some(pair) = &pair {
-        pair.boot()?;
+    services(trace).map_err(|e| Error::new(e.kind(), format!("start synthetic services: {e}")))?;
+    if let Some(fixture) = fixture::read(&fs::read_to_string("Journey/Checks/Journey.swift")?)? {
+        trace.run(Stage::Fixture, || fixture.seed(fixture::request))?;
     }
-    services().map_err(|e| Error::new(e.kind(), format!("start synthetic services: {e}")))?;
     let mut build = app_build(&dest, "3", "SourcePackages");
     build.arg("build");
-    logged(build, false)?;
-    logged(cmd("xcrun", &["simctl", "bootstatus", id, "-b"]), false)?;
+    trace.with_log(Stage::AppBuild, "qa.log", || logged(build, false))?;
+    trace.run(Stage::Simulator, || {
+        logged(cmd("xcrun", &["simctl", "bootstatus", id, "-b"]), false)
+    })?;
     Ok((device, pair))
+}
+
+fn core_tests() -> io::Result<()> {
+    let log = File::create("core.log")?;
+    let status = cmd(
+        "./scripts/factory-worker-test",
+        &[
+            "swift",
+            "test",
+            "--package-path",
+            "ios/BradOS/BradOSCore",
+            "--jobs",
+            "3",
+        ],
+    )
+    .stdin(Stdio::null())
+    .stdout(log.try_clone()?)
+    .stderr(log)
+    .status()?;
+    require(status.success(), "BradOSCore tests failed")
 }
 
 // Store only elapsed times and fixed phase names. Keep evidence out of the
@@ -338,12 +359,14 @@ fn standard_start(share: &str) -> io::Result<(String, Option<watch::Pair>)> {
 struct Timing {
     start: Instant,
     entries: std::sync::Mutex<String>,
+    trace: Trace,
 }
 impl Timing {
     fn new() -> Self {
         Self {
             start: Instant::now(),
             entries: Default::default(),
+            trace: Trace::default(),
         }
     }
     fn record(&self, name: &'static str, duration: Duration) {
@@ -361,16 +384,18 @@ fn journey(share: &str, bundles: &mut Vec<proof::Bundle>, timing: &Timing) -> io
         (fast::start(share, timing)?, None)
     } else {
         timing.mark("standard");
-        standard_start(share)?
+        standard_start(share, &timing.trace)?
     };
     let id = device.trim();
     let dest = format!("platform=iOS Simulator,id={id}");
     timing.mark("ready_to_install");
     if let Some(pair) = &pair {
-        pair.register()?;
+        timing.trace.run(Stage::WatchReady, || pair.register())?;
     } else {
-        install_phone(id)?;
-        launch_phone(id)?;
+        timing.trace.run(Stage::Install, || {
+            install_phone(id)?;
+            launch_phone(id)
+        })?;
     }
     sleep(Duration::from_secs(8));
     logged(
@@ -378,31 +403,44 @@ fn journey(share: &str, bundles: &mut Vec<proof::Bundle>, timing: &Timing) -> io
         false,
     )?;
     timing.mark("first_screenshot");
+    let phone_tests = || {
+        timing
+            .trace
+            .with_log(Stage::PhoneUi, "qa.log", || phone_tests(&dest))
+    };
     if let Some(pair) = &pair {
         // Both processes drive only their own simulator. Their two app
         // instances communicate through the real WatchConnectivity session.
         std::thread::scope(|scope| {
-            let watch = scope.spawn(|| pair.tests());
-            let phone = phone_tests(&dest);
+            let watch = scope.spawn(|| {
+                timing
+                    .trace
+                    .with_log(Stage::WatchUi, "watch.log", || pair.tests())
+            });
+            let phone = phone_tests();
             let watch = watch
                 .join()
                 .map_err(|_| Error::other("Watch test runner interrupted"))?;
             phone?;
             watch?;
-            pair.verify()
+            timing.trace.run(Stage::WatchVerification, || pair.verify())
         })?;
     } else {
-        phone_tests(&dest)?;
+        phone_tests()?;
     }
     if hosted_requested(&fs::read(format!("{share}/job/Journey.swift"))?) {
-        app_tests(id)?;
-        bundles.push(bundle("hosted.xcresult", id)?);
+        bundles.push(timing.trace.with_log(Stage::Hosted, "hosted.log", || {
+            app_tests(id)?;
+            bundle("hosted.xcresult", id)
+        })?);
     }
-    if let Some(pair) = pair {
-        bundles.push(bundle("watch.xcresult", &pair.watch)?);
-    }
-    bundles.push(bundle("journey.xcresult", id)?);
-    Ok(())
+    timing.trace.run(Stage::Evidence, || {
+        if let Some(pair) = pair {
+            bundles.push(bundle("watch.xcresult", &pair.watch)?);
+        }
+        bundles.push(bundle("journey.xcresult", id)?);
+        Ok(())
+    })
 }
 fn bundle(name: &str, device: &str) -> io::Result<proof::Bundle> {
     let summary = serde_json::from_slice(&output(&mut cmd(
@@ -695,7 +733,14 @@ fn run(share: &str, work: &str, writer: impl Write) -> io::Result<()> {
             }
         }
     }
+    let screenshots = timing.trace.run(Stage::Evidence, || {
+        require(
+            counts[0] > 0 && (!paired || counts[1] > 0),
+            "missing journey screenshots",
+        )
+    });
     let mut log = format!("journey result {result:?}\n");
+    log.push_str(&format!("VM QA stages {}\n", timing.trace.json()));
     log.push_str(&timing.entries.into_inner().unwrap_or_default());
     fn tail(mut file: File) -> io::Result<String> {
         use std::io::{Seek, SeekFrom};
@@ -746,7 +791,7 @@ fn run(share: &str, work: &str, writer: impl Write) -> io::Result<()> {
         bundles,
         captures: counts,
         core: File::open("core.log").ok().map(tail).transpose()?,
-        passed: result.is_ok() && counts[0] > 0 && (!paired || counts[1] > 0),
+        passed: result.is_ok() && screenshots.is_ok(),
         log,
         images,
     };
