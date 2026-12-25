@@ -1265,6 +1265,24 @@ impl Service {
         if let Some(socket) = &mut self.socket {
             for event in socket.events() {
                 self.meter.event(&event);
+                let simulator_assignments = self.vm_leases.iter().filter_map(|(&run, lease)| {
+                    lease.simulator()?;
+                    Binding::restore(&lease.binding)
+                        .ok()
+                        .filter(|binding| binding.run() == run)
+                });
+                match socket.fail_unavailable_simulator_start(&event, simulator_assignments) {
+                    Ok(true) => {
+                        eprintln!("simulator_start_unavailable: App Server requested approval")
+                    }
+                    Ok(false) => (),
+                    Err(e) => {
+                        eprintln!("simulator approval failure response unresolved: {e}");
+                        self.socket = None;
+                        self.wake = true;
+                        return;
+                    }
+                }
                 if event.get("id").is_some()
                     || matches!(
                         event["method"].as_str(),
@@ -1571,6 +1589,64 @@ fn fixture_agents(manifest: &Path) -> Agents {
 pub(super) mod tests {
     use super::*;
     use crate::factory::fixtures::{agree, policy};
+
+    #[test]
+    fn bound_simulator_start_approval_returns_failure_from_service_events() {
+        use sha2::{Digest, Sha256};
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir_in("/tmp").unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let path = root.join("factory.db");
+        drop(Store::open(&path, policy()).unwrap());
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../factory/agents.toml");
+        let mut host =
+            Service::open(&path, policy(), fixture_agents(&manifest), &root, None, false).unwrap();
+
+        // Stage only synthetic files to exercise the normal lease registration.
+        let private = root.join("private");
+        let sandbox = private.join("simulator");
+        for file in [
+            root.join("bin/factory-vm"),
+            private.join("vm/kit/factory-vm"),
+            sandbox.join("codex-aarch64-apple-darwin"),
+        ]
+        .into_iter()
+        .chain((1..=5).map(|slot| sandbox.join(format!("profile{slot}/config.toml"))))
+        {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, b"fixture").unwrap();
+        }
+        for directory in [&root, &private] {
+            std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let pin = format!("{:x}\n", Sha256::digest(b"fixture"));
+        std::fs::write(sandbox.join("qualified"), pin.repeat(7)).unwrap();
+        let (mut lease, _unused) = vm::Lease::reserve().unwrap();
+        lease.register(&root, &root, 2, 3, &"a".repeat(40)).unwrap();
+        lease.binding = json!(Binding::new(3, "thread".into(), "turn".into()).unwrap()).to_string();
+        host.vm_leases.insert(3, lease);
+
+        for connected in [true, false] {
+            let (socket, peer) = codex::socket::tests::simulator_approval_peer(connected);
+            let peer = if connected {
+                Some(peer)
+            } else {
+                peer.join().unwrap();
+                None
+            };
+            host.wake = false;
+            host.socket = Some(socket.unwrap());
+            host.socket.as_mut().unwrap().pump().unwrap();
+            host.events();
+            if let Some(peer) = peer {
+                peer.join().unwrap();
+            }
+            assert!(host.wake);
+            assert_eq!(host.socket.is_some(), connected);
+        }
+        assert!(host.vm_leases.contains_key(&3));
+    }
 
     #[test]
     fn restart_pins_settings_and_excludes_competing_executors() {

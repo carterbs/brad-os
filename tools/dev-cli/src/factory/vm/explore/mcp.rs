@@ -30,7 +30,7 @@ fn tools() -> Value {
         tool("status","Read the local session state. Use inspect to confirm the current screen.",json!({})),
         tool("inspect","Get an app screenshot and its accessibility hierarchy. Retry this observation while starting.",json!({})),
         tool("reset","Erase the assigned simulator and restart its synthetic services for a clean scenario on the same immutable build. Returns a fresh diagnostic frame.",json!({})),
-        tool("tap_id","Preferred tap by visible accessibility ID from the latest frame.",json!({"label":string,"frame":frame})),
+        tool("tap_id","Preferred tap by visible accessibility ID from the latest frame. The returned frame is an observation. Check the expected UI before sending another action.",json!({"label":string,"frame":frame})),
         tool("tap","Preferred tap by unique visible accessibility label.",json!({"element":{"type":"string","enum":["button","static_text","text_field","cell"]},"label":string})),
         tool("type","Replace text in a unique visible accessibility field. Synthetic text only.",json!({"label":string,"text":string})),
         tool("swipe","Swipe in the assigned app.",json!({"direction":{"type":"string","enum":["up","down","left","right"]}})),
@@ -49,8 +49,9 @@ fn frame(dir: &Path, index: u32) -> io::Result<Value> {
     let tree = String::from_utf8(bounded(&dir.join(format!("frame-{index}.txt")), 65536)?)
         .map_err(Error::other)?;
     require(png.starts_with(b"\x89PNG\r\n\x1a\n"), "bad frame")?;
+    let observation = telemetry::frame_status(&tree);
     Ok(
-        json!({"isError":tree.starts_with("Action failed"),"content":[
+        json!({"isError":observation == "action_failed","structuredContent":{"observation":observation},"content":[
             {"type":"text","text":format!("Diagnostic frame {index}\n{tree}")},
             {"type":"image","mimeType":"image/png","data":STANDARD.encode(png)}
         ]}),

@@ -47,13 +47,15 @@ final class Explore: XCTestCase {
                 guard command.operation == "inspect" else { throw Failure.invalidInput }
             }
             guard app.state == .runningForeground else { throw Failure.invalidInput }
+            let taps = ["tap", "tap_id", "tap_at"].contains(command.operation)
+            let beforeTap = taps ? try Control.visible(in: app.snapshot()) : nil
             var errorMessage = ""
             do {
                 try perform(command, in: app, index: index, targets: targets)
             } catch {
-                errorMessage = "Action failed. Inspect visible controls before retrying.\n"
+                errorMessage = "Action failed. Inspect the current screen before sending another action.\n"
             }
-            targets = try capture(app, index: index, folder: folder, error: errorMessage)
+            targets = try capture(app, index: index, folder: folder, error: errorMessage, beforeTap: beforeTap)
             previous = index
         }
         XCTFail("Exploration ended")
@@ -105,7 +107,9 @@ final class Explore: XCTestCase {
     }
 
     @MainActor
-    private func capture(_ app: XCUIApplication, index: UInt32, folder: URL, error: String) throws -> [String: Control] {
+    private func capture(
+        _ app: XCUIApplication, index: UInt32, folder: URL, error: String, beforeTap: [Control]?
+    ) throws -> [String: Control] {
         // Bracket the screenshot with cheap, bulk AX snapshots. During a transition
         // discard mismatched geometry instead of pairing pixels with a later tree.
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.8))
@@ -120,7 +124,12 @@ final class Explore: XCTestCase {
                 continue
             }
             guard let pixels = UIImage(data: png)?.cgImage else { throw Failure.invalidInput }
-            var tree = Data(error.utf8)
+            var notice = error
+            if notice.isEmpty, let beforeTap, beforeTap == after {
+                notice = "Action unconfirmed. Tap dispatched with no observed accessibility change. "
+                    + "Verify the expected behavior before sending another action.\n"
+            }
+            var tree = Data(notice.utf8)
             let header: [String: Any] = ["frame": index, "width": pixels.width, "height": pixels.height,
                                          "boundsFormat": "x,y,width,height in PNG pixels from top left"]
             tree.append(try JSONSerialization.data(withJSONObject: header))

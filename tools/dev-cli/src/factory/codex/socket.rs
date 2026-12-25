@@ -252,6 +252,38 @@ impl Socket {
         }
     }
 
+    // A required local simulator may still hit App Server's per-tool approval
+    // gate. Report infrastructure failure for the bound unattended start only.
+    pub(in crate::factory) fn fail_unavailable_simulator_start(
+        &mut self,
+        event: &Value,
+        assignments: impl IntoIterator<Item = super::Binding>,
+    ) -> Result<bool, String> {
+        let request_id = &event["id"];
+        let params = &event["params"];
+        let meta = &params["_meta"];
+        if event["method"] != "mcpServer/elicitation/request"
+            || !(request_id.is_i64() || request_id.is_u64() || id(request_id).is_ok())
+            || params["serverName"] != "simulator"
+            || params["mode"] != "form"
+            || meta["codex_approval_kind"] != "mcp_tool_call"
+            || meta["tool_name"] != "simulator_start"
+            || !meta["tool_params"]
+                .as_object()
+                .is_some_and(|args| args.is_empty())
+            || !assignments.into_iter().any(|binding| {
+                params["threadId"] == binding.thread() && params["turnId"] == binding.turn()
+            })
+        {
+            return Ok(false);
+        }
+        self.send(json!({
+            "id": request_id,
+            "error": {"code": -32000, "message": "simulator_start_unavailable"}
+        }))?;
+        Ok(true)
+    }
+
     pub fn events(&mut self) -> Vec<Value> {
         self.buffered = 0;
         std::mem::take(&mut self.pending)
@@ -918,6 +950,65 @@ pub(in crate::factory) mod tests {
             assert!(s.events().is_empty());
             s.interrupt("task", turn).unwrap();
         }
+        server.join().unwrap();
+    }
+
+    pub(in crate::factory) fn simulator_approval_peer(
+        expect_response: bool,
+    ) -> (Result<Socket, String>, std::thread::JoinHandle<()>) {
+        serve(move |ws| {
+            init(ws);
+            ws.send(Message::text(json!({"method":"thread/status/changed","params":{}}).to_string()))
+                .unwrap();
+            let request = json!({
+                "id":42,"method":"mcpServer/elicitation/request",
+                "params":{"threadId":"thread","turnId":"turn","serverName":"simulator","mode":"form",
+                    "_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"simulator_start",
+                        "tool_params":{}}}
+            });
+            ws.send(Message::text(request.to_string())).unwrap();
+            if expect_response {
+                assert_eq!(
+                    serde_json::from_str::<Value>(&ws.read().unwrap().into_text().unwrap()).unwrap(),
+                    json!({"id":42,"error":{"code":-32000,"message":"simulator_start_unavailable"}})
+                );
+            }
+        })
+    }
+
+    #[test]
+    fn fails_only_the_bound_simulator_start_approval() {
+        let (socket, server) = simulator_approval_peer(true);
+        let mut socket = socket.unwrap();
+        socket.pump().unwrap();
+        let events = socket.events();
+        let [_, request] = events.as_slice() else {
+            panic!("expected a status change followed by one approval request");
+        };
+        let assignment = super::super::Binding::new(17, "thread".into(), "turn".into()).unwrap();
+        for (path, value) in [
+            ("/id", Value::Null),
+            ("/method", json!("item/commandExecution/requestApproval")),
+            ("/params/threadId", json!("other")),
+            ("/params/turnId", json!("old")),
+            ("/params/serverName", json!("other")),
+            ("/params/mode", json!("url")),
+            ("/params/_meta/codex_approval_kind", Value::Null),
+            ("/params/_meta/tool_name", json!("simulator_stop")),
+            ("/params/_meta/tool_params", json!({"lease":"unexpected"})),
+        ] {
+            let mut other = request.clone();
+            *other.pointer_mut(path).unwrap() = value;
+            assert!(!socket
+                .fail_unavailable_simulator_start(&other, [assignment.clone()])
+                .unwrap());
+        }
+        assert!(!socket
+            .fail_unavailable_simulator_start(request, [])
+            .unwrap());
+        assert!(socket
+            .fail_unavailable_simulator_start(request, [assignment])
+            .unwrap());
         server.join().unwrap();
     }
 
