@@ -16,6 +16,8 @@ public final class MockAPIClient: APIClientProtocol, @unchecked Sendable {
     // MARK: - Mock Data Storage
 
     public var mockWorkout: Workout?
+    public var mockWorkoutSchedule: [Workout] = []
+    public var mockIntervalsPlan = IntervalsPlannedRidesResponse(status: .connected, events: [], lastSuccessfulAt: Date(), isStale: false, message: "Intervals.icu calendar is up to date.")
     public var mockStretchSession: StretchSession?
     public var mockMeditationSession: MeditationSession?
     public var mockExercises: [Exercise] = []
@@ -26,6 +28,9 @@ public final class MockAPIClient: APIClientProtocol, @unchecked Sendable {
     public var mockExerciseHistory: ExerciseHistory?
     public var calendarDataHandler: (@Sendable () async throws -> CalendarData)?
     public var mockCalendarData: CalendarData?
+    public private(set) var capturedTodayWorkoutDates: [String] = []
+    public private(set) var capturedWorkoutScheduleRequests: [(startDate: String, endDate: String)] = []
+    public private(set) var capturedIntervalsPlanRequests: [(startDate: String, endDate: String, forceRefresh: Bool)] = []
     public var mockBarcodes: [Barcode] = []
     public var mockIngredients: [Ingredient] = []
     public var mockRecipes: [Recipe] = []
@@ -76,10 +81,18 @@ public final class MockAPIClient: APIClientProtocol, @unchecked Sendable {
 
     // MARK: - Workouts
 
-    public func getTodaysWorkout() async throws -> Workout? {
+    public func getTodaysWorkout(localDate: String) async throws -> Workout? {
         await simulateDelay()
         try checkForError()
+        capturedTodayWorkoutDates.append(localDate)
         return mockWorkout
+    }
+
+    public func getWorkoutSchedule(startDate: String, endDate: String) async throws -> [Workout] {
+        await simulateDelay()
+        try checkForError()
+        capturedWorkoutScheduleRequests.append((startDate: startDate, endDate: endDate))
+        return mockWorkoutSchedule
     }
 
     public func getWorkout(id: String) async throws -> Workout {
@@ -669,6 +682,23 @@ public final class MockAPIClient: APIClientProtocol, @unchecked Sendable {
 
     /// Captured calendar API requests for testing
     public private(set) var capturedCalendarRequests: [(year: Int, month: Int, timezoneOffset: Int?)] = []
+
+    public func getIntervalsPlannedRides(startDate: String, endDate: String, forceRefresh: Bool) async throws -> IntervalsPlannedRidesResponse {
+        await simulateDelay()
+        try checkForError()
+        capturedIntervalsPlanRequests.append((startDate: startDate, endDate: endDate, forceRefresh: forceRefresh))
+        return mockIntervalsPlan
+    }
+
+    public func confirmIntervalsPlannedRide(providerId: String, activityId: String, startDate: String, endDate: String) async throws -> IntervalsPlannedRide {
+        await simulateDelay()
+        try checkForError()
+        guard let index = mockIntervalsPlan.events.firstIndex(where: { $0.providerId == providerId }) else {
+            throw APIError.notFound("Planned ride not found")
+        }
+        mockIntervalsPlan.events[index].confirmedActivityId = activityId
+        return mockIntervalsPlan.events[index]
+    }
 
     public func getCalendarData(year: Int, month: Int, timezoneOffset: Int?) async throws -> CalendarData {
         if let calendarDataHandler { return try await calendarDataHandler() }

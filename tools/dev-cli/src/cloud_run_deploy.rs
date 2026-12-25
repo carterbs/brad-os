@@ -22,6 +22,7 @@ const STARTUP_PROBE_FAILURE_THRESHOLD: u64 = 60;
 
 const OPENAI_VERSION_ENV: &str = "BRAD_OPENAI_SECRET_VERSION";
 const TYPESAFE_VERSION_ENV: &str = "BRAD_TYPESAFE_SECRET_VERSION";
+const INTERVALS_VERSION_ENV: &str = "BRAD_INTERVALS_SECRET_VERSION";
 const DEFAULT_JEV_MODEL: &str = "jev-1.13.0";
 const CRITIQUE_PROVIDER_ENV: &str = "MEALPLAN_CRITIQUE_PROVIDER";
 const STRAVA_CLIENT_ID_VERSION_ENV: &str = "BRAD_STRAVA_CLIENT_ID_SECRET_VERSION";
@@ -33,6 +34,7 @@ const SERVICE_URL_ENV: &str = "BRAD_CLOUD_RUN_SERVICE_URL";
 pub struct SecretVersions {
     pub openai: String,
     pub typesafe: Option<String>,
+    pub intervals: Option<String>,
     pub strava_client_id: String,
     pub strava_client_secret: String,
     pub strava_verify_token: String,
@@ -69,6 +71,10 @@ impl DeploymentConfig {
                 typesafe: parse_optional_secret_version(
                     TYPESAFE_VERSION_ENV,
                     env::var(TYPESAFE_VERSION_ENV).ok(),
+                )?,
+                intervals: parse_optional_secret_version(
+                    INTERVALS_VERSION_ENV,
+                    env::var(INTERVALS_VERSION_ENV).ok(),
                 )?,
                 strava_client_id: required_secret_version(STRAVA_CLIENT_ID_VERSION_ENV)?,
                 strava_client_secret: required_secret_version(STRAVA_CLIENT_SECRET_VERSION_ENV)?,
@@ -155,6 +161,12 @@ pub fn render_plan<W: Write>(writer: &mut W, config: &DeploymentConfig) -> Resul
             .map_err(|error| error.to_string())?;
     } else {
         warn_missing_typesafe_secret(writer)?;
+    }
+    if let Some(version) = &config.secret_versions.intervals {
+        writeln!(writer, "  planned cycling secret: INTERVALS_API_KEY:{version}")
+            .map_err(|error| error.to_string())?;
+    } else {
+        warn_missing_intervals_secret(writer)?;
     }
     writeln!(
         writer,
@@ -325,6 +337,9 @@ STRAVA_WEBHOOK_VERIFY_TOKEN=STRAVA_WEBHOOK_VERIFY_TOKEN:{}",
     );
     if let Some(version) = &config.secret_versions.typesafe {
         secrets.push_str(&format!(",TYPESAFE_API_KEY=TYPESAFE_API_KEY:{version}"));
+    }
+    if let Some(version) = &config.secret_versions.intervals {
+        secrets.push_str(&format!(",INTERVALS_API_KEY=INTERVALS_API_KEY:{version}"));
     }
     let mut env_vars = vec![
         format!("GOOGLE_CLOUD_PROJECT={PROJECT}"),
@@ -636,6 +651,15 @@ fn validate_environment(
             ));
         }
     }
+    if let Some(version) = &config.secret_versions.intervals {
+        let actual = secret_ref(entries, "INTERVALS_API_KEY");
+        if actual != Some(("INTERVALS_API_KEY", version.as_str())) {
+            violations.push(format!(
+                "secret INTERVALS_API_KEY expected INTERVALS_API_KEY:{version}, found {:?}",
+                actual
+            ));
+        }
+    }
 }
 
 fn env_value<'a>(entries: &'a [Value], name: &str) -> Option<&'a str> {
@@ -780,6 +804,12 @@ fn parse_jev_model(raw: Option<String>) -> Result<String, String> {
 fn warn_missing_typesafe_secret<W: Write>(writer: &mut W) -> Result<(), String> {
     writeln!(writer,
         "  [warn] Meal-plan critique/revise need TYPESAFE_API_KEY; set BRAD_TYPESAFE_SECRET_VERSION to bind its numeric Secret Manager version."
+    ).map_err(|error| error.to_string())
+}
+
+fn warn_missing_intervals_secret<W: Write>(writer: &mut W) -> Result<(), String> {
+    writeln!(writer,
+        "  [warn] Intervals.icu planned rides are unavailable; set BRAD_INTERVALS_SECRET_VERSION to bind its numeric Secret Manager version."
     ).map_err(|error| error.to_string())
 }
 

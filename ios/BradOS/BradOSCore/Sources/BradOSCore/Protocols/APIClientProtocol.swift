@@ -6,7 +6,10 @@ public protocol APIClientProtocol: Sendable {
     // MARK: - Workouts
 
     /// Get today's scheduled workout (nil if none scheduled)
-    func getTodaysWorkout() async throws -> Workout?
+    func getTodaysWorkout(localDate: String) async throws -> Workout?
+
+    /// Get exact pending and in-progress workout identities for local date bounds.
+    func getWorkoutSchedule(startDate: String, endDate: String) async throws -> [Workout]
 
     /// Get a specific workout by ID
     func getWorkout(id: String) async throws -> Workout
@@ -132,6 +135,12 @@ public protocol APIClientProtocol: Sendable {
 
     /// Get calendar data for a specific month
     func getCalendarData(year: Int, month: Int, timezoneOffset: Int?) async throws -> CalendarData
+
+    /// Read a bounded Intervals.icu planned cycling snapshot.
+    func getIntervalsPlannedRides(startDate: String, endDate: String, forceRefresh: Bool) async throws -> IntervalsPlannedRidesResponse
+
+    /// Explicitly link a planned event to an existing canonical BradOS ride.
+    func confirmIntervalsPlannedRide(providerId: String, activityId: String, startDate: String, endDate: String) async throws -> IntervalsPlannedRide
 
     // MARK: - Barcodes
 
