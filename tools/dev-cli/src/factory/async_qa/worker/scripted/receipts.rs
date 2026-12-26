@@ -28,52 +28,65 @@ pub(in crate::factory) fn read_receipts(
     }
     let swift = bounded(&scripted.root.join("Journey.swift"), 128 * 1024)?;
     proof_source(&directory, scripted.tree(), &swift)?;
-    let log = bounded(&directory.join("journey.log"), 8 << 20)?;
-    let observed = observed_tests(&log)?;
     let mut result = BTreeMap::new();
-    let mut cache = BTreeMap::<_, String>::new();
     for (&issue, cases) in bindings {
-        if issue == 0 || cases.is_empty() {
-            return Err("missing scripted criterion binding".into());
-        }
-        let mut mapped = BTreeMap::new();
-        for (criterion, labels) in cases {
-            if !supports_pass
-                && !proof
-                    .product_failures
-                    .contains(&hash(&(issue, criterion.as_str())))
-            {
-                continue;
-            }
-            let unique: BTreeSet<_> = labels.iter().collect();
-            if criterion.trim().is_empty() || labels.is_empty() || labels.len() != unique.len() {
-                return Err("invalid scripted criterion binding".into());
-            }
-            let mut artifacts = BTreeSet::new();
-            for label in labels {
-                if let Some(digest) = cache.get(label.as_str()) {
-                    artifacts.insert(digest.clone());
-                    continue;
-                }
-                let digest = artifact(&directory, label)?;
-                artifacts.insert(digest.clone());
-                cache.insert(label.as_str(), digest);
-            }
-            mapped.insert(
-                criterion.clone(),
-                CriterionReceipt {
-                    observed: observed.clone(),
-                    artifacts,
-                    supports_pass,
-                },
-            );
-        }
+        let mapped = criterion_receipts(
+            &directory,
+            issue,
+            cases,
+            supports_pass,
+            &proof.product_failures,
+        )?;
         if !mapped.is_empty() {
             result.insert(issue, mapped);
         }
     }
     private.check()?;
     Ok(result)
+}
+
+pub(super) fn criterion_receipts(
+    directory: &Path,
+    issue: u64,
+    cases: &BTreeMap<String, Vec<String>>,
+    supports_pass: bool,
+    product_failures: &BTreeSet<String>,
+) -> Result<BTreeMap<String, CriterionReceipt>, String> {
+    if issue == 0 || cases.is_empty() {
+        return Err("missing scripted criterion binding".into());
+    }
+    let log = bounded(&directory.join("journey.log"), 8 << 20)?;
+    let observed = observed_tests(&log)?;
+    let mut mapped = BTreeMap::new();
+    let mut cache = BTreeMap::<_, String>::new();
+    for (criterion, labels) in cases {
+        if !supports_pass && !product_failures.contains(&hash(&(issue, criterion.as_str()))) {
+            continue;
+        }
+        let unique: BTreeSet<_> = labels.iter().collect();
+        if criterion.trim().is_empty() || labels.is_empty() || labels.len() != unique.len() {
+            return Err("invalid scripted criterion binding".into());
+        }
+        let mut artifacts = BTreeSet::new();
+        for label in labels {
+            if let Some(digest) = cache.get(label.as_str()) {
+                artifacts.insert(digest.clone());
+                continue;
+            }
+            let digest = artifact(directory, label)?;
+            artifacts.insert(digest.clone());
+            cache.insert(label.as_str(), digest);
+        }
+        mapped.insert(
+            criterion.clone(),
+            CriterionReceipt {
+                observed: observed.clone(),
+                artifacts,
+                supports_pass,
+            },
+        );
+    }
+    Ok(mapped)
 }
 
 fn bounded(file: &Path, limit: usize) -> Result<Vec<u8>, String> {
@@ -201,6 +214,7 @@ mod tests {
                 format!("{:x}", Sha256::digest(png)),
             ]),
             product_failures: BTreeSet::new(),
+            batch: None,
         };
         let result = read_receipts(
             &scripted,

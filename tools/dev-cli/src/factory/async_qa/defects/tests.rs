@@ -47,6 +47,7 @@ fn verified(report: &Evidence) -> VerifiedEvidence<'_> {
         checks_passed: true,
         artifacts: BTreeSet::from(["1".repeat(64)]),
         product_failures: BTreeSet::new(),
+        batch: None,
     };
     report
         .verify(

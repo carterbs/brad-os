@@ -2,7 +2,7 @@
 //! authorized protected-branch transport. No task or worker may choose it.
 use super::*;
 use crate::factory::store::Store;
-use promote::{Progress, RemoteWriter};
+use promote::{Progress, PullState, RemoteWriter};
 use std::{
     collections::BTreeSet,
     path::Path,
@@ -92,16 +92,39 @@ impl Consumer<'_> {
             } else if current.defects.awaiting_repair() {
                 Some(Next::Repair(current.proposals(snapshot)?))
             } else {
-                if !current.cleared() {
-                    current.pin(self.repository)?;
-                }
                 None
             };
             Ok((current, wait))
         })?;
+        // A running or uncertain worker keeps its ownership. An empty queue
+        // has no stale proof or publication to invalidate.
+        let wait = match wait {
+            Some(next @ (Next::Assigned(_) | Next::Collecting)) => return Ok(next),
+            other => other,
+        };
+        let queued: Coordinator = journal::read(self.directory)?.ok_or("missing candidate")?;
+        let target = queued.target()?;
+        let main = remote.tip("main")?.ok_or("missing protected main")?;
+        if main != target.predecessor {
+            // Reconcile a confirmed matching merge through the normal exact
+            // proof path, including when its write response was lost.
+            let landed = remote.pull(&target.branch()?)?.is_some_and(|pull| {
+                pull.head == target.head && pull.state == PullState::Merged(main)
+            });
+            if !landed {
+                Coordinator::requalify(self.directory, self.repository, remote)?;
+            }
+        }
         if let Some(wait) = wait {
             return Ok(wait);
         }
+        journal::transact(self.directory, |current: Option<Coordinator>| {
+            let mut current = current.ok_or("lost candidate coordinator")?;
+            if !current.cleared() {
+                current.pin(self.repository)?;
+            }
+            Ok((current, ()))
+        })?;
         let current: Coordinator = journal::read(self.directory)?.ok_or("missing candidate")?;
         let proof = current.cleared().then(|| collect(&current)).transpose()?;
         let progress = Coordinator::advance(self.directory, remote, proof.as_ref())?;

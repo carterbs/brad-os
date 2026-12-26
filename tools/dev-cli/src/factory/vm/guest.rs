@@ -8,6 +8,7 @@ use std::thread::sleep;
 mod batched;
 mod fast;
 mod meals;
+mod warm;
 mod watch;
 pub(super) use watch::requested as paired;
 
@@ -102,6 +103,11 @@ fn swift_pins(root: &Path, kit: &Path, legacy: &[&str]) -> io::Result<Vec<u8>> {
     Ok(serde_json::to_vec(&data)?)
 }
 fn prepare(share: &str) -> io::Result<()> {
+    prepare_app(share)?;
+    prepare_journey(&fs::read(format!("{share}/job/Journey.swift"))?)
+}
+
+fn prepare_app(share: &str) -> io::Result<()> {
     logged(cmd("tar", &["xf", &format!("{share}/kit/kit.tar")]), false)?;
     logged(
         cmd("tar", &["xf", &format!("{share}/job/source.tar.gz")]),
@@ -158,16 +164,16 @@ fn prepare(share: &str) -> io::Result<()> {
             &serde_json::json!([{"fingerprint":fingerprint,"packageIdentity":"swiftlintplugins","targetName":"SwiftLintBuildToolPlugin"}]),
         )?,
     )?;
+    Ok(())
+}
+fn prepare_journey(swift: &[u8]) -> io::Result<()> {
     fs::create_dir_all("Journey/Checks")?;
     fs::write(
         "Journey/Checks/JourneySupport.swift",
         include_str!("JourneySupport.swift"),
     )?;
     fs::write("Journey/project.yml", include_str!("Journey.yml"))?;
-    fs::copy(
-        format!("{share}/job/Journey.swift"),
-        "Journey/Checks/Journey.swift",
-    )?;
+    fs::write("Journey/Checks/Journey.swift", swift)?;
     let mut generate = cmd(
         std::env::current_dir()?
             .join("bin/xcodegen")
@@ -232,7 +238,7 @@ fn start_backend() -> io::Result<batched::Backend> {
         ("APP_CHECK_BYPASS", "true"),
         ("FIRESTORE_EMULATOR_HOST", "127.0.0.1:18223"),
     ]);
-    meals::configure(&mut api)?;
+    backend.meals = meals::configure(&mut api)?;
     if Path::new("core.log").try_exists()?
         || fs::read_to_string("Journey/Checks/Journey.swift")?
             .lines()
@@ -397,13 +403,31 @@ fn journey(share: &str, bundles: &mut Vec<proof::Bundle>, timing: &Timing) -> io
     };
     let id = device.trim();
     let dest = format!("platform=iOS Simulator,id={id}");
-    let exploring = fs::read(format!("{share}/job/Journey.swift"))? == explore::SOURCE;
+    let source = fs::read_to_string(format!("{share}/job/Journey.swift"))?;
+    let exploring = source.as_bytes() == explore::SOURCE;
     require(
         !exploring || pair.is_none(),
         "unexpected paired exploration",
     )?;
+    launch_journey(id, pair.as_ref(), timing)?;
+    if exploring {
+        return batched::drive(id, &dest, backend, &timing.trace);
+    }
+    let _backend = backend;
+    JourneyRun {
+        phone: id,
+        destination: &dest,
+        pair: pair.as_ref(),
+        swift: &source,
+        selectors: &[],
+        hosted: HostedMode::BuildAndRun,
+    }
+    .tests(bundles, timing)
+}
+
+fn launch_journey(id: &str, pair: Option<&watch::Pair>, timing: &Timing) -> io::Result<()> {
     timing.mark("ready_to_install");
-    if let Some(pair) = &pair {
+    if let Some(pair) = pair {
         timing.trace.run(Stage::WatchReady, || pair.register())?;
     } else {
         timing.trace.run(Stage::Install, || {
@@ -417,62 +441,73 @@ fn journey(share: &str, bundles: &mut Vec<proof::Bundle>, timing: &Timing) -> io
         false,
     )?;
     timing.mark("first_screenshot");
-    if exploring {
-        return batched::drive(id, &dest, backend, &timing.trace);
-    }
-    let _backend = backend;
-    let phone_tests = || {
-        timing
-            .trace
-            .with_log(Stage::PhoneUi, "qa.log", || phone_tests(&dest))
-    };
-    if let Some(pair) = &pair {
-        // Both processes drive only their own simulator. Their two app
-        // instances communicate through the real WatchConnectivity session.
-        std::thread::scope(|scope| {
-            let watch = scope.spawn(|| {
-                timing
-                    .trace
-                    .with_log(Stage::WatchUi, "watch.log", || pair.tests())
-            });
-            let phone = phone_tests();
-            let watch = watch
-                .join()
-                .map_err(|_| Error::other("Watch test runner interrupted"))?;
-            phone?;
-            watch?;
-            timing.trace.run(Stage::WatchVerification, || pair.verify())
-        })?;
-    } else {
-        let phone = phone_tests();
-        if phone.is_err() {
-            capture_product_failure(share, id, bundles);
-        }
-        phone?;
-    }
-    if hosted_requested(&fs::read(format!("{share}/job/Journey.swift"))?) {
-        bundles.push(timing.trace.with_log(Stage::Hosted, "hosted.log", || {
-            app_tests(id)?;
-            bundle("hosted.xcresult", id)
-        })?);
-    }
-    timing.trace.run(Stage::Evidence, || {
-        if let Some(pair) = pair {
-            bundles.push(bundle("watch.xcresult", &pair.watch)?);
-        }
-        bundles.push(bundle("journey.xcresult", id)?);
-        Ok(())
-    })
+    Ok(())
 }
-fn capture_product_failure(share: &str, device: &str, bundles: &mut Vec<proof::Bundle>) {
-    let Ok(swift) = fs::read_to_string(Path::new(share).join("job/Journey.swift")) else {
-        return;
-    };
+
+struct JourneyRun<'a> {
+    phone: &'a str,
+    destination: &'a str,
+    pair: Option<&'a watch::Pair>,
+    swift: &'a str,
+    selectors: &'a [String],
+    hosted: HostedMode,
+}
+
+impl JourneyRun<'_> {
+    fn tests(self, bundles: &mut Vec<proof::Bundle>, timing: &Timing) -> io::Result<()> {
+        let id = self.phone;
+        let pair = self.pair;
+        let phone_tests = || {
+            timing.trace.with_log(Stage::PhoneUi, "qa.log", || {
+                phone_tests(self.destination, self.selectors)
+            })
+        };
+        if let Some(pair) = pair {
+            // Both processes drive only their own simulator. Their two app
+            // instances communicate through the real WatchConnectivity session.
+            std::thread::scope(|scope| {
+                let watch = scope.spawn(|| {
+                    timing
+                        .trace
+                        .with_log(Stage::WatchUi, "watch.log", || pair.tests())
+                });
+                let phone = phone_tests();
+                let watch = watch
+                    .join()
+                    .map_err(|_| Error::other("Watch test runner interrupted"))?;
+                phone?;
+                watch?;
+                timing.trace.run(Stage::WatchVerification, || pair.verify())
+            })?;
+        } else {
+            let phone = phone_tests();
+            if phone.is_err() {
+                capture_product_failure(self.swift, id, bundles);
+            }
+            phone?;
+        }
+        if hosted_requested(self.swift.as_bytes()) {
+            bundles.push(timing.trace.with_log(Stage::Hosted, "hosted.log", || {
+                app_tests(id, self.hosted)?;
+                bundle("hosted.xcresult", id)
+            })?);
+        }
+        timing.trace.run(Stage::Evidence, || {
+            if let Some(pair) = pair {
+                bundles.push(bundle("watch.xcresult", &pair.watch)?);
+            }
+            bundles.push(bundle("journey.xcresult", id)?);
+            Ok(())
+        })
+    }
+}
+
+fn capture_product_failure(swift: &str, device: &str, bundles: &mut Vec<proof::Bundle>) {
     if !swift.contains("FACTORY_PRODUCT_DEFECT:") {
         return;
     }
     if let Ok(bundle) = raw_bundle("journey.xcresult", device) {
-        if proof::product_failures(&swift, &bundle).is_some() {
+        if proof::product_failures(swift, &bundle).is_some() {
             bundles.push(bundle);
         }
     }
@@ -555,7 +590,7 @@ fn phone_test_command(action: &str, dest: &str) -> Command {
     )
 }
 
-fn phone_tests(dest: &str) -> io::Result<()> {
+fn phone_tests(dest: &str, selectors: &[String]) -> io::Result<()> {
     let mut test = phone_test_command("test", dest);
     test.args([
         "-resultBundlePath",
@@ -565,6 +600,11 @@ fn phone_tests(dest: &str) -> io::Result<()> {
         "-default-test-execution-time-allowance",
         "300",
     ]);
+    test.args(
+        selectors
+            .iter()
+            .map(|id| format!("-only-testing:Checks/{id}")),
+    );
     let result = logged(test, false);
     let export = logged(
         cmd(
@@ -588,13 +628,26 @@ fn phone_tests(dest: &str) -> io::Result<()> {
 
 // Use the generated project with its test host. No arguments or test paths
 // come from worker text. Preserve the separate UI journey and its captures.
-fn app_tests(id: &str) -> io::Result<()> {
+#[derive(Clone, Copy)]
+enum HostedMode {
+    BuildAndRun,
+    RunBuilt,
+}
+impl HostedMode {
+    fn action(self) -> &'static str {
+        match self {
+            Self::BuildAndRun => "test",
+            Self::RunBuilt => "test-without-building",
+        }
+    }
+}
+fn app_tests(id: &str, mode: HostedMode) -> io::Result<()> {
     let dest = format!("platform=iOS Simulator,id={id}");
     let log = File::create("hosted.log")?;
     let status = cmd(
         "xcodebuild",
         &[
-            "test",
+            mode.action(),
             "-project",
             "ios/BradOS/BradOS.xcodeproj",
             "-scheme",
@@ -732,9 +785,22 @@ fn image(path: &Path) -> io::Result<String> {
     require(bytes.len() < 1 << 20, "oversized image")?;
     Ok(STANDARD.encode(bytes))
 }
+const GUEST_SHARE: &str = "/Volumes/My Shared Files";
+const GUEST_WORK: &str = "/private/tmp/qa";
+
 pub(super) fn main() -> io::Result<()> {
-    run("/Volumes/My Shared Files", "/private/tmp/qa", io::stdout())
+    run(GUEST_SHARE, GUEST_WORK, io::stdout())
 }
+pub(super) fn candidate() -> io::Result<()> {
+    warm::diagnose(GUEST_SHARE, Path::new(GUEST_WORK))
+}
+pub(super) fn handoff() -> io::Result<()> {
+    warm::handoff(Path::new(GUEST_WORK), GUEST_SHARE)
+}
+pub(super) fn finish() -> io::Result<()> {
+    warm::finish(Path::new(GUEST_WORK), io::stdin(), io::stdout())
+}
+
 fn run(share: &str, work: &str, writer: impl Write) -> io::Result<()> {
     require(
         Path::new(share).join("job/source.tar.gz").is_file(),
@@ -742,9 +808,25 @@ fn run(share: &str, work: &str, writer: impl Write) -> io::Result<()> {
     )?;
     fs::create_dir(work)?;
     std::env::set_current_dir(work)?;
+    let batch = Path::new(share).join("job/Batch.json");
+    match batch.symlink_metadata() {
+        Ok(_) => return warm::run(share, &batch, writer),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+    }
     let mut bundles = Vec::new();
     let timing = Timing::new();
     let result = journey(share, &mut bundles, &timing);
+    let evidence = collect(bundles, timing, result)?;
+    serde_json::to_writer(writer, &evidence)?;
+    Ok(())
+}
+
+fn collect(
+    bundles: Vec<proof::Bundle>,
+    timing: Timing,
+    result: io::Result<()>,
+) -> io::Result<Evidence> {
     timing.mark("journey_end");
     let mut images = Vec::new();
     if let Ok(first) = image(Path::new("initial.png")) {
@@ -832,22 +914,23 @@ fn run(share: &str, work: &str, writer: impl Write) -> io::Result<()> {
             completion_counts(api)?
         ));
     }
-    let evidence = Evidence {
+    Ok(Evidence {
         bundles,
         captures: counts,
         core: File::open("core.log").ok().map(tail).transpose()?,
         passed: result.is_ok() && screenshots.is_ok(),
         log,
         images,
-    };
-    serde_json::to_writer(writer, &evidence)?;
-    Ok(())
+    })
 }
+
+#[cfg(test)]
+#[path = "guest/synthetic_warm.rs"]
+mod synthetic_warm;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn critique_diagnostics_only_report_eligible_dev_statuses() {
@@ -934,8 +1017,12 @@ mod tests {
     // test runner's working directory, HOME or tool lookup.
     #[test]
     fn synthetic_guest() {
-        if std::env::var_os("BRAD_TEST_GUEST_CHILD").is_some() {
+        if let Some(mode) = std::env::var_os("BRAD_TEST_GUEST_CHILD") {
             let root = std::env::current_dir().unwrap();
+            if mode == "batch" {
+                synthetic_warm::batch_child(&root, false);
+                return;
+            }
             let mut buffer = Vec::new();
             run(root.join("share").to_str().unwrap(), "work", &mut buffer).unwrap();
             let evidence: Evidence = serde_json::from_slice(&buffer).unwrap();
@@ -977,6 +1064,10 @@ mod tests {
             fs::write("wrong-watch-device", "").unwrap();
             assert!(pair.verify().is_err());
             fs::remove_file("wrong-watch-device").unwrap();
+            pair.close().unwrap();
+            assert!(fs::read_to_string("qa.log")
+                .unwrap()
+                .contains("simctl unpair pair"));
             fs::write("Journey/Checks/Journey.swift", "import XCTest").unwrap();
             assert!(watch::Pair::create("dummy").unwrap().is_none());
             assert!(evidence.log.contains("-only-testing:BradOSTests"));
@@ -993,17 +1084,17 @@ mod tests {
             assert!(evidence
                 .log
                 .contains("BradOSTests result bundle passed 72 tests"));
-            assert!(app_tests("other").is_err());
+            assert!(app_tests("other", HostedMode::BuildAndRun).is_err());
             fs::write("malformed-hosted", "").unwrap();
-            assert!(app_tests("dummy").is_err());
+            assert!(app_tests("dummy", HostedMode::BuildAndRun).is_err());
             fs::remove_file("malformed-hosted").unwrap();
             fs::write("empty-hosted", "").unwrap();
-            assert!(app_tests("dummy")
+            assert!(app_tests("dummy", HostedMode::BuildAndRun)
                 .unwrap_err()
                 .to_string()
                 .contains("no successful"));
             fs::write("fail-hosted", "").unwrap();
-            assert!(app_tests("dummy")
+            assert!(app_tests("dummy", HostedMode::BuildAndRun)
                 .unwrap_err()
                 .to_string()
                 .contains("command failed"));
@@ -1059,114 +1150,26 @@ mod tests {
                 .contains("Dummy"));
             return;
         }
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
-        let fixture = root.join("fixture");
-        for dir in [
-            "share/job",
-            "share/kit",
-            "fixture/ios/BradOS/BradOS",
-            "fixture/images",
-            "fixture/watch-images",
-            "fixture/scripts",
-            "fixture/jdk/bin",
-            "fixture/bin",
-        ] {
-            fs::create_dir_all(root.join(dir)).unwrap();
-        }
-        fs::create_dir_all(fixture.join(LOCK).parent().unwrap()).unwrap();
-        for file in [
-            "share/job/Journey.swift",
-            "share/kit/package-lock.json",
-            "share/kit/Package.resolved",
-            "fixture/package-lock.json",
-            "fixture/images/test.png",
-            "fixture/watch-images/test.png",
-            "fixture/.nvmrc",
-        ] {
-            fs::write(root.join(file), "input").unwrap();
-        }
-        fs::write(
-            root.join("share/job/Journey.swift"),
-            "// factory-vm: BradOSTests\n// factory-vm: Watch\n",
-        )
-        .unwrap();
-        fs::write(fixture.join(LOCK), "input").unwrap();
-        for name in [
-            "scripts/factory-worker-test",
-            "bin/xcodegen",
-            "xcodebuild",
-            "xcrun",
-            "node",
-            "jdk/bin/java",
-            "curl",
-            "nc",
-            "git",
-            "sips",
-        ] {
-            let file = fixture.join(name);
-            let script = match name {
-                "git" => {
-                    "case \"$3\" in rev-parse) echo ef7d692fc6706e8f5628e26bcafaefa445c58a97;; esac"
-                }
-                "scripts/factory-worker-test" => "echo \"$@\"; test ! -e reject-core",
-                "xcodebuild" => {
-                    r#"echo "$@"; test ! -e fail-hosted || exit 1; echo "2026-12-22 01:32:✔ Test run with 72 tests in 12 suites passed after 2.258 seconds."; echo "** TEST SUCCEEDED **""#
-                }
-                "xcrun" => {
-                    r#"
-case "$1 $2" in
-  "simctl create") if test "$3" = "Factory Watch"; then echo wrist; else echo dummy; fi;;
-  "simctl launch")
-    echo "$@"
-    if test "$3" = "dummy"; then
-      if test -e fail-watch; then exit 0; fi
-      if test -e defer-watch; then mv defer-watch deferred; exit 0; fi
-      echo '{"body":"  - Watch app installed: true","resource":{"simulator.udid":"dummy"}}' >> otel/logs.jsonl
-      echo '{"body":"  - Reachable: true","resource":{"simulator.udid":"dummy"}}' >> otel/logs.jsonl
-    fi;;
-  "simctl pair") test "$3 $4" = "wrist dummy" || exit 1; echo pair;;
-  "simctl list") echo '{"pairs":{"pair":{"watch":{"udid":"wrist","state":"Booted"},"phone":{"udid":"dummy","state":"Booted"},"state":"(active, connected)"}}}';;
-  "xcresulttool export") echo "$@";;
-  "xcresulttool get")
-    case "$6" in
-      watch.xcresult) if test ! -e wrong-watch-device; then
-        echo '{"result":"Passed","totalTestCount":72,"passedTests":72,"failedTests":0,"skippedTests":0,"devicesAndConfigurations":[{"device":{"deviceId":"wrist"}}]}'
-        exit 0
-      fi;;
-      journey.xcresult|hosted.xcresult) ;;
-      *) exit 1 ;;
-    esac
-    if test -e malformed-hosted; then echo invalid
-    elif test -e empty-hosted; then echo '{"result":"Passed","totalTestCount":0,"passedTests":0,"failedTests":0,"skippedTests":0,"devicesAndConfigurations":[{"device":{"deviceId":"dummy"}}]}'
-    else echo '{"result":"Passed","totalTestCount":72,"passedTests":72,"failedTests":0,"skippedTests":0,"devicesAndConfigurations":[{"device":{"deviceId":"dummy"}}]}'
-    fi;;
-  *) echo "$@";;
-esac"#
-                }
-                "sips" => "echo png > scaled.png",
-                _ => "echo \"$@\"",
-            };
-            fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
-            fs::set_permissions(file, fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        for (path, member) in [
-            ("share/kit/kit.tar", "."),
-            ("share/job/source.tar.gz", "package-lock.json"),
-        ] {
-            assert!(Command::new("tar")
-                .current_dir(&fixture)
-                .arg("cf")
-                .arg(root.join(path))
-                .arg(member)
-                .status()
-                .unwrap()
-                .success());
-        }
+        let (_fixture, root) = synthetic_warm::fixture();
         let status = Command::new(std::env::current_exe().unwrap())
             .env("HOME", &root)
             .env("BRAD_TEST_GUEST_CHILD", "1")
-            .current_dir(root)
+            .current_dir(&root)
+            .args([
+                "--exact",
+                "factory::vm::guest::tests::synthetic_guest",
+                "--nocapture",
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        // The standard fixture deliberately perturbs the shared pin after its checks.
+        fs::write(root.join("share/kit/package-lock.json"), "input").unwrap();
+        synthetic_warm::write_plan(&root);
+        let status = Command::new(std::env::current_exe().unwrap())
+            .env("HOME", &root)
+            .env("BRAD_TEST_GUEST_CHILD", "batch")
+            .current_dir(&root)
             .args([
                 "--exact",
                 "factory::vm::guest::tests::synthetic_guest",

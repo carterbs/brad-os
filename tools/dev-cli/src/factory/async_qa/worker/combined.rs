@@ -18,7 +18,7 @@ use std::{
     io::{BufRead, BufReader, Write},
     net::{TcpListener, TcpStream},
     process::{Child, ChildStdin, ChildStdout, Stdio},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tungstenite::{Message, WebSocket};
 
@@ -34,12 +34,12 @@ const REVIEW: &str = "receipt-turn";
 #[ignore = "requires a locally built factory-vm and disposable loopback sockets"]
 fn candidate_operator_canary_runs_verified_script_and_adjudication() {
     let vm = std::env::var_os("FACTORY_CANDIDATE_VM_TEST_CLIENT").expect("path to factory-vm");
-    for product_failure in [false, true] {
-        exercise(Path::new(&vm), product_failure);
+    for (features, product_failure) in [(1, false), (1, true), (5, false), (3, true)] {
+        exercise(Path::new(&vm), features, product_failure);
     }
 }
 
-fn exercise(vm: &Path, product_failure: bool) {
+fn exercise(vm: &Path, features: usize, product_failure: bool) {
     let temp = tempfile::Builder::new()
         .prefix("qop-")
         .tempdir_in("/tmp")
@@ -53,19 +53,33 @@ fn exercise(vm: &Path, product_failure: bool) {
     let results = dir(&private, "candidate-evidence");
     let pool = dir(&private, "vm");
     let program = provision_client(&deployment, &pool, vm);
-    let marker = hash(&(ISSUE, CRITERION));
-    let (swift, response) = scripted_phone_fixture(product_failure.then_some(&marker));
-    let response_body: Value = serde_json::from_slice(&response).unwrap();
-    let expected_log = format!(
-        "{:x}",
-        Sha256::digest(response_body["log"].as_str().unwrap().as_bytes())
-    );
-    let broker = candidate::test_support::start(&pool, &response).unwrap();
+    let scenarios = scenarios(features, product_failure);
+    let expected_logs = scenarios
+        .iter()
+        .map(|(issue, _, reply)| {
+            (
+                *issue,
+                format!(
+                    "{:x}",
+                    Sha256::digest(reply["log"].as_str().unwrap().as_bytes())
+                ),
+            )
+        })
+        .collect();
+    let response = if features == 1 {
+        scenarios[0].2.clone()
+    } else {
+        json!({"scenarios": scenarios.iter().map(|(issue,_,reply)| {
+            json!({"issue":issue,"evidence":reply})
+        }).collect::<Vec<_>>()})
+    };
+    let broker =
+        candidate::test_support::start(&pool, &serde_json::to_vec(&response).unwrap()).unwrap();
     let mut policy = fixtures::policy();
     policy.project = "brados-live".into();
-    let (commit, tree, key) = setup_candidate(&repository, &state, &policy);
+    let (baseline, commit, tree, key) = setup_candidate(&repository, &state, &policy, features);
 
-    promotion::prepare(&private, &repository, &policy, &commit);
+    promotion::prepare(&private, &repository, &policy, &baseline, &commit);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("ws://127.0.0.1:{}", listener.local_addr().unwrap().port());
     let peer = Peer {
@@ -73,19 +87,37 @@ fn exercise(vm: &Path, product_failure: bool) {
         tree: tree.clone(),
         jobs: jobs.clone(),
         program,
-        expected_log,
+        expected_logs,
         product_failure,
     };
     let server = std::thread::spawn(move || peer.serve(listener));
     let mut socket = Socket::connect(&endpoint).unwrap();
     let recipe = runtime::Recipe {
         candidate_id: &key,
-        swift: &swift,
+        journeys: if features == 1 {
+            runtime::RecipeJourneys::Single(&scenarios[0].1)
+        } else {
+            runtime::RecipeJourneys::Warm(
+                scenarios
+                    .iter()
+                    .map(|(issue, swift, _)| runtime::ReviewedScenario {
+                        issue: *issue,
+                        swift,
+                        selectors: vec!["HistoryTests/testOpensHistory".into()],
+                    })
+                    .collect(),
+            )
+        },
         brados_core: false,
-        criteria: BTreeMap::from([(
-            ISSUE,
-            BTreeMap::from([(CRITERION.into(), vec!["journey.log".into()])]),
-        )]),
+        criteria: scenarios
+            .iter()
+            .map(|(issue, _, _)| {
+                (
+                    *issue,
+                    BTreeMap::from([(CRITERION.into(), vec!["journey.log".into()])]),
+                )
+            })
+            .collect(),
     };
     let collect = |batch: &Candidate, owner: &candidate::Enrollment| {
         assert_eq!(batch.head, commit);
@@ -120,10 +152,52 @@ fn exercise(vm: &Path, product_failure: bool) {
     assert_eq!(record.candidate().unwrap().head, commit);
     let receipt = candidate::receipt_path(&pool, candidate::broker_id(1).unwrap());
     assert!(receipt.join("latest").is_file());
-    assert_eq!(fs::read_dir(results).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(&results).unwrap().count(), 1);
     assert_eq!(fs::read_dir(jobs).unwrap().count(), 0);
+    let operations = fs::read_to_string(pool.join("operations")).unwrap();
+    assert_eq!(
+        operations
+            .lines()
+            .filter(|line| line.starts_with("clone "))
+            .count(),
+        1
+    );
+    if features > 1 {
+        let output = fs::read_dir(&results)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path()
+            .join("proof");
+        for (issue, _, _) in &scenarios {
+            assert!(output.join(issue.to_string()).join("source.txt").is_file());
+        }
+        let report = &record.reports[&1].1;
+        assert!(matches!(
+            report.observations[&(ISSUE + 1)][CRITERION],
+            Observation::Passed { .. }
+        ));
+    }
     broker.stop().unwrap();
     promotion::finish(&private, &record, &policy, product_failure);
+}
+
+fn scenarios(features: usize, product_failure: bool) -> Vec<(u64, Vec<u8>, Value)> {
+    (0..features)
+        .map(|index| {
+            let issue = ISSUE + index as u64;
+            let marker = hash(&(issue, CRITERION));
+            let (swift, reply) =
+                scripted_phone_fixture((product_failure && index == 0).then_some(&marker));
+            let mut reply: Value = serde_json::from_slice(&reply).unwrap();
+            reply["log"] = json!(format!(
+                "{}\nfixture scenario {issue}\n",
+                reply["log"].as_str().unwrap()
+            ));
+            (issue, swift, reply)
+        })
+        .collect()
 }
 
 fn dir(parent: &Path, name: &str) -> PathBuf {
@@ -163,13 +237,17 @@ fn setup_candidate(
     repository: &Path,
     state: &Path,
     policy: &crate::factory::Policy,
-) -> (String, String, String) {
+    features: usize,
+) -> (String, String, String, String) {
     use crate::factory::async_qa::tests::feature;
     git(repository, ["init", "--template="]).unwrap();
     for file in [
         "ios/BradOS/app.txt",
         "packages/functions/api.txt",
         "scripts/otel-collector/config.txt",
+        ".nvmrc",
+        "scripts/check-node-version.js",
+        "scripts/factory-worker-test",
         "package.json",
         "package-lock.json",
         "tsconfig.json",
@@ -200,21 +278,37 @@ fn setup_candidate(
         },
     )
     .unwrap();
-    fs::write(repository.join("ios/BradOS/app.txt"), b"history change\n").unwrap();
-    let head = commit(repository, "bounded candidate");
-    let tree = git(repository, ["rev-parse", "HEAD^{tree}"]).unwrap();
-    let mut delta = feature(ISSUE);
-    delta.first_parent = base;
-    delta.oid = head.clone();
-    delta.tree = tree.clone();
-    let obligation = &mut delta.obligations[0];
-    obligation.intent.criteria = BTreeSet::from([CRITERION.into()]);
-    obligation.intent_digest = hash(&obligation.intent);
-    obligation.implementation_head = head.clone();
-    qa.enqueue(&[delta], ISSUE + 600).unwrap();
-    let key = qa.candidate().unwrap().id();
+    let mut previous = base.clone();
+    let mut commits = Vec::new();
+    for index in 0..features {
+        let issue = ISSUE + index as u64;
+        fs::write(
+            repository.join("ios/BradOS/app.txt"),
+            format!("history change {issue}\n"),
+        )
+        .unwrap();
+        let head = commit(repository, &format!("bounded candidate {issue}"));
+        let tree = git(repository, ["rev-parse", "HEAD^{tree}"]).unwrap();
+        let mut delta = feature(issue);
+        delta.first_parent = previous;
+        delta.oid = head.clone();
+        delta.tree = tree;
+        let obligation = &mut delta.obligations[0];
+        obligation.intent.criteria = BTreeSet::from([CRITERION.into()]);
+        obligation.intent_digest = hash(&obligation.intent);
+        obligation.implementation_head = head.clone();
+        previous = head;
+        commits.push(delta);
+    }
+    qa.enqueue(&commits, ISSUE + 600).unwrap();
+    let candidate = qa.candidate().unwrap();
+    let (head, tree, key) = (
+        candidate.head.clone(),
+        candidate.tree.clone(),
+        candidate.id(),
+    );
     journal::transact(state, |_: Option<Coordinator>| Ok((qa, ()))).unwrap();
-    (head, tree, key)
+    (base, head, tree, key)
 }
 
 fn commit(repository: &Path, label: &str) -> String {
@@ -240,7 +334,7 @@ struct Peer {
     tree: String,
     jobs: PathBuf,
     program: PathBuf,
-    expected_log: String,
+    expected_logs: BTreeMap<u64, String>,
     product_failure: bool,
 }
 
@@ -292,10 +386,15 @@ impl Peer {
         assert_eq!(launch_packet["tree"], self.tree);
         let first_arm = first["params"]["clientUserMessageId"].as_str().unwrap();
         wire.reply(&first, json!({"turn":{"id":EXPLORE}}));
-        let diagnostic = self.report(Observation::Inconclusive {
+        let diagnostic = self.report(|_, _| Observation::Inconclusive {
             reason: "Inspected the batch pending independently verified assertions".into(),
         });
-        let exploratory = thread_reply(&source, [(EXPLORE, &diagnostic)]);
+        let exploration = if self.expected_logs.len() > 1 {
+            relay.explore(self.expected_logs.len())
+        } else {
+            synthetic_exploration()
+        };
+        let exploratory = thread_reply(&source, [(EXPLORE, &diagnostic)], &exploration);
         for _ in 0..2 {
             let read = wire.take("thread/read");
             wire.reply(&read, exploratory.clone());
@@ -320,43 +419,61 @@ impl Peer {
         let review = wire.take("turn/start");
         assert_ne!(review["params"]["clientUserMessageId"], first_arm);
         assert!(review["params"]["config"].is_null());
-        let receipt = packet(&review)["criterion_receipts"][ISSUE.to_string()][CRITERION].clone();
-        assert_eq!(receipt["artifacts"], json!([self.expected_log.clone()]));
-        assert_eq!(receipt["supports_pass"], !self.product_failure);
+        for (&issue, digest) in &self.expected_logs {
+            let receipt =
+                packet(&review)["criterion_receipts"][issue.to_string()][CRITERION].clone();
+            assert_eq!(receipt["artifacts"], json!([digest]));
+            assert_eq!(
+                receipt["supports_pass"],
+                !self.product_failure || issue != ISSUE
+            );
+        }
         wire.reply(&review, json!({"turn":{"id":REVIEW}}));
-        let artifacts = BTreeSet::from([self.expected_log.clone()]);
-        let report = self.report(if self.product_failure {
-            Observation::Failed {
-                defect: crate::factory::async_qa::evidence::Defect {
-                    summary: "History failed to open".into(),
-                    expected: "The workout detail opens its history".into(),
-                    observed: "The history screen was missing".into(),
-                    reproduction: vec!["Select a completed workout and open History".into()],
-                },
-                artifacts,
-            }
-        } else {
-            Observation::Passed {
-                observation: "The workout history assertion passed".into(),
-                artifacts,
+        let report = self.report(|issue, digest| {
+            let artifacts = BTreeSet::from([digest.to_owned()]);
+            if self.product_failure && issue == ISSUE {
+                Observation::Failed {
+                    defect: crate::factory::async_qa::evidence::Defect {
+                        summary: "History failed to open".into(),
+                        expected: "The workout detail opens its history".into(),
+                        observed: "The history screen was missing".into(),
+                        reproduction: vec!["Select a completed workout and open History".into()],
+                    },
+                    artifacts,
+                }
+            } else {
+                Observation::Passed {
+                    observation: "The workout history assertion passed".into(),
+                    artifacts,
+                }
             }
         });
         let read = wire.take("thread/read");
         wire.reply(
             &read,
-            thread_reply(&source, [(EXPLORE, &diagnostic), (REVIEW, &report)]),
+            thread_reply(
+                &source,
+                [(EXPLORE, &diagnostic), (REVIEW, &report)],
+                &exploration,
+            ),
         );
     }
 
-    fn report(&self, observation: Observation) -> Evidence {
+    fn report(&self, observation: impl Fn(u64, &str) -> Observation) -> Evidence {
         Evidence {
             commit: self.commit.clone(),
             tree: self.tree.clone(),
             qa_run: 1,
-            observations: BTreeMap::from([(
-                ISSUE,
-                BTreeMap::from([(CRITERION.into(), observation)]),
-            )]),
+            observations: self
+                .expected_logs
+                .iter()
+                .map(|(&issue, digest)| {
+                    (
+                        issue,
+                        BTreeMap::from([(CRITERION.into(), observation(issue, digest))]),
+                    )
+                })
+                .collect(),
         }
     }
 }
@@ -365,24 +482,50 @@ fn packet(turn: &Value) -> Value {
     serde_json::from_str(turn["params"]["input"][0]["text"].as_str().unwrap()).unwrap()
 }
 
-fn thread_reply<const N: usize>(source: &Path, turns: [(&str, &Evidence); N]) -> Value {
+fn thread_reply<const N: usize>(
+    source: &Path,
+    turns: [(&str, &Evidence); N],
+    exploration: &[Value],
+) -> Value {
     json!({"thread":{
         "id":THREAD,"ephemeral":false,"cwd":source,"modelProvider":"openai",
         "model":"qa-model","reasoningEffort":"medium","status":{"type":"idle"},
         "turns":turns.into_iter().map(|(id, report)| {
             let mut items = Vec::new();
             if id == EXPLORE {
-                items.extend([
-                    json!({"type":"mcpToolCall","server":"simulator","tool":"simulator_start","arguments":{},"status":"completed",
-                           "result":{"content":[{"type":"text","text":"starting"}]},"error":null}),
-                    json!({"type":"mcpToolCall","server":"simulator","tool":"simulator_inspect","arguments":{},"status":"completed",
-                           "result":{"content":[{"type":"text","text":"Diagnostic frame 0\n{}"},{"type":"image","mimeType":"image/png","data":"synthetic-marker"}]},"error":null}),
-                ]);
+                items.extend_from_slice(exploration);
             }
             items.push(json!({"type":"agentMessage","text":serde_json::to_string(report).unwrap()}));
             json!({"id":id,"status":"completed","items":items})
         }).collect::<Vec<_>>()
     }})
+}
+
+fn model_item(tool: &str, result: Value) -> Value {
+    json!({
+        "type":"mcpToolCall", "server":"simulator", "tool":tool, "arguments":{},
+        "status":"completed", "result":result, "error":null
+    })
+}
+
+fn synthetic_exploration() -> Vec<Value> {
+    vec![
+        model_item(
+            "simulator_start",
+            json!({"content":[{"type":"text","text":"starting"}]}),
+        ),
+        model_item(
+            "simulator_inspect",
+            json!({"content":[
+                {"type":"text","text":"Diagnostic frame 0\n{}"},
+                {"type":"image","mimeType":"image/png","data":"synthetic-marker"}
+            ]}),
+        ),
+        model_item(
+            "simulator_stop",
+            json!({"content":[{"type":"text","text":"closed"}]}),
+        ),
+    ]
 }
 
 struct Wire(WebSocket<TcpStream>);
@@ -451,6 +594,39 @@ impl ModelRelay {
         )
         .unwrap();
         relay
+    }
+
+    fn explore(&mut self, count: usize) -> Vec<Value> {
+        let start = self.tool("simulator_start");
+        assert_eq!(start["content"][0]["text"], "starting");
+        let mut items = vec![model_item("simulator_start", start)];
+        let until = Instant::now() + Duration::from_secs(12);
+        let frame = loop {
+            let frame = self.tool("simulator_inspect");
+            if frame["content"][1]["type"] == "image" {
+                break frame;
+            }
+            assert!(
+                Instant::now() < until,
+                "candidate fixture produced no frame"
+            );
+            std::thread::sleep(Duration::from_millis(120));
+        };
+        items.push(model_item("simulator_inspect", frame));
+        for _ in 1..count {
+            let reset = self.tool("simulator_reset");
+            assert_eq!(reset["content"][1]["type"], "image");
+            assert_eq!(reset["isError"], false);
+            items.push(model_item("simulator_reset", reset));
+        }
+        let stop = self.tool("simulator_stop");
+        assert_eq!(stop["content"][0]["text"], "closed");
+        items.push(model_item("simulator_stop", stop));
+        items
+    }
+
+    fn tool(&mut self, name: &str) -> Value {
+        self.call("tools/call", json!({"name":name,"arguments":{}}))
     }
 
     fn call(&mut self, method: &str, params: Value) -> Value {

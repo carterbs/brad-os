@@ -38,6 +38,7 @@ fn review_only_exposes_authenticated_criterion_evidence() {
         qa_run: 55,
         checks_passed: true,
         product_failures: BTreeSet::new(),
+        batch: None,
         artifacts: BTreeSet::from([digest.clone()]),
     };
     let receipt = CriterionReceipt {

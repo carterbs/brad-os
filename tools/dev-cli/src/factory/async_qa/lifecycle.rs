@@ -44,7 +44,8 @@ impl Coordinator {
         planner: u64,
         now: u64,
     ) -> bool {
-        self.allows_deferred(policy, planner)
+        self.drift_fence.is_none()
+            && self.allows_deferred(policy, planner)
             && self
                 .last_poll
                 .and_then(|at| now.checked_sub(at))
@@ -56,7 +57,8 @@ impl Coordinator {
         policy: &Policy,
         now: u64,
     ) -> Result<(), String> {
-        if now == 0
+        if self.drift_fence.is_some()
+            || now == 0
             || !self.allows_deferred(policy, u64::MAX)
             || self.last_poll.is_some_and(|at| at > now)
         {
@@ -66,7 +68,7 @@ impl Coordinator {
         Ok(())
     }
 
-    fn target(&self) -> Result<Target, String> {
+    pub(super) fn target(&self) -> Result<Target, String> {
         let c = self.candidate()?;
         Ok(Target {
             candidate_id: c.id(),
@@ -80,14 +82,17 @@ impl Coordinator {
     /// wrapper needs a two-parent candidate for strict protected CI.
     pub fn pin(&mut self, repo: &Path) -> Result<&Candidate, String> {
         let c = self.candidate()?;
-        if self.active_run.is_some() || self.cleared() {
+        if self.drift_fence.is_some() || self.active_run.is_some() || self.cleared() {
             return Err("cannot repin after launch".into());
         }
         if c.carrier.is_some() || c.main == c.base || !c.repairs.is_empty() {
             return self.candidate();
         }
         let id = c.id();
-        if c.missing_carries().next().is_some() {
+        if self.queue.preserves_main() {
+            let (carrier, carried) = promote::preserve_main(repo, c)?;
+            self.queue.attach_preserved_main(&id, carrier, carried)
+        } else if c.missing_carries().next().is_some() {
             let (carrier, carried) = promote::carry_forward(repo, c)?;
             self.queue.attach_carried(&id, carrier, carried)
         } else {
@@ -98,14 +103,15 @@ impl Coordinator {
 
     /// Read back after a lost response. An identical action cannot be sent
     /// twice, even when the first write returned an error or a timeout.
-    fn arm(&mut self, target: &Target, action: &Action) -> Result<(), String> {
-        if self.target()? != *target {
+    pub(super) fn arm(&mut self, target: &Target, action: &Action) -> Result<(), String> {
+        if self.drift_fence.is_some() || self.target()? != *target {
             return Err("candidate advanced during preflight".into());
         }
         let kind = match action {
             Action::PublishRef(_) => 0,
             Action::OpenPull(_) => 1,
             Action::MergePull { .. } => 2,
+            Action::AuthorizeMerge { .. } => 3,
         };
         let key = hash(&(target, kind));
         if self.sent.contains_key(&key) {
@@ -123,6 +129,9 @@ impl Coordinator {
         trust: Option<&TrustedProof>,
     ) -> Result<Progress, String> {
         let state: Self = journal::read(dir)?.ok_or("uninitialized QA coordinator")?;
+        if state.drift_fence.is_some() {
+            return Err("protected main needs requalification".into());
+        }
         let target = state.target()?;
         let candidate = state.candidate()?;
         if candidate.missing_carries().next().is_some() {

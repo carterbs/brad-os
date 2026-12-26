@@ -216,6 +216,7 @@ impl RemoteWriter for LocalRemote {
                 );
                 Ok(())
             }
+            Action::AuthorizeMerge { .. } => return Err("unsupported provider merge check".into()),
             Action::MergePull {
                 target,
                 number,

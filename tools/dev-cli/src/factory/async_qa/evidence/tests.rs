@@ -33,6 +33,7 @@ fn setup() -> (Evidence, Criteria, TrustedProof) {
             checks_passed: true,
             artifacts,
             product_failures: BTreeSet::new(),
+            batch: None,
         },
     )
 }
@@ -343,4 +344,91 @@ fn product_failure_receipt_supports_only_a_defect_for_its_own_criterion() {
         .defects()
         .next()
         .is_none());
+}
+
+#[test]
+fn batched_candidate_cannot_share_artifacts_or_pass_failed_features() {
+    use crate::factory::vm::proof::CandidateArtifacts;
+
+    let (mut evidence, mut criteria, mut trust) = setup();
+    let original_pass = evidence.observations[&3][CRITERION].clone();
+    let first = "d".repeat(64);
+    let second = "e".repeat(64);
+    *observation(&mut evidence) = Observation::Passed {
+        observation: "The selected history opened".into(),
+        artifacts: BTreeSet::from([first.clone()]),
+    };
+    criteria.insert(4, BTreeSet::from([CRITERION.into()]));
+    evidence.observations.insert(
+        4,
+        BTreeMap::from([(
+            CRITERION.into(),
+            Observation::Failed {
+                defect: finding(),
+                artifacts: BTreeSet::from([second.clone()]),
+            },
+        )]),
+    );
+    let receipt = BatchArtifacts {
+        receipt_digest: "1".repeat(64),
+        manifest_digest: "2".repeat(64),
+        cases: BTreeMap::from([
+            (
+                3,
+                CandidateArtifacts {
+                    digests: BTreeSet::from([first.clone()]),
+                    product_failures: BTreeSet::new(),
+                },
+            ),
+            (
+                4,
+                CandidateArtifacts {
+                    digests: BTreeSet::from([second.clone()]),
+                    product_failures: BTreeSet::from([product_scope(4, CRITERION)]),
+                },
+            ),
+        ]),
+    };
+    trust.batch = Some(receipt.clone());
+    assert_eq!(
+        trust.warm_manifest_digest(),
+        Some(receipt.manifest_digest.as_str())
+    );
+    assert_eq!(trust.passed_for_issue(3), Some(true));
+    assert_eq!(trust.passed_for_issue(4), Some(false));
+    assert_eq!(trust.passed_for_issue(5), None);
+    let proof = verify(&evidence, &criteria, &trust).unwrap();
+    assert!(proof.criterion_passed(3, CRITERION));
+    assert!(!proof.passed());
+    assert_eq!(proof.defects().next().unwrap().0, 4);
+
+    let digest = proof.digest();
+    trust.batch.as_mut().unwrap().receipt_digest = "3".repeat(64);
+    assert_ne!(
+        digest,
+        verify(&evidence, &criteria, &trust).unwrap().digest()
+    );
+    let mut crossed = evidence.clone();
+    *observation(&mut crossed) = Observation::Passed {
+        observation: "The selected history opened".into(),
+        artifacts: BTreeSet::from([second.clone()]),
+    };
+    assert!(verify(&crossed, &criteria, &trust).is_err());
+
+    let mut false_pass = evidence.clone();
+    false_pass.observations.get_mut(&4).unwrap().insert(
+        CRITERION.into(),
+        Observation::Passed {
+            observation: "Wrongly classified".into(),
+            artifacts: BTreeSet::from([second.clone()]),
+        },
+    );
+    assert!(verify(&false_pass, &criteria, &trust).is_err());
+    *observation(&mut evidence) = original_pass;
+    assert!(
+        verify(&evidence, &criteria, &trust).is_err(),
+        "legacy proofs cannot fill a warm case"
+    );
+    trust.batch.as_mut().unwrap().cases.remove(&4);
+    assert!(verify(&false_pass, &criteria, &trust).is_err());
 }

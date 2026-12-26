@@ -30,7 +30,7 @@ fn tools() -> Value {
         tool("status","Read the local session state. Use inspect to confirm the current screen.",json!({})),
         tool("inspect","Get an app screenshot and its accessibility hierarchy. Retry this observation while starting.",json!({})),
         tool("reset","Erase the assigned simulator and restart its synthetic services for a clean scenario on the same immutable build. Returns a fresh diagnostic frame.",json!({})),
-        tool("tap_id","Preferred tap by visible accessibility ID from the latest frame. The returned frame is an observation. Check the expected UI before sending another action.",json!({"label":string,"frame":frame})),
+        tool("tap_id","Resolve a unique, enabled and hittable accessibility control from the latest frame and tap the center of its visible bounds once. Check the returned screen for the expected UI before sending another action.",json!({"label":string,"frame":frame})),
         tool("tap","Preferred tap by unique visible accessibility label.",json!({"element":{"type":"string","enum":["button","static_text","text_field","cell"]},"label":string})),
         tool("type","Replace text in a unique visible accessibility field. Synthetic text only.",json!({"label":string,"text":string})),
         tool("swipe","Swipe in the assigned app.",json!({"direction":{"type":"string","enum":["up","down","left","right"]}})),
@@ -242,7 +242,13 @@ impl Client {
         if !s.worker.is_finished() {
             control_with(&self.lease, &s.dir, r#"{"operation":"stop"}"#, &self.repo)?;
         }
-        let _ = self.active.take().unwrap().worker.join();
+        let session = self.active.take().unwrap();
+        let outcome = session.worker.join();
+        if session.pinned_tree.is_some() {
+            // Acknowledging the stop request precedes actual guest cleanup.
+            // A candidate can proceed only after the broker confirms both.
+            outcome.map_err(|_| Error::other("candidate session interrupted"))??;
+        }
         Ok(())
     }
     fn call(&mut self, name: &str, mut args: Value) -> Option<Value> {

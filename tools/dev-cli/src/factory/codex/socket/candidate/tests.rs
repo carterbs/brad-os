@@ -137,7 +137,10 @@ fn verifies_fresh_thread_and_simulator_then_arms_before_the_turn() {
         config["config"]["mcp_servers"],
         json!({"simulator":{
             "command":fixture.deployment.join("bin/factory-vm"),"cwd":fixture.deployment.join("bin"),
-            "enabled":true,"required":true,"args":["--mcp-relay",fixture.relay]
+            "enabled":true,"required":true,"args":["--mcp-relay",fixture.relay],
+            "tool_timeout_sec":240,"enabled_tools":TOOLS,"default_tools_approval_mode":"prompt",
+            "tools":TOOLS.into_iter().map(|tool| (tool.into(),json!({"approval_mode":"approve"})))
+                .collect::<serde_json::Map<String, Value>>()
         }})
     );
     let armed = Arc::new(AtomicBool::new(false));

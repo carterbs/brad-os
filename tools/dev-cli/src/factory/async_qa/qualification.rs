@@ -1,5 +1,4 @@
-//! Operator-only local release rehearsal. No input selects an endpoint,
-//! credentials, a live release directory or the production VM proof store.
+//! Operator entry points for a private rehearsal and a protected candidate run.
 use super::{
     evidence, journal,
     pipeline::{Consumer, Next},
@@ -9,6 +8,8 @@ use super::{
 use crate::factory::store::Store;
 use serde_json::{json, Value};
 use std::{fs, os::unix::fs::MetadataExt, path::Path};
+
+pub(super) mod protected;
 
 fn check(path: &Path, directory: bool) -> Result<(), String> {
     let meta = path
@@ -82,6 +83,10 @@ pub(super) fn run(root: &Path, maintenance: &[String], now: u64) -> Result<Value
             |head| observer.checks_passed(head),
         )
     })?;
+    report(&dir, next, "qualification", now)
+}
+
+fn report(dir: &Path, next: Next, mode: &str, now: u64) -> Result<Value, String> {
     let state = match next {
         Next::Collecting => "collecting",
         Next::Assigned(_) => "assigned",
@@ -90,15 +95,16 @@ pub(super) fn run(root: &Path, maintenance: &[String], now: u64) -> Result<Value
         Next::Promotion(progress) => match progress {
             Progress::Action(Action::PublishRef(_)) => "published",
             Progress::Action(Action::OpenPull(_)) => "opened",
+            Progress::Action(Action::AuthorizeMerge { .. }) => "authorized",
             Progress::Action(Action::MergePull { .. }) => "merged",
             Progress::AwaitChecks => "checks",
             Progress::Promoted(_) => "promoted",
             Progress::AwaitQa => return Err("unhandled QA state".into()),
         },
     };
-    let qa = journal::read::<Coordinator>(&dir)?.ok_or("missing local QA state")?;
+    let qa = journal::read::<Coordinator>(dir)?.ok_or("missing candidate QA state")?;
     let mut result = status::summary(&qa.queue, now);
-    result["mode"] = json!("qualification");
+    result["mode"] = json!(mode);
     result["state"] = json!(state);
     result["candidate_id"] = json!(qa.queue.active().map(|c| c.id()));
     Ok(result)

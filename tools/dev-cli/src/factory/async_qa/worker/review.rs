@@ -70,6 +70,7 @@ impl Prepared {
             checks_passed: false,
             artifacts: BTreeSet::new(),
             product_failures: BTreeSet::new(),
+            batch: None,
         };
         exploration.verify(commit, tree, *run, &criteria, &diagnostic)?;
         for (issue, observations) in &receipts {
@@ -79,7 +80,11 @@ impl Prepared {
                     .is_some_and(|assigned| assigned.contains(criterion))
                     || receipt.observed.trim().is_empty()
                     || receipt.artifacts.is_empty()
-                    || !receipt.artifacts.is_subset(&proof.artifacts)
+                    || !proof
+                        .artifacts_for_issue(*issue)
+                        .is_some_and(|digests| receipt.artifacts.is_subset(digests))
+                    || (proof.warm_manifest_digest().is_some()
+                        && proof.passed_for_issue(*issue) != Some(receipt.supports_pass))
                 {
                     return Err("receipt review requires matching criterion evidence".into());
                 }

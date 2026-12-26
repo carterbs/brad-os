@@ -33,6 +33,13 @@ impl Drop for Lease {
     }
 }
 pub(super) fn read(stream: impl Read, token: &str) -> io::Result<(Vec<u8>, Option<String>)> {
+    read_request(stream, token, false)
+}
+fn read_request(
+    stream: impl Read,
+    token: &str,
+    candidate: bool,
+) -> io::Result<(Vec<u8>, Option<String>)> {
     let mut reader = BufReader::new(stream);
     let mut headers = String::new();
     loop {
@@ -75,13 +82,31 @@ pub(super) fn read(stream: impl Read, token: &str) -> io::Result<(Vec<u8>, Optio
         }
     }
     let len = length.unwrap_or(0);
+    let max = if candidate {
+        batch::MAX_REQUEST
+    } else {
+        MAX_TEST + MAX_SOURCE + 4
+    };
     require(
-        auth && (6..=MAX_TEST + MAX_SOURCE + 4).contains(&len),
+        auth && (6..=max).contains(&len),
         "unauthorized or oversized",
     )?;
+    let mut marker = [0; 4];
+    reader.read_exact(&mut marker)?;
+    if batch::marked(&marker) {
+        require(candidate, "batch requires an independent candidate lease")?;
+    } else {
+        require(
+            len <= MAX_TEST + MAX_SOURCE + 4,
+            "oversized ordinary QA request",
+        )?;
+    }
     let mut bytes = vec![0; len];
-    reader.read_exact(&mut bytes)?;
-    unpack(&bytes)?;
+    bytes[..4].copy_from_slice(&marker);
+    reader.read_exact(&mut bytes[4..])?;
+    if !batch::marked(&marker) {
+        unpack(&bytes)?;
+    }
     Ok((bytes, tree))
 }
 pub(super) fn respond(mut socket: TcpStream, status: &str, body: &[u8]) -> io::Result<()> {
@@ -172,8 +197,26 @@ impl Lease {
         root: PathBuf,
         run: u64,
         tree: String,
+        plan: Option<String>,
     ) {
-        self.start(listener, binding, root, true, run, Some(tree));
+        self.start(listener, binding, root, true, run, Some((tree, plan)));
+    }
+    #[cfg(test)]
+    pub(super) fn lab_warm(
+        &mut self,
+        listener: TcpListener,
+        root: PathBuf,
+        tree: String,
+        digest: String,
+    ) {
+        self.start(
+            listener,
+            "diagnostic".into(),
+            root,
+            false,
+            0,
+            Some((tree, Some(digest))),
+        );
     }
 
     #[cfg(test)]
@@ -187,8 +230,10 @@ impl Lease {
         root: PathBuf,
         production: bool,
         run: u64,
-        expected_tree: Option<String>,
+        candidate: Option<(String, Option<String>)>,
     ) {
+        let (expected_tree, plan) =
+            candidate.map_or((None, None), |(tree, plan)| (Some(tree), plan));
         self.binding = binding;
         let token = self.credential.split_once('.').unwrap().1.to_owned();
         let durable = self.durable;
@@ -198,9 +243,10 @@ impl Lease {
         let until = self.until;
         thread::spawn(move || {
             let usage = usage::Usage::default();
+            let mut handoff = host::Handoff::new(plan);
             let mut last_attempt: Option<Instant> = None;
             let mut attempt = 0u64;
-            while permit.active() && Instant::now() < until {
+            while permit.active() && Instant::now() < until && !handoff.expired() {
                 let (stream, _) = match listener.accept() {
                     Ok(pair) => pair,
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -214,7 +260,7 @@ impl Lease {
                 }
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
                 let _ = stream.set_write_timeout(Some(Duration::from_secs(20)));
-                let Ok((body, tree)) = read(&stream, &token) else {
+                let Ok((body, tree)) = read_request(&stream, &token, handoff.enabled()) else {
                     let _ = respond(stream, "403 Forbidden", b"");
                     continue;
                 };
@@ -257,8 +303,15 @@ impl Lease {
                     )
                 };
                 let job = Permit(permit.0.clone(), Some(until - CHECKPOINT));
-                let Ok(exploring) = unpack(&body).and_then(|(swift, _)| explore::session(swift))
-                else {
+                let Ok(input) = host::Input::decode(&body) else {
+                    let _ = respond(stream, "409 Conflict", b"");
+                    continue;
+                };
+                let exploring = match &input {
+                    host::Input::Standard { swift, .. } => explore::session(swift),
+                    host::Input::Batch { .. } => Ok(None),
+                };
+                let Ok(exploring) = exploring else {
                     let _ = respond(stream, "409 Conflict", b"");
                     continue;
                 };
@@ -279,25 +332,38 @@ impl Lease {
                         if durable {
                             proof::begin(&root, run)?;
                         }
-                        host::run(&root, &job, &body, controller.as_ref(), &usage, || {
-                            ready()?;
-                            require(
-                                job.active() && controller.as_ref().is_none_or(|c| c.connected()),
-                                "VM admission closed",
-                            )
-                        })
+                        host::run(
+                            &root,
+                            &job,
+                            &input,
+                            controller.as_ref(),
+                            &usage,
+                            &mut handoff,
+                            || {
+                                ready()?;
+                                require(
+                                    job.active()
+                                        && controller.as_ref().is_none_or(|c| c.connected()),
+                                    "VM admission closed",
+                                )
+                            },
+                        )
                     })
                     .and_then(|data| {
                         check()?;
                         if durable && controller.is_none() {
-                            proof::record(
-                                &root,
-                                run,
-                                &session,
-                                tree.as_deref().unwrap(),
-                                &body,
-                                &data,
-                            )?;
+                            let tree = tree.as_deref().ok_or(Error::other("missing QA tree"))?;
+                            match &input {
+                                host::Input::Standard { .. } => {
+                                    proof::record(&root, run, &session, tree, &body, &data)?;
+                                }
+                                host::Input::Batch { plan, archive } => {
+                                    let reply: batch::BatchReply = serde_json::from_slice(&data)?;
+                                    proof::record_batch(
+                                        &root, run, &session, tree, archive, plan, &reply,
+                                    )?;
+                                }
+                            }
                             check()?;
                         }
                         Ok(data)

@@ -33,6 +33,8 @@ pub(in crate::factory) struct Enrollment {
     commit: String,
     tree: String,
     expires_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    plan: Option<String>,
     #[serde(skip)]
     activation: Option<[u8; 32]>,
 }
@@ -50,8 +52,9 @@ impl std::fmt::Debug for Enrollment {
 
 impl PartialEq for Enrollment {
     fn eq(&self, other: &Self) -> bool {
-        (self.qa_run, &self.commit, &self.tree, self.expires_at)
-            == (other.qa_run, &other.commit, &other.tree, other.expires_at)
+        self.plan == other.plan
+            && (self.qa_run, &self.commit, &self.tree, self.expires_at)
+                == (other.qa_run, &other.commit, &other.tree, other.expires_at)
     }
 }
 
@@ -72,6 +75,10 @@ impl Enrollment {
 
     pub(in crate::factory) fn tree(&self) -> &str {
         &self.tree
+    }
+
+    pub(in crate::factory) fn plan_digest(&self) -> Option<&str> {
+        self.plan.as_deref()
     }
 
     fn valid(&self) -> bool {
@@ -121,15 +128,37 @@ pub(in crate::factory) fn enroll(
     commit: &str,
     tree: &str,
 ) -> io::Result<Enrollment> {
-    enroll_at(root, qa_run, commit, tree, now()?)
+    enroll_plan(root, qa_run, commit, tree, None)
 }
 
+pub(in crate::factory) fn enroll_plan(
+    root: &Path,
+    qa_run: u64,
+    commit: &str,
+    tree: &str,
+    plan: Option<String>,
+) -> io::Result<Enrollment> {
+    register_at(root, qa_run, commit, tree, now()?, plan)
+}
+
+#[cfg(test)]
 fn enroll_at(
     root: &Path,
     qa_run: u64,
     commit: &str,
     tree: &str,
     at: u64,
+) -> io::Result<Enrollment> {
+    register_at(root, qa_run, commit, tree, at, None)
+}
+
+fn register_at(
+    root: &Path,
+    qa_run: u64,
+    commit: &str,
+    tree: &str,
+    at: u64,
+    plan: Option<String>,
 ) -> io::Result<Enrollment> {
     private(&root.join("candidate-receipts"))?;
     let mut activation = [0; 32];
@@ -138,6 +167,7 @@ fn enroll_at(
         qa_run,
         commit: commit.to_owned(),
         tree: tree.to_owned(),
+        plan,
         expires_at: at
             .checked_add(broker::LEASE_LIFETIME.as_secs())
             .ok_or(Error::other("candidate expiry overflow"))?,
@@ -150,6 +180,7 @@ fn enroll_at(
                 && record.owner.qa_run == qa_run
                 && record.owner.commit == commit
                 && record.owner.tree == tree
+                && record.owner.plan == owner.plan
             {
                 let owner = record.owner.clone();
                 return Ok((record, owner));
@@ -306,6 +337,7 @@ pub(super) fn observe(slot: &mut Slot, root: &Path, id: u64, at: Instant) -> boo
                             root.to_owned(),
                             id,
                             record.owner.tree,
+                            record.owner.plan,
                         );
                     }
                     slot.lease.suspend(false);

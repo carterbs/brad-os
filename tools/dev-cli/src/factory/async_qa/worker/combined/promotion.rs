@@ -20,7 +20,7 @@ fn step(root: &Path, expected: &str) {
     assert_eq!(status["mode"], "qualification");
     assert_eq!(status["state"], expected);
 }
-pub(super) fn prepare(root: &Path, source: &Path, policy: &Policy, head: &str) {
+pub(super) fn prepare(root: &Path, source: &Path, policy: &Policy, base: &str, head: &str) {
     let remote = dir(root, "remote.git");
     dir(root, "receipts");
     fs::write(
@@ -46,7 +46,7 @@ pub(super) fn prepare(root: &Path, source: &Path, policy: &Policy, head: &str) {
         ],
     )
     .unwrap();
-    git(&remote, ["update-ref", "refs/heads/main", "integration^"]).unwrap();
+    git(&remote, ["update-ref", "refs/heads/main", base]).unwrap();
     record(
         &remote,
         "refs/factory/qualification/policy",

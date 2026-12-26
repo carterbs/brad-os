@@ -11,6 +11,9 @@ use std::process::Stdio;
 
 mod receipts;
 pub(in crate::factory) use receipts::read_receipts;
+mod warm;
+pub use warm::ReviewedScenario;
+pub(in crate::factory) use warm::{batch_plan, read_warm_receipts, WarmJourney, WarmRun};
 
 #[cfg(test)]
 mod tests;
@@ -65,6 +68,27 @@ impl Running<Lease, Binding> {
         enrollment: &candidate::Enrollment,
         socket: &mut Socket,
     ) -> Result<ScriptedRun, String> {
+        let (executable, pool) = self.scriptable(journey.deployment, enrollment, socket)?;
+        self.prepared.script(
+            journey.evidence_root,
+            &executable,
+            journey.swift,
+            self._registration.credential(),
+            enrollment.id(),
+            journey.brados_core,
+            || {
+                candidate::status(&pool, enrollment, &self.turn)
+                    .map_err(|_| "candidate QA no longer owns its broker lease".into())
+            },
+        )
+    }
+
+    fn scriptable(
+        &self,
+        deployment: &Path,
+        enrollment: &candidate::Enrollment,
+        socket: &mut Socket,
+    ) -> Result<(PathBuf, PathBuf), String> {
         let lease = &self._registration;
         let batch = &self.prepared.batch;
         if lease.simulator().is_none()
@@ -75,24 +99,13 @@ impl Running<Lease, Binding> {
         {
             return Err("scripted QA requires the same registered candidate lease".into());
         }
-        let executable = runtime(journey.deployment)?;
-        let pool = journey.deployment.join("private/vm");
+        let executable = runtime(deployment)?;
+        let pool = deployment.join("private/vm");
         if !crate::factory::vm::qualified(&pool) {
             return Err("candidate QA VM pool is no longer qualified".into());
         }
         socket.close_candidate_simulator(&self.turn)?;
-        self.prepared.script(
-            journey.evidence_root,
-            &executable,
-            journey.swift,
-            lease.credential(),
-            enrollment.id(),
-            journey.brados_core,
-            || {
-                candidate::status(&pool, enrollment, &self.turn)
-                    .map_err(|_| "candidate QA no longer owns its broker lease".into())
-            },
-        )
+        Ok((executable, pool))
     }
 }
 
@@ -147,42 +160,16 @@ impl Prepared {
         brados_core: bool,
         check_owner: impl Fn() -> Result<(), String>,
     ) -> Result<ScriptedRun, String> {
-        self.verify()?;
-        let evidence = Pin::open(evidence_root)?;
-        if evidence_root.starts_with(self.job.path())
-            || self.job.path().starts_with(evidence_root)
-            || !(1..=128 * 1024).contains(&journey.len())
-        {
-            return Err("invalid scripted candidate QA inputs".into());
+        if !(1..=128 * 1024).contains(&journey.len()) {
+            return Err("invalid scripted candidate QA journey size".into());
         }
-        let run = tempfile::Builder::new()
-            .prefix("candidate-proof.")
-            .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir_in(evidence_root)
-            .map_err(|_| "scripted evidence directory unavailable")?;
+        let (run, evidence) = self.scripted_directory(evidence_root)?;
         let pin = Pin::open(run.path())?;
         let source = run.path().join("Journey.swift");
         fs::write(&source, journey).map_err(|_| "cannot save trusted QA journey")?;
-        let transcript = File::create(run.path().join("factory-vm.log"))
-            .map_err(|_| "cannot open private QA transcript")?;
         let proof = run.path().join("proof");
-        let mut child = Command::new(executable);
-        child
-            .current_dir(&self.source)
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_NO_REPLACE_OBJECTS", "1")
-            .env("BRAD_VM_LEASE", credential)
-            .stdin(Stdio::null())
-            .stdout(
-                transcript
-                    .try_clone()
-                    .map_err(|_| "cannot open private QA transcript")?,
-            )
-            .stderr(transcript)
-            .args([&source, &proof]);
+        let mut child = self.vm_command(executable, run.path(), credential)?;
+        child.args([&source, &proof]);
         if brados_core {
             child.arg("--brados-core");
         }
@@ -203,5 +190,47 @@ impl Prepared {
             broker_run,
             success: outcome.success(),
         })
+    }
+
+    fn scripted_directory(&self, evidence_root: &Path) -> Result<(tempfile::TempDir, Pin), String> {
+        self.verify()?;
+        let evidence = Pin::open(evidence_root)?;
+        if evidence_root.starts_with(self.job.path()) || self.job.path().starts_with(evidence_root)
+        {
+            return Err("invalid scripted candidate QA input directory".into());
+        }
+        let run = tempfile::Builder::new()
+            .prefix("candidate-proof.")
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(evidence_root)
+            .map_err(|_| "scripted evidence directory unavailable")?;
+        Ok((run, evidence))
+    }
+
+    fn vm_command(
+        &self,
+        executable: &Path,
+        root: &Path,
+        credential: &str,
+    ) -> Result<Command, String> {
+        let transcript = File::create(root.join("factory-vm.log"))
+            .map_err(|_| "cannot open private QA transcript")?;
+        let mut child = Command::new(executable);
+        child
+            .current_dir(&self.source)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_NO_REPLACE_OBJECTS", "1")
+            .env("BRAD_VM_LEASE", credential)
+            .stdin(Stdio::null())
+            .stdout(
+                transcript
+                    .try_clone()
+                    .map_err(|_| "cannot open private QA transcript")?,
+            )
+            .stderr(transcript);
+        Ok(child)
     }
 }

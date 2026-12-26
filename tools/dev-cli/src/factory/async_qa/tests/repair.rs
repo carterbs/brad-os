@@ -1,54 +1,152 @@
 use super::*;
-use crate::factory::{decide, Actor, Command, Envelope, Intent};
+use crate::factory::{github::CHECKS, store::Store, Actor, Command, Envelope, Intent};
 use defects::PendingProposal;
-use evidence::Defect;
+use evidence::{product_scope, Defect};
+use promote::{fixture::LocalRemote, Action, Local, Progress, Remote};
+use serde_json::{json, Value};
+use std::{
+    io::Write,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    process::{Command as Process, Stdio},
+};
 
-fn apply(state: &Snapshot, actor: Actor, command: Command) -> Snapshot {
-    decide(
-        state,
-        &Envelope {
-            actor,
-            expected: Some(state.version),
-            source: format!("{actor:?}"),
-            id: format!("candidate-repair-{}", state.version),
-            command,
-            ..fixtures::agree(1)
-        },
-        &fixtures::policy(),
-    )
-    .unwrap()
-    .state
-}
-
-fn link(pending: &PendingProposal, submitted: &Snapshot) -> Snapshot {
+fn agree(db: &mut Store, pending: &PendingProposal, state: &Snapshot, head: &str) -> Snapshot {
     let mut command = fixtures::agree(8).command;
     if let Command::Agree {
         intent,
         digest,
         proposal,
+        head: assigned,
         ..
     } = &mut command
     {
         *intent = Intent::from_proposal(&pending.text).unwrap();
         *digest = hash(intent);
         *proposal = Some(pending.key.clone());
+        *assigned = head.into();
     }
-    apply(submitted, Actor::Dot, command)
+    db.apply(&Envelope {
+        actor: Actor::Dot,
+        expected: Some(state.version),
+        at: state.now,
+        command,
+        ..fixtures::agree(8)
+    })
+    .unwrap()
+    .state
 }
 
-fn fixture_ancestry(base: &str, head: &str) -> Result<bool, String> {
-    Ok(base == oid(6) && head == oid(700) || base == oid(700) && head == oid(8))
+fn git(repo: &Path, args: &[&str], input: &str) -> String {
+    let mut child = Process::new("git")
+        .current_dir(repo)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+fn observation(repo: &Path, reference: &str, value: Value) {
+    let blob = git(repo, &["hash-object", "-w", "--stdin"], &value.to_string());
+    git(repo, &["update-ref", reference, &blob], "");
+}
+
+fn green(repo: &Path, sha: &str) {
+    observation(
+        repo,
+        &format!("refs/factory/qualification/ci/{sha}"),
+        json!({"commit":sha,"passed":CHECKS}),
+    );
+}
+
+fn save(root: &Path, qa: Coordinator) {
+    journal::transact(root, |_: Option<Coordinator>| Ok((qa, ()))).unwrap();
 }
 
 #[test]
 fn failed_candidate_requires_linked_repair_propagation_and_exact_reverification() {
-    let mut qa = new();
-    qa.enqueue(&(2..=6).map(feature).collect::<Vec<_>>(), 7)
+    let mut history = LocalRemote::new();
+    let repo = history.path().canonicalize().unwrap();
+    std::fs::set_permissions(&repo, std::fs::Permissions::from_mode(0o700)).unwrap();
+    observation(
+        &repo,
+        "refs/factory/qualification/policy",
+        json!({"version":1,"required_reviews":1,"checks":CHECKS}),
+    );
+    let mut remote = Local::open(&repo).unwrap();
+    let main = remote.tip("main").unwrap().unwrap();
+    let mut previous = main.clone();
+    let journal_dir = private();
+    let root = journal_dir.path();
+    let receipts = private();
+    let clearance = MainQaClearance {
+        repository: "carterbs/brad-os".into(),
+        commit: main.clone(),
+        candidate: main.clone(),
+        tree: remote.commit(&main).unwrap().tree,
+        evidence_digest: "f".repeat(64),
+    };
+    let mut qa = Coordinator::new(Baseline {
+        head: main.clone(),
+        main: main.clone(),
+        tree: clearance.tree.clone(),
+        evidence_digest: clearance.evidence_digest.clone(),
+    })
+    .unwrap();
+    let mut policy = fixtures::policy();
+    policy.project = "brados-live".into();
+    qa.enroll(&policy, 1, &clearance).unwrap();
+    let mut add = |n| {
+        let (head, tree) = history.add_integration(&format!("fixture work for issue {n}"));
+        let mut result = feature(n);
+        result.oid = head.clone();
+        result.tree = tree;
+        result.first_parent = std::mem::replace(&mut previous, head.clone());
+        result.obligations[0].implementation_head = head;
+        result
+    };
+    qa.enqueue(&(2..=6).map(&mut add).collect::<Vec<_>>(), 7)
         .unwrap();
+    save(root, qa);
+    assert!(matches!(
+        Coordinator::advance(root, &mut remote, None).unwrap(),
+        Progress::Action(Action::PublishRef(_))
+    ));
+    assert!(matches!(
+        Coordinator::advance(root, &mut remote, None).unwrap(),
+        Progress::Action(Action::OpenPull(_))
+    ));
+    let mut qa: Coordinator = journal::read(root).unwrap().unwrap();
     let (candidate, run) = qa.claim().unwrap();
-    let (mut failed, host) = evidence(&candidate, run);
+    green(&repo, &candidate.head);
+    let (mut failed, mut host) = evidence(&candidate, run);
+    let criterion = "inclusive";
+    for observed in failed
+        .observations
+        .values_mut()
+        .flat_map(BTreeMap::values_mut)
+    {
+        *observed = Observation::Inconclusive {
+            reason: "The failed assertion stopped the scripted check before this criterion.".into(),
+        };
+    }
     failed.observations.get_mut(&2).unwrap().insert(
-        "inclusive".into(),
+        criterion.into(),
         Observation::Failed {
             defect: Defect {
                 summary: "Missing midnight workouts".into(),
@@ -62,106 +160,144 @@ fn failed_candidate_requires_linked_repair_propagation_and_exact_reverification(
             artifacts: host.artifacts.clone(),
         },
     );
-    let state = Snapshot::default();
-    qa.finish(&failed, &host, fixture_ancestry).unwrap();
+    let ancestry = |base: &str, head: &str| promote::includes(&repo, base, head);
+    host.product_failures.insert(product_scope(3, criterion));
+    assert!(qa.finish(&failed, &host, ancestry).is_err());
+    host.product_failures = BTreeSet::from([product_scope(2, criterion)]);
+    qa.finish(&failed, &host, ancestry).unwrap();
     assert!(!qa.cleared());
-    let pending = qa.proposals(&state).unwrap().remove(0);
-    let dir = private();
-    let path = dir.path().join("factory.db");
-    let mut db = crate::factory::store::Store::open(&path, fixtures::policy()).unwrap();
-    qa.submit_proposals(&mut db, &state).unwrap();
+    save(root, qa);
+    assert!(matches!(
+        Coordinator::advance(root, &mut remote, Some(&host)).unwrap(),
+        Progress::AwaitQa
+    ));
+    assert_eq!(remote.tip("main").unwrap(), Some(main.clone()));
+
+    let db_path = root.join("factory.db");
+    let mut db = Store::open(&db_path, policy.clone()).unwrap();
+    let empty = db.snapshot().unwrap();
+    let qa: Coordinator = journal::read(root).unwrap().unwrap();
+    let pending = qa.proposals(&empty).unwrap().remove(0);
+    qa.submit_proposals(&mut db, &empty).unwrap();
     drop(db);
-    let mut db = crate::factory::store::Store::open(&path, fixtures::policy()).unwrap();
-    qa.submit_proposals(&mut db, &state).unwrap();
+    // Reopen both stores as after a lost response. No second write is queued.
+    let mut db = Store::open(&db_path, policy.clone()).unwrap();
+    let mut qa: Coordinator = journal::read(root).unwrap().unwrap();
+    assert_eq!(qa.proposals(&empty).unwrap(), [pending.clone()]);
+    qa.submit_proposals(&mut db, &empty).unwrap();
     assert_eq!(db.ingress_count().unwrap(), 1);
     assert!(db.consume().unwrap());
-    let observed = db.snapshot().unwrap();
-    assert_eq!(observed.proposals.get(&pending.key), Some(&pending.text));
-    assert!(observed.issues.is_empty());
-    qa.submit_proposals(&mut db, &observed).unwrap();
-    assert_eq!(db.ingress_count().unwrap(), 0);
-    let (_, repeat) = qa.claim().unwrap();
-    let (apparently_clean, trust) = evidence(&candidate, repeat);
-    qa.finish(&apparently_clean, &trust, fixture_ancestry)
-        .unwrap();
-    assert!(!qa.cleared());
-
-    // Recover the same proposal after the existing scheduler accepted it
-    // but before the transport returned a response.
-    let raw = serde_json::to_string(&qa).unwrap();
-    let mut qa: Coordinator = serde_json::from_str(&raw).unwrap();
-    assert_eq!(qa.proposals(&state).unwrap(), [pending.clone()]);
-    let submitted = apply(&state, Actor::Worker, pending.command());
-    assert!(qa.proposals(&submitted).unwrap().is_empty());
+    let submitted = db.snapshot().unwrap();
+    assert_eq!(submitted.proposals.get(&pending.key), Some(&pending.text));
     assert!(submitted.issues.is_empty());
-    let approved = link(&pending, &submitted);
+    qa.submit_proposals(&mut db, &submitted).unwrap();
+    assert_eq!(db.ingress_count().unwrap(), 0);
 
+    // The local fix commit is propagated to protected integration. QA still
+    // requires an authorized issue link and a fresh receipt before promotion.
+    let mut forward_merge = add(8);
+    let later = add(9);
+    let integration =
+        promote::verify_fix_integration(&candidate.head, &forward_merge.oid, &mut remote).unwrap();
+    assert_eq!(integration, later.oid);
     let fix = Repair {
         issue: 2,
-        head: oid(700),
+        head: forward_merge.oid.clone(),
         first_parent: candidate.head.clone(),
-        tree: oid(701),
+        tree: forward_merge.tree.clone(),
         defect_digest: pending.defect.clone(),
-        forward_integration: oid(8),
+        forward_integration: integration,
     };
-    assert!(qa
-        .repair(fix.clone(), 8, &submitted, fixture_ancestry)
-        .is_err());
-    assert!(qa
-        .repair(fix.clone(), 8, &approved, fixture_ancestry)
-        .is_err());
-
-    let next = feature(7);
-    let mut propagated = feature(8);
-    let approved_intent = approved.issues[&8].intent.clone();
-    propagated.obligations[0].intent_digest = hash(&approved_intent);
-    propagated.obligations[0].intent = approved_intent;
-    qa.enqueue(&[next, propagated], 9).unwrap();
+    assert!(qa.repair(fix.clone(), 8, &submitted, ancestry).is_err());
+    let approved = agree(&mut db, &pending, &submitted, &candidate.head);
+    assert_eq!(approved, db.snapshot().unwrap());
+    assert_eq!(approved.links[&pending.key], 8);
+    assert!(qa.repair(fix.clone(), 8, &approved, ancestry).is_err());
+    let intent = approved.issues[&8].intent.clone();
+    forward_merge.obligations[0].intent_digest = hash(&intent);
+    forward_merge.obligations[0].intent = intent;
+    qa.enqueue(&[forward_merge, later], 10).unwrap();
     let mut wrong_scope = fix.clone();
     wrong_scope.issue = 3;
-    assert!(qa
-        .repair(wrong_scope, 8, &approved, fixture_ancestry)
-        .is_err());
-
-    assert!(qa
-        .repair(fix.clone(), 8, &approved, |base, head| {
-            Ok(base == oid(6) && head == oid(700))
-        })
-        .is_err());
+    assert!(qa.repair(wrong_scope, 8, &approved, ancestry).is_err());
+    let mut unpropagated = fix.clone();
+    unpropagated.forward_integration = candidate.head.clone();
+    assert!(qa.repair(unpropagated, 8, &approved, ancestry).is_err());
     assert_eq!(qa.candidate().unwrap(), &candidate);
-    qa.repair(fix, 8, &approved, fixture_ancestry).unwrap();
+    qa.repair(fix, 8, &approved, ancestry).unwrap();
+    save(root, qa);
 
+    assert!(matches!(
+        Coordinator::advance(root, &mut remote, None).unwrap(),
+        Progress::Action(Action::PublishRef(_))
+    ));
+    assert!(matches!(
+        Coordinator::advance(root, &mut remote, None).unwrap(),
+        Progress::Action(Action::OpenPull(_))
+    ));
+    let mut qa: Coordinator = journal::read(root).unwrap().unwrap();
     let (repaired, rerun) = qa.claim().unwrap();
-    assert_eq!(repaired.head, oid(700));
-    assert_eq!(repaired.tree, oid(701));
     assert_ne!(repaired.id(), candidate.id());
     assert_eq!(repaired.obligations().count(), 5);
-    assert!(qa.finish(&failed, &host, fixture_ancestry).is_err());
-    let (mut passed, host) = evidence(&repaired, rerun);
-    passed.tree = candidate.tree.clone();
-    assert!(qa.finish(&passed, &host, fixture_ancestry).is_err());
-    passed.tree = repaired.tree.clone();
-    qa.finish(&passed, &host, fixture_ancestry).unwrap();
-    assert!(qa.cleared());
+    assert!(qa.finish(&failed, &host, ancestry).is_err());
+    let (passed, trusted) = evidence(&repaired, rerun);
+    let mut missing = trusted.clone();
+    missing.artifacts.clear();
+    assert!(qa.finish(&passed, &missing, ancestry).is_err());
+    qa.finish(&passed, &trusted, ancestry).unwrap();
+    save(root, qa);
 
-    let mut promoted = Promotion {
-        candidate_id: repaired.id(),
-        previous_main: repaired.main.clone(),
-        head: oid(800),
-        tree: candidate.tree,
-        parents: vec![repaired.main, repaired.head.clone()],
-        evidence_digest: qa.clearance.clone().unwrap(),
-    };
-    assert!(qa.confirm(&promoted).is_err());
-    promoted.tree = repaired.tree;
-    let receipt = qa.confirm(&promoted).unwrap();
-    assert_eq!(receipt.commit, oid(800));
-    assert_eq!(receipt.candidate, oid(700));
+    green(&repo, &repaired.head);
+    let review = format!("refs/factory/qualification/pulls/{}", repaired.id());
+    let mut row: Value =
+        serde_json::from_str(&git(&repo, &["cat-file", "blob", &review], "")).unwrap();
+    row["approved"] = json!(true);
+    observation(&repo, &review, row);
+    assert!(matches!(
+        Coordinator::advance(root, &mut remote, None).unwrap(),
+        Progress::AwaitQa
+    ));
+    for stale in [&host, &missing] {
+        assert!(Coordinator::advance(root, &mut remote, Some(stale)).is_err());
+    }
+    assert_eq!(remote.tip("main").unwrap(), Some(main));
+    assert!(matches!(
+        Coordinator::advance(root, &mut remote, Some(&trusted)).unwrap(),
+        Progress::Action(Action::MergePull { .. })
+    ));
+    assert!(matches!(
+        Coordinator::advance(root, &mut remote, Some(&trusted)).unwrap(),
+        Progress::AwaitChecks
+    ));
+    let promoted = remote.tip("main").unwrap().unwrap();
+    let mut remote = Local::open(&repo).unwrap();
+    assert!(Coordinator::advance(root, &mut remote, None).is_err());
+    let qa: Coordinator = journal::read(root).unwrap().unwrap();
+    assert!(qa.export(receipts.path(), &repo).is_err());
+    green(&repo, &promoted);
+    assert!(matches!(
+        Coordinator::advance(root, &mut remote, Some(&trusted)).unwrap(),
+        Progress::Promoted(_)
+    ));
+    let mut qa: Coordinator = journal::read(root).unwrap().unwrap();
+    for _ in 0..2 {
+        qa.export(receipts.path(), &repo).unwrap();
+    }
+    assert_eq!(std::fs::read_dir(receipts.path()).unwrap().count(), 1);
+    let receipt: MainQaClearance = serde_json::from_slice(
+        &std::fs::read(receipts.path().join(format!("{promoted}.json"))).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(receipt.commit, promoted);
+    assert_eq!(receipt.candidate, repaired.head);
+    assert_eq!(receipt.tree, repaired.tree);
+    assert_eq!(remote.commit(&promoted).unwrap().tree, repaired.tree);
     qa.enqueue(&[], 700).unwrap();
     let (next, _) = qa.claim().unwrap();
-    assert_eq!(next.main, oid(800));
+    assert_eq!(next.main, promoted);
     assert_eq!(
         next.obligations().map(|o| o.issue).collect::<Vec<_>>(),
-        [7, 8]
+        [8, 9]
     );
+    db.verify_replay().unwrap();
 }

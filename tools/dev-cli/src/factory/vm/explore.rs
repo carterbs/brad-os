@@ -202,7 +202,7 @@ fn step_in(
             "data",
         ]));
         match path {
-            Err(_) if reset && started.elapsed() < Duration::from_secs(25) => {
+            Err(_) if reset && started.elapsed() < Duration::from_secs(55) => {
                 std::thread::sleep(Duration::from_millis(100));
             }
             other => {
@@ -210,6 +210,14 @@ fn step_in(
                 let folder =
                     Path::new(std::str::from_utf8(&path).map_err(Error::other)?.trim()).join("tmp");
                 require(folder.is_absolute(), "invalid simulator container")?;
+                if reset && !folder.join("runner-ready").is_file() {
+                    require(
+                        started.elapsed() < Duration::from_secs(55),
+                        "fresh runner did not start",
+                    )?;
+                    std::thread::sleep(Duration::from_millis(200));
+                    continue;
+                }
                 break folder;
             }
         }
@@ -230,7 +238,7 @@ fn reset_guest(work: &Path, index: u32) -> io::Result<()> {
     let start = Instant::now();
     while !ready.try_exists()? {
         require(
-            start.elapsed() < Duration::from_secs(100),
+            start.elapsed() < Duration::from_secs(125),
             "scenario reset timed out",
         )?;
         std::thread::sleep(Duration::from_millis(100));
@@ -367,7 +375,10 @@ fn start_for(lease: &str, dir: &Path, repo: &Path, pinned_tree: Option<&str>) ->
         git.current_dir(repo).env_remove(ENV);
         git
     };
-    let archive = git_output(git.args(archive_args(&tree, false)), "staged archive")?;
+    let archive = git_output(
+        git.args(archive_args(&tree, pinned_tree.is_some())),
+        "staged archive",
+    )?;
     require(archive.len() <= MAX_SOURCE, "archive too large")?;
     let mut nonce = [0; 16];
     File::open("/dev/urandom")?.read_exact(&mut nonce)?;
@@ -492,7 +503,7 @@ impl Controller<'_> {
                 index,
                 &serde_json::to_vec(&command)?,
                 Duration::from_secs(if matches!(command, Action::Reset {}) {
-                    155
+                    215
                 } else {
                     35
                 }),

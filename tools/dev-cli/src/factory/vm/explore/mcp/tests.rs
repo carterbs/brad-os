@@ -327,7 +327,7 @@ fn run_mcp_canary(mut send: impl FnMut(Value) -> Value, artifacts: &Path) {
             .unwrap();
         assert!(png.starts_with(b"\x89PNG\r\n\x1a\n") && png.len() > 1000);
     };
-    let profile = loop {
+    let (profile, expected_tap, pixel) = loop {
         assert!(start.elapsed().as_secs() < 1080);
         std::thread::sleep(Duration::from_secs(8));
         let frame = send(call(4, "simulator_inspect", json!({})));
@@ -367,7 +367,13 @@ fn run_mcp_canary(mut send: impl FnMut(Value) -> Value, artifacts: &Path) {
             );
             fs::write(artifacts.join("initial.png"), image).unwrap();
             fs::write(artifacts.join("profile.json"), profile.to_string()).unwrap();
-            break profile["id"].as_str().unwrap().to_owned();
+            let dimensions = ["width", "height"].map(|axis| header[axis].as_f64().unwrap());
+            let center = [0, 1].map(|i| {
+                (bounds[i].as_f64().unwrap() + bounds[i + 2].as_f64().unwrap() / 2.0)
+                    / dimensions[i]
+            });
+            let pixel = dimensions.map(|dimension| 1.0 / dimension);
+            break (profile["id"].as_str().unwrap().to_owned(), center, pixel);
         }
         assert_ne!(
             send(call(5, "simulator_status", json!({})))["content"][0]["text"],
@@ -379,7 +385,7 @@ fn run_mcp_canary(mut send: impl FnMut(Value) -> Value, artifacts: &Path) {
     let mut result = send(call(
         6,
         "simulator_tap_id",
-        json!({"frame":0,"label":profile}),
+        json!({"frame":0,"label":&profile}),
     ));
     let record = |frame: &Value, stem: &str| {
         if let Some(tree) = frame["content"][0]["text"].as_str() {
@@ -394,6 +400,17 @@ fn run_mcp_canary(mut send: impl FnMut(Value) -> Value, artifacts: &Path) {
         }
     };
     record(&result, "profile-tap");
+    let tap = result["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find_map(|row| row.get("tapPoint").cloned())
+        .expect("tap_id did not report its resolved coordinate");
+    assert_eq!(tap["frame"], 0);
+    for (i, axis) in ["x", "y"].iter().enumerate() {
+        assert!((tap[*axis].as_f64().unwrap() - expected_tap[i]).abs() <= pixel[i]);
+    }
     let tap_observation = result["structuredContent"]["observation"].clone();
     let mut inspections = 0;
     // Allow a delayed transition to become observable. The tap above is the
@@ -436,6 +453,12 @@ fn run_mcp_canary(mut send: impl FnMut(Value) -> Value, artifacts: &Path) {
         json!({"frame":old_frame,"x":0.5,"y":0.5}),
     ));
     assert_eq!(stale["isError"], true);
+    let stale_id = send(call(
+        12,
+        "simulator_tap_id",
+        json!({"frame":0,"label":&profile}),
+    ));
+    assert_eq!(stale_id["isError"], true);
     check(&send(call(11, "simulator_inspect", json!({}))), "Today");
     assert_eq!(send(call(7, "simulator_stop", json!({})))["isError"], false);
 }
@@ -602,3 +625,5 @@ fn candidate_relay_uses_pinned_tree_and_separate_scratch() {
         .unwrap()
         .contains("checkout_mismatch"));
 }
+
+mod full_lab;

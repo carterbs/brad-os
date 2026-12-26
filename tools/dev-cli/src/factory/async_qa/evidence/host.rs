@@ -51,7 +51,20 @@ pub(in crate::factory) fn collect_at(
         &binding,
         ci,
         |run, binding, commit, tree| {
+            if let Some(expected) = enrollment.plan_digest() {
+                let batch = proof::candidate_batch(pool, run, binding, commit, tree, remote)?;
+                if batch
+                    .as_ref()
+                    .is_some_and(|batch| batch.manifest_digest != expected)
+                {
+                    return Err("candidate batch manifest differs from its enrollment".into());
+                }
+                // Missing or interrupted warm receipts can supply only an
+                // inconclusive report. A prior single receipt cannot fill in.
+                return Ok((proof::CandidateArtifacts::default(), batch));
+            }
             proof::candidate_artifacts(pool, run, binding, commit, tree, remote)
+                .map(|legacy| (legacy, None))
         },
     )
 }
@@ -62,7 +75,13 @@ fn collect_with(
     qa_run: u64,
     binding: &Binding,
     ci: impl FnOnce(&str) -> Result<bool, String>,
-    artifacts: impl FnOnce(u64, &str, &str, &str) -> Result<proof::CandidateArtifacts, String>,
+    artifacts: impl FnOnce(
+        u64,
+        &str,
+        &str,
+        &str,
+    )
+        -> Result<(proof::CandidateArtifacts, Option<proof::BatchArtifacts>), String>,
 ) -> Result<TrustedProof, String> {
     let run = candidate::broker_id(qa_run).ok_or("invalid QA run identity")?;
     if !valid_sha(commit) || !valid_sha(tree) {
@@ -73,7 +92,7 @@ fn collect_with(
     }
     let session = serde_json::to_string(binding).map_err(|_| "cannot encode QA binding")?;
     let checks_passed = ci(commit)?;
-    let receipt = artifacts(run, &session, commit, tree)?;
+    let (receipt, batch) = artifacts(run, &session, commit, tree)?;
     Ok(TrustedProof {
         commit: commit.into(),
         tree: tree.into(),
@@ -81,6 +100,7 @@ fn collect_with(
         checks_passed,
         artifacts: receipt.digests,
         product_failures: receipt.product_failures,
+        batch,
     })
 }
 
@@ -116,10 +136,13 @@ mod tests {
                         tree.as_str()
                     )
                 );
-                Ok(proof::CandidateArtifacts {
-                    digests: BTreeSet::from([digest.clone()]),
-                    product_failures: BTreeSet::new(),
-                })
+                Ok((
+                    proof::CandidateArtifacts {
+                        digests: BTreeSet::from([digest.clone()]),
+                        product_failures: BTreeSet::new(),
+                    },
+                    None,
+                ))
             },
         )
         .unwrap();
@@ -132,6 +155,7 @@ mod tests {
                 checks_passed: true,
                 artifacts: BTreeSet::from([digest]),
                 product_failures: BTreeSet::new(),
+                batch: None,
             },
         );
     }
@@ -190,7 +214,7 @@ mod tests {
             1,
             &binding,
             |_| Ok(false),
-            |_, _, _, _| Ok(proof::CandidateArtifacts::default()),
+            |_, _, _, _| Ok((proof::CandidateArtifacts::default(), None)),
         )
         .unwrap();
         assert!(!trust.checks_passed);

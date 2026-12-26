@@ -1,6 +1,6 @@
 //! Check an independent QA report against the active assignment and artifacts
 //! collected by the host. The report cannot carry its own CI or artifact trust.
-use crate::factory::{github::valid_sha, hash};
+use crate::factory::{github::valid_sha, hash, vm::proof::BatchArtifacts};
 use serde::{
     de::{Error, MapAccess, Visitor},
     Deserialize, Deserializer, Serialize,
@@ -60,12 +60,47 @@ pub struct TrustedProof {
     pub(super) artifacts: BTreeSet<String>,
     /// Failed assertions from the qualified scripted receipt, bound to criteria.
     pub(super) product_failures: BTreeSet<String>,
+    pub(super) batch: Option<BatchArtifacts>,
+}
+
+impl TrustedProof {
+    pub(in crate::factory) fn warm_manifest_digest(&self) -> Option<&str> {
+        self.batch
+            .as_ref()
+            .map(|batch| batch.manifest_digest.as_str())
+    }
+
+    pub(in crate::factory) fn artifacts_for_issue(&self, issue: u64) -> Option<&BTreeSet<String>> {
+        match &self.batch {
+            Some(batch) => batch.cases.get(&issue).map(|case| &case.digests),
+            None => Some(&self.artifacts),
+        }
+    }
+
+    pub(in crate::factory) fn product_failures_for_issue(
+        &self,
+        issue: u64,
+    ) -> Option<&BTreeSet<String>> {
+        match &self.batch {
+            Some(batch) => batch.cases.get(&issue).map(|case| &case.product_failures),
+            None => Some(&self.product_failures),
+        }
+    }
+
+    /// Missing or inconclusive results have no verified artifacts.
+    pub(in crate::factory) fn passed_for_issue(&self, issue: u64) -> Option<bool> {
+        if self.artifacts_for_issue(issue)?.is_empty() {
+            return None;
+        }
+        Some(self.product_failures_for_issue(issue)?.is_empty())
+    }
 }
 
 #[derive(Debug)]
 pub struct VerifiedEvidence<'a> {
     report: &'a Evidence,
     checks_passed: bool,
+    batch_receipt: Option<String>,
 }
 
 impl VerifiedEvidence<'_> {
@@ -115,7 +150,16 @@ impl VerifiedEvidence<'_> {
     }
 
     pub fn digest(&self) -> String {
-        hash(&("factory_candidate_qa_v1", self.report, self.checks_passed))
+        if let Some(batch_receipt) = &self.batch_receipt {
+            hash(&(
+                "factory_candidate_qa_v2",
+                self.report,
+                self.checks_passed,
+                batch_receipt,
+            ))
+        } else {
+            hash(&("factory_candidate_qa_v1", self.report, self.checks_passed))
+        }
     }
 }
 
@@ -145,6 +189,13 @@ impl Evidence {
         if criteria.is_empty() || criteria.len() != self.observations.len() {
             return Err("QA evidence must cover every assigned issue".into());
         }
+        if trust
+            .batch
+            .as_ref()
+            .is_some_and(|batch| batch.cases.keys().ne(criteria.keys()))
+        {
+            return Err("candidate batch must contain every assigned issue exactly once".into());
+        }
         for (issue, names) in criteria {
             if *issue == 0 || names.is_empty() || !names.iter().all(|name| nonblank(name)) {
                 return Err("invalid assigned criteria".into());
@@ -160,18 +211,37 @@ impl Evidence {
                 let result = results
                     .get(name)
                     .ok_or("missing QA observation for an assigned criterion")?;
-                if !trust.product_failures.is_empty()
+                let artifacts = trust
+                    .artifacts_for_issue(*issue)
+                    .ok_or("no receipt for assigned issue")?;
+                let failures = trust
+                    .product_failures_for_issue(*issue)
+                    .ok_or("no receipt for assigned issue")?;
+                if trust.batch.is_some()
+                    && match result {
+                        Observation::Passed { .. } => trust.passed_for_issue(*issue) != Some(true),
+                        Observation::Failed { .. } => {
+                            trust.passed_for_issue(*issue) != Some(false)
+                                || !failures.contains(&product_scope(*issue, name))
+                        }
+                        Observation::Inconclusive { .. } => false,
+                    }
+                {
+                    return Err("QA outcome lacks an exact matching batch case receipt".into());
+                }
+                if trust.batch.is_none()
+                    && !failures.is_empty()
                     && match result {
                         Observation::Passed { .. } => true,
-                        Observation::Failed { .. } => !trust
-                            .product_failures
-                            .contains(&product_scope(*issue, name)),
+                        Observation::Failed { .. } => {
+                            !failures.contains(&product_scope(*issue, name))
+                        }
                         Observation::Inconclusive { .. } => false,
                     }
                 {
                     return Err("failed scripted evidence only supports its assigned defect".into());
                 }
-                if !result.verified(&trust.artifacts) {
+                if !result.verified(artifacts) {
                     return Err("QA observation needs a documented outcome and verified artifacts for pass or defect".into());
                 }
             }
@@ -179,6 +249,10 @@ impl Evidence {
         Ok(VerifiedEvidence {
             report: self,
             checks_passed: trust.checks_passed,
+            batch_receipt: trust
+                .batch
+                .as_ref()
+                .map(|batch| batch.receipt_digest.clone()),
         })
     }
 }

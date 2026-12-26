@@ -38,7 +38,7 @@ pub(super) fn new() -> Coordinator {
     })
     .unwrap()
 }
-fn evidence(c: &Candidate, run: u64) -> (Evidence, TrustedProof) {
+pub(super) fn evidence(c: &Candidate, run: u64) -> (Evidence, TrustedProof) {
     let digest = "e".repeat(64);
     let observations = c
         .obligations()
@@ -75,6 +75,7 @@ fn evidence(c: &Candidate, run: u64) -> (Evidence, TrustedProof) {
             checks_passed: true,
             artifacts: BTreeSet::from([digest]),
             product_failures: BTreeSet::new(),
+            batch: None,
         },
     )
 }

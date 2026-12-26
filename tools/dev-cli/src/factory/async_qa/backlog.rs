@@ -118,6 +118,13 @@ pub struct Backlog {
     covered: usize,
     active: Option<Candidate>,
     promotions: Vec<Promotion>,
+    /// Observed protected predecessor awaiting QA of the rebuilt candidate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    requalified_main: Option<String>,
+    /// Main may contain protected work outside integration. Every later
+    /// candidate must retain it through the exact certified merge tree.
+    #[serde(default)]
+    preserve_protected_main: bool,
     /// Certified repairs to preserve until the covered prefix includes them.
     unpropagated: BTreeMap<String, Repair>,
 }
@@ -148,7 +155,9 @@ impl Obligation {
 
 impl Backlog {
     pub(super) fn matches_baseline(&self, tree: &str, evidence: &str) -> bool {
-        self.baseline.tree == tree && self.baseline.evidence_digest == evidence
+        self.requalified_main.is_none()
+            && self.baseline.tree == tree
+            && self.baseline.evidence_digest == evidence
     }
     pub fn from_baseline(baseline: Baseline) -> Result<Self, String> {
         if !valid_sha(&baseline.head)
@@ -164,6 +173,8 @@ impl Backlog {
             covered: 0,
             active: None,
             promotions: Vec::new(),
+            requalified_main: None,
+            preserve_protected_main: false,
             unpropagated: BTreeMap::new(),
         })
     }
@@ -181,9 +192,11 @@ impl Backlog {
     }
 
     pub fn main(&self) -> &str {
-        self.promotions
-            .last()
-            .map_or(&self.baseline.main, |promotion| &promotion.head)
+        self.requalified_main.as_deref().unwrap_or_else(|| {
+            self.promotions
+                .last()
+                .map_or(&self.baseline.main, |promotion| &promotion.head)
+        })
     }
 
     pub fn pending_features(&self) -> usize {
@@ -386,6 +399,32 @@ impl Backlog {
         Ok(candidate)
     }
 
+    pub(super) fn preserves_main(&self) -> bool {
+        self.preserve_protected_main
+    }
+
+    pub(super) fn attach_preserved_main(
+        &mut self,
+        candidate_id: &str,
+        carrier: Carrier,
+        carried: BTreeSet<String>,
+    ) -> Result<&Candidate, String> {
+        if !self.preserves_main() {
+            return Err("protected main has no preservation requirement".into());
+        }
+        let candidate = self.active.as_mut().ok_or("no active QA candidate")?;
+        let missing = candidate
+            .missing_carries()
+            .map(|repair| repair.defect_digest.clone())
+            .collect();
+        if carried != missing {
+            return Err("carry receipt must cover every outstanding certified repair".into());
+        }
+        Self::bind_carrier(candidate, candidate_id, carrier)?;
+        candidate.carried.extend(carried);
+        Ok(candidate)
+    }
+
     fn bind_carrier(
         candidate: &mut Candidate,
         candidate_id: &str,
@@ -408,6 +447,47 @@ impl Backlog {
         Ok(())
     }
 
+    /// Replace the exact candidate after the host proves a trusted protected
+    /// descendant and a clean two-parent merge. Keep the integration prefix
+    /// and its repair history.
+    pub(super) fn requalify_main(
+        &mut self,
+        candidate_id: &str,
+        previous_main: &str,
+        new_main: &str,
+        carrier: Carrier,
+        carried: BTreeSet<String>,
+    ) -> Result<&Candidate, String> {
+        let candidate = self.active.as_mut().ok_or("no active QA candidate")?;
+        let missing: BTreeSet<_> = candidate
+            .missing_carries()
+            .map(|repair| repair.defect_digest.clone())
+            .collect();
+        if candidate.id() != candidate_id
+            || candidate.main != previous_main
+            || !valid_sha(new_main)
+            || new_main == previous_main
+            || new_main == candidate.head
+            || !valid_sha(&carrier.head)
+            || carrier.head == new_main
+            || carrier.head == candidate.head
+            || !valid_sha(&carrier.tree)
+            || carrier.parents != [new_main, candidate.head.as_str()]
+            || carried != missing
+        {
+            return Err("new protected main or replacement candidate does not match".into());
+        }
+        candidate.revision = next_revision(candidate.revision)?;
+        candidate.main = new_main.to_owned();
+        candidate.head = carrier.head.clone();
+        candidate.tree = carrier.tree.clone();
+        candidate.carrier = Some(carrier);
+        candidate.carried.extend(carried);
+        self.requalified_main = Some(new_main.to_owned());
+        self.preserve_protected_main = true;
+        Ok(candidate)
+    }
+
     /// Advance coverage only after the caller verifies the QA receipt, CI and
     /// the protected main update.
     pub fn confirm_promotion(&mut self, promotion: &Promotion) -> Result<(), String> {
@@ -423,7 +503,8 @@ impl Backlog {
             };
         }
         let candidate = self.active.as_ref().ok_or("no active QA candidate")?;
-        let was_known_main = promotion.head == self.baseline.main
+        let was_known_main = promotion.head == self.main()
+            || promotion.head == self.baseline.main
             || self
                 .promotions
                 .iter()
@@ -454,6 +535,7 @@ impl Backlog {
                 .any(|commit| commit.oid == repair.forward_integration)
         });
         self.promotions.push(promotion.clone());
+        self.requalified_main = None;
         Ok(())
     }
 

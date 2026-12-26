@@ -11,7 +11,8 @@ pub(super) fn includes(repo: &std::path::Path, a: &str, b: &str) -> Result<bool,
 mod github;
 mod local;
 pub use git::{carrier, carry_forward};
-pub use github::Github;
+pub(super) use git::{preserve_main, recompose};
+pub use github::{Github, GithubWriter};
 pub use local::Local;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -71,6 +72,19 @@ pub trait Remote {
     fn contains(&mut self, ancestor: &str, head: &str) -> Result<bool, String>;
     fn pull(&mut self, branch: &str) -> Result<Option<Pull>, String>;
     fn checks_passed(&mut self, head: &str) -> Result<bool, String>;
+
+    /// GitHub requires a check on the current test merge. Other providers
+    /// can verify both old ref values in their write.
+    fn merge_pair(&mut self, _: &Target, _: &Pull, _: &str) -> Result<PairGate, String> {
+        Ok(PairGate::Passed)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum PairGate {
+    Await,
+    Publish(String),
+    Passed,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -78,6 +92,13 @@ pub trait Remote {
 pub enum Action {
     PublishRef(Target),
     OpenPull(Target),
+    AuthorizeMerge {
+        target: Target,
+        number: u64,
+        protection: String,
+        test_merge: String,
+        evidence_digest: String,
+    },
     MergePull {
         target: Target,
         number: u64,
@@ -174,10 +195,16 @@ pub fn plan(
     if pull.base != main || pull.state == PullState::Closed {
         return Err("promotion pull request is closed or reports a changed base".into());
     }
-    if evidence_digest.is_none() {
+    let Some(evidence_digest) = evidence_digest else {
         return Ok(Progress::AwaitQa);
+    };
+    if !remote.checks_passed(&target.head)? {
+        return Ok(Progress::AwaitChecks);
     }
-    if pull.state != (PullState::Open { clean: true }) || !remote.checks_passed(&target.head)? {
+    let gate = remote.merge_pair(target, &pull, &evidence_digest)?;
+    if gate == PairGate::Await
+        || (gate == PairGate::Passed && pull.state != (PullState::Open { clean: true }))
+    {
         return Ok(Progress::AwaitChecks);
     }
     if remote.tip("main")?.as_deref() != Some(&main)
@@ -186,6 +213,19 @@ pub fn plan(
         || remote.protection()? != protection
     {
         return Err("promotion inputs changed after required checks".into());
+    }
+    if let PairGate::Publish(test_merge) = gate {
+        if !valid_sha(&test_merge) || test_merge == target.head || test_merge == target.predecessor
+        {
+            return Err("invalid protected test merge identity".into());
+        }
+        return Ok(Progress::Action(Action::AuthorizeMerge {
+            target: target.clone(),
+            number: pull.number,
+            protection,
+            test_merge,
+            evidence_digest,
+        }));
     }
     Ok(Progress::Action(Action::MergePull {
         target: target.clone(),
@@ -239,6 +279,71 @@ pub fn verify_fix_integration(
         return Err("candidate repair is not confirmed on protected integration".into());
     }
     Ok(integration)
+}
+
+/// Authenticated, stable advance of the protected main branch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MainDrift {
+    pub(in crate::factory::async_qa) candidate_id: String,
+    pub(in crate::factory::async_qa) previous_main: String,
+    pub(in crate::factory::async_qa) head: String,
+    pub(in crate::factory::async_qa) tree: String,
+    protection: String,
+}
+
+pub fn observe_drift(
+    target: &Target,
+    remote: &mut impl Remote,
+    publication_armed: bool,
+    merge_armed: bool,
+) -> Result<Option<MainDrift>, String> {
+    let branch = target.branch()?;
+    let protection = remote.protection()?;
+    let head = remote.tip("main")?.ok_or("protected main is unavailable")?;
+    if head == target.predecessor {
+        return Ok(None);
+    }
+    let prior = remote.pull(&branch)?;
+    match prior.as_ref() {
+        Some(pull) if pull.head == target.head && pull.number > 0 => match &pull.state {
+            PullState::Closed => {}
+            PullState::Open { .. } if !merge_armed => {}
+            PullState::Merged(merge)
+                if valid_sha(merge)
+                    && remote.contains(merge, &head)?
+                    && remote.commit(merge)?
+                        == (Commit {
+                            tree: target.tree.clone(),
+                            parents: vec![target.predecessor.clone(), target.head.clone()],
+                        }) =>
+            {
+                return Err(
+                    "historical promotion receipt needs reconciliation before repinning".into(),
+                )
+            }
+            _ => return Err("old promotion pull request can still affect main".into()),
+        },
+        None if !publication_armed && !merge_armed => {}
+        _ => return Err("old promotion outcome is uncertain".into()),
+    }
+    let tree = remote.commit(&head)?.tree;
+    if !valid_sha(&head)
+        || !valid_sha(&tree)
+        || !remote.contains(&target.predecessor, &head)?
+        || !remote.checks_passed(&head)?
+        || remote.tip("main")?.as_deref() != Some(head.as_str())
+        || remote.pull(&branch)? != prior
+        || remote.protection()? != protection
+    {
+        return Err("changed main ancestry, CI or protection remains unverified".into());
+    }
+    Ok(Some(MainDrift {
+        candidate_id: target.candidate_id.clone(),
+        previous_main: target.predecessor.clone(),
+        head,
+        tree,
+        protection,
+    }))
 }
 
 #[cfg(test)]

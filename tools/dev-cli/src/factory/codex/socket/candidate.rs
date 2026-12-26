@@ -104,6 +104,12 @@ impl CandidateLaunch<'_> {
         if let Some(parent) = Path::new(job).parent().filter(|p| *p != Path::new("/")) {
             filesystem[parent.to_str().ok_or(BAD_PATH)?] = json!("deny");
         }
+        // The operator authorizes these tools on this assigned candidate
+        // server only. All other MCP calls still require approval.
+        let approvals = TOOLS
+            .into_iter()
+            .map(|tool| (tool.into(), json!({"approval_mode":"approve"})))
+            .collect::<serde_json::Map<String, Value>>();
         Ok(json!({
             "model": self.model, "modelProvider": "openai", "cwd": source,
             "developerInstructions": self.instructions, "ephemeral": false,
@@ -121,7 +127,8 @@ impl CandidateLaunch<'_> {
                 },
                 "mcp_servers":{"simulator":{
                     "command":bin,"args":["--mcp-relay",self.relay],
-                    "cwd":deployment.join("bin"),"enabled":true,"required":true
+                    "cwd":deployment.join("bin"),"enabled":true,"required":true,
+                    "tool_timeout_sec":240,"enabled_tools":TOOLS,"default_tools_approval_mode":"prompt","tools":approvals
                 }}
             }
         }))

@@ -10,6 +10,9 @@ use std::{
     thread,
 };
 
+mod handoff;
+pub(super) use handoff::Handoff;
+
 fn tart(root: &Path, args: &[&str]) -> Command {
     let mut c = Command::new(root.join("tart.app/Contents/MacOS/tart"));
     c.current_dir(root)
@@ -43,7 +46,7 @@ struct Guest<'a> {
     _lock: File,
     running: Option<Child>,
     online: std::sync::Arc<()>,
-    trace: Option<&'a Trace>,
+    trace: Option<std::sync::Arc<Trace>>,
 }
 impl Guest<'_> {
     fn teardown(&mut self) -> io::Result<()> {
@@ -62,7 +65,7 @@ impl Guest<'_> {
 
 impl Drop for Guest<'_> {
     fn drop(&mut self) {
-        if let Some(trace) = self.trace {
+        if let Some(trace) = self.trace.take() {
             let _ = trace.run(Stage::Teardown, || self.teardown());
         } else {
             let _ = self.teardown();
@@ -223,30 +226,76 @@ fn boot(vm: &mut Guest, job: &Path, permit: &Permit) -> io::Result<()> {
     }
     Err(Error::other("VM agent unavailable"))
 }
-pub(super) fn run(
-    root: &Path,
+pub(super) enum Input<'a> {
+    Standard {
+        swift: &'a [u8],
+        archive: &'a [u8],
+    },
+    Batch {
+        plan: batch::BatchPlan,
+        archive: &'a [u8],
+    },
+}
+
+impl<'a> Input<'a> {
+    pub(super) fn decode(body: &'a [u8]) -> io::Result<Self> {
+        if batch::marked(body) {
+            let (plan, archive) = batch::unpack(body)?;
+            return Ok(Self::Batch { plan, archive });
+        }
+        let (swift, archive) = unpack(body)?;
+        Ok(Self::Standard { swift, archive })
+    }
+
+    fn archive(&self) -> &[u8] {
+        match self {
+            Self::Standard { archive, .. } | Self::Batch { archive, .. } => archive,
+        }
+    }
+}
+
+pub(super) fn run<'a>(
+    root: &'a Path,
     permit: &Permit,
-    body: &[u8],
+    input: &Input<'_>,
     controller: Option<&explore::Controller>,
-    usage: &usage::Usage,
+    usage: &'a usage::Usage,
+    handoff: &mut Handoff<'a>,
     mut admit: impl FnMut() -> io::Result<()>,
 ) -> io::Result<Vec<u8>> {
-    let trace = Trace::default();
-    let result = run_traced(root, permit, body, controller, usage, &mut admit, &trace);
+    let trace = std::sync::Arc::new(Trace::default());
+    let result = run_traced(
+        root, permit, input, controller, usage, handoff, &mut admit, &trace,
+    );
     eprintln!("VM QA host stages {}", trace.json());
     result
 }
 
-fn run_traced(
-    root: &Path,
+#[allow(clippy::too_many_arguments)]
+fn run_traced<'a>(
+    root: &'a Path,
     permit: &Permit,
-    body: &[u8],
+    input: &Input<'_>,
     controller: Option<&explore::Controller>,
-    usage: &usage::Usage,
+    usage: &'a usage::Usage,
+    handoff: &mut Handoff<'a>,
     mut admit: impl FnMut() -> io::Result<()>,
-    trace: &Trace,
+    trace: &std::sync::Arc<Trace>,
 ) -> io::Result<Vec<u8>> {
-    let (swift, archive) = unpack(body)?;
+    if let Input::Batch { plan, archive } = input {
+        if handoff.enabled() {
+            admit()?;
+            return trace.run(Stage::Guest, || {
+                handoff.resume(plan, archive, permit, trace)
+            });
+        }
+    }
+    handoff.start(controller.is_some())?;
+    let archive = input.archive();
+    let digest = match input {
+        Input::Standard { swift, .. } => hex(swift),
+        Input::Batch { plan, .. } => plan.digest(),
+    };
     let queued = Instant::now();
     // Keep the read-only job mounted until the guest relinquishes the slot.
     let dir;
@@ -257,27 +306,38 @@ fn run_traced(
         claim_before(root, permit, &mut admit)
     })?;
     _occupied = usage.claim();
-    vm.trace = Some(trace);
+    vm.trace = Some(trace.clone());
     admit()?;
     eprintln!(
         "VM QA slot={} queue_ms={} source={} journey={}",
         vm.name,
         queued.elapsed().as_millis(),
         hex(archive),
-        hex(swift)
+        digest
     );
     dir = tempfile::tempdir_in(root)?;
     let job = dir.path().join("job");
     fs::create_dir(&job)?;
     fs::write(job.join("source.tar.gz"), archive)?;
-    fs::write(
-        job.join("Journey.swift"),
-        if controller.is_some() {
-            explore::SOURCE
-        } else {
-            swift
-        },
-    )?;
+    match input {
+        Input::Standard { swift, .. } => {
+            fs::write(
+                job.join("Journey.swift"),
+                if controller.is_some() {
+                    explore::SOURCE
+                } else {
+                    swift
+                },
+            )?;
+        }
+        Input::Batch { plan, .. } => {
+            require(
+                controller.is_none(),
+                "candidate batch does not accept interactive control",
+            )?;
+            serde_json::to_writer(File::create(job.join("Batch.json"))?, plan)?;
+        }
+    }
     trace.run(Stage::Clone, || {
         wait(
             tart(root, &["clone", "factory-base", vm.name]).spawn()?,
@@ -294,7 +354,11 @@ fn run_traced(
                     "exec",
                     vm.name,
                     "/Volumes/My Shared Files/kit/factory-vm",
-                    "--guest",
+                    if handoff.enabled() {
+                        "--guest-candidate"
+                    } else {
+                        "--guest"
+                    },
                 ],
             )
             .spawn()?;
@@ -321,18 +385,29 @@ fn run_traced(
                         ],
                     );
                     step.stdin(input);
-                    capture(step, timeout.as_secs(), permit)
+                    capture(step, timeout.as_secs(), permit, MAX_REPLY)
                 },
             );
+            if handoff.enabled() && result.as_deref().is_ok_and(|reply| reply == b"closed") {
+                handoff::stop(&vm, runner, permit)?;
+                handoff.park(vm, dir, _occupied, archive);
+                return result;
+            }
             let _ = runner.kill();
             let _ = runner.wait();
             return result;
         }
-        collect(root, vm.name, permit, queued)
+        collect(root, vm.name, permit, queued, input)
     })
 }
 
-fn collect(root: &Path, name: &str, permit: &Permit, queued: Instant) -> io::Result<Vec<u8>> {
+fn collect(
+    root: &Path,
+    name: &str,
+    permit: &Permit,
+    queued: Instant,
+    input: &Input<'_>,
+) -> io::Result<Vec<u8>> {
     let exec = tart(
         root,
         &[
@@ -342,7 +417,19 @@ fn collect(root: &Path, name: &str, permit: &Permit, queued: Instant) -> io::Res
             "--guest",
         ],
     );
-    let reply = capture(exec, 1200, permit)?;
+    if let Input::Batch { plan, .. } = input {
+        let bytes = capture(exec, batch::GUEST_TIMEOUT, permit, batch::MAX_BATCH_REPLY)?;
+        let reply: batch::BatchReply = serde_json::from_slice(&bytes)?;
+        reply.validate(plan)?;
+        let passed = reply.scenarios.iter().filter(|s| s.evidence.passed).count();
+        eprintln!(
+            "VM QA slot={name} completed_journeys={} passed_journeys={passed} elapsed_ms={}",
+            reply.scenarios.len(),
+            queued.elapsed().as_millis()
+        );
+        return Ok(bytes);
+    }
+    let reply = capture(exec, 1200, permit, MAX_REPLY)?;
     let evidence: Evidence = serde_json::from_slice(&reply)?;
     eprintln!(
         "VM QA slot={} reported_pass={} attachments={} elapsed_ms={}",
@@ -354,13 +441,13 @@ fn collect(root: &Path, name: &str, permit: &Permit, queued: Instant) -> io::Res
     Ok(reply)
 }
 
-fn capture(mut exec: Command, timeout: u64, permit: &Permit) -> io::Result<Vec<u8>> {
+fn capture(mut exec: Command, timeout: u64, permit: &Permit, limit: usize) -> io::Result<Vec<u8>> {
     let mut child = exec.stdout(Stdio::piped()).spawn()?;
     let stdout = child.stdout.take().unwrap();
     let reader = thread::spawn(move || {
         let mut buf = Vec::new();
-        stdout.take(MAX_REPLY as u64 + 1).read_to_end(&mut buf)?;
-        require(buf.len() <= MAX_REPLY, "VM reply exceeded limit")?;
+        stdout.take(limit as u64 + 1).read_to_end(&mut buf)?;
+        require(buf.len() <= limit, "VM reply exceeded limit")?;
         Ok::<_, Error>(buf)
     });
     wait(child, timeout, permit)?;

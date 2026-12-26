@@ -1,4 +1,4 @@
-use super::{Commit, Target};
+use super::{Commit, MainDrift, Target};
 use crate::factory::{
     async_qa::backlog::{Candidate, Carrier},
     github::valid_sha,
@@ -111,22 +111,87 @@ pub fn carry_forward(
     {
         return Err("repair carry does not match the certified history".into());
     }
-    let mut carried = BTreeSet::new();
-    for repair in candidate.missing_carries() {
-        let commit = object(repo, &repair.head)?;
-        if commit.tree != repair.tree
-            || commit.parents.first() != Some(&repair.first_parent)
-            || !contains(repo, &repair.head, &target.predecessor)?
-            || !carried.insert(repair.defect_digest.clone())
-        {
-            return Err("certified main does not contain the recorded repair".into());
-        }
-    }
+    let carried = verified_carries(repo, candidate, &target.predecessor)?;
     if carried.is_empty() {
         return Err("no previously certified repairs need carrying".into());
     }
     let tree = clean_merge_tree(repo, &target)?;
     Ok((build_commit(repo, &target, &tree)?, carried))
+}
+
+/// Use the new main as the first parent and preserve the entire original
+/// candidate on the second. A conflict leaves the old candidate fenced.
+pub(in crate::factory::async_qa) fn recompose(
+    repo: &Path,
+    candidate: &Candidate,
+    drift: &MainDrift,
+) -> Result<(Carrier, BTreeSet<String>), String> {
+    let target = Target {
+        candidate_id: candidate.id(),
+        predecessor: drift.head.clone(),
+        head: candidate.head.clone(),
+        tree: candidate.tree.clone(),
+    };
+    target.branch()?;
+    if drift.candidate_id != target.candidate_id
+        || drift.previous_main != candidate.main
+        || object(repo, &target.predecessor)?.tree != drift.tree
+        || object(repo, &target.head)?.tree != target.tree
+        || !contains(repo, &candidate.main, &target.predecessor)?
+        || !contains(repo, &candidate.base, &target.predecessor)?
+        || !contains(repo, candidate.source(), &target.head)?
+    {
+        return Err("main requalification does not match the exact Git objects".into());
+    }
+    let carried = verified_carries(repo, candidate, &target.predecessor)?;
+    let tree = clean_merge_tree(repo, &target)?;
+    if tree == drift.tree {
+        return Err(
+            "new main already contains the candidate tree; reconcile prior delivery".into(),
+        );
+    }
+    Ok((build_commit(repo, &target, &tree)?, carried))
+}
+
+pub(in crate::factory::async_qa) fn preserve_main(
+    repo: &Path,
+    candidate: &Candidate,
+) -> Result<(Carrier, BTreeSet<String>), String> {
+    let target = Target {
+        candidate_id: candidate.id(),
+        predecessor: candidate.main.clone(),
+        head: candidate.head.clone(),
+        tree: candidate.tree.clone(),
+    };
+    target.branch()?;
+    if object(repo, &target.head)?.tree != target.tree
+        || !contains(repo, &candidate.base, &target.predecessor)?
+        || !contains(repo, candidate.source(), &target.head)?
+    {
+        return Err("could not preserve the certified main tree".into());
+    }
+    let carried = verified_carries(repo, candidate, &target.predecessor)?;
+    let tree = clean_merge_tree(repo, &target)?;
+    Ok((build_commit(repo, &target, &tree)?, carried))
+}
+
+fn verified_carries(
+    repo: &Path,
+    candidate: &Candidate,
+    main: &str,
+) -> Result<BTreeSet<String>, String> {
+    let mut carried = BTreeSet::new();
+    for repair in candidate.missing_carries() {
+        let commit = object(repo, &repair.head)?;
+        if commit.tree != repair.tree
+            || commit.parents.first() != Some(&repair.first_parent)
+            || !contains(repo, &repair.head, main)?
+            || !carried.insert(repair.defect_digest.clone())
+        {
+            return Err("protected main does not contain the recorded repair".into());
+        }
+    }
+    Ok(carried)
 }
 
 fn clean_merge_tree(repo: &Path, target: &Target) -> Result<String, String> {
@@ -141,7 +206,7 @@ fn clean_merge_tree(repo: &Path, target: &Target) -> Result<String, String> {
         .output()
         .map_err(|_| "Git could not merge the previous release into the next prefix")?;
     if output.status.code() == Some(1) {
-        return Err("previously certified repairs conflict with the next prefix".into());
+        return Err("protected main conflicts with the pinned candidate".into());
     }
     let tree = checked(output)?;
     if !valid_sha(&tree) {

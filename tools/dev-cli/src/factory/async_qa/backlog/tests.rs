@@ -374,3 +374,57 @@ fn certified_fix_carries_until_its_forward_merge_is_covered() {
 fn revision_counter_exhaustion_is_refused() {
     assert!(next_revision(u64::MAX).is_err());
 }
+
+#[test]
+fn drift_requalification_keeps_exact_prefix_and_only_carries_trusted_ancestry() {
+    let mut state = begin();
+    state.ingest(&[commit(2, &[1], 10)]).unwrap();
+    let captured = state.plan(610).unwrap().unwrap().clone();
+    let new_main = oid(902);
+    let carrier = Carrier {
+        head: oid(903),
+        tree: oid(1903),
+        parents: vec![new_main.clone(), captured.head.clone()],
+    };
+    let id = captured.id();
+    assert!(state
+        .attach_preserved_main(&id, carrier.clone(), BTreeSet::new())
+        .is_err());
+    let mut wrong = carrier.clone();
+    wrong.parents.reverse();
+    assert!(state
+        .requalify_main(&id, &captured.main, &new_main, wrong, BTreeSet::new())
+        .is_err());
+    assert!(state
+        .requalify_main(
+            "a stale id",
+            &captured.main,
+            &new_main,
+            carrier.clone(),
+            BTreeSet::new()
+        )
+        .is_err());
+    assert!(state
+        .requalify_main(
+            &id,
+            &captured.main,
+            &new_main,
+            carrier.clone(),
+            BTreeSet::from(["unexpected".into()])
+        )
+        .is_err());
+    let rebuilt = state
+        .requalify_main(&id, &captured.main, &new_main, carrier, BTreeSet::new())
+        .unwrap()
+        .clone();
+    assert_eq!(rebuilt.source(), captured.source());
+    assert_eq!(rebuilt.commits, captured.commits);
+    assert_eq!(rebuilt.main, new_main);
+    assert!(state.preserves_main());
+    assert_eq!(restart(&state), state);
+    assert!(state.confirm_promotion(&landed(&captured, 904)).is_err());
+    state.confirm_promotion(&landed(&rebuilt, 904)).unwrap();
+    assert_eq!(state.main(), oid(904));
+    assert_eq!(state.integration_base(), captured.source());
+    assert!(state.preserves_main());
+}

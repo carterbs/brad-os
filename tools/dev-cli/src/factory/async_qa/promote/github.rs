@@ -1,10 +1,10 @@
-//! Fixed-repository authenticated observations. GitHub's merge endpoint only
-//! fences the head. A conditional writer for main requires a separately proven
-//! base fence, so this adapter exposes observations only.
+//! Fixed-repository authenticated observations and protected candidate promotion.
+mod writer;
 use super::{git, Commit, Pull, PullState, Remote};
 use crate::factory::github::{self, valid_sha, BRADOS, CHECKS};
 use serde_json::Value;
 use std::{path::Path, time::Instant};
+pub use writer::GithubWriter;
 
 pub struct Github<'a, F> {
     get: F,

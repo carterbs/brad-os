@@ -9,6 +9,10 @@ use crate::factory::{
 use serde_json::Value;
 use std::collections::BTreeSet;
 
+mod batch;
+pub(super) use batch::record_batch;
+pub(in crate::factory) use batch::{candidate_batch, BatchArtifacts};
+
 #[derive(Serialize, Deserialize)]
 pub(super) struct Bundle {
     pub name: String,
@@ -17,6 +21,7 @@ pub(super) struct Bundle {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Transcript {
     run: u64,
     binding: String,
@@ -182,7 +187,7 @@ fn path(root: &Path, id: u64) -> PathBuf {
 
 pub(super) fn begin(root: &Path, id: u64) -> io::Result<()> {
     // A failed retry cannot silently fall back to the previous successful run.
-    fs::write(path(root, id).join("latest"), b"pending")
+    write_latest(&path(root, id), b"pending")
 }
 
 pub(super) fn record(
@@ -211,16 +216,41 @@ pub(super) fn record(
         journey: journey.into(),
         reply: STANDARD.encode(reply),
     })?;
-    let dir = path(root, id);
-    let digest = hex(&data);
-    let mut temp = tempfile::NamedTempFile::new_in(&dir)?;
-    temp.write_all(&data)?;
+    persist(&path(root, id), &data)
+}
+
+fn write_latest(dir: &Path, pointer: &[u8]) -> io::Result<()> {
+    let mut latest = tempfile::NamedTempFile::new_in(dir)?;
+    latest.write_all(pointer)?;
+    latest.as_file().sync_all()?;
+    latest.persist(dir.join("latest"))?;
+    File::open(dir)?.sync_all()
+}
+
+fn persist(dir: &Path, data: &[u8]) -> io::Result<()> {
+    let digest = hex(data);
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    temp.write_all(data)?;
     temp.as_file().sync_all()?;
     temp.persist(dir.join(&digest))?;
-    let mut latest = tempfile::NamedTempFile::new_in(&dir)?;
-    latest.write_all(digest.as_bytes())?;
-    latest.persist(dir.join("latest"))?;
-    Ok(())
+    write_latest(dir, digest.as_bytes())
+}
+
+fn read_receipt(dir: &Path, max_length: usize) -> io::Result<(String, Vec<u8>)> {
+    let digest = fs::read_to_string(dir.join("latest"))?;
+    require(
+        digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()),
+        "no current receipt",
+    )?;
+    let mut bytes = Vec::new();
+    File::open(dir.join(&digest))?
+        .take(max_length as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    require(
+        bytes.len() <= max_length && hex(&bytes) == digest,
+        "changed VM evidence",
+    )?;
+    Ok((digest, bytes))
 }
 
 struct Loaded {
@@ -231,13 +261,7 @@ struct Loaded {
 }
 
 fn load(dir: &Path, id: u64, session: &str, tree: &str) -> io::Result<Loaded> {
-    let digest = fs::read_to_string(dir.join("latest"))?;
-    require(
-        digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()),
-        "no current receipt",
-    )?;
-    let bytes = fs::read(dir.join(&digest))?;
-    require(hex(&bytes) == digest, "changed VM evidence")?;
+    let (_, bytes) = read_receipt(dir, 2 * MAX_REPLY + MAX_TEST)?;
     let t: Transcript = serde_json::from_slice(&bytes)?;
     require(
         t.run == id && t.binding == hex(session.as_bytes()) && t.tree == tree,
@@ -303,6 +327,46 @@ enum Check {
     Receipt(Loaded),
 }
 
+struct GitSource {
+    directory: tempfile::TempDir,
+    deadline: Instant,
+}
+
+impl GitSource {
+    fn fetch(sha: &str, remote: &str) -> Result<Self, String> {
+        let git = Self {
+            directory: tempfile::tempdir().map_err(|_| "VM verification directory unavailable")?,
+            deadline: Instant::now() + Duration::from_secs(40),
+        };
+        git.run(&["init", "--bare", "--template="])?;
+        git.run(&[
+            "fetch",
+            "--no-tags",
+            "--no-recurse-submodules",
+            "--depth=1",
+            remote,
+            sha,
+        ])?;
+        Ok(git)
+    }
+
+    fn run(&self, args: &[&str]) -> Result<Vec<u8>, String> {
+        bounded_git(
+            self.directory.path(),
+            args,
+            0,
+            self.deadline,
+            MAX_SOURCE as u64,
+        )
+        .ok_or_else(|| "VM verification Git unavailable".to_owned())
+    }
+
+    fn metadata(&self, sha: &str) -> Result<String, String> {
+        String::from_utf8(self.run(&["show", "-s", "--format=%T%n%B", sha])?)
+            .map_err(|_| "invalid candidate metadata".into())
+    }
+}
+
 fn check_git(
     dir: &Path,
     id: u64,
@@ -314,23 +378,8 @@ fn check_git(
     if !valid_sha(sha) {
         return Ok(Check::Missing);
     }
-    let tmp = tempfile::tempdir().map_err(|_| "VM verification directory unavailable")?;
-    let until = Instant::now() + Duration::from_secs(40);
-    let git = |args: &[&str]| {
-        bounded_git(tmp.path(), args, 0, until, MAX_SOURCE as u64)
-            .ok_or_else(|| "VM verification Git unavailable".to_owned())
-    };
-    git(&["init", "--bare", "--template="])?;
-    git(&[
-        "fetch",
-        "--no-tags",
-        "--no-recurse-submodules",
-        "--depth=1",
-        remote,
-        sha,
-    ])?;
-    let raw = git(&["show", "-s", "--format=%T%n%B", sha])?;
-    let text = std::str::from_utf8(&raw).map_err(|_| "invalid candidate metadata")?;
+    let git = GitSource::fetch(sha, remote)?;
+    let text = git.metadata(sha)?;
     let (tree, message) = text.split_once('\n').ok_or("missing candidate tree")?;
     if !valid_sha(tree)
         || matches!(requirement, Requirement::Candidate(expected) if tree != expected)
@@ -354,7 +403,7 @@ fn check_git(
         return Ok(Check::Missing);
     };
     if (matches!(requirement, Requirement::Ordinary { .. }) && !loaded.product_failures.is_empty())
-        || hex(&git(&archive_args(tree, loaded.core))?) != loaded.archive
+        || hex(&git.run(&archive_args(tree, loaded.core))?) != loaded.archive
     {
         return Ok(Check::Missing);
     }
@@ -382,7 +431,7 @@ fn verify_git(
     ))
 }
 
-#[derive(Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(in crate::factory) struct CandidateArtifacts {
     pub digests: BTreeSet<String>,
     pub product_failures: BTreeSet<String>,
@@ -420,19 +469,23 @@ pub(in crate::factory) fn candidate_artifacts(
     };
     let evidence: Evidence =
         serde_json::from_slice(&receipt.reply).map_err(|_| "unreadable candidate evidence")?;
+    Ok(CandidateArtifacts {
+        digests: artifact_digests(&evidence)?,
+        product_failures: receipt.product_failures,
+    })
+}
+
+fn artifact_digests(evidence: &Evidence) -> Result<BTreeSet<String>, String> {
     let mut digests = BTreeSet::from([hex(evidence.log.as_bytes())]);
-    for image in evidence.images {
+    for image in &evidence.images {
         digests.insert(hex(&STANDARD
             .decode(image)
             .map_err(|_| "unreadable candidate attachment")?));
     }
-    if let Some(core) = evidence.core {
+    if let Some(core) = &evidence.core {
         digests.insert(hex(core.as_bytes()));
     }
-    Ok(CandidateArtifacts {
-        digests,
-        product_failures: receipt.product_failures,
-    })
+    Ok(digests)
 }
 
 pub(in crate::factory) fn verified(s: &Snapshot, id: u64, sha: &str) -> Result<bool, String> {

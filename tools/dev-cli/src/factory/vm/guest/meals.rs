@@ -4,12 +4,19 @@ use super::*;
 use serde_json::{json, Value};
 use std::net::{SocketAddr, TcpListener};
 
-pub(super) fn configure(api: &mut Command) -> io::Result<()> {
+pub(super) fn configure(api: &mut Command) -> io::Result<Option<Server>> {
+    let mut service = None;
     install(
         api,
         &fs::read_to_string("Journey/Checks/Journey.swift")?,
-        listen,
-    )
+        || {
+            let listener = listen()?;
+            let endpoint = listener.endpoint;
+            service = Some(listener);
+            Ok(endpoint)
+        },
+    )?;
+    Ok(service)
 }
 
 fn install(
@@ -43,22 +50,60 @@ globalThis.fetch = (url, options) => {{
     Ok(())
 }
 
-fn listen() -> io::Result<SocketAddr> {
+pub(super) struct Server {
+    endpoint: SocketAddr,
+    stop: std::sync::mpsc::Sender<()>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.stop.send(());
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn listen() -> io::Result<Server> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let endpoint = listener.local_addr()?;
-    std::thread::Builder::new()
+    listener.set_nonblocking(true)?;
+    let (stop, receiver) = std::sync::mpsc::channel();
+    let worker = std::thread::Builder::new()
         .name("synthetic-jev".into())
         .spawn(move || {
-            for client in listener.incoming().map_while(Result::ok) {
-                let timeout = Some(Duration::from_secs(3));
-                if client.set_read_timeout(timeout).is_ok()
-                    && client.set_write_timeout(timeout).is_ok()
-                {
-                    let _ = serve(&client, &client);
+            while matches!(
+                receiver.try_recv(),
+                Err(std::sync::mpsc::TryRecvError::Empty)
+            ) {
+                match listener.accept() {
+                    Ok((client, _)) => {
+                        let timeout = Some(Duration::from_secs(3));
+                        if client.set_nonblocking(false).is_ok()
+                            && client.set_read_timeout(timeout).is_ok()
+                            && client.set_write_timeout(timeout).is_ok()
+                        {
+                            let _ = serve(&client, &client);
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        if !matches!(
+                            receiver.recv_timeout(Duration::from_millis(25)),
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                        ) {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
                 }
             }
         })?;
-    Ok(endpoint)
+    Ok(Server {
+        endpoint,
+        stop,
+        worker: Some(worker),
+    })
 }
 
 // This listener is inside one disposable guest, for one client. Node fetch
@@ -189,6 +234,23 @@ fn answers(request: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn synthetic_meals_listener_drops_at_scenario_end() {
+        let server = listen().unwrap();
+        let endpoint = server.endpoint;
+        let mut client = std::net::TcpStream::connect(endpoint).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        client.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 400 Bad Request"));
+        drop(server);
+        assert!(std::net::TcpStream::connect(endpoint).is_err());
+    }
 
     fn body() -> Value {
         let mut body = json!({

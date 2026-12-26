@@ -16,6 +16,8 @@ impl Drop for Daemon {
     }
 }
 
+const UNLISTED: &str = "simulator_unlisted_fixture";
+
 fn fixture_relay(f: &Fixture) -> PathBuf {
     let executable = f.deployment.join("bin/factory-vm");
     fs::write(
@@ -38,13 +40,15 @@ for line in sys.stdin:
     elif method == "tools/list":
         result = {{"tools":[{{"name":name,"inputSchema":{{"type":"object"}}}} for name in {}]}}
     elif method == "tools/call":
-        pathlib.Path("tool-executed").touch()
-        result = {{"content":[{{"type":"text","text":"fixture invoked"}}],"isError":False}}
+        name = req["params"]["name"]
+        with pathlib.Path("tool-executed").open("a") as executed:
+            executed.write(name + "\n")
+        result = {{"content":[{{"type":"text","text":"fixture invoked " + name}}],"isError":False}}
     else:
         result = {{}}
     print(json.dumps({{"jsonrpc":"2.0","id":req["id"],"result":result}}), flush=True)
 "#,
-            json!(TOOLS)
+            json!(TOOLS.into_iter().chain([UNLISTED]).collect::<Vec<_>>())
         ),
     )
     .unwrap();
@@ -52,11 +56,11 @@ for line in sys.stdin:
     f.deployment.join("bin/tool-executed")
 }
 
-fn fixture_provider(gateway: TcpListener, failure: &str) {
+fn fixture_provider(gateway: TcpListener, steps: &[(&str, String)]) {
     gateway.set_nonblocking(true).unwrap();
     let deadline = Instant::now() + Duration::from_secs(24);
     let mut post = 0;
-    while post < 2 {
+    while post <= steps.len() {
         assert!(Instant::now() < deadline, "fixture model request timed out");
         let mut stream = match gateway.accept() {
             Ok((stream, _)) => stream,
@@ -100,26 +104,46 @@ fn fixture_provider(gateway: TcpListener, failure: &str) {
         let mut body = vec![0; length];
         reader.read_exact(&mut body).unwrap();
         let request: Value = serde_json::from_slice(&body).unwrap();
-        post += 1;
-        let item = if post == 1 {
-            assert!(request["tools"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|t| t["type"] == "namespace" && t["name"] == "mcp__simulator"));
-            json!({"id":"fixture_tool","type":"function_call","namespace":"mcp__simulator",
-                "name":"simulator_start","call_id":"call_start","arguments":"{}","status":"completed"})
-        } else {
-            assert!(request["input"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|item| item["type"] == "function_call_output"
-                    && item["call_id"] == "call_start"
-                    && item["output"].to_string().contains(failure)));
-            json!({"id":"fixture_message","type":"message","role":"assistant","status":"completed",
-                "content":[{"type":"output_text","text":"{\"result\":\"incomplete\"}"}]})
+        let namespaces = request["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|tool| tool["type"] == "namespace")
+            .collect::<Vec<_>>();
+        let [simulator] = namespaces.as_slice() else {
+            panic!("expected only simulator MCP")
         };
+        assert_eq!(simulator["name"], "mcp__simulator");
+        let names = simulator["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(names, TOOLS.into_iter().collect());
+
+        if post > 0 {
+            let id = format!("call-{}", post - 1);
+            let (_, expected) = &steps[post - 1];
+            let input = request["input"].as_array().unwrap();
+            let output = input
+                .iter()
+                .find(|item| item["type"] == "function_call_output" && item["call_id"] == id)
+                .expect("tool call returned no result");
+            assert!(
+                output["output"].to_string().contains(expected),
+                "fixture result did not contain {expected}: {}",
+                output["output"]
+            );
+        }
+        let item = if let Some((tool, _)) = steps.get(post) {
+            json!({"id":format!("fixture_tool_{post}"),"type":"function_call","namespace":"mcp__simulator",
+                "name":tool,"call_id":format!("call-{post}"),"arguments":"{}","status":"completed"})
+        } else {
+            json!({"id":"fixture_message","type":"message","role":"assistant","status":"completed",
+                "content":[{"type":"output_text","text":"{\"result\":\"fixture complete\"}"}]})
+        };
+        post += 1;
         let id = format!("fixture_response_{post}");
         write!(
             stream,
@@ -194,14 +218,22 @@ fn pinned_app_server_denies_unapproved_simulator_start() {
         let gateway = TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}/v1", gateway.local_addr().unwrap());
         let (mut socket, _server) = isolated_server(&f, &endpoint);
-        let provider = thread::spawn(move || fixture_provider(gateway, expected));
+        let provider = thread::spawn(move || {
+            fixture_provider(gateway, &[("simulator_start", expected.into())]);
+        });
 
         let mut ask = f.request();
         ask.model = "gpt-5.4";
         ask.schema = json!({"type":"object","additionalProperties":false,"required":["result"],
             "properties":{"result":{"type":"string"}}});
         let mut settings = ask.configure(&f.deployment, &f.home).unwrap();
-        // Only the synthetic fixture requests a prompt on the second run.
+        // Remove the exact grant in this fixture to reproduce an unapproved
+        // start under both policies. The real candidate retains its allowance.
+        settings["config"]["mcp_servers"]["simulator"]["tools"]
+            .as_object_mut()
+            .unwrap()
+            .remove("simulator_start")
+            .unwrap();
         settings["approvalPolicy"] = json!(policy);
         let started = socket.call("thread/start", settings).unwrap();
         assert_eq!(started["approvalPolicy"], policy);
@@ -251,4 +283,70 @@ fn pinned_app_server_denies_unapproved_simulator_start() {
         assert!(!marker.exists(), "unapproved simulator tool executed");
         provider.join().unwrap();
     }
+}
+
+#[test]
+#[ignore = "requires pinned local Codex, macOS sandbox and loopback"]
+fn pinned_independent_qa_runs_only_the_eleven_explicitly_approved_tools() {
+    let f = Fixture::new();
+    let marker = fixture_relay(&f);
+    let gateway = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/v1", gateway.local_addr().unwrap());
+    let (mut socket, _server) = isolated_server(&f, &endpoint);
+    let provider = thread::spawn(move || {
+        let mut steps = TOOLS
+            .into_iter()
+            .map(|tool| (tool, format!("fixture invoked {tool}")))
+            .collect::<Vec<_>>();
+        // A scripted model can try an action even though it was never exposed.
+        steps.push((UNLISTED, "unsupported call".into()));
+        fixture_provider(gateway, &steps);
+    });
+
+    let mut ask = f.request();
+    ask.model = "gpt-5.4";
+    ask.schema = json!({"type":"object","additionalProperties":false,"required":["result"],
+        "properties":{"result":{"type":"string"}}});
+    let (thread_id, turn) = socket
+        .launch_candidate_at(ask, &f.deployment, &f.home, |_| Ok("fixture-armed".into()))
+        .unwrap();
+    let binding = Binding::new(1, thread_id, turn).unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(24);
+    loop {
+        assert!(Instant::now() < deadline, "fixture turn timed out");
+        match socket.read(binding.thread()) {
+            Ok(view) => {
+                assert!(socket.candidate_events(&binding).is_ok());
+                assert!(socket.events().is_empty(), "unexpected approval prompt");
+                if snapshot::terminal(&view, binding.thread(), binding.turn()).is_ok() {
+                    let called = view["turns"][0]["items"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|item| {
+                            item["type"] == "mcpToolCall"
+                                && item["server"] == "simulator"
+                                && item["status"] == "completed"
+                                && item["error"].is_null()
+                        })
+                        .map(|item| item["tool"].as_str().unwrap())
+                        .collect::<Vec<_>>();
+                    assert_eq!(called, TOOLS);
+                    break;
+                }
+            }
+            Err(e) if e == RPC_REJECTED => (),
+            Err(e) => panic!("{e}"),
+        }
+        thread::sleep(Duration::from_millis(40));
+    }
+    assert_eq!(
+        fs::read_to_string(marker)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        TOOLS
+    );
+    provider.join().unwrap();
 }

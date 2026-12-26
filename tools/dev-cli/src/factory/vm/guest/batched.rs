@@ -31,24 +31,31 @@ impl Drop for Process {
     }
 }
 
-pub(super) struct Backend(Vec<Process>);
+pub(super) struct Backend {
+    processes: Vec<Process>,
+    pub(super) meals: Option<meals::Server>,
+}
 
 impl Backend {
     pub(super) fn new() -> Self {
-        Self(Vec::with_capacity(3))
+        Self {
+            processes: Vec::with_capacity(3),
+            meals: None,
+        }
     }
 
     pub(super) fn start(&mut self, command: Command) -> io::Result<()> {
-        self.0.push(Process::spawn(command)?);
+        self.processes.push(Process::spawn(command)?);
         Ok(())
     }
 
-    fn stop(self) -> io::Result<()> {
+    pub(super) fn stop(self) -> io::Result<()> {
         // Stop clients before starting a fresh emulator and API. A process
         // reported as stopped must also have released its loopback port.
-        for mut service in self.0.into_iter().rev() {
+        for mut service in self.processes.into_iter().rev() {
             service.stop()?;
         }
+        drop(self.meals);
         for port in [18221, 18223, 18224] {
             match std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)) {
                 Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => (),
@@ -94,22 +101,52 @@ fn reset(
 }
 
 pub(super) fn drive(id: &str, dest: &str, backend: Backend, trace: &Trace) -> io::Result<()> {
+    drive_until_stop(id, dest, backend, trace, false).map(drop)
+}
+
+pub(super) fn drive_candidate(
+    id: &str,
+    dest: &str,
+    backend: Backend,
+    trace: &Trace,
+) -> io::Result<Backend> {
+    drive_until_stop(id, dest, backend, trace, true)
+}
+
+fn drive_until_stop(
+    id: &str,
+    dest: &str,
+    backend: Backend,
+    trace: &Trace,
+    candidate: bool,
+) -> io::Result<Backend> {
     trace.with_log(Stage::PhoneUi, "qa.log", || {
         logged(phone_test_command("build-for-testing", dest), false)
     })?;
     let runner = launch_runner(dest)?;
     let phone = Path::new("explore-phone");
     fs::write(phone, id)?;
+    if candidate {
+        File::options()
+            .create_new(true)
+            .write(true)
+            .open("candidate-diagnostic")?;
+    }
     let mut session = Some((runner, backend));
     let mut generation = 0;
     loop {
-        let (runner, _) = session.as_mut().unwrap();
+        let (runner, _) = session.as_mut().expect("active diagnostic runner");
         require(
             runner.child.try_wait()?.is_none(),
             "exploratory XCTest exited",
         )?;
+        if candidate && Path::new("candidate-handoff").try_exists()? {
+            let (mut runner, backend) = session.take().expect("active diagnostic runner");
+            runner.stop()?;
+            return Ok(backend);
+        }
         serve_reset(Path::new("."), &mut generation, || {
-            let (runner, backend) = session.take().unwrap();
+            let (runner, backend) = session.take().expect("active diagnostic runner");
             session = Some(reset(id, dest, runner, backend)?);
             Ok(())
         })?;

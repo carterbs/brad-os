@@ -17,8 +17,10 @@ pub(in crate::factory) use enrolled::EnrolledLaunch;
 mod review;
 pub(in crate::factory) use review::CriterionReceipt;
 mod scripted;
-pub use scripted::ScriptedRun;
-pub(in crate::factory) use scripted::{read_receipts, ScriptedJourney};
+pub(in crate::factory) use scripted::{
+    batch_plan, read_receipts, read_warm_receipts, ScriptedJourney, WarmJourney, WarmRun,
+};
+pub use scripted::{ReviewedScenario, ScriptedRun};
 
 #[cfg(test)]
 mod combined;

@@ -363,6 +363,7 @@ fn candidate_checkout_reaches_pinned_app_server_with_the_expected_mcp() {
         qa_run: 55,
         checks_passed: true,
         product_failures: BTreeSet::new(),
+        batch: None,
         artifacts: artifacts.clone(),
     };
     let review = run

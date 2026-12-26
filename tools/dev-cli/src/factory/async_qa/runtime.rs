@@ -87,15 +87,35 @@ impl Coordinator {
     }
 }
 
-/// Consume only actual App Server tool items from the verified terminal turn.
-/// Model text is never a substitute for a successful start and visible frame.
-fn explored(thread: &serde_json::Value) -> Result<(), String> {
+fn diagnostic_index(item: &serde_json::Value) -> Option<u32> {
+    let parts = &item["result"]["content"];
+    if parts[1]["type"] != "image"
+        || parts[1]["mimeType"] != "image/png"
+        || parts[1]["data"].as_str().is_none_or(str::is_empty)
+    {
+        return None;
+    }
+    parts[0]["text"]
+        .as_str()?
+        .lines()
+        .next()?
+        .strip_prefix("Diagnostic frame ")?
+        .parse()
+        .ok()
+}
+
+/// Inspect the assigned App Server turn, never model-authored text. A reset
+/// supplies its own fresh frame. A second cold launch cannot replace a reset.
+fn explored(thread: &serde_json::Value, required: usize) -> Result<(), String> {
     let items = thread["turns"]
         .as_array()
         .and_then(|turns| turns.last())
         .and_then(|turn| turn["items"].as_array())
         .ok_or("missing exploration transcript")?;
     let mut started = false;
+    let mut closed = false;
+    let mut last = None;
+    let mut scenarios = 0;
     for item in items {
         if item["type"] != "mcpToolCall" || item["server"] != "simulator" {
             continue;
@@ -103,55 +123,71 @@ fn explored(thread: &serde_json::Value) -> Result<(), String> {
         let successful = item["status"] == "completed"
             && item["error"].is_null()
             && item["result"]["isError"] != true;
-        if item["tool"] == "simulator_start" {
-            if !successful
-                || item["arguments"] != serde_json::json!({})
-                || item["result"]["content"][0]["text"] != "starting"
-            {
-                return Err("simulator_start_unavailable".into());
+        let valid = successful && item["arguments"] == serde_json::json!({});
+        match item["tool"].as_str() {
+            Some("simulator_start") => {
+                if started || !valid || item["result"]["content"][0]["text"] != "starting" {
+                    return Err("simulator_start_unavailable".into());
+                }
+                started = true;
             }
-            started = true;
-        } else if started && successful && item["tool"] == "simulator_inspect" {
-            let parts = &item["result"]["content"];
-            if parts[0]["text"]
-                .as_str()
-                .is_some_and(|s| s.starts_with("Diagnostic frame "))
-                && parts[1]["type"] == "image"
-                && parts[1]["mimeType"] == "image/png"
-                && parts[1]["data"]
-                    .as_str()
-                    .is_some_and(|data| !data.is_empty())
-            {
-                return Ok(());
+            Some("simulator_stop") => {
+                if !started || closed || !valid || item["result"]["content"][0]["text"] != "closed"
+                {
+                    return Err("simulator_stop_unconfirmed".into());
+                }
+                closed = true;
             }
+            Some("simulator_reset") => {
+                let current = diagnostic_index(item);
+                if closed || !valid || last.is_none() || current <= last {
+                    return Err("simulator_reset_unconfirmed".into());
+                }
+                last = current;
+                scenarios += 1;
+            }
+            Some("simulator_inspect") if started && !closed && successful => {
+                if let Some(index) = diagnostic_index(item) {
+                    last = last.max(Some(index));
+                    scenarios = scenarios.max(1);
+                }
+            }
+            _ => {}
         }
     }
-    Err(if started {
-        "simulator_frame_unavailable"
-    } else {
-        "simulator_start_unavailable"
+    if !started {
+        return Err("simulator_start_unavailable".into());
     }
-    .into())
+    if last.is_none() {
+        return Err("simulator_frame_unavailable".into());
+    }
+    if !closed {
+        return Err("simulator_stop_unconfirmed".into());
+    }
+    if required == 0 || scenarios < required {
+        return Err("simulator_reset_unconfirmed".into());
+    }
+    Ok(())
 }
 
 fn answer(
     socket: &mut Socket,
     binding: &Binding,
     until: Instant,
-    exploration: bool,
+    exploration: Option<usize>,
 ) -> Result<Evidence, String> {
     loop {
         if Instant::now() >= until {
             return Err("QA turn deadline reached; reconcile before releasing ownership".into());
         }
         let thread = socket.read(binding.thread())?;
-        if exploration {
+        if exploration.is_some() {
             socket.candidate_events(binding)?;
         }
         match snapshot::terminal(&thread, binding.thread(), binding.turn()) {
             Ok(text) => {
-                if exploration {
-                    explored(&thread)?;
+                if let Some(count) = exploration {
+                    explored(&thread, count)?;
                 }
                 return serde_json::from_str(text).map_err(|_| "invalid QA result".into());
             }
@@ -234,20 +270,66 @@ fn recover_at(
     })
 }
 
+pub use worker::ReviewedScenario;
+
 /// Supplied by the operator's trusted recipe registry, never by a task or
-/// by untrusted checkout files. Pin the journey to the reviewed candidate.
+/// by untrusted checkout files. Pin the journeys to the reviewed candidate.
 pub struct Recipe<'a> {
     pub candidate_id: &'a str,
-    pub swift: &'a [u8],
+    pub journeys: RecipeJourneys<'a>,
     pub brados_core: bool,
     pub criteria: BTreeMap<u64, BTreeMap<String, Vec<String>>>,
 }
 
+pub enum RecipeJourneys<'a> {
+    Single(&'a [u8]),
+    Warm(Vec<ReviewedScenario<'a>>),
+}
+
+enum ScriptedOutput {
+    Single(worker::ScriptedRun),
+    Warm(worker::WarmRun),
+}
+
+enum ReviewedPlan<'a> {
+    Single(&'a [u8]),
+    Warm(crate::factory::vm::batch::BatchPlan),
+}
+
+impl ReviewedPlan<'_> {
+    fn digest(&self) -> Option<String> {
+        match self {
+            Self::Single(_) => None,
+            Self::Warm(plan) => Some(plan.digest()),
+        }
+    }
+}
+
 impl Recipe<'_> {
+    fn plan(&self) -> Result<ReviewedPlan<'_>, String> {
+        match &self.journeys {
+            RecipeJourneys::Single(swift) => Ok(ReviewedPlan::Single(swift)),
+            RecipeJourneys::Warm(scenarios) => {
+                worker::batch_plan(scenarios, self.brados_core).map(ReviewedPlan::Warm)
+            }
+        }
+    }
+
     fn matches(&self, batch: &Candidate) -> bool {
+        let journey_matches = match &self.journeys {
+            RecipeJourneys::Single(swift) => {
+                batch.obligations().count() == 1 && (1..=128 * 1024).contains(&swift.len())
+            }
+            RecipeJourneys::Warm(scenarios) => {
+                batch
+                    .obligations()
+                    .map(|o| o.issue)
+                    .eq(scenarios.iter().map(|s| s.issue))
+                    && worker::batch_plan(scenarios, self.brados_core).is_ok()
+            }
+        };
         self.candidate_id == batch.id()
-            && !self.swift.is_empty()
-            && self.swift.len() <= 128 * 1024
+            && journey_matches
             && self.criteria.len() == batch.obligations().count()
             && batch.obligations().all(|o| {
                 self.criteria.get(&o.issue).is_some_and(|criteria| {
@@ -378,6 +460,7 @@ pub(super) fn verify_at(
     if jobs.starts_with(deployment) || deployment.starts_with(jobs) {
         return Err("candidate jobs must be outside the deployment".into());
     }
+    let plan = recipe.plan()?;
     let dir = deployment.join("private/candidate-qa");
     let _exclusive = journal::dispatcher(&dir)?;
     let pool = deployment.join("private/vm");
@@ -394,8 +477,13 @@ pub(super) fn verify_at(
     let result = with_heartbeat(&dir, policy, run, until, || {
         let prepared = (|| {
             let job = worker::prepare(&batch, run, repo, jobs)?;
-            let owner = candidate::enroll(&pool, run, &batch.head, &batch.tree)
-                .map_err(|_| "could not enroll candidate".to_owned())?;
+            let owner = match plan.digest() {
+                Some(digest) => {
+                    candidate::enroll_plan(&pool, run, &batch.head, &batch.tree, Some(digest))
+                }
+                None => candidate::enroll(&pool, run, &batch.head, &batch.tree),
+            }
+            .map_err(|_| "could not enroll candidate".to_owned())?;
             Ok::<_, String>((job, owner))
         })();
         let (job, owner) = match prepared {
@@ -426,21 +514,43 @@ pub(super) fn verify_at(
             |thread| transition(&dir, |qa| qa.arm_turn(run, thread, false)),
             |binding| transition(&dir, |qa| qa.bind_turn(run, binding, false)),
         )?;
-        let exploration = answer(socket, running.turn(), until, true)?;
-        running.verify()?;
-        let scripted = running.run_scripted(
-            worker::ScriptedJourney {
-                deployment,
-                evidence_root: &deployment.join("private/candidate-evidence"),
-                swift: recipe.swift,
-                brados_core: recipe.brados_core,
-            },
-            &owner,
+        let exploration = answer(
             socket,
+            running.turn(),
+            until,
+            Some(batch.obligations().count()),
         )?;
+        running.verify()?;
+        let evidence_root = deployment.join("private/candidate-evidence");
+        let scripted = match plan {
+            ReviewedPlan::Single(swift) => ScriptedOutput::Single(running.run_scripted(
+                worker::ScriptedJourney {
+                    deployment,
+                    evidence_root: &evidence_root,
+                    swift,
+                    brados_core: recipe.brados_core,
+                },
+                &owner,
+                socket,
+            )?),
+            ReviewedPlan::Warm(plan) => ScriptedOutput::Warm(running.run_warm(
+                worker::WarmJourney {
+                    deployment,
+                    evidence_root: &evidence_root,
+                    plan,
+                },
+                &owner,
+                socket,
+            )?),
+        };
         lease.revoke()?;
         let proof = collect(&batch, &owner)?;
-        let scoped = worker::read_receipts(&scripted, &recipe.criteria, &proof)?;
+        let scoped = match scripted {
+            ScriptedOutput::Single(run) => worker::read_receipts(&run, &recipe.criteria, &proof)?,
+            ScriptedOutput::Warm(run) => {
+                worker::read_warm_receipts(&run, &recipe.criteria, &proof)?
+            }
+        };
         let review = running.receipt_review(&exploration, &proof, scoped)?;
         let (thread, turn) = socket.continue_candidate(
             review.socket_continuation(running.turn(), model, effort),
@@ -448,7 +558,7 @@ pub(super) fn verify_at(
         )?;
         let binding = Binding::new(owner.id(), thread, turn)?;
         transition(&dir, |qa| qa.bind_turn(run, &binding, true))?;
-        let report = answer(socket, &binding, until, false)?;
+        let report = answer(socket, &binding, until, None)?;
         running.verify()?;
         review.verify_scope(&report)?;
         transition(&dir, |qa| {
@@ -482,9 +592,27 @@ mod tests {
         let frame = json!({"type":"mcpToolCall","server":"simulator","tool":"simulator_inspect",
         "status":"completed","result":{"content":[{"type":"text","text":"Diagnostic frame 0\n{}"},{"type":"image","mimeType":"image/png","data":"marker"}]}});
         let history = |items| json!({"turns":[{"items":items}]});
-        assert!(explored(&json!({})).is_err());
-        assert!(explored(&history(json!([start, frame]))).is_ok());
-        assert!(explored(&history(json!([frame, start]))).is_err());
+        let stop = json!({"type":"mcpToolCall","server":"simulator","tool":"simulator_stop","arguments":{},
+            "status":"completed","result":{"content":[{"text":"closed"}]}});
+        let mut reset = frame.clone();
+        reset["tool"] = json!("simulator_reset");
+        reset["arguments"] = json!({});
+        reset["result"]["content"][0]["text"] = json!("Diagnostic frame 2\n{}");
+        assert!(explored(&json!({}), 1).is_err());
+        assert!(explored(&history(json!([start, frame, stop])), 1).is_ok());
+        assert!(explored(&history(json!([start, frame, reset, stop])), 2).is_ok());
+        assert!(explored(&history(json!([start, frame, stop])), 2).is_err());
+        for malformed in [
+            json!([frame, start]),
+            json!([start, frame]),
+            json!([start, reset, frame, stop]),
+            json!([start, frame, reset, reset, stop]),
+            json!([start, frame, stop, reset]),
+            json!([start, frame, start, stop]),
+            json!([start, frame, stop, stop]),
+        ] {
+            assert!(explored(&history(malformed), 1).is_err());
+        }
         for (key, value) in [
             ("status", json!("failed")),
             ("server", json!("other")),
@@ -495,14 +623,14 @@ mod tests {
             let mut invalid = start.clone();
             invalid[key] = value;
             assert_eq!(
-                explored(&history(json!([invalid, frame]))).unwrap_err(),
+                explored(&history(json!([invalid, frame])), 1).unwrap_err(),
                 "simulator_start_unavailable"
             );
         }
         let mut missing = frame.clone();
         missing["result"]["content"][1]["data"] = json!("");
         assert_eq!(
-            explored(&history(json!([start, missing]))).unwrap_err(),
+            explored(&history(json!([start, missing])), 1).unwrap_err(),
             "simulator_frame_unavailable"
         );
     }
@@ -523,7 +651,7 @@ mod tests {
         let id = c.id();
         let mut recipe = Recipe {
             candidate_id: &id,
-            swift: b"reviewed",
+            journeys: RecipeJourneys::Single(b"reviewed"),
             brados_core: true,
             criteria: BTreeMap::new(),
         };

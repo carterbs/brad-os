@@ -353,6 +353,7 @@ impl RemoteWriter for Local {
                 self.update(&format!("verify {POLICY} {policy}\nverify {MAIN} {}\nverify refs/heads/{branch} {}\ncreate {path} {review}\n",
                     target.predecessor, target.head))
             }
+            Action::AuthorizeMerge { .. } => return Err("unsupported provider merge check".into()),
             Action::MergePull {
                 target,
                 number,

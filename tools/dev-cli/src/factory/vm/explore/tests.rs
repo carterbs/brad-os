@@ -351,3 +351,44 @@ fn two_clients_cannot_take_the_same_simulator_and_disconnect_releases_it() {
         std::thread::sleep(Duration::from_millis(100));
     }
 }
+
+#[test]
+fn reset_waits_for_the_fresh_xctest_process_before_inspecting() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path();
+    let phone = work.join("phone");
+    fs::write(&phone, "11111111-2222-3333-4444-555555555555").unwrap();
+    fs::write(work.join("Journey.swift"), SOURCE).unwrap();
+    let folder = work.join("tmp");
+    fs::create_dir(&folder).unwrap();
+    let mut checks = 0;
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let start = Instant::now();
+            while !work.join("reset-request").exists() {
+                assert!(start.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            fs::rename(work.join("reset-request"), work.join("reset-ready")).unwrap();
+        });
+        step_in(
+            1,
+            work,
+            &phone,
+            |_| {
+                checks += 1;
+                assert!(!folder.join("request.json").exists());
+                if checks == 2 {
+                    fs::write(folder.join("runner-ready"), "ready")?;
+                    fs::write(folder.join("image-1.png"), b"\x89PNG\r\n\x1a\n")?;
+                    fs::write(folder.join("tree-1.txt"), "Today")?;
+                }
+                Ok(work.as_os_str().as_encoded_bytes().to_vec())
+            },
+            &br#"{"operation":"reset"}"#[..],
+            io::sink(),
+        )
+        .unwrap();
+    });
+    assert_eq!(checks, 2);
+}

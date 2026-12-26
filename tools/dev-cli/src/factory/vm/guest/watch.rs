@@ -228,6 +228,12 @@ impl Pair {
         export
     }
 
+    pub(super) fn close(&self) -> io::Result<()> {
+        logged(cmd("xcrun", &["simctl", "shutdown", &self.watch]), false)?;
+        logged(cmd("xcrun", &["simctl", "unpair", &self.id]), false)?;
+        logged(cmd("xcrun", &["simctl", "delete", &self.watch]), false)
+    }
+
     pub(super) fn verify(&self) -> io::Result<()> {
         self.check()?;
         for (path, device) in [

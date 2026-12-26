@@ -102,6 +102,7 @@ impl RemoteWriter for Origin {
         match action {
             Action::PublishRef(target) => self.candidate = Some(target.head.clone()),
             Action::OpenPull(_) => self.open(),
+            Action::AuthorizeMerge { .. } => return Err("unsupported provider merge check".into()),
             Action::MergePull { .. } => self.merge(),
         }
         if self.response_lost {
@@ -145,6 +146,7 @@ fn verify(report: &Evidence, checks: bool) -> VerifiedEvidence<'_> {
                 checks_passed: checks,
                 artifacts: ["c".repeat(64)].into(),
                 product_failures: BTreeSet::new(),
+                batch: None,
             },
         )
         .unwrap()
@@ -630,4 +632,50 @@ fn atomic_ref_transaction_fences_main_drift_between_preflight_and_write() {
         .unwrap_err()
         .contains("protected main advanced"));
     assert_eq!(journal.len(), 3);
+}
+
+#[test]
+fn main_drift_requires_protected_green_descendant_and_reconciled_prior_authority() {
+    let target = target();
+    let mut remote = Origin::new();
+    assert_eq!(
+        observe_drift(&target, &mut remote, false, false).unwrap(),
+        None
+    );
+
+    remote.main = Some(sha('7'));
+    let drift = observe_drift(&target, &mut remote, false, false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(drift.previous_main, target.predecessor);
+    assert_eq!(drift.head, sha('7'));
+    assert_eq!(drift.candidate_id, target.candidate_id);
+    assert!(observe_drift(&target, &mut remote, true, false)
+        .unwrap_err()
+        .contains("uncertain"));
+
+    remote.open();
+    assert!(observe_drift(&target, &mut remote, true, false)
+        .unwrap()
+        .is_some());
+    assert!(observe_drift(&target, &mut remote, true, true)
+        .unwrap_err()
+        .contains("can still affect"));
+    remote.pull.as_mut().unwrap().state = PullState::Closed;
+    assert!(observe_drift(&target, &mut remote, true, true)
+        .unwrap()
+        .is_some());
+    remote.checks = false;
+    assert!(observe_drift(&target, &mut remote, true, true)
+        .unwrap_err()
+        .contains("unverified"));
+    remote.checks = true;
+    remote.advance_after_checks = true;
+    assert!(observe_drift(&target, &mut remote, true, true).is_err());
+
+    remote.advance_after_checks = false;
+    remote.merge();
+    assert!(observe_drift(&target, &mut remote, true, true)
+        .unwrap_err()
+        .contains("historical promotion receipt"));
 }

@@ -1,6 +1,7 @@
 //! Host-owned asynchronous QA. Shadow observations can never certify a release.
 pub mod backlog;
 pub mod defects;
+mod drift;
 pub mod evidence;
 pub mod ingest;
 pub mod journal;
@@ -31,6 +32,10 @@ pub struct Coordinator {
     activation: Option<(String, u64)>,
     #[serde(default)]
     last_poll: Option<u64>,
+    /// An observed main move fences the old candidate even if the new
+    /// protected predecessor cannot yet be qualified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    drift_fence: Option<String>,
     sent: BTreeMap<String, promote::Action>,
     defects: Defects,
     sequence: u64,
@@ -48,6 +53,7 @@ impl Coordinator {
             queue: Backlog::from_baseline(baseline)?,
             activation: None,
             last_poll: None,
+            drift_fence: None,
             sent: BTreeMap::new(),
             defects: Defects::default(),
             sequence: 0,
@@ -75,7 +81,11 @@ impl Coordinator {
     /// of that exact run permits retirement after an uncertain launch.
     pub fn claim(&mut self) -> Result<(Candidate, u64), String> {
         let c = self.candidate()?;
-        if self.active_run.is_some() || self.cleared() || c.missing_carries().next().is_some() {
+        if self.drift_fence.is_some()
+            || self.active_run.is_some()
+            || self.cleared()
+            || c.missing_carries().next().is_some()
+        {
             return Err("candidate is already claimed, cleared or missing a repair".into());
         }
         let c = c.clone();
@@ -95,7 +105,7 @@ impl Coordinator {
         Ok(())
     }
     pub fn cleared(&self) -> bool {
-        self.clearance.is_some()
+        self.clearance.is_some() && self.drift_fence.is_none()
     }
 
     pub fn finish(
@@ -105,7 +115,10 @@ impl Coordinator {
         includes: impl Fn(&str, &str) -> Result<bool, String>,
     ) -> Result<(), String> {
         let c = self.candidate()?;
-        let run = self.active_run.ok_or("no assigned QA worker")?;
+        let run = self
+            .active_run
+            .filter(|_| self.drift_fence.is_none())
+            .ok_or("no current QA worker for this candidate")?;
         let criteria = c
             .obligations()
             .map(|o| (o.issue, o.intent.criteria.clone()))
@@ -167,7 +180,7 @@ impl Coordinator {
         s: &Snapshot,
         includes: impl Fn(&str, &str) -> Result<bool, String>,
     ) -> Result<(), String> {
-        if self.active_run.is_some() || self.cleared() {
+        if self.drift_fence.is_some() || self.active_run.is_some() || self.cleared() {
             return Err("cannot change a running or cleared candidate".into());
         }
         let id = self.candidate()?.id();
@@ -186,7 +199,7 @@ impl Coordinator {
     /// exporting the receipt so a crash cannot authorize a different tree.
     fn confirm(&mut self, observed: &Promotion) -> Result<MainQaClearance, String> {
         let c = self.candidate()?;
-        if self.clearance.as_ref() != Some(&observed.evidence_digest) {
+        if !self.cleared() || self.clearance.as_ref() != Some(&observed.evidence_digest) {
             return Err("unverified promotion receipt".into());
         }
         let record = MainQaClearance {

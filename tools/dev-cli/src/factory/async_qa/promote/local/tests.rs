@@ -101,6 +101,7 @@ fn proof(report: &Evidence) -> crate::factory::async_qa::evidence::VerifiedEvide
                 qa_run: 1,
                 checks_passed: true,
                 product_failures: Default::default(),
+                batch: None,
                 artifacts: ["c".repeat(64)].into(),
             },
         )

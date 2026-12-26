@@ -330,7 +330,9 @@ impl RemoteWriter for RemoteFixture<'_> {
                 };
                 assert!(self.pulls.insert(target.branch()?, pull).is_none());
             }
-            PromotionAction::MergePull { .. } => panic!("cannot merge before QA"),
+            PromotionAction::AuthorizeMerge { .. } | PromotionAction::MergePull { .. } => {
+                panic!("cannot authorize a merge before QA")
+            }
         }
         Ok(())
     }
@@ -633,4 +635,16 @@ fn qualification_cli_uses_bare_refs_and_refuses_missing_or_mismatched_authority(
     assert_eq!(git(&lab.repo, &["rev-parse", "main"]), lab.baseline);
     assert_eq!(db.snapshot().unwrap(), snapshot);
     assert_eq!(fs::read_dir(&receipts).unwrap().count(), 0);
+}
+
+#[test]
+fn protected_cli_accepts_no_override_for_the_operator_deployment() {
+    for op in ["run-protected", "requalify-protected"] {
+        let output = Process::new(env!("CARGO_BIN_EXE_factory-candidate"))
+            .args([op, "/tmp/untrusted-candidate"])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("usage: factory-candidate"));
+    }
 }

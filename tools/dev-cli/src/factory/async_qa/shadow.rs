@@ -35,6 +35,8 @@ pub fn run(args: &[String]) -> Result<Value, String> {
         .map_err(|_| "clock before epoch")?
         .as_secs();
     match args {
+        [cmd] if cmd=="run-protected"=> super::qualification::protected::run(false,now),
+        [cmd] if cmd=="requalify-protected"=> super::qualification::protected::run(true,now),
         [cmd,root,maintenance @ ..] if cmd=="qualify"=> super::qualification::run(Path::new(root),maintenance,now),
         [cmd,dir] if cmd=="status" => Ok(journal::read::<Shadow>(Path::new(dir))?.ok_or("no shadow observations")?.status(now)),
         [cmd,dir,repo,db,policy,base,tip,maintenance @ ..] if cmd=="shadow"=>{
@@ -57,6 +59,6 @@ pub fn run(args: &[String]) -> Result<Value, String> {
                 Ok((state,status))
             })
         },
-        _=>Err("usage: factory-candidate shadow DIR REPO DB POLICY BASE_SHA TIP_SHA [MAINTENANCE_SHA ...] | status DIR | qualify PRIVATE_LAB [MAINTENANCE_SHA ...]".into())
+        _=>Err("usage: factory-candidate shadow DIR REPO DB POLICY BASE_SHA TIP_SHA [MAINTENANCE_SHA ...] | status DIR | qualify PRIVATE_LAB [MAINTENANCE_SHA ...] | run-protected | requalify-protected".into())
     }
 }
