@@ -241,6 +241,11 @@ fn native_check(spec: &Spec, profile: Option<&str>, refresh: bool) -> bool {
                     "xcuitest",
                     "xctest",
                     "bradostests",
+                    "xcodebuild",
+                    "xcode build",
+                    "build-for-testing",
+                    "native build",
+                    "native compil",
                     "factory-vm",
                     "locked-mac-qa",
                     "swift test",
@@ -318,6 +323,13 @@ fn only_assigned_native_checks_get_read_only_vm() {
     task.evidence.clear();
     task.objective = "Run XCTest".into();
     assert!(native_check(&task, Some("read"), false));
+    for requirement in [
+        "Compile the native build",
+        "Run xcodebuild build-for-testing",
+    ] {
+        task.objective = requirement.into();
+        assert!(native_check(&task, Some("read"), false));
+    }
 }
 
 #[test]

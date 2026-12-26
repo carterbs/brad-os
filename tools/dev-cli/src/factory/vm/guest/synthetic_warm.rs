@@ -22,7 +22,6 @@ pub(super) fn fixture() -> (tempfile::TempDir, PathBuf) {
     for file in [
         "share/job/Journey.swift",
         "share/kit/package-lock.json",
-        "share/kit/Package.resolved",
         "fixture/package-lock.json",
         "fixture/images/test.png",
         "fixture/watch-images/test.png",
@@ -35,7 +34,36 @@ pub(super) fn fixture() -> (tempfile::TempDir, PathBuf) {
         "// factory-vm: BradOSTests\n// factory-vm: Watch\n",
     )
     .unwrap();
-    fs::write(fixture.join(LOCK), "input").unwrap();
+    let packages = fixture.join("SourcePackages");
+    let checkout = packages.join("checkouts/firebase-ios-sdk");
+    fs::create_dir_all(&checkout).unwrap();
+    fs::write(checkout.join("Package.swift"), "// synthetic dependency").unwrap();
+    let git = |args: &[&str]| output(checkout::pinned_git(&checkout).args(args)).unwrap();
+    git(&["init", "--quiet"]);
+    git(&["add", "Package.swift"]);
+    git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgSign=false",
+        "commit",
+        "-qm",
+        "Initial",
+    ]);
+    let revision = String::from_utf8(git(&["rev-parse", "HEAD"])).unwrap();
+    let revision = revision.trim();
+    let pins = serde_json::to_vec(&serde_json::json!({"pins":[{
+        "identity":"firebase-ios-sdk", "state":{"revision":revision}
+    }]}))
+    .unwrap();
+    fs::write(fixture.join(LOCK), &pins).unwrap();
+    fs::write(root.join("share/kit/Package.resolved"), pins).unwrap();
+    fs::write(packages.join("workspace-state.json"), serde_json::to_vec(&serde_json::json!({"object":{
+        "dependencies":[{"packageRef":{"identity":"firebase-ios-sdk"}, "state":{"checkoutState":{"revision":revision}}, "subpath":"firebase-ios-sdk"}],
+        "artifacts":[]
+    }})).unwrap()).unwrap();
     for name in [
         "scripts/factory-worker-test",
         "bin/xcodegen",
