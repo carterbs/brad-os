@@ -10,7 +10,7 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 
 mod batch;
-pub(super) use batch::record_batch;
+pub(super) use batch::{batch_passed, record_batch};
 pub(in crate::factory) use batch::{candidate_batch, BatchArtifacts};
 
 #[derive(Serialize, Deserialize)]
@@ -54,7 +54,10 @@ fn screenshot(encoded: &str) -> io::Result<()> {
 }
 
 fn validate(swift: &str, data: &[u8]) -> io::Result<bool> {
-    let e: Evidence = serde_json::from_slice(data)?;
+    validate_evidence(swift, &serde_json::from_slice(data)?)
+}
+
+fn validate_evidence(swift: &str, e: &Evidence) -> io::Result<bool> {
     require(
         e.passed && e.log.lines().next() == Some("journey result Ok(())"),
         "guest did not pass",

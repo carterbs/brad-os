@@ -65,7 +65,7 @@ test ! -e reject-core"#
                 r#"echo "$@"; if test "$BRAD_TEST_GUEST_CHILD" != 1; then echo "$@" >> "$HOME/warm-xcode-commands"; fi
 if test "$BRAD_TEST_GUEST_CHILD" = warm-diagnostic && test "$1" = test-without-building
 then exec /bin/sleep 60; fi
-test ! -e fail-hosted || exit 1; echo "2026-12-22 01:32:✔ Test run with 72 tests in 12 suites passed after 2.258 seconds."; echo "** TEST SUCCEEDED **""#
+test ! -e fail-hosted || exit 1; echo "2026-12-22 01:32:✔ Test run with 72 tests in 12 suites passed after 2.258 seconds."; if test "$1" = test-without-building; then echo "** TEST EXECUTE SUCCEEDED **"; else echo "** TEST SUCCEEDED **"; fi"#
             }
             "xcrun" => {
                 r#"

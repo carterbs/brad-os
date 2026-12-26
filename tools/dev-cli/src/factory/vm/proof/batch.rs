@@ -57,12 +57,29 @@ pub(in crate::factory::vm) fn record_batch(
     persist(&path(root, id), &bytes)
 }
 
+// Xcode distinguishes test from test-without-building. Neither banner
+// substitutes for a complete result bundle on the journey simulator.
+pub(in crate::factory::vm) fn batch_passed(swift: &str, evidence: &Evidence) -> bool {
+    validate_evidence(swift, evidence).is_ok()
+        && (!hosted_requested(swift.as_bytes())
+            || evidence
+                .log
+                .rsplit_once("\nBradOSTests hosted suite\n")
+                .is_some_and(|(_, section)| {
+                    section.lines().any(|line| {
+                        matches!(
+                            line,
+                            "** TEST EXECUTE SUCCEEDED **" | "** TEST SUCCEEDED **"
+                        )
+                    })
+                }))
+}
+
 /// A qualified plan is validated again at readback. A single bad result can
 /// support neither a pass nor a defect, while other cases remain usable.
 fn case_artifacts(swift: &str, evidence: &Evidence) -> Result<CandidateArtifacts, String> {
     let product_failures = if evidence.passed {
-        let bytes = serde_json::to_vec(evidence).map_err(|_| "invalid candidate case evidence")?;
-        if validate(swift, &bytes).is_err() {
+        if !batch_passed(swift, evidence) {
             return Ok(CandidateArtifacts::default());
         }
         BTreeSet::new()

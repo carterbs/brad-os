@@ -91,3 +91,28 @@ fn local_manifest_is_bounded_and_revalidated() {
     fs::write(&path, serde_json::to_vec(&original).unwrap()).unwrap();
     assert_eq!(plan(&path).unwrap(), original);
 }
+
+#[test]
+fn warm_hosted_requires_its_own_success_and_same_device_bundle() {
+    let swift = format!("{HOSTED}\nimport XCTest");
+    let mut e = proof::tests::reply();
+    let mut hosted = e["bundles"][0].clone();
+    hosted["name"] = "hosted.xcresult".into();
+    let passed = |e: &serde_json::Value| {
+        proof::batch_passed(&swift, &serde_json::from_value(e.clone()).unwrap())
+    };
+    let prefix = "journey result Ok(())\n** TEST SUCCEEDED **\nBradOSTests hosted suite\n";
+    e["log"] = format!("{prefix}** TEST EXECUTE SUCCEEDED **\n").into();
+    assert!(!passed(&e));
+    e["bundles"].as_array_mut().unwrap().push(hosted);
+    assert!(passed(&e));
+    e["log"] = format!("{prefix}** TEST EXECUTE FAILED **\n").into();
+    assert!(!passed(&e));
+    e["log"] = format!("{prefix}** TEST SUCCEEDED **\n").into();
+    assert!(passed(&e));
+    e["bundles"][1]["device"] = "other".into();
+    assert!(!passed(&e));
+    e["bundles"][1]["device"] = "phone".into();
+    e["bundles"][1]["summary"]["failedTests"] = 1.into();
+    assert!(!passed(&e));
+}

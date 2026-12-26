@@ -81,7 +81,7 @@ fn save_batch(
             Err(Error::other("candidate source changed during batch"))
         };
         let passed = save_checked(&dir, &evidence, &source, None, None, tree, checked).is_ok()
-            && check_hosted(scenario.swift.as_bytes(), &result.evidence.log).is_ok();
+            && proof::batch_passed(&scenario.swift, &result.evidence);
         saved.scenarios.push(SavedScenario {
             issue: scenario.issue,
             journey_sha256,
