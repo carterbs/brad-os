@@ -190,9 +190,9 @@ impl Defects {
                 {
                     return Err("defect evidence conflicts with its retest".into());
                 }
-                // A previously verified defect can recur. Give it a new
-                // proposal while preserving the first agreement and fix.
-                if entry.closed() {
+                // A propagated fix has already consumed its authorized issue.
+                // Even its first failed retest needs a new proposal.
+                if repair.propagated_to.is_some() {
                     entry.previous_repairs.extend(entry.repair.take());
                     entry.proposal = proposal(issue, criterion, &finding, defect);
                 } else if let Some(repair) = entry.repair.as_mut() {

@@ -374,3 +374,25 @@ fn inconclusive_retest_keeps_the_existing_defect_open() {
     assert!(!ledger.entries[&key].closed());
     assert!(ledger.proposals(&state).unwrap().is_empty());
 }
+
+#[test]
+fn first_failed_retest_after_propagation_reopens_once() {
+    let (mut ledger, key, old, state) = boot();
+    ledger
+        .record_fix(&key, BUG, &sha('c'), &sha('d'), &state, extends)
+        .unwrap();
+    ledger.record_propagation(&key, &sha('f'), extends).unwrap();
+    let failed = report(3, 'c', 'd', Some(defect()));
+    for _ in 0..2 {
+        let proof = verified(&failed);
+        ledger.record(&proof).unwrap();
+        ledger.record_retest(&proof, extends).unwrap();
+        assert!(ledger.awaiting_repair());
+        assert_eq!(ledger.entries[&key].previous_repairs.len(), 1);
+        let pending = ledger.proposals(&state).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_ne!(pending[0].key, old.key);
+        assert_eq!(pending[0].defect, key);
+        assert!(ledger.linked_repair(&state, BUG).is_none());
+    }
+}
