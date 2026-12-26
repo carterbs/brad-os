@@ -24,6 +24,7 @@ mod explore;
 mod fixture;
 mod guest;
 mod host;
+mod native;
 mod preflight;
 pub(in crate::factory) mod proof;
 mod qualification;
@@ -49,6 +50,8 @@ struct Evidence {
     images: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     core: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    native: Option<native::Mode>,
 }
 fn require(ok: bool, message: &'static str) -> io::Result<()> {
     if ok {
@@ -218,6 +221,7 @@ fn save(
     unverified: Option<&str>,
 ) -> io::Result<()> {
     let evidence: Evidence = serde_json::from_slice(reply)?;
+    require(evidence.native.is_none(), "native build is not UI evidence")?;
     fs::create_dir(dir)?;
     if let Some(reason) = unverified {
         fs::write(dir.join("unverified.txt"), reason)?;
@@ -312,9 +316,9 @@ pub fn client(args: Vec<String>) -> io::Result<()> {
         [flag] if flag == "--guest-finish" => return guest::finish(),
         _ => {}
     }
-    println!("{}", preflight::SERVICES);
     let (test, dest, core, prior) = match args.as_slice() {
         [flag, test] if flag == "--preflight" => {
+            println!("{}", preflight::SERVICES);
             preflight::check(&fs::read(test)?)?;
             println!("No known literal fixture mismatches. No VM or tests ran.");
             return Ok(());
@@ -326,19 +330,31 @@ pub fn client(args: Vec<String>) -> io::Result<()> {
         }
         _ => {
             return Err(Error::other(
-                "usage: factory-vm --preflight Journey.swift | factory-vm Journey.swift NEW_EVIDENCE_DIRECTORY [--brados-core [--reuse-core PRIOR_DIRECTORY]] | factory-vm --candidate-batch Batch.json NEW_EVIDENCE_DIRECTORY",
+                "usage: factory-vm --preflight Journey.swift | factory-vm Journey.swift NEW_EVIDENCE_DIRECTORY [--brados-core [--reuse-core PRIOR_DIRECTORY]] | factory-vm {--build-for-testing|--brados-tests} NEW_EVIDENCE_DIRECTORY | factory-vm --candidate-batch Batch.json NEW_EVIDENCE_DIRECTORY",
             ))
         }
     };
     let lease = std::env::var(ENV).map_err(|_| Error::other("no active factory Code lease"))?;
-    let swift = fs::read(test)?;
+    let mode = native::Mode::flag(test);
+    let swift = if let Some(mode) = mode {
+        require(
+            !core,
+            "native build and hosted test modes take only an evidence directory",
+        )?;
+        mode.payload().to_vec()
+    } else {
+        println!("{}", preflight::SERVICES);
+        fs::read(test)?
+    };
     require(
         (1..=MAX_TEST).contains(&swift.len()) && !Path::new(dest).exists(),
         "empty/oversize journey or output already exists",
     )?;
-    fixture::read(std::str::from_utf8(&swift).map_err(Error::other)?)?;
-    if let Err(e) = preflight::check(&swift) {
-        eprintln!("Fixture warning (may be deliberate for adverse tests): {e}");
+    if mode.is_none() {
+        fixture::read(std::str::from_utf8(&swift).map_err(Error::other)?)?;
+        if let Err(e) = preflight::check(&swift) {
+            eprintln!("Fixture warning (may be deliberate for adverse tests): {e}");
+        }
     }
     let git = || {
         let mut c = Command::new("/usr/bin/git");
@@ -386,10 +402,14 @@ pub fn client(args: Vec<String>) -> io::Result<()> {
     );
     let reply = send(&lease, file.path(), tree)?;
     let checked_tree = git_output(git().arg("write-tree"), "post-request staged-tree read");
+    let source = format!("{tree}\n{}\n{}\n", hex(&swift), hex(&archive));
+    if let Some(mode) = mode {
+        return native::save(Path::new(dest), &reply, &source, mode, tree, checked_tree);
+    }
     let result = save_checked(
         Path::new(dest),
         &reply,
-        &format!("{tree}\n{}\n{}\n", hex(&swift), hex(&archive)),
+        &source,
         (core && retained.is_none()).then_some(lease.as_str()),
         retained.as_ref(),
         tree,
@@ -460,6 +480,11 @@ mod tests {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| root.clone()),
         );
+        let native = std::env::var("VM_NATIVE_MODE").ok();
+        if let Some(flag) = native.as_deref() {
+            assert!(super::native::Mode::flag(flag).is_some());
+            assert!(!qualify, "native compile/tests cannot qualify the pool");
+        }
         let status = Command::new(root.join("codex-aarch64-apple-darwin"))
             .current_dir(&work)
             .env_clear()
@@ -476,13 +501,25 @@ mod tests {
                 "code",
                 "--",
                 "./factory-vm",
-                "Journey.swift",
+                native.as_deref().unwrap_or("Journey.swift"),
                 "proof",
             ])
             .status()
             .unwrap();
         assert!(status.success());
-        assert!(work.join("proof/screen-1.png").is_file());
+        if native.is_some() {
+            assert!(!work.join("proof/source.txt").exists());
+            let source = fs::read_to_string(work.join("proof/native-source.txt")).unwrap();
+            assert_eq!(
+                source.lines().next().unwrap().as_bytes(),
+                output(Command::new("git").current_dir(&work).arg("write-tree"))
+                    .unwrap()
+                    .strip_suffix(b"\n")
+                    .unwrap()
+            );
+        } else {
+            assert!(work.join("proof/screen-1.png").is_file());
+        }
         if let Some(v) = before {
             qualification::record(&pool, &work, &v).unwrap();
         }
@@ -671,6 +708,10 @@ esac
         assert!(call().success());
         assert!(worker.join("fourth/core.receipt").is_file());
         assert!(!worker.join("fourth/core-reused-from.txt").exists());
+        fs::write(root.join("supervised.json"), r#"{"passed":true,"log":"offline build passed","images":[],"native":"build_for_testing"}"#).unwrap();
+        assert!(call().success());
+        assert!(worker.join("native-proof/native-source.txt").is_file());
+        assert!(!worker.join("native-proof/source.txt").exists());
         fs::remove_file(tart).unwrap();
         let file = root.join("bad");
         fs::write(&file, b"\0\0\0\x01st").unwrap();
@@ -679,7 +720,9 @@ esac
     #[test]
     fn isolated_client() {
         if std::env::var_os("BRAD_TEST_VM_CLIENT").is_some() {
-            if Path::new("second").exists() {
+            if Path::new("fourth").exists() {
+                client(vec!["--build-for-testing".into(), "native-proof".into()]).unwrap();
+            } else if Path::new("second").exists() {
                 let changed = Path::new("third").exists();
                 let dest = if changed { "fourth" } else { "third" };
                 let result = client(vec![

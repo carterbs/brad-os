@@ -8,6 +8,7 @@ use std::thread::sleep;
 mod batched;
 mod fast;
 mod meals;
+mod offline;
 mod warm;
 mod watch;
 pub(super) use watch::requested as paired;
@@ -124,8 +125,12 @@ fn prepare_app(share: &str) -> io::Result<()> {
         &Path::new(share).join("kit"),
         LEGACY_PROJECTS,
     )?;
+    let inventory = offline::verify(Path::new("SourcePackages"), &pins)
+        .map_err(|e| Error::new(e.kind(), format!("offline SwiftPM kit: {e}")))?;
+    let mut pins_log = File::create("offline-pins.log")?;
+    writeln!(pins_log, "{inventory}")?;
     if !Path::new(LOCK).try_exists()? {
-        fs::write("offline-pins.log","Source has no Package.resolved. Testing the archived project with the offline kit and SwiftLintPlugins 0.65.1.\n")?;
+        writeln!(pins_log,"Source has no Package.resolved. Testing the archived project with the offline kit and SwiftLintPlugins 0.65.1.")?;
     }
     require(
         !Path::new("ios/BradOS/BradOS/GoogleService-Info.plist").exists(),
@@ -184,9 +189,12 @@ fn prepare_journey(swift: &[u8]) -> io::Result<()> {
     generate.current_dir("Journey");
     logged(generate, false)
 }
-fn services(trace: &Trace) -> io::Result<batched::Backend> {
+fn services(
+    trace: &Trace,
+    start: impl FnOnce() -> io::Result<batched::Backend>,
+) -> io::Result<batched::Backend> {
     trace.run(Stage::BackendCompile, compile_backend)?;
-    trace.run(Stage::BackendReady, start_backend)
+    trace.run(Stage::BackendReady, start)
 }
 fn compile_backend() -> io::Result<()> {
     logged(
@@ -202,6 +210,10 @@ fn compile_backend() -> io::Result<()> {
     )
 }
 fn start_backend() -> io::Result<batched::Backend> {
+    start_backend_for(&fs::read_to_string("Journey/Checks/Journey.swift")?)
+}
+
+fn start_backend_for(journey: &str) -> io::Result<batched::Backend> {
     let mut backend = batched::Backend::new();
     backend.start(
         logged_command(cmd(
@@ -238,11 +250,9 @@ fn start_backend() -> io::Result<batched::Backend> {
         ("APP_CHECK_BYPASS", "true"),
         ("FIRESTORE_EMULATOR_HOST", "127.0.0.1:18223"),
     ]);
-    backend.meals = meals::configure(&mut api)?;
+    backend.meals = meals::configure(&mut api, journey)?;
     if Path::new("core.log").try_exists()?
-        || fs::read_to_string("Journey/Checks/Journey.swift")?
-            .lines()
-            .any(|line| line == "// factory-vm: Meals")
+        || journey.lines().any(|line| line == "// factory-vm: Meals")
     {
         // Keep backend request counts independent of the truncated build log.
         let log = File::create("api.log")?;
@@ -334,7 +344,7 @@ fn standard_start(
     })?;
     let id = device.trim();
     let dest = format!("platform=iOS Simulator,id={id}");
-    let backend = services(trace)
+    let backend = services(trace, start_backend)
         .map_err(|e| Error::new(e.kind(), format!("start synthetic services: {e}")))?;
     if let Some(fixture) = fixture::read(&fs::read_to_string("Journey/Checks/Journey.swift")?)? {
         trace.run(Stage::Fixture, || fixture.seed(fixture::request))?;
@@ -814,12 +824,75 @@ fn run(share: &str, work: &str, writer: impl Write) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => (),
         Err(e) => return Err(e),
     }
+    let input = fs::read(Path::new(share).join("job/Journey.swift"))?;
+    if let Some(mode) = native::Mode::requested(&input) {
+        return run_native(share, mode, writer);
+    }
     let mut bundles = Vec::new();
     let timing = Timing::new();
     let result = journey(share, &mut bundles, &timing);
     let evidence = collect(bundles, timing, result)?;
     serde_json::to_writer(writer, &evidence)?;
     Ok(())
+}
+
+fn run_native(share: &str, mode: native::Mode, writer: impl Write) -> io::Result<()> {
+    let trace = Trace::default();
+    let result = native_check(share, mode, &trace);
+    let mut log = format!("native result {result:?}\nVM QA stages {}\n", trace.json());
+    for name in ["offline-pins.log", "qa.log", "hosted.log"] {
+        if let Ok(file) = File::open(name) {
+            log.push_str(&format!("\n{name}\n"));
+            log.push_str(&tail(file)?);
+        }
+    }
+    serde_json::to_writer(
+        writer,
+        &Evidence {
+            bundles: vec![],
+            captures: [0, 0],
+            passed: result.is_ok(),
+            log,
+            images: vec![],
+            core: None,
+            native: Some(mode),
+        },
+    )?;
+    Ok(())
+}
+
+fn native_check(share: &str, mode: native::Mode, trace: &Trace) -> io::Result<()> {
+    trace
+        .run(Stage::Inputs, || prepare_app(share))
+        .map_err(|e| Error::new(e.kind(), format!("prepare offline inputs: {e}")))?;
+    let device = trace.run(Stage::Simulator, || {
+        String::from_utf8(output(&mut cmd("xcrun", CREATE_PHONE))?).map_err(Error::other)
+    })?;
+    let id = device.trim();
+    if mode == native::Mode::BuildForTesting {
+        let dest = format!("platform=iOS Simulator,id={id}");
+        let mut build = app_build(&dest, "3", "SourcePackages");
+        build.args(["build-for-testing", "CODE_SIGNING_ALLOWED=NO"]);
+        return trace.with_log(Stage::AppBuild, "qa.log", || logged(build, false));
+    }
+    let _backend = services(trace, || start_backend_for(""))?;
+    trace.run(Stage::Simulator, || {
+        logged(cmd("xcrun", &["simctl", "boot", id]), false)?;
+        logged(cmd("xcrun", &["simctl", "bootstatus", id, "-b"]), false)
+    })?;
+    trace.with_log(Stage::Hosted, "hosted.log", || {
+        app_tests(id, HostedMode::BuildAndRun)
+    })
+}
+
+fn tail(mut file: File) -> io::Result<String> {
+    use std::io::{Seek, SeekFrom};
+    file.seek(SeekFrom::Start(
+        file.metadata()?.len().saturating_sub(32768),
+    ))?;
+    let mut bytes = Vec::new();
+    file.take(32768).read_to_end(&mut bytes)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn collect(
@@ -869,15 +942,6 @@ fn collect(
     let mut log = format!("journey result {result:?}\n");
     log.push_str(&format!("VM QA stages {}\n", timing.trace.json()));
     log.push_str(&timing.entries.into_inner().unwrap_or_default());
-    fn tail(mut file: File) -> io::Result<String> {
-        use std::io::{Seek, SeekFrom};
-        file.seek(SeekFrom::Start(
-            file.metadata()?.len().saturating_sub(32768),
-        ))?;
-        let mut bytes = Vec::new();
-        file.take(32768).read_to_end(&mut bytes)?;
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
-    }
     if let Ok(file) = File::open("offline-pins.log") {
         log.push_str(&tail(file)?);
     }
@@ -921,6 +985,7 @@ fn collect(
         passed: result.is_ok() && screenshots.is_ok(),
         log,
         images,
+        native: None,
     })
 }
 
@@ -1026,6 +1091,10 @@ mod tests {
             let mut buffer = Vec::new();
             run(root.join("share").to_str().unwrap(), "work", &mut buffer).unwrap();
             let evidence: Evidence = serde_json::from_slice(&buffer).unwrap();
+            if mode == "native" {
+                fs::write(root.join("evidence.json"), buffer).unwrap();
+                return;
+            }
             assert!(evidence.passed, "{}", evidence.log);
             assert_eq!(evidence.images.len(), 3);
             for text in [
@@ -1178,5 +1247,73 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success());
+    }
+
+    #[test]
+    fn concurrent_fresh_native_guests_use_pinned_inputs_and_stop_with_a_missing_checkout() {
+        let run = |mode: native::Mode, broken| {
+            let (tmp, root) = synthetic_warm::fixture();
+            fs::write(root.join("share/job/Journey.swift"), mode.payload()).unwrap();
+            if broken {
+                fs::remove_dir_all(root.join("fixture/SourcePackages/checkouts")).unwrap();
+                assert!(Command::new("tar")
+                    .current_dir(root.join("fixture"))
+                    .args(["cf", "../share/kit/kit.tar", "."])
+                    .status()
+                    .unwrap()
+                    .success());
+            }
+            let child = Command::new(std::env::current_exe().unwrap())
+                .current_dir(&root)
+                .env("BRAD_TEST_GUEST_CHILD", "native")
+                .env("HOME", &root)
+                .args(["--exact", "factory::vm::guest::tests::synthetic_guest"])
+                .spawn()
+                .unwrap();
+            (tmp, root, child)
+        };
+        let read = |(_tmp, root, mut child): (tempfile::TempDir, PathBuf, std::process::Child)| {
+            assert!(child.wait().unwrap().success());
+            let evidence: Evidence =
+                serde_json::from_reader(File::open(root.join("evidence.json")).unwrap()).unwrap();
+            assert!(evidence.images.is_empty());
+            assert!(evidence.bundles.is_empty());
+            assert!(!root.join("work/Journey").exists());
+            evidence
+        };
+        let compile = run(native::Mode::BuildForTesting, false);
+        let hosted = run(native::Mode::BradOSTests, false);
+        let build = read(compile);
+        let test = read(hosted);
+        let fresh = read(run(native::Mode::BuildForTesting, false));
+        for evidence in [&build, &test, &fresh] {
+            assert!(evidence.passed, "{}", evidence.log);
+            assert!(evidence
+                .log
+                .contains("1 pinned checkouts, 0 binary artifacts"));
+            for arg in [
+                "-clonedSourcePackagesDirPath SourcePackages",
+                "-disableAutomaticPackageResolution",
+                "-skipPackageUpdates",
+            ] {
+                assert!(evidence.log.contains(arg), "{arg}: {}", evidence.log);
+            }
+        }
+        assert_eq!(build.native, Some(native::Mode::BuildForTesting));
+        assert!(build
+            .log
+            .contains("build-for-testing CODE_SIGNING_ALLOWED=NO"));
+        assert!(!build.log.contains("hosted.log"));
+        assert_eq!(test.native, Some(native::Mode::BradOSTests));
+        assert!(test
+            .log
+            .contains("BradOSTests result bundle passed 1 tests"));
+        let broken = read(run(native::Mode::BradOSTests, true));
+        assert!(!broken.passed);
+        assert!(broken
+            .log
+            .contains("missing or wrong pinned SwiftPM checkout firebase-ios-sdk"));
+        assert!(!broken.log.contains("xcodebuild"));
+        assert!(!broken.log.contains("simctl"));
     }
 }
