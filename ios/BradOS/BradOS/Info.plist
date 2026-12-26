@@ -4,6 +4,8 @@
 <dict>
 	<key>AdultBreakfastEnabled</key>
 	<string>$(ADULT_BREAKFAST_ENABLED)</string>
+	<key>SyntheticQAMode</key>
+	<string>$(BRAD_OS_SYNTHETIC_QA)</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleExecutable</key>
@@ -31,6 +33,8 @@
 	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
 		<string>spotify</string>
@@ -39,6 +43,8 @@
 	<string>BradOS uses the camera to scan barcode values into the wallet form.</string>
 	<key>NSHealthShareUsageDescription</key>
 	<string>We use your HRV, sleep, and weight data to track recovery and provide personalized cycling training recommendations.</string>
+	<key>NSHealthUpdateUsageDescription</key>
+	<string>Brad OS saves workouts recorded on your Apple Watch and the active calories you burn to Apple Health.</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
 	<string>BradOS uses Reminders to export your weekly grocery shopping list.</string>
 	<key>NSUserNotificationsUsageDescription</key>
@@ -55,6 +61,13 @@
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
+	</array>
+	<key>UISupportedInterfaceOrientations~ipad</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationPortraitUpsideDown</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
 	<key>UIUserInterfaceStyle</key>
 	<string>Light</string>

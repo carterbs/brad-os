@@ -2,6 +2,28 @@ use super::*;
 use crate::factory::QaRepair;
 use std::path::Path;
 
+/// Keep pure GitHub observations available to the replay and simulation paths.
+pub(super) fn require_host_proof(
+    state: &Snapshot,
+    effect: &Effect,
+    result: Option<Receipt>,
+    verify: impl FnOnce(&Snapshot, u64, &str) -> Result<bool, String>,
+) -> Result<Option<Receipt>, String> {
+    if let ("brados-live", Some(Receipt::PublishedRepair(commit, _))) =
+        (state.project.as_str(), &result)
+    {
+        let Effect::Publish { run, candidate, .. } = effect else {
+            return Err("unexpected extra-path publication".into());
+        };
+        if candidate != commit || !verify(state, *run, commit)? {
+            return Ok(Some(Receipt::Failed(
+                "extra-path repair requires exact-tree host VM evidence".into(),
+            )));
+        }
+    }
+    Ok(result)
+}
+
 impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
     pub(super) fn publication(
         &mut self,
@@ -14,7 +36,9 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
         let issue = &state.issues[&r.issue];
         let paths = &issue.tasks[&r.key].spec.paths;
         let plain = || Some(Receipt::Published(sha.to_owned()));
-        if self.repo != BRADOS || state.project != "brados-live" {
+        if issue.tasks[&r.key].spec.contract.is_none()
+            && (self.repo != BRADOS || state.project != "brados-live")
+        {
             return plain();
         }
         let commit = self.read(&format!("commits/{sha}?per_page=100"))?;
@@ -23,19 +47,50 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
         }
         let files = commit["files"].as_array()?;
         let denied = || {
-            Some(Receipt::Failed("Unapproved diff or insufficient QA repair evidence. Preserve refs and request scope review.".into()))
+            Some(Receipt::Failed(
+                crate::factory::reconcile::carried::DENIED.into(),
+            ))
         };
+        // Check and Publish already require the single assigned parent. Only
+        // an unchanged, confirmed recheck tree can carry a QA-only commit.
+        if files.is_empty() {
+            let meta = &commit["commit"];
+            let matches = state.recheck_receipt(r.parent).is_some_and(|receipt| {
+                receipt.issue == r.issue
+                    && receipt.candidate == issue.head
+                    && meta["tree"]["sha"] == receipt.tree
+                    && (receipt.recheck.as_ref().is_some_and(|a| a.task == r.key)
+                        || receipt
+                            .revision_carry
+                            .as_ref()
+                            .is_some_and(|a| a.task == r.key))
+            });
+            if matches
+                && qa_record(meta).is_some()
+                && self
+                    .tip(&format!("factory/task-{}-{run}", r.issue))?
+                    .as_str()
+                    == sha
+                && self.tip(&format!("factory/issue-{}", r.issue))?.as_str() == sha
+            {
+                return plain();
+            }
+        }
         // A full page might hide further files. Never infer scope from a prefix.
         if files.is_empty() || files.len() >= 100 {
             return denied();
         }
-        let planned = |name: &str| paths.iter().any(|p| Path::new(name).starts_with(p));
+        let planned = |name: &str| {
+            candidate::valid_path(name) && paths.iter().any(|p| Path::new(name).starts_with(p))
+        };
         let mut extra = BTreeSet::new();
         let mut lines = 0u64;
         let mut anchored = false;
         for file in files {
             let name = file["filename"].as_str()?;
-            if file["status"] == "renamed" && !planned(file["previous_filename"].as_str()?) {
+            if (file["status"] == "renamed" || file.get("previous_filename").is_some())
+                && !planned(file["previous_filename"].as_str()?)
+            {
                 return denied();
             }
             if planned(name) {
@@ -142,6 +197,59 @@ mod tests {
         api.publication(p, s, 2, &sha('b'))
     }
     #[test]
+    fn live_extra_paths_require_proof_for_the_published_candidate() {
+        let (mut s, p, d, t) = sample();
+        let proof = observe(&s, &p, &d, &t);
+        let publish = Effect::Publish {
+            run: 2,
+            parent: sha('a'),
+            candidate: sha('b'),
+        };
+        for verified in [false, true] {
+            let got = require_host_proof(&s, &publish, proof.clone(), |_, run, commit| {
+                assert_eq!((run, commit), (2, sha('b').as_str()));
+                Ok(verified)
+            })
+            .unwrap();
+            assert_eq!(
+                matches!(got, Some(Receipt::PublishedRepair(_, _))),
+                verified
+            );
+            assert_eq!(matches!(got, Some(Receipt::Failed(_))), !verified);
+        }
+        let check = Effect::Check {
+            run: 2,
+            parent: sha('a'),
+        };
+        assert!(require_host_proof(&s, &check, proof.clone(), |_, _, _| unreachable!()).is_err());
+        let unrelated = Effect::Publish {
+            run: 2,
+            parent: sha('a'),
+            candidate: sha('d'),
+        };
+        assert!(matches!(
+            require_host_proof(&s, &unrelated, proof.clone(), |_, _, _| unreachable!()),
+            Ok(Some(Receipt::Failed(_)))
+        ));
+        assert!(
+            require_host_proof(&s, &publish, proof.clone(), |_, _, _| Err(
+                "receipt inaccessible".into()
+            ))
+            .is_err()
+        );
+        let scoped = Some(Receipt::Published(sha('b')));
+        assert_eq!(
+            require_host_proof(&s, &publish, scoped.clone(), |_, _, _| unreachable!()).unwrap(),
+            scoped
+        );
+        s.project = "demo".into();
+        assert_eq!(
+            require_host_proof(&s, &publish, proof.clone(), |_, _, _| unreachable!()).unwrap(),
+            proof
+        );
+    }
+
+    #[test]
     fn scoped_repair_survives_replay_and_expires_on_revision() {
         let (mut s, p, d, t) = sample();
         let result = observe(&s, &p, &d, &t).unwrap();
@@ -180,7 +288,6 @@ mod tests {
             "ios/BradOS/BradOS/Views/Auth.swift",
             "ios/BradOS/BradOS/Views/.X.swift",
             "ios/BradOS/BradOS/Views2/Bad.swift",
-            "ios/BradOS/BradOS/Views/Second.swift",
             "factory/file.swift",
             VIEW,
         ] {
@@ -188,6 +295,13 @@ mod tests {
             bad.paths.insert(path.into());
             assert!(!s.allows_repair(&p, 2, &bad), "{path}");
         }
+        let mut pair = repair.clone();
+        pair.paths
+            .insert("ios/BradOS/BradOS/Views/Second.swift".into());
+        assert!(s.allows_repair(&p, 2, &pair));
+        pair.paths
+            .insert("ios/BradOS/BradOS/Views/Third.swift".into());
+        assert!(!s.allows_repair(&p, 2, &pair));
         assert!(!s.allows_repair(&policy(), 2, &repair));
         repair.paths.remove(MODEL);
         assert!(s.allows_repair(&p, 2, &repair));
@@ -261,4 +375,36 @@ mod tests {
         normal["sha"] = json!(sha('f'));
         assert_eq!(observe(&s, &p, &normal, &t), None);
     }
+}
+
+// Verify the historical task as well as the issue. Never use a PR's cached
+// base as authority for a new assignment.
+pub(in crate::factory) fn carry_refs(
+    original: &crate::factory::reconcile::Request,
+    x: &crate::factory::reconcile::Resolution,
+    stopped: u64,
+    launching: bool,
+    mut fetch: impl FnMut(&str) -> Option<Value>,
+) -> Option<()> {
+    let id = original.issue;
+    crate::factory::service::conflict::unpublished(id, stopped, &mut fetch)?;
+    let mut api = Api {
+        repo: BRADOS,
+        base: INTEGRATION,
+        fetch: &mut fetch,
+    };
+    if launching
+        && (api.tip(&format!("factory/issue-{id}"))? != x.tip || api.tip(INTEGRATION)? != x.base)
+    {
+        return None;
+    }
+    let prior = x.prior?;
+    let commit = api.read(&format!("git/commits/{}", x.tip))?;
+    qa_record(&commit)?;
+    (commit["sha"] == x.tip
+        && commit["tree"]["sha"] == original.tree
+        && commit["parents"].as_array()?.len() == 1
+        && commit["parents"][0]["sha"] == original.candidate
+        && api.tip(&format!("factory/task-{id}-{prior}"))? == x.tip)
+        .then_some(())
 }

@@ -8,6 +8,7 @@ import { DynamicProgressionService } from './dynamic-progression.service.js';
 import { PlanModificationService } from './plan-modification.service.js';
 import { CalendarService } from './calendar.service.js';
 import { createRepositories } from '../repositories/index.js';
+import { IntervalsCalendarService } from './intervals-calendar.service.js';
 
 export { MesocycleService } from './mesocycle.service.js';
 export { WorkoutSetService } from './workout-set.service.js';
@@ -33,6 +34,7 @@ let progressionService: ProgressionService | null = null;
 let dynamicProgressionService: DynamicProgressionService | null = null;
 let planModificationService: PlanModificationService | null = null;
 let calendarService: CalendarService | null = null;
+let intervalsCalendarService: IntervalsCalendarService | null = null;
 
 // Reset all service singletons (for testing)
 export function resetServices(): void {
@@ -43,6 +45,7 @@ export function resetServices(): void {
   dynamicProgressionService = null;
   planModificationService = null;
   calendarService = null;
+  intervalsCalendarService = null;
 }
 
 export function getMesocycleService(): MesocycleService {
@@ -96,6 +99,13 @@ export function getCalendarService(): CalendarService {
     calendarService = new CalendarService(getFirestoreDb());
   }
   return calendarService;
+}
+
+export function getIntervalsCalendarService(): IntervalsCalendarService {
+  if (!intervalsCalendarService) {
+    intervalsCalendarService = new IntervalsCalendarService(getFirestoreDb());
+  }
+  return intervalsCalendarService;
 }
 
 // Helper to create services with a custom database (useful for testing)

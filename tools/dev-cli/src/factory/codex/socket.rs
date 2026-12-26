@@ -7,6 +7,11 @@ use std::time::{Duration, Instant};
 use tungstenite::client::IntoClientRequest;
 use tungstenite::{client::client_with_config, protocol::WebSocketConfig, Message, WebSocket};
 
+mod candidate;
+#[cfg(test)]
+pub(in crate::factory) use candidate::tests::{candidate_inventory, candidate_settings};
+pub(in crate::factory) use candidate::{CandidateContinuation, CandidateLaunch};
+
 pub(crate) enum ArtifactAccess {
     Source,
     Output(std::path::PathBuf),
@@ -247,6 +252,38 @@ impl Socket {
         }
     }
 
+    // A required local simulator may still hit App Server's per-tool approval
+    // gate. Report infrastructure failure for the bound unattended start only.
+    pub(in crate::factory) fn fail_unavailable_simulator_start(
+        &mut self,
+        event: &Value,
+        assignments: impl IntoIterator<Item = super::Binding>,
+    ) -> Result<bool, String> {
+        let request_id = &event["id"];
+        let params = &event["params"];
+        let meta = &params["_meta"];
+        if event["method"] != "mcpServer/elicitation/request"
+            || !(request_id.is_i64() || request_id.is_u64() || id(request_id).is_ok())
+            || params["serverName"] != "simulator"
+            || params["mode"] != "form"
+            || meta["codex_approval_kind"] != "mcp_tool_call"
+            || meta["tool_name"] != "simulator_start"
+            || !meta["tool_params"]
+                .as_object()
+                .is_some_and(|args| args.is_empty())
+            || !assignments.into_iter().any(|binding| {
+                params["threadId"] == binding.thread() && params["turnId"] == binding.turn()
+            })
+        {
+            return Ok(false);
+        }
+        self.send(json!({
+            "id": request_id,
+            "error": {"code": -32000, "message": "simulator_start_unavailable"}
+        }))?;
+        Ok(true)
+    }
+
     pub fn events(&mut self) -> Vec<Value> {
         self.buffered = 0;
         std::mem::take(&mut self.pending)
@@ -261,6 +298,7 @@ impl Socket {
         &mut self,
         profile: Option<&str>,
         vm: Option<&str>,
+        simulator: Option<&std::path::Path>,
         artifact: Option<&ArtifactAccess>,
         model: &str,
         effort: &str,
@@ -269,6 +307,7 @@ impl Socket {
         prompt: &str,
         schema: Value,
         resume: Option<&str>,
+        before_send: impl FnOnce(&str) -> Result<String, String>,
     ) -> Result<(String, String), String> {
         if !std::path::Path::new(cwd).is_absolute()
             || [model, effort, prompt].iter().any(|s| s.trim().is_empty())
@@ -295,11 +334,25 @@ impl Socket {
             params["config"]["shell_environment_policy"] = json!({"inherit":"all","set":{"GH_CONFIG_DIR":format!("{}/{name}",identity::ROOT)}});
         }
         if let Some(credential) = vm {
-            if profile != Some("code") || artifact.is_some() {
-                return Err("VM requires Code profile".into());
+            if !matches!(profile, Some("code" | "read"))
+                || artifact.is_some()
+                || resume.is_some()
+                || (profile == Some("code") && simulator.is_none())
+            {
+                return Err("VM requires a fresh Code or read-only verification turn".into());
             }
             params["config"]["shell_environment_policy"]["set"]["BRAD_VM_LEASE"] =
                 json!(credential);
+        }
+        if let Some(path) = simulator {
+            if profile != Some("code") || vm.is_none() || resume.is_some() || artifact.is_some() {
+                return Err("simulator requires a fresh Code VM".into());
+            }
+            params["config"]["mcp_servers"] = json!({"simulator":{
+                "command":format!("{}/bin/factory-vm",identity::ROOT),
+                "args":["--mcp-relay",path],"cwd":format!("{}/bin",identity::ROOT),
+                "enabled":true,"required":true
+            }});
         }
         let method = if let Some(thread) = resume {
             params["threadId"] = json!(thread);
@@ -331,14 +384,40 @@ impl Socket {
         {
             return Err("unexpected Codex execution settings".into());
         }
+        let tag = before_send(thread)?;
         let turn = self.call(
             "turn/start",
             json!({
-                "threadId":thread,"input":[{"type":"text","text":prompt}],
+                "threadId":thread,"clientUserMessageId":tag,"input":[{"type":"text","text":prompt}],
                 "outputSchema":schema,"model":model,"effort":effort
             }),
         )?;
         Ok((thread.to_owned(), id(&turn["turn"]["id"])?.to_owned()))
+    }
+
+    // A read verifies ownership but does not subscribe to usage events.
+    // The pinned server rejoins an active thread by ID without a new turn,
+    // new settings, an answer to an approval or a change to its sandbox.
+    pub(in crate::factory) fn rejoin_live(
+        &mut self,
+        observed: &Value,
+        binding: &super::Binding,
+    ) -> Result<(), String> {
+        let thread = binding.thread();
+        if !matches!(
+            super::snapshot::terminal(observed, thread, binding.turn()),
+            Err(super::Signal::Running | super::Signal::Attention(_))
+        ) {
+            return Ok(());
+        }
+        let reply = self.call(
+            "thread/resume",
+            json!({"threadId":thread,"excludeTurns":true}),
+        )?;
+        if reply["thread"]["id"] != thread {
+            return Err(INVALID.into());
+        }
+        Ok(())
     }
 
     pub fn read(&mut self, thread: &str) -> Result<Value, String> {
@@ -369,7 +448,7 @@ pub(in crate::factory) mod tests {
     };
 
     // A duplex byte stream exercises WebSocket framing without binding a port.
-    struct Pipe {
+    pub(in crate::factory) struct Pipe {
         tx: Sender<Vec<u8>>,
         rx: Receiver<Vec<u8>>,
         timeout: Cell<Duration>,
@@ -404,9 +483,9 @@ pub(in crate::factory) mod tests {
             Ok(())
         }
     }
-    type Peer = WebSocket<Pipe>;
+    pub(in crate::factory) type Peer = WebSocket<Pipe>;
 
-    fn serve(
+    pub(in crate::factory) fn serve(
         f: impl FnOnce(&mut Peer) + Send + 'static,
     ) -> (Result<Socket, String>, std::thread::JoinHandle<()>) {
         let (tx1, rx1) = channel();
@@ -429,18 +508,18 @@ pub(in crate::factory) mod tests {
         )
     }
 
-    fn take(ws: &mut Peer, method: &str) -> Value {
+    pub(in crate::factory) fn take(ws: &mut Peer, method: &str) -> Value {
         let m: Value = serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
         assert_eq!(m["method"], method);
         m
     }
-    fn reply(ws: &mut Peer, r: &Value, result: Value) {
+    pub(in crate::factory) fn reply(ws: &mut Peer, r: &Value, result: Value) {
         ws.send(Message::text(
             json!({"id":r["id"],"result":result}).to_string(),
         ))
         .unwrap();
     }
-    fn init(ws: &mut Peer) {
+    pub(in crate::factory) fn init(ws: &mut Peer) {
         let r = take(ws, "initialize");
         reply(
             ws,
@@ -449,6 +528,40 @@ pub(in crate::factory) mod tests {
         );
         take(ws, "initialized");
     }
+    #[test]
+    fn rejoin_only_an_exact_active_turn_without_overrides_or_approval_answers() {
+        let (socket, server) = serve(move |ws| {
+            init(ws);
+            for thread in ["worker", "other"] {
+                let r = take(ws, "thread/resume");
+                assert_eq!(
+                    r["params"],
+                    json!({"threadId":"worker","excludeTurns":true})
+                );
+                reply(ws, &r, json!({"thread":{"id":thread}}));
+            }
+        });
+        let mut socket = socket.unwrap();
+        let binding =
+            crate::factory::codex::Binding::new(2, "worker".into(), "turn".into()).unwrap();
+        let mut thread = json!({"id":"worker","status":{"type":"active","activeFlags":[]},
+            "turns":[{"id":"turn","status":"inProgress"}]});
+        for bad in [
+            json!(null),
+            json!({"id":"other"}),
+            json!({"id":"worker","turns":[]}),
+        ] {
+            socket.rejoin_live(&bad, &binding).unwrap();
+        }
+        thread["turns"][0]["id"] = json!("stale");
+        socket.rejoin_live(&thread, &binding).unwrap();
+        thread["turns"][0]["id"] = json!("turn");
+        socket.rejoin_live(&thread, &binding).unwrap();
+        thread["status"]["activeFlags"] = json!(["waitingOnApproval"]);
+        assert_eq!(socket.rejoin_live(&thread, &binding).unwrap_err(), INVALID);
+        server.join().unwrap();
+    }
+
     pub(in crate::factory) fn terminal_reads(
         reads: Vec<Value>,
     ) -> (Socket, std::thread::JoinHandle<()>) {
@@ -540,6 +653,18 @@ pub(in crate::factory) mod tests {
                     json!({"thread":{"id":"thread","status":{"type":"active","activeFlags":flags},
                     "turns":[{"id":"turn","status":"inProgress","items":[]}]}}),
                 );
+                if flags == json!(["waitingOnApproval"]) {
+                    let req = take(ws, "thread/resume");
+                    assert_eq!(
+                        req["params"],
+                        json!({"threadId":"thread","excludeTurns":true})
+                    );
+                    ws.send(Message::text(
+                        json!({"id":req["id"],"error":{"code":-32600,"message":"rejected"}})
+                            .to_string(),
+                    ))
+                    .unwrap();
+                }
             }
         });
         (socket.unwrap(), server)
@@ -665,14 +790,50 @@ pub(in crate::factory) mod tests {
     }
 
     #[test]
+    fn lease_cannot_reach_integrator_or_resumed_thread() {
+        let (socket, server) = serve(|ws| {
+            init(ws);
+        });
+        let mut s = socket.unwrap();
+        for (profile, previous) in [
+            (None, None),
+            (Some("integration"), None),
+            (Some("code"), None),
+            (Some("read"), Some("old")),
+            (Some("code"), Some("old")),
+        ] {
+            let err = s
+                .launch(
+                    profile,
+                    Some("lab"),
+                    None,
+                    None,
+                    "worker",
+                    "medium",
+                    "/worker",
+                    "instructions",
+                    "prompt",
+                    json!({}),
+                    previous,
+                    |_| Ok("fixture".into()),
+                )
+                .unwrap_err();
+            assert!(err.contains("fresh Code"));
+        }
+        server.join().unwrap();
+    }
+
+    #[test]
     fn live_requires_exact_workspace_profile() {
         for (name, network, extends, extra, ok) in [
+            ("read", true, ":workspace", false, true),
             ("code", true, ":workspace", false, true),
             ("other", true, ":workspace", false, false),
             ("code", false, ":workspace", false, false),
             ("code", true, ":read-only", false, false),
             ("code", true, ":workspace", true, false),
         ] {
+            let requested = if name == "read" { "read" } else { "code" };
             let (socket, server) = serve(move |ws| {
                 init(ws);
                 let r = take(ws, "thread/start");
@@ -681,10 +842,21 @@ pub(in crate::factory) mod tests {
                     r["params"]["config"]["shell_environment_policy"]["set"]["BRAD_VM_LEASE"],
                     "lab"
                 );
-                assert_eq!(r["params"]["config"]["default_permissions"], "code");
+                let servers = &r["params"]["config"]["mcp_servers"];
+                if requested == "code" {
+                    assert_eq!(servers["simulator"]["required"], true);
+                    assert_eq!(
+                        servers["simulator"]["args"],
+                        json!(["--mcp-relay", "/test/sock"])
+                    );
+                    assert!(!servers.to_string().contains("lab"));
+                } else {
+                    assert!(servers.is_null());
+                }
+                assert_eq!(r["params"]["config"]["default_permissions"], requested);
                 assert_eq!(
                     r["params"]["config"]["shell_environment_policy"]["set"],
-                    json!({"GH_CONFIG_DIR":format!("{}/code",identity::ROOT),"BRAD_VM_LEASE":"lab"})
+                    json!({"GH_CONFIG_DIR":format!("{}/{requested}",identity::ROOT),"BRAD_VM_LEASE":"lab"})
                 );
                 let mut t = settings();
                 t["cwd"] = json!("/worker");
@@ -698,8 +870,9 @@ pub(in crate::factory) mod tests {
                 }
             });
             let result = socket.unwrap().launch(
-                Some("code"),
+                Some(requested),
                 Some("lab"),
+                (requested == "code").then_some(std::path::Path::new("/test/sock")),
                 None,
                 "worker",
                 "medium",
@@ -708,6 +881,7 @@ pub(in crate::factory) mod tests {
                 "prompt",
                 json!({}),
                 None,
+                |_| Ok("fixture".into()),
             );
             assert_eq!(result.is_ok(), ok);
             server.join().unwrap();
@@ -722,6 +896,7 @@ pub(in crate::factory) mod tests {
             None,
             None,
             None,
+            None,
             "worker",
             "medium",
             "/worker",
@@ -729,6 +904,7 @@ pub(in crate::factory) mod tests {
             "prompt",
             json!({"type":"object"}),
             resume,
+            |_| Ok("fixture".into()),
         )
     }
 
@@ -774,6 +950,65 @@ pub(in crate::factory) mod tests {
             assert!(s.events().is_empty());
             s.interrupt("task", turn).unwrap();
         }
+        server.join().unwrap();
+    }
+
+    pub(in crate::factory) fn simulator_approval_peer(
+        expect_response: bool,
+    ) -> (Result<Socket, String>, std::thread::JoinHandle<()>) {
+        serve(move |ws| {
+            init(ws);
+            ws.send(Message::text(json!({"method":"thread/status/changed","params":{}}).to_string()))
+                .unwrap();
+            let request = json!({
+                "id":42,"method":"mcpServer/elicitation/request",
+                "params":{"threadId":"thread","turnId":"turn","serverName":"simulator","mode":"form",
+                    "_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"simulator_start",
+                        "tool_params":{}}}
+            });
+            ws.send(Message::text(request.to_string())).unwrap();
+            if expect_response {
+                assert_eq!(
+                    serde_json::from_str::<Value>(&ws.read().unwrap().into_text().unwrap()).unwrap(),
+                    json!({"id":42,"error":{"code":-32000,"message":"simulator_start_unavailable"}})
+                );
+            }
+        })
+    }
+
+    #[test]
+    fn fails_only_the_bound_simulator_start_approval() {
+        let (socket, server) = simulator_approval_peer(true);
+        let mut socket = socket.unwrap();
+        socket.pump().unwrap();
+        let events = socket.events();
+        let [_, request] = events.as_slice() else {
+            panic!("expected a status change followed by one approval request");
+        };
+        let assignment = super::super::Binding::new(17, "thread".into(), "turn".into()).unwrap();
+        for (path, value) in [
+            ("/id", Value::Null),
+            ("/method", json!("item/commandExecution/requestApproval")),
+            ("/params/threadId", json!("other")),
+            ("/params/turnId", json!("old")),
+            ("/params/serverName", json!("other")),
+            ("/params/mode", json!("url")),
+            ("/params/_meta/codex_approval_kind", Value::Null),
+            ("/params/_meta/tool_name", json!("simulator_stop")),
+            ("/params/_meta/tool_params", json!({"lease":"unexpected"})),
+        ] {
+            let mut other = request.clone();
+            *other.pointer_mut(path).unwrap() = value;
+            assert!(!socket
+                .fail_unavailable_simulator_start(&other, [assignment.clone()])
+                .unwrap());
+        }
+        assert!(!socket
+            .fail_unavailable_simulator_start(request, [])
+            .unwrap());
+        assert!(socket
+            .fail_unavailable_simulator_start(request, [assignment])
+            .unwrap());
         server.join().unwrap();
     }
 

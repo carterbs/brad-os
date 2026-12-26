@@ -111,7 +111,9 @@ def refresh(i, k, n, base, tree, log, proposal=None):
         )
         if git("rev-parse", "topic") != (target["tip"] if proposal else head):
             raise ValueError("topic moved")
-        if git("rev-parse", "base") != base:
+        # For a proposal the Rust reconciler checks the original second
+        # parent and validates any protected advance at each remote read.
+        if not proposal and git("rev-parse", "base") != base:
             if i not in s["paused"] and task["spec"]["kind"] == "Code":
                 # The Rust selector checks remote ownership before fresh QA.
                 (job / "stopped").touch()
@@ -186,8 +188,6 @@ def refresh(i, k, n, base, tree, log, proposal=None):
     s = state()
     if not s["reconciliations"][rid]["observed_base"] or not marker.exists() or not owns_hold(i, n):
         return
-    if proposal and s["reconciliations"][rid]["observed_base"] != base:
-        raise ValueError("base moved during resolution")
     if "Blocked" in s["issues"][str(i)]["tasks"][k]["status"]:
         control(s, "Resolve", i, k, n, "recheck")
     s = state()

@@ -3,13 +3,20 @@ import XCTest
 // Disposable offline guest only. Exercise the app's real SecItemAdd and cold read.
 final class KeychainJourney: XCTestCase {
     func testSyntheticConnectionSurvivesRelaunch() {
+        continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "com.bradcarter.brad-os")
         app.activate()
         func openConnection() {
-            XCTAssertTrue(app.buttons["Profile"].waitForExistence(timeout: 12))
-            app.buttons["Profile"].tap()
-            XCTAssertTrue(app.staticTexts["Strava"].waitForExistence(timeout: 10))
-            app.staticTexts["Strava"].tap()
+            let profile = app.buttons["Profile"]
+            let strava = app.staticTexts["Strava"]
+            XCTAssertTrue(profile.wait(for: \.isHittable, toEqual: true, timeout: 12))
+            profile.tap()
+            // A cold simulator can drop the first tap. Retry only on the Today dashboard.
+            if !strava.waitForExistence(timeout: 3), app.staticTexts["Activities"].exists, profile.isHittable {
+                profile.tap()
+            }
+            XCTAssertTrue(strava.waitForExistence(timeout: 10))
+            strava.tap()
         }
         openConnection()
         let panel = app.buttons["Developer: Inject Tokens"]

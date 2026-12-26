@@ -17,6 +17,7 @@ import {
   syncStravaTokensSchema,
   createSuccessResponse,
   type StravaWebhookEventInput,
+  type StravaSyncErrorCode,
 } from '../shared.js';
 import * as stravaService from '../services/strava.service.js';
 import * as cyclingService from '../services/firestore-cycling.service.js';
@@ -26,8 +27,30 @@ import { errorHandler } from '../middleware/error-handler.js';
 import { stripPathPrefix } from '../middleware/strip-path-prefix.js';
 import { requireAppCheck } from '../middleware/app-check.js';
 import { asyncHandler } from '../middleware/async-handler.js';
+import type { StravaPeakPowerRefresh } from '../types/cycling.js';
 
 const TAG = '[Strava Webhook]';
+
+function getStravaSyncErrorCode(error: unknown): StravaSyncErrorCode {
+  if (error instanceof TypeError) {
+    return 'unavailable';
+  }
+
+  if (typeof error === 'object' && error !== null && 'statusCode' in error) {
+    const statusCode = error.statusCode;
+    if (statusCode === 401 || statusCode === 403) {
+      return 'authorization_failed';
+    }
+    if (statusCode === 429) {
+      return 'rate_limited';
+    }
+    if (typeof statusCode === 'number' && statusCode >= 500) {
+      return 'unavailable';
+    }
+  }
+
+  return 'failed';
+}
 
 // Strava webhook uses manual middleware — no global App Check since Strava calls
 // the webhook endpoints. Only /tokens uses App Check (iOS app calls it).
@@ -199,6 +222,7 @@ export async function processStravaActivityEvent(
   const activityId = event.object_id;
   const aspectType = event.aspect_type;
   const startTime = Date.now();
+  let mappedUserId: string | null = null;
   info(`${TAG} Processing event`, { aspectType, activityId, athleteId });
 
   try {
@@ -208,18 +232,28 @@ export async function processStravaActivityEvent(
       warn(`${TAG} No user found for athlete — webhook ignored`, { athleteId });
       return;
     }
+    mappedUserId = userId;
     info(`${TAG} Mapped athlete to user`, { athleteId, userId });
 
+    let imported = false;
     switch (aspectType) {
       case 'create':
-        await handleActivityCreate(userId, activityId);
+        imported = await handleActivityCreate(userId, activityId);
         break;
       case 'update':
-        await handleActivityUpdate(userId, activityId);
+        imported = await handleActivityUpdate(userId, activityId);
         break;
       case 'delete':
         await handleActivityDelete(userId, activityId);
         break;
+    }
+
+    if (imported) {
+      await cyclingService.recordStravaSyncCompletion(userId, {
+        outcome: 'success',
+        imported: true,
+        historyState: 'available',
+      });
     }
 
     const elapsedMs = Date.now() - startTime;
@@ -230,6 +264,21 @@ export async function processStravaActivityEvent(
     });
   } catch (error) {
     const elapsedMs = Date.now() - startTime;
+    if (
+      mappedUserId !== null &&
+      (aspectType === 'create' || aspectType === 'update')
+    ) {
+      try {
+        await cyclingService.recordStravaSyncCompletion(mappedUserId, {
+          outcome: 'failure',
+          errorCode: getStravaSyncErrorCode(error),
+        });
+      } catch {
+        logError(`${TAG} Failed to persist sync failure status`, {
+          activityId,
+        });
+      }
+    }
     logError(`${TAG} Error processing activity`, {
       activityId,
       elapsedMs,
@@ -270,7 +319,7 @@ async function findUserByAthleteId(athleteId: number): Promise<string | null> {
 async function handleActivityCreate(
   userId: string,
   activityId: number
-): Promise<void> {
+): Promise<boolean> {
   // Check if we already have this activity
   info(`${TAG} Checking for existing activity`, {
     stravaId: activityId,
@@ -281,11 +330,10 @@ async function handleActivityCreate(
     activityId
   );
   if (existing) {
-    info(`${TAG} Activity already exists, skipping`, {
+    info(`${TAG} Activity already exists, reconciling through import persistence`, {
       stravaId: activityId,
       docId: existing.id,
     });
-    return;
   }
 
   // Get user's Strava tokens
@@ -293,7 +341,7 @@ async function handleActivityCreate(
   const tokens = await cyclingService.getStravaTokens(userId);
   if (!tokens) {
     warn(`${TAG} No Strava tokens — cannot fetch activity`, { userId });
-    return;
+    return false;
   }
   info(`${TAG} Tokens found`, {
     athleteId: tokens.athleteId,
@@ -318,7 +366,7 @@ async function handleActivityCreate(
         clientIdSet: Boolean(clientId),
         clientSecretSet: Boolean(clientSecret),
       });
-      return;
+      return false;
     }
 
     const refreshStart = Date.now();
@@ -365,7 +413,7 @@ async function handleActivityCreate(
       type: stravaActivity.type,
       accepted: cyclingTypes,
     });
-    return;
+    return false;
   }
 
   // Get user's FTP for TSS calculation
@@ -411,6 +459,7 @@ async function handleActivityCreate(
     activityId,
     accessToken
   );
+  return true;
 }
 
 /**
@@ -590,29 +639,170 @@ async function enrichActivityWithStreams(
 async function handleActivityUpdate(
   userId: string,
   activityId: number
-): Promise<void> {
-  info(`${TAG} Handling UPDATE — will delete-and-recreate`, { activityId });
-  // For updates, we delete and recreate the activity
-  // This ensures we have the latest data
+): Promise<boolean> {
+  info(`${TAG} Handling UPDATE in place`, { activityId });
   const existing = await cyclingService.getCyclingActivityByStravaId(
     userId,
     activityId
   );
 
-  if (existing) {
-    await cyclingService.deleteCyclingActivity(userId, existing.id);
-    info(`${TAG} Deleted old version`, {
-      stravaId: activityId,
-      docId: existing.id,
-    });
-  } else {
+  if (!existing) {
     info(`${TAG} No existing activity found, will create fresh`, {
       stravaId: activityId,
     });
+    return handleActivityCreate(userId, activityId);
   }
 
-  // Recreate with updated data
-  await handleActivityCreate(userId, activityId);
+  const tokens = await cyclingService.getStravaTokens(userId);
+  if (tokens === null) {
+    warn(`${TAG} No Strava tokens — cannot refresh activity`, { userId });
+    return false;
+  }
+
+  let accessToken = tokens.accessToken;
+  if (stravaService.areTokensExpired(tokens)) {
+    const clientId = process.env['STRAVA_CLIENT_ID'];
+    const clientSecret = process.env['STRAVA_CLIENT_SECRET'];
+    if (!clientId || !clientSecret) {
+      warn(`${TAG} Missing Strava client credentials`, { userId });
+      return false;
+    }
+    const newTokens = await stravaService.refreshStravaTokens(
+      clientId,
+      clientSecret,
+      tokens.refreshToken
+    );
+    await cyclingService.setStravaTokens(userId, newTokens);
+    accessToken = newTokens.accessToken;
+  }
+
+  // Fetch all replacement data before writing either the ride or its streams.
+  const stravaActivity = await stravaService.fetchStravaActivity(
+    accessToken,
+    activityId
+  );
+  if (!['VirtualRide', 'Ride'].includes(stravaActivity.type)) {
+    info(`${TAG} Updated activity is not a cycling ride; keeping stored ride`, {
+      activityId,
+      type: stravaActivity.type,
+    });
+    return false;
+  }
+
+  const ftp = await cyclingService.getCurrentFTP(userId);
+  const processedActivity = stravaService.processStravaActivity(
+    stravaActivity,
+    ftp?.value ?? 200,
+    userId
+  );
+  const streams = await stravaService.fetchActivityStreams(
+    accessToken,
+    activityId,
+    ['watts', 'heartrate', 'time', 'cadence']
+  );
+  const sampleCount =
+    streams.time?.data.length ??
+    streams.watts?.data.length ??
+    streams.heartrate?.data.length ??
+    0;
+  const replacement = { ...processedActivity };
+  let peakPowerRefresh: StravaPeakPowerRefresh | undefined;
+
+  if (
+    streams.watts?.data.length &&
+    streams.time?.data.length
+  ) {
+    const peak5MinPower = stravaService.calculatePeakPower(
+      streams.watts.data,
+      streams.time.data,
+      300
+    );
+    const peak20MinPower = stravaService.calculatePeakPower(
+      streams.watts.data,
+      streams.time.data,
+      1200
+    );
+    peakPowerRefresh = {
+      peak5MinPower: peak5MinPower > 0 ? peak5MinPower : null,
+      peak20MinPower: peak20MinPower > 0 ? peak20MinPower : null,
+    };
+    if (peakPowerRefresh.peak5MinPower !== null) {
+      replacement.peak5MinPower = peakPowerRefresh.peak5MinPower;
+    }
+    if (peakPowerRefresh.peak20MinPower !== null) {
+      replacement.peak20MinPower = peakPowerRefresh.peak20MinPower;
+    }
+  }
+  if (streams.heartrate) {
+    replacement.hrCompleteness = stravaService.calculateHRCompleteness(
+      streams.heartrate.data
+    );
+  }
+
+  const streamData =
+    sampleCount > 0
+      ? {
+          activityId: existing.id,
+          stravaActivityId: activityId,
+          ...(streams.watts === undefined
+            ? {}
+            : { watts: streams.watts.data }),
+          ...(streams.heartrate === undefined
+            ? {}
+            : { heartrate: streams.heartrate.data }),
+          ...(streams.time === undefined ? {} : { time: streams.time.data }),
+          ...(streams.cadence === undefined
+            ? {}
+            : { cadence: streams.cadence.data }),
+          sampleCount,
+        }
+      : undefined;
+  const replaced = await cyclingService.replaceCyclingActivityFromStrava(
+    userId,
+    existing.id,
+    replacement,
+    streamData,
+    peakPowerRefresh
+  );
+  if (!replaced) {
+    return false;
+  }
+
+  if (
+    replacement.peak5MinPower !== undefined &&
+    replacement.peak5MinPower > 0
+  ) {
+    try {
+      const profile = await cyclingService.getCyclingProfile(userId);
+      if (profile && profile.weightKg > 0) {
+        const vo2max = estimateVO2MaxFromPeakPower(
+          replacement.peak5MinPower,
+          profile.weightKg,
+          'peak_5min'
+        );
+        if (vo2max !== null) {
+          await cyclingService.saveVO2MaxEstimate(userId, {
+            userId,
+            date:
+              new Date().toISOString().split('T')[0] ??
+              new Date().toISOString(),
+            value: vo2max,
+            method: 'peak_5min',
+            sourcePower: replacement.peak5MinPower,
+            sourceWeight: profile.weightKg,
+            activityId: existing.id,
+            createdAt: new Date().toISOString(),
+          });
+        }
+      }
+    } catch {
+      warn(`${TAG} Failed to save updated activity VO2 max estimate`, {
+        activityId,
+      });
+    }
+  }
+
+  return true;
 }
 
 /**

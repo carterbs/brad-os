@@ -38,7 +38,9 @@ describe('Strava Service', () => {
         max_watts: 350,
         average_heartrate: 145,
         max_heartrate: 175,
+        distance: 42195.8,
         start_date: '2024-01-15T10:00:00Z',
+        kilojoules: 840,
       };
 
       mockFetch.mockResolvedValueOnce({
@@ -260,6 +262,8 @@ describe('Strava Service', () => {
         max_watts: 350,
         average_heartrate: 145,
         max_heartrate: 175,
+        distance: 42195.8,
+        kilojoules: 840,
         start_date: '2024-01-15T10:00:00Z',
       };
 
@@ -275,13 +279,39 @@ describe('Strava Service', () => {
         maxPower: 350,
         avgHeartRate: 145,
         maxHeartRate: 175,
+        distanceMeters: 42195.8,
         source: 'strava',
+        sourceRecordId: '12345',
+        identityEvidence: {
+          startTime: '2024-01-15T10:00:00Z',
+          elapsedSeconds: 3900,
+          distanceMeters: 42195.8,
+          totalWorkKilojoules: 840,
+        },
       });
       expect(result.tss).toBeGreaterThan(0);
       expect(result.intensityFactor).toBe(0.84);
       expect(result.type).toBe('fun'); // 0.84 IF = fun ride
       expect(result.ef).toBe(1.45); // 210 / 145 = 1.448... -> 1.45
       expect(result.createdAt).toBeDefined();
+    });
+
+    it('should allow older Strava activity records without distance', () => {
+      const stravaActivity: StravaActivity = {
+        id: 12345,
+        type: 'Ride',
+        moving_time: 3600,
+        elapsed_time: 3600,
+        start_date: '2024-01-15T10:00:00Z',
+      };
+
+      const result = processStravaActivity(stravaActivity, 250, 'user-123');
+
+      expect(result.durationMinutes).toBe(60);
+      expect(result.distanceMeters).toBeUndefined();
+      expect(result.avgPower).toBe(0);
+      expect(result.avgHeartRate).toBe(0);
+      expect(result.tss).toBe(0);
     });
 
     it('should use average watts when weighted not available', () => {

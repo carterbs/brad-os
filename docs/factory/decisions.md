@@ -1,25 +1,26 @@
 # Factory decision register
 
-As of 19 December 2026. These numbers follow the design conversation. Keep superseded entries traceable when a decision changes. [Architecture](README.md) explains scope.
+As of 23 December 2026. These numbers follow the design conversation. Keep superseded entries traceable when a decision changes. [Architecture](README.md) explains scope.
 
 | ID | Status | Decision and consequence |
 | --- | --- | --- |
 | 01 | Accepted | Dot is the foreman. Use the existing conversation and task surfaces. Local Luna can bridge Mac-only tools. Prefer direct MCP access if verified. |
 | 02 | Accepted | A deterministic Rust service owns the queue, dependencies, dispatch, capacity, retries and recovery. No inference on the scheduling path. SQLite stores the local backlog. |
 | 03 | Revised and accepted | An issue describes one outcome. Code requires one PR. Evidence-only work can finish as `Verified` without a release input. Tasks are individual assignments. Each task can have multiple runs, at most one active at once. A session may be resumed. [Private artifacts](artifacts.md) finish as Verified and Dot can request a revision without human review. |
-| 04 | Revised and accepted | Isolate task branches from an issue branch. Prepare changes in parallel. Serialize only the conditional issue ref update. Workers resolve conflicts. The trusted BradOS executor verifies the combined head and opens or reuses the PR. Workers retain responsibility for their own commits. Only the [trusted reconciliation executor](../../tools/dev-cli/factory-cli.md#held-issue-reconciliation) may publish a two-parent resolution onto a held issue branch. |
+| 04 | Revised and accepted | Isolate task branches from an issue branch. Prepare changes in parallel. Serialize only the conditional issue ref update. Workers resolve conflicts. A clean advance of protected integration preserves the unchanged candidate and its evidence before and after publication. The trusted BradOS executor verifies the combined head and opens or reuses the PR. Workers retain responsibility for their own commits. Only the [trusted reconciliation executor](../../tools/dev-cli/factory-cli.md#held-issue-reconciliation) may publish a two-parent resolution onto a held issue branch. |
 | 05 | Accepted | Dot captures agreed intent, acceptance criteria and constraints. Sol plans with repository context. No issue exists before owner agreement. |
 | 06 | Accepted | Start after deterministic validation. No inference to approve a valid plan. Escalate material ambiguity or a scope change. |
-| 07 | Revised for local service | Sol proposes task kinds. Rust uses role defaults unless Dot overrides model and effort on agreement or before a future attempt within runner policy. A planner response cannot override routing. Measure every assignment and run, including planning, review, failures and repairs. |
+| 07 | Revised for local service | Store approved work independently of the execution rules. Recompute the host delivery graph and routes under the current authenticated deployment before admitting work. Sol proposes task kinds. Rust uses role defaults unless Dot overrides model and effort on agreement or before a future attempt within runner policy. A planner response cannot override routing. Measure every assignment and run, including planning, review, failures and repairs. |
 | 08 | Accepted | Classify failures. Retry confirmed execution or infrastructure failures on the same model within bounds. Review and verification are normal work. Dot handles blockers. No automatic model upgrade. |
 | 09 | Interface accepted | Program against an agent runtime interface. The local service uses the pinned Codex App Server over loopback. Notifications trigger fresh reads. Other environments need separate qualification. |
-| 10 | Revised and accepted | Sol selects any independent review tasks. State the defect each should catch. No mandatory model review per task or PR. Keep engineering checks strong. |
+| 10 | Revised and accepted | Sol selects any independent review tasks. State the defect each should catch. No mandatory model review per task or PR. The assigned worker judges test relevance and evidence sufficiency against the approved outcome. The host authenticates claims and enforces ownership, scope, required review and merge gates. Escalate disputed or ambiguous decisions to the foreman. |
 | 11 | Accepted | Authorize guarded merge requests only for qualifying PRs. Enable writes explicitly with `--protected-merge`. Otherwise observe GitHub. Dot decides exceptions without owner review. Only a product intent change requires renewed owner agreement. |
-| 12 | Accepted | Code delivery completes on verified inclusion in the configured base. Factory delivers batches through QA to TestFlight. Automated post-distribution smoke testing is a later goal. |
-| 13 | Accepted | Release after configurable N merged issues, on idle with pending changes, or on demand. Ten is an initial example. Freeze the revision and continue development. |
+| 12 | Accepted | Verified integration merges count toward automatic internal TestFlight delivery. The host tags the latest green integration commit at the policy threshold or after the idle interval with new work. |
+| 13 | Accepted | Only host-created and recorded tag objects can trigger automatic delivery. An operator can also explicitly request one tag. Both use the same CI, signing and internal delivery checks. |
 | 14 | Principle accepted, transport proposed | A durable event log records facts. Dot decides what deserves attention. Prefer MCP Events with Secure MCP Tunnel if supported together. |
 | 15 | Accepted | Anyone working for the factory may submit a proposal. Dot curates and deduplicates. Only the owner's explicit agreement promotes it into an issue. |
 | 16 | Accepted | Dot interprets the owner's answer in their conversation. One authenticated foreman action records agreement and submits the exact proposal for planning. No operator registration, copied chat or second owner confirmation. See [foreman agreement](scheduler.md#foreman-agreement). |
+| 17 | Accepted | Dot records explicit owner rejections as durable, private history containing exact idea text, concise rationale, UTC decision date and a stable reference. Rejection never creates runnable work or wakes Dot. Revisit only a material revision as a fresh proposal with fresh owner approval; keep transcripts out of storage. See [foreman agreement](scheduler.md#foreman-agreement). |
 
 ## Open decisions
 

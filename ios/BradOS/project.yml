@@ -24,6 +24,7 @@ settings:
   base:
     SWIFT_VERSION: "5.9"
     ADULT_BREAKFAST_ENABLED: "NO"
+    BRAD_OS_SYNTHETIC_QA: "NO"
     TARGETED_DEVICE_FAMILY: "1,4"
     INFOPLIST_FILE: BradOS/Info.plist
     ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -41,12 +42,9 @@ targets:
         excludes:
           - "*.xcassets"
           - "Resources/Audio"
-          - "GoogleService-Info.plist"
       - path: BradOS/Assets.xcassets
       - path: BradOS/Resources/Audio
         type: folder
-        buildPhase: resources
-      - path: BradOS/GoogleService-Info.plist
         buildPhase: resources
     dependencies:
       - package: BradOSCore
@@ -70,10 +68,15 @@ targets:
         GENERATE_INFOPLIST_FILE: false
         INFOPLIST_FILE: BradOS/Info.plist
         CODE_SIGN_ENTITLEMENTS: BradOS/BradOS.entitlements
+      configs:
+        Debug:
+          "BRAD_OS_SYNTHETIC_QA[sdk=iphonesimulator*]": "YES"
     info:
       path: BradOS/Info.plist
       properties:
+        ITSAppUsesNonExemptEncryption: false
         AdultBreakfastEnabled: "$(ADULT_BREAKFAST_ENABLED)"
+        SyntheticQAMode: "$(BRAD_OS_SYNTHETIC_QA)"
         UILaunchScreen:
           UIColorName: LaunchBackground
         UIUserInterfaceStyle: Light
@@ -81,11 +84,17 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         UIBackgroundModes:
           - audio
         LSApplicationQueriesSchemes:
           - spotify
         NSHealthShareUsageDescription: We use your HRV, sleep, and weight data to track recovery and provide personalized cycling training recommendations.
+        NSHealthUpdateUsageDescription: Brad OS saves workouts recorded on your Apple Watch and the active calories you burn to Apple Health.
         NSRemindersFullAccessUsageDescription: BradOS uses Reminders to export your weekly grocery shopping list.
         NSUserNotificationsUsageDescription: BradOS uses notifications to alert you when rest timers complete during workouts.
         NSCameraUsageDescription: BradOS uses the camera to scan barcode values into the wallet form.
@@ -131,6 +140,7 @@ targets:
     info:
       path: BradOSWidget/Info.plist
       properties:
+        CFBundleDisplayName: Brad OS Meal Plan
         AdultBreakfastEnabled: "$(ADULT_BREAKFAST_ENABLED)"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
@@ -141,9 +151,12 @@ targets:
     type: application
     platform: watchOS
     sources:
+      - path: BradOS/Assets.xcassets
       - path: BradOSWatch
         excludes:
           - "*.entitlements"
+      - path: BradOSCore/Sources/BradOSCore/Services/RestTimerState.swift
+      - path: BradOSCore/Sources/BradOSCore/Services/WorkoutElapsedState.swift
     buildToolPlugins:
       - plugin: SwiftLintBuildToolPlugin
         package: SwiftLintPlugins
@@ -162,12 +175,13 @@ targets:
     info:
       path: BradOSWatch/Info.plist
       properties:
+        ITSAppUsesNonExemptEncryption: false
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         WKCompanionAppBundleIdentifier: com.bradcarter.brad-os
         WKApplication: true
         WKRunsIndependentlyOfCompanionApp: false
-        UIBackgroundModes:
+        WKBackgroundModes:
           - workout-processing
         NSHealthShareUsageDescription: Brad OS reads your heart rate during workouts to display real-time metrics.
         NSHealthUpdateUsageDescription: Brad OS records workout sessions and calories burned to Apple Health.

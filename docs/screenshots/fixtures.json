@@ -1,0 +1,50 @@
+{
+  "meals": [
+    {"name":"Rolled Oats with Pear","meal_type":"breakfast","audience":"family","effort":2,"has_red_meat":false,"prep_ahead":false,"url":null},
+    {"name":"Yogurt, Berries and Granola","meal_type":"breakfast","audience":"family","effort":2,"has_red_meat":false,"prep_ahead":false,"url":null},
+    {"name":"Spinach and Feta Egg Cups","meal_type":"breakfast","audience":"family","effort":2,"has_red_meat":false,"prep_ahead":false,"url":null},
+    {"name":"Banana Oat Pancakes","meal_type":"breakfast","audience":"family","effort":2,"has_red_meat":false,"prep_ahead":false,"url":null},
+    {"name":"Almond Butter Toast","meal_type":"breakfast","audience":"family","effort":2,"has_red_meat":false,"prep_ahead":false,"url":null},
+    {"name":"Cottage Cheese and Peaches","meal_type":"breakfast","audience":"family","effort":2,"has_red_meat":false,"prep_ahead":false,"url":null},
+    {"name":"Savory Breakfast Bowl","meal_type":"breakfast","audience":"family","effort":2,"has_red_meat":false,"prep_ahead":false,"url":null},
+    {"name":"Lemon Chickpea Grain Bowl","meal_type":"lunch","audience":"family","effort":2,"has_red_meat":false,"prep_ahead":false,"url":null},
+    {"name":"Turkey and Avocado Wrap","meal_type":"lunch","audience":"family","effort":2,"has_red_meat":false,"prep_ahead":false,"url":null},
+    {"name":"Tomato Lentil Soup","meal_type":"lunch","audience":"family","effort":2,"has_red_meat":false,"prep_ahead":false,"url":null},
+    {"name":"Roasted Vegetable Pita","meal_type":"lunch","audience":"family","effort":2,"has_red_meat":false,"prep_ahead":false,"url":null},
+    {"name":"Sesame Tofu Rice Bowl","meal_type":"lunch","audience":"family","effort":2,"has_red_meat":false,"prep_ahead":false,"url":null},
+    {"name":"Tuna and White Bean Salad","meal_type":"lunch","audience":"family","effort":2,"has_red_meat":false,"prep_ahead":false,"url":null},
+    {"name":"Chicken Quinoa Bowl","meal_type":"lunch","audience":"family","effort":2,"has_red_meat":false,"prep_ahead":false,"url":null},
+    {"name":"Lemon Salmon and Rice","meal_type":"dinner","audience":"family","effort":4,"has_red_meat":false,"prep_ahead":false,"url":null},
+    {"name":"Tomato Basil Chicken Pasta","meal_type":"dinner","audience":"family","effort":4,"has_red_meat":false,"prep_ahead":false,"url":null},
+    {"name":"Ginger Tofu Stir Fry","meal_type":"dinner","audience":"family","effort":4,"has_red_meat":false,"prep_ahead":false,"url":null},
+    {"name":"Turkey Stuffed Peppers","meal_type":"dinner","audience":"family","effort":4,"has_red_meat":false,"prep_ahead":false,"url":null},
+    {"name":"Mushroom Barley Bowl","meal_type":"dinner","audience":"family","effort":4,"has_red_meat":false,"prep_ahead":false,"url":null},
+    {"name":"Herb Chicken and Potatoes","meal_type":"dinner","audience":"family","effort":4,"has_red_meat":false,"prep_ahead":false,"url":null},
+    {"name":"Cod with White Beans","meal_type":"dinner","audience":"family","effort":4,"has_red_meat":false,"prep_ahead":false,"url":null}
+  ],
+  "stretches": [
+    {"region":"neck","displayName":"Neck","iconName":"person.crop.circle","stretches":[{"id":"capture-neck-release","name":"Gentle Neck Release","description":"Lower one ear toward the shoulder and breathe slowly.","bilateral":true}]},
+    {"region":"shoulders","displayName":"Shoulders","iconName":"figure.arms.open","stretches":[{"id":"capture-cross-body-shoulder","name":"Cross Body Shoulder Stretch","description":"Draw one arm across the chest and relax the shoulder.","bilateral":true}]},
+    {"region":"back","displayName":"Back","iconName":"figure.stand","stretches":[{"id":"capture-cat-cow","name":"Cat Cow","description":"Alternate a gentle rounded back with a comfortable arch.","bilateral":false}]},
+    {"region":"hip_flexors","displayName":"Hip Flexors","iconName":"figure.walk","stretches":[{"id":"capture-half-kneeling-hip","name":"Half Kneeling Hip Flexor","description":"Kneel with one foot forward and shift gently into the front hip.","bilateral":true}]},
+    {"region":"glutes","displayName":"Glutes","iconName":"figure.cooldown","stretches":[{"id":"capture-figure-four","name":"Figure Four Stretch","description":"Cross one ankle over the opposite thigh and hinge gently.","bilateral":true}]},
+    {"region":"hamstrings","displayName":"Hamstrings","iconName":"figure.flexibility","stretches":[{"id":"capture-standing-hamstring","name":"Standing Hamstring Hinge","description":"Keep a soft knee and hinge at the hips until the back of the thigh lengthens.","bilateral":true}]},
+    {"region":"quads","displayName":"Quads","iconName":"figure.run","stretches":[{"id":"capture-standing-quad","name":"Standing Quad Stretch","description":"Hold one foot behind you while keeping the knees close.","bilateral":true}]},
+    {"region":"calves","displayName":"Calves","iconName":"shoe","stretches":[{"id":"capture-wall-calf","name":"Wall Calf Stretch","description":"Place the hands on a wall and press the rear heel down.","bilateral":true}]}
+  ],
+  "stretchSession": {
+    "totalDurationSeconds":480,
+    "regionsCompleted":8,
+    "regionsSkipped":0,
+    "stretches":[
+      {"region":"neck","stretchId":"capture-neck-release","stretchName":"Gentle Neck Release","durationSeconds":60,"skippedSegments":0},
+      {"region":"shoulders","stretchId":"capture-cross-body-shoulder","stretchName":"Cross Body Shoulder Stretch","durationSeconds":60,"skippedSegments":0},
+      {"region":"back","stretchId":"capture-cat-cow","stretchName":"Cat Cow","durationSeconds":60,"skippedSegments":0},
+      {"region":"hip_flexors","stretchId":"capture-half-kneeling-hip","stretchName":"Half Kneeling Hip Flexor","durationSeconds":60,"skippedSegments":0},
+      {"region":"glutes","stretchId":"capture-figure-four","stretchName":"Figure Four Stretch","durationSeconds":60,"skippedSegments":0},
+      {"region":"hamstrings","stretchId":"capture-standing-hamstring","stretchName":"Standing Hamstring Hinge","durationSeconds":60,"skippedSegments":0},
+      {"region":"quads","stretchId":"capture-standing-quad","stretchName":"Standing Quad Stretch","durationSeconds":60,"skippedSegments":0},
+      {"region":"calves","stretchId":"capture-wall-calf","stretchName":"Wall Calf Stretch","durationSeconds":60,"skippedSegments":0}
+    ]
+  }
+}

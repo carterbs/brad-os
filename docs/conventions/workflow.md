@@ -164,6 +164,7 @@ Node major.
 ```bash
 scripts/factory-worker-test npm run validate
 scripts/factory-worker-test npm test
+scripts/factory-worker-test npm run test:integration:emulator
 BRAD_FACTORY_BRANCH=factory/task-{issue}-{run} \
   scripts/factory-worker-test git commit -m "Describe the change"
 ```
@@ -171,3 +172,20 @@ BRAD_FACTORY_BRANCH=factory/task-{issue}-{run} \
 Wrapping `git commit` keeps the same guarded PATH for any test-bearing
 pre-commit hook. Do not invoke the validation command directly or bypass the
 hook with `--no-verify`.
+
+### Disposable worker Firestore tests
+
+For a factory job, run the guarded emulator command above with no `BRAD_IT_*`
+overrides. The guard selects a fresh synthetic project and private loopback
+ports for the API and Firestore. The runner uses Java 21 and the cached
+`~/.cache/firebase/emulators/cloud-firestore-emulator-v1.20.2.jar` supplied by
+the host. It verifies the JAR, runs the real integration suite and stops its
+own child processes. The ordinary unguarded CLI remains available outside
+factory jobs.
+
+Keep temporary inputs and evidence outside the worktree in the current job.
+Do not create Firebase configuration or cleanup scripts in the checkout.
+If the verified runtime is missing or a service cannot be confirmed stopped,
+preserve the evidence and report the blocker. Never reuse another job's
+listeners, delete its files, grant permissions or answer a provider approval.
+A live approval keeps its claim and remains visible in `live_get_blockers`.

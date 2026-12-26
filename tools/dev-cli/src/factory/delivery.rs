@@ -97,6 +97,11 @@ pub struct Batch {
 }
 
 impl Ledger {
+    pub(super) fn quiet(&self, now: u64, debounce: u64) -> bool {
+        self.idle_since
+            .is_some_and(|t| now.saturating_sub(t) >= debounce)
+    }
+
     pub fn pending(&self) -> bool {
         self.operation.is_some()
     }

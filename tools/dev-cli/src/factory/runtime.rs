@@ -63,6 +63,18 @@ fn input(id: String, at: u64, command: Command) -> Envelope {
     }
 }
 
+/// Install the attested deployment and reconcile outbox ownership atomically.
+pub(super) fn recover_current(
+    store: &mut Store,
+    at: u64,
+    agents: &agents::Agents,
+) -> Result<Transition, String> {
+    let version = store.snapshot()?.version;
+    let execution = Execution::from_agents(agents);
+    let id = format!("priority-recover/{version}/{at}/{}", hash(&execution));
+    store.ingest_with_execution(&input(id, at, Command::Recover), Some(execution))
+}
+
 /// Schedule reconciliation of every outstanding claim in a single transaction.
 pub fn recover(store: &mut Store, at: u64) -> Result<Transition, String> {
     let version = store.snapshot()?.version;

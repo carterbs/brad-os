@@ -2,10 +2,12 @@
 //! Only trusted adapters may construct provider observations and Dot commands.
 //! All deadlines are seconds on the recorded logical clock.
 pub mod agents;
+pub mod async_qa;
 pub mod backlog_report;
 pub mod codex;
 pub mod github;
 pub mod meter;
+pub mod promotion;
 pub mod runtime;
 pub mod service;
 pub mod wake;
@@ -15,6 +17,20 @@ mod qa_repair;
 pub use qa_repair::{repair_budget, QaRepair};
 mod routing;
 pub use routing::*;
+mod contracts;
+mod execution;
+pub use execution::Execution;
+pub use contracts::*;
+mod inputs;
+pub use inputs::ResolvedInput;
+mod proof;
+pub use proof::*;
+mod progress;
+mod responsibility;
+mod review_progress;
+pub use review_progress::ReviewedFinding;
+mod source;
+pub use progress::{Action, NextAction};
 mod plan;
 pub use plan::*;
 mod delivery;
@@ -28,10 +44,24 @@ mod simulation;
 pub mod store;
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution: Option<Execution>,
     /// Persist the scheduler semantics at a journaled restart boundary.
     /// Historical events must replay using the old aging rule.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub strict_priority: bool,
+    // Old journals omit these fields. An accepted receipt is immutable by
+    // run id even after the owning task is repaired or its issue replanned.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub proofs: BTreeMap<u64, TaskProof>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub assigned_sources: BTreeMap<u64, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub consumed_inputs: BTreeMap<u64, Vec<ResolvedInput>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bound_revision: BTreeMap<u64, u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub gate_diagnoses: BTreeMap<u64, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub qa_repairs: BTreeMap<u64, QaRepair>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -54,8 +84,19 @@ pub struct Snapshot {
     pub pending: BTreeMap<String, Effect>,
     pub ledger: Ledger,
     pub proposals: BTreeMap<String, String>,
+    /// Durable owner rejection decisions, keyed by their stable reference.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rejections: BTreeMap<String, Rejection>,
     #[serde(skip)]
     events: Vec<String>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rejection {
+    pub idea: String,
+    pub rationale: String,
+    /// UTC calendar date derived from the original durable decision timestamp.
+    pub decided_on: String,
+    pub proposal: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Issue {
@@ -140,6 +181,10 @@ pub enum Report {
     Unknown,
     Escalate,
     Submitted,
+    Proven(TaskProof),
+    Continue(String),
+    Finding { task: String, reason: String },
+    ReviewedFinding(ReviewedFinding),
     Transient,
     Blocked(String),
     Cancelled,
@@ -191,7 +236,11 @@ pub use usage::*;
 mod integration;
 pub mod reconcile;
 mod recovery;
-pub use recovery::Recovery;
+mod projection;
+pub use projection::ProjectConflict;
+mod retirement;
+pub use retirement::OwnerRetirement;
+pub use recovery::{Recovery, ReviewedRepair};
 #[cfg(test)]
 mod model;
 #[cfg(test)]
@@ -225,14 +274,36 @@ pub enum Command {
         request: reconcile::Request,
         observed_base: Option<String>,
     },
+    ResumeStopped {
+        issue: u64,
+        key: String,
+        run: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guest_loss: Option<String>,
+    },
+    BindInputs {
+        issue: u64,
+        revision: u64,
+        head: String,
+        base: String,
+        merges: BTreeSet<String>,
+    },
     Tick,
     Recover,
     Restart {
         unsent: BTreeSet<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        execution: Option<Execution>,
     },
     Propose {
         key: String,
         text: String,
+    },
+    Reject {
+        decision: String,
+        proposal: Option<String>,
+        idea: String,
+        rationale: String,
     },
     SetTaskModel {
         issue: u64,
@@ -264,6 +335,8 @@ pub enum Command {
         issue: u64,
         reason: String,
     },
+    ProjectConflict(ProjectConflict),
+    RetireUnbound(OwnerRetirement),
     RecoverTask {
         issue: u64,
         key: String,
@@ -349,6 +422,30 @@ fn require(ok: bool, msg: &str) -> Result<(), String> {
 fn nonempty(s: &str) -> bool {
     !s.trim().is_empty()
 }
+fn valid_reference(s: &str) -> bool {
+    (1..=128).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+fn utc_date(seconds: u64) -> Result<String, String> {
+    let days = i64::try_from(seconds / 86_400).map_err(|_| "decision date out of range")?;
+    let z = days
+        .checked_add(719_468)
+        .ok_or("decision date out of range")?;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = mp + if mp < 10 { 3 } else { -9 };
+    year += if month <= 2 { 1 } else { 0 };
+    if !(1..=9999).contains(&year) {
+        return Err("decision date out of range".into());
+    }
+    Ok(format!("{year:04}-{month:02}-{day:02}"))
+}
 
 impl Task {
     fn new(spec: Spec) -> Self {
@@ -362,6 +459,26 @@ impl Task {
     }
 }
 impl Snapshot {
+    // Keep the historical batch ledger deterministic on journal replay.
+    // Automatic tags use the current dependency graph independently.
+    fn batch_idle(&self) -> bool {
+        self.claims().is_empty()
+            && self.issues.values().all(|i| {
+                matches!(
+                    i.phase,
+                    Phase::Merged(_) | Phase::Verified | Phase::Cancelled | Phase::Blocked(_)
+                ) || i.tasks.values().all(|t| {
+                    matches!(
+                        t.status,
+                        Status::Blocked(_) | Status::Satisfied(_) | Status::Waiting
+                    )
+                }) && i
+                    .tasks
+                    .values()
+                    .any(|t| matches!(t.status, Status::Blocked(_)))
+            })
+    }
+
     pub fn claims(&self) -> Vec<(String, u32)> {
         self.runs
             .values()
@@ -388,10 +505,69 @@ impl Snapshot {
         self.ordinal = self.ordinal.saturating_add(1);
         self.pending.insert(key, e);
     }
-    fn consumed(&self, decision: &str) -> bool {
+    pub fn consumed(&self, decision: &str) -> bool {
         self.issues
             .values()
             .any(|i| i.decision == decision || i.previous_decisions.contains(decision))
+            || self.reconciliations.values().any(|claim| {
+                claim
+                    .request
+                    .recheck
+                    .as_ref()
+                    .and_then(|a| a.correction.as_ref())
+                    .is_some_and(|c| c.owner_decision == decision)
+            })
+            || self.reconciliations.values().any(|claim| {
+                claim
+                    .request
+                    .revision_carry
+                    .as_ref()
+                    .is_some_and(|carry| carry.owner_decision == decision)
+            })
+    }
+    pub fn rejects_idea(&self, idea: &str) -> bool {
+        let intent = Intent::from_proposal(idea).ok();
+        self.rejections.values().any(|rejection| {
+            rejection.idea == idea
+                || intent.as_ref().is_some_and(|intent| {
+                    Intent::from_proposal(&rejection.idea).is_ok_and(|rejected| rejected == *intent)
+                })
+        })
+    }
+    pub fn rejection_conflicts(&self, decision: &str, proposal: Option<&str>) -> bool {
+        self.rejections.contains_key(decision)
+            || self.issues.values().any(|issue| {
+                issue.decision == decision || issue.previous_decisions.contains(decision)
+            })
+            || proposal.is_some_and(|key| {
+                self.rejections
+                    .values()
+                    .any(|rejection| rejection.proposal.as_deref() == Some(key))
+            })
+    }
+    pub fn rejects_proposal(&self, key: &str, idea: &str) -> bool {
+        self.rejections
+            .values()
+            .any(|rejection| rejection.proposal.as_deref() == Some(key))
+            || self.rejects_idea(idea)
+    }
+    pub fn rejects_decision(
+        &self,
+        decision: &str,
+        proposal: Option<&str>,
+        intent: &Intent,
+    ) -> bool {
+        self.rejections.contains_key(decision)
+            || self.rejections.values().any(|rejection| {
+                rejection
+                    .proposal
+                    .as_deref()
+                    .is_some_and(|key| proposal == Some(key))
+                    || proposal
+                        .and_then(|key| self.proposals.get(key))
+                        .is_some_and(|text| text == &rejection.idea)
+                    || Intent::from_proposal(&rejection.idea).is_ok_and(|old| old == *intent)
+            })
     }
     fn get(&mut self, id: u64) -> Result<&mut Issue, String> {
         self.issues
@@ -399,10 +575,12 @@ impl Snapshot {
             .ok_or_else(|| "unknown issue".into())
     }
     fn accept(&mut self, id: u64, mut plan: Plan, p: &Policy) -> Result<(), String> {
+        let inputs = self.validate_inputs(id, &plan);
         let i = self.get(id)?;
         let result = i
             .routing
             .route_plan(&mut plan)
+            .and(inputs)
             .and_then(|()| plan.validate(p, &i.intent));
         match result {
             Err(reason) => {
@@ -464,9 +642,12 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
         Propose { .. } => false,
         Amend { .. } | ContinueArtifact { .. } => true,
         Agree { .. }
+        | Reject { .. }
         | SetTaskModel { .. }
         | Revise { .. }
         | Hold { .. }
+        | ProjectConflict(_)
+        | RetireUnbound(_)
         | RecoverTask { .. }
         | Resolve { .. }
         | Cancel(_)
@@ -497,6 +678,71 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
     {
         require(input.expected.is_some(), "expected version required")?;
     }
+    if let Reject {
+        decision,
+        proposal,
+        idea,
+        rationale,
+    } = &input.command
+    {
+        require(
+            valid_reference(decision)
+                && proposal.as_ref().is_none_or(|key| valid_reference(key))
+                && nonempty(idea)
+                && idea.len() <= 4096
+                && nonempty(rationale)
+                && rationale.len() <= 1024,
+            "invalid rejection",
+        )?;
+        require(
+            !state.consumed(decision) && !state.rejections.contains_key(decision),
+            "decision reference already used",
+        )?;
+        let proposed_intent = Intent::from_proposal(idea).ok();
+        require(!state.rejects_idea(idea), "idea already rejected")?;
+        require(
+            !proposed_intent
+                .as_ref()
+                .is_some_and(|intent| state.issues.values().any(|issue| issue.intent == *intent)),
+            "idea is already approved",
+        )?;
+        if let Some(key) = proposal {
+            require(
+                !state.links.contains_key(key)
+                    && state.proposals.get(key) == Some(idea)
+                    && !state
+                        .rejections
+                        .values()
+                        .any(|old| old.proposal.as_deref() == Some(key)),
+                "proposal is unavailable or changed",
+            )?;
+        } else {
+            require(
+                !state.proposals.values().any(|text| text == idea),
+                "existing proposal must be rejected by key",
+            )?;
+        }
+        let mut next = state.clone();
+        next.project = p.project.clone();
+        next.version = state.version.checked_add(1).ok_or("version overflow")?;
+        next.ordinal = 0;
+        next.now = state.now.max(input.at);
+        next.rejections.insert(
+            decision.clone(),
+            Rejection {
+                idea: idea.clone(),
+                rationale: rationale.clone(),
+                decided_on: utc_date(input.at)?,
+                proposal: proposal.clone(),
+            },
+        );
+        // Rejections are durable facts. They deliberately produce no public
+        // event, scheduler refill, outbox effect, or release transition.
+        return Ok(Transition {
+            state: next,
+            events: Vec::new(),
+        });
+    }
     let mut s = state.clone();
     s.project = p.project.clone();
     if matches!(input.command, Restart { .. } | Recover)
@@ -514,7 +760,7 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
     } = &input.command
     {
         require(input.at == state.now, "host cannot advance clock")?;
-        reconcile::transition(&mut s, input, request, observed_base.clone())?;
+        reconcile::transition(&mut s, p, input, request, observed_base.clone())?;
         let events = std::mem::take(&mut s.events);
         return Ok(Transition { state: s, events });
     }
@@ -525,7 +771,35 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
     }
     let mut release = None;
     match input.command.clone() {
+        ResumeStopped { issue, key, run, guest_loss } => {
+            require(
+                input.expected == Some(state.version),
+                "expected version required",
+            )?;
+            service::ownership::resume(&mut s, issue, key, run, guest_loss.as_deref())?;
+        }
+        BindInputs {
+            issue,
+            revision,
+            head,
+            base,
+            merges,
+        } => {
+            require(
+                s.ready_to_bind(issue).as_ref() == Some(&merges)
+                    && s.issues[&issue].revision == revision
+                    && s.issues[&issue].head == head
+                    && github::valid_sha(&base),
+                "stale or invalid source receipt",
+            )?;
+            s.get(issue)?.head = base;
+            s.bound_revision.insert(issue, revision);
+            s.events
+                .push(format!("issue {issue} dependencies verified"));
+        }
         Tick | Recover => {}
+        ProjectConflict(a) => a.assign(&mut s, p)?,
+        RetireUnbound(request) => request.retire(&mut s)?,
         CancelObserved { issue, unsent } => {
             s.pending.retain(|key, _| !unsent.contains(key));
             s.control(p, Cancel(issue))?;
@@ -540,9 +814,15 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
             )?;
             s.capacity = Some((limit, runners));
         }
-        Restart { unsent } => s.reconcile(p, &unsent)?,
+        Restart { unsent, execution } => {
+            if let Some(current) = execution {
+                s.activate(current, &unsent)?;
+            }
+            s.reconcile(p, &unsent)?;
+        }
         Propose { key, text } => {
             require(nonempty(&key) && nonempty(&text), "empty proposal")?;
+            require(!s.rejects_proposal(&key, &text), "proposal was rejected")?;
             if !s.proposals.contains_key(&key) {
                 s.events.push(format!("proposal {key} submitted"));
             }
@@ -569,6 +849,10 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
             require(
                 nonempty(&decision) && nonempty(&head) && priority <= 3 && hash(&intent) == digest,
                 "invalid agreement",
+            )?;
+            require(
+                !s.rejects_decision(&decision, proposal.as_deref(), &intent),
+                "agreement was rejected",
             )?;
             if let Some(k) = proposal {
                 require(
@@ -662,7 +946,62 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
             action,
         } => {
             let control = s.recovery_command(issue, &key, run, &action)?;
-            s.control(p, control)?;
+            if let Recovery::ReviewOnce(request) = &action {
+                require(
+                    input.source == "operator-reviewed-repair"
+                        && input.at == state.now
+                        && p.repair_limit > 0
+                        && s.issues[&issue].tasks[&key].repairs == p.repair_limit,
+                    "requires explicit authorization at the repair limit",
+                )?;
+                s.events.push(format!(
+                    "issue {issue} authorized one repair of run {run} after review {}",
+                    request.review
+                ));
+            }
+            if let Recovery::RecheckFinding(request) | Recovery::CompleteFinding(request) = &action
+            {
+                let source = if matches!(action, Recovery::CompleteFinding(_)) {
+                    "operator-complete-finding"
+                } else {
+                    "operator-recheck-finding"
+                };
+                require(
+                    input.source == source
+                        && input.at == state.now
+                        && p.repair_limit > 0
+                        && s.issues[&issue].tasks[&key].repairs == p.repair_limit,
+                    "requires exact legacy repair exhaustion",
+                )?;
+                let Command::Resolve { reason, .. } = control else {
+                    return Err("invalid review reassessment".into());
+                };
+                s.get(issue)?.tasks.get_mut(&key).unwrap().status = Status::Satisfied(run);
+                require(s.checked_proof(run).is_some(), "stale reviewed writer")?;
+                s.feedback.insert(request.review, reason);
+                s.events.push(format!(
+                    "issue {issue} requires independent reassessment of review {}",
+                    request.review
+                ));
+            } else if matches!(action, Recovery::RetryOnce { .. } | Recovery::ReviewOnce(_)) {
+                // Neither one-time authorization resets any budget.
+                let Command::Resolve { reason, .. } = control else {
+                    return Err("invalid retry".into());
+                };
+                s.get(issue)?
+                    .tasks
+                    .get_mut(&key)
+                    .ok_or("missing retry task")?
+                    .status = Status::Waiting;
+                s.feedback.insert(run, reason);
+                if matches!(action, Recovery::RetryOnce { .. }) {
+                    s.events.push(format!(
+                        "issue {issue} authorized one retry after run {run}"
+                    ));
+                }
+            } else {
+                s.control(p, control)?;
+            }
             if let Recovery::Revise { proposal, .. } = action {
                 s.links.insert(proposal, issue);
             }
@@ -691,26 +1030,25 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
         Release(r) => release = Some(r),
         cmd => s.control(p, cmd)?,
     }
+    s.project_execution(p)?;
     s.advance()?;
     if s.recovering.is_empty() {
         s.refill(p)?;
     }
+    if let ProjectConflict(a) = &input.command {
+        require(matches!(s.issues[&a.issue].tasks[&a.key].status,Status::Assigned(n)
+            if !state.runs.contains_key(&n) && s.runs[&n].parent==Some(a.run)),
+            "no fresh conflict worker available")?;
+        if !state.runs[&a.run].deps.is_empty() {
+            let i = &s.issues[&a.issue];
+            let r = &s.runs[&i.tasks[&a.key].last.ok_or("missing proposal")?];
+            require(input.source == "host-projection" && service::conflict::target(&s,r)
+                .is_some_and(|x| reconcile::baseline::eligible(&s,i,r,&x)),
+                "unverified historical check or review graph")?;
+        }
+    }
     reconcile::fence(state, &s)?;
-    let idle = s.claims().is_empty()
-        && s.issues.values().all(|i| {
-            matches!(
-                i.phase,
-                Phase::Merged(_) | Phase::Verified | Phase::Cancelled | Phase::Blocked(_)
-            ) || i.tasks.values().all(|t| {
-                matches!(
-                    t.status,
-                    Status::Blocked(_) | Status::Satisfied(_) | Status::Waiting
-                )
-            }) && i
-                .tasks
-                .values()
-                .any(|t| matches!(t.status, Status::Blocked(_)))
-        });
+    let idle = s.batch_idle();
     let (effect, events) = s.ledger.step(s.now, idle, p, release)?;
     if effect.is_some() || !s.ledger.pending() {
         s.pending.retain(|_, e| !matches!(e, Effect::Release(_)));
@@ -719,6 +1057,37 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
         s.emit(Effect::Release(e));
     }
     s.events.extend(events);
+    if let RecoverTask {
+        issue,
+        key,
+        run,
+        action,
+    } = &input.command
+    {
+        let target = match action {
+            Recovery::ReviewOnce(_) => Some((key, *run)),
+            Recovery::RecheckFinding(a) | Recovery::CompleteFinding(a) => {
+                Some((&state.runs[&a.review].key, a.review))
+            }
+            _ => None,
+        };
+        if let Some((target, parent)) = target {
+            require(
+                matches!(s.issues[issue].tasks[target].status, Status::Assigned(n)
+            if !state.runs.contains_key(&n) && s.runs[&n].parent == Some(parent)
+                && (parent == *run || s.runs[&n].deps == state.runs[&parent].deps)
+                && s.assigned_sources.get(&n) == Some(&state.issues[issue].head))
+                    && s.runs.len() == state.runs.len() + 1
+                    && s.ledger.active == state.ledger.active
+                    && s.pending.len() == state.pending.len() + 1
+                    && state
+                        .pending
+                        .iter()
+                        .all(|(k, e)| s.pending.get(k) == Some(e)),
+                "requires capacity for exactly the reviewed worker",
+            )?;
+        }
+    }
     require(s.ordinal < u32::MAX, "too many effects")?;
     let events = std::mem::take(&mut s.events);
     Ok(Transition { state: s, events })

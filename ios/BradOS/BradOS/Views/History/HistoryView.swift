@@ -83,11 +83,9 @@ struct HistoryView: View {
             }
             .onChange(of: showingDayDetail) { _, isShowing in
                 // Navigate to workout after sheet dismisses
-                if !isShowing, pendingWorkoutId != nil {
+                if !isShowing, let workoutId = pendingWorkoutId {
                     pendingWorkoutId = nil
-                    appState.isShowingLiftingContext = true
-                    // Note: The workout navigation will need to be handled by LiftingTabView
-                    // For now, we navigate to the lifting context where the user can find the workout
+                    appState.navigateToWorkout(workoutId)
                 }
             }
             .task {

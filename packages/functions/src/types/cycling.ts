@@ -16,17 +16,28 @@ export type CyclingActivityType =
   | 'recovery'
   | 'unknown';
 
-export type CyclingActivitySource = 'strava';
+/** Import source names are extensible so adding a provider needs no domain change. */
+export type CyclingActivitySource = string;
+
+/** Independent workout facts used only for exact cross-source deduplication. */
+export interface CyclingActivityIdentityEvidence {
+  startTime?: string;
+  elapsedSeconds?: number;
+  distanceMeters?: number;
+  totalWorkKilojoules?: number;
+}
 
 /**
  * A cycling activity synced from Strava.
  */
 export interface CyclingActivity {
   id: string;
-  stravaId: number;
+  /** Legacy Strava identifier. Non-Strava activities do not have one. */
+  stravaId?: number;
   userId: string;
   date: string; // ISO 8601 date
   durationMinutes: number;
+  distanceMeters?: number;
   avgPower: number;
   normalizedPower: number;
   maxPower: number;
@@ -36,6 +47,10 @@ export interface CyclingActivity {
   intensityFactor: number;
   type: CyclingActivityType;
   source: CyclingActivitySource;
+  /** Provider-local record IDs, keyed by source name. */
+  sourceIdentities?: Record<string, string>;
+  /** Raw facts from which exact cross-source identity evidence may be derived. */
+  identityEvidence?: CyclingActivityIdentityEvidence;
   ef?: number; // Efficiency Factor (NP / avg_HR)
   peak5MinPower?: number; // Best 5-minute average power
   peak20MinPower?: number; // Best 20-minute average power
@@ -43,12 +58,58 @@ export interface CyclingActivity {
   createdAt: string; // ISO 8601 timestamp
 }
 
+/** An import request before the repository assigns its canonical activity ID. */
+export type CyclingActivityImport = Omit<CyclingActivity, 'id' | 'sourceIdentities'> & {
+  sourceRecordId?: string;
+  sourceIdentities?: Record<string, string>;
+};
+
 /**
  * Partial update for cycling activity optional fields.
  */
 export type CyclingActivityUpdate = Partial<
-  Pick<CyclingActivity, 'ef' | 'peak5MinPower' | 'peak20MinPower' | 'hrCompleteness'>
+  Pick<
+    CyclingActivity,
+    'ef' | 'peak5MinPower' | 'peak20MinPower' | 'hrCompleteness'
+  >
 >;
+
+/**
+ * Result of recalculating peak power from a successfully refreshed Strava stream.
+ * `null` clears a previously stored value; omitting the whole object means no
+ * replacement watts/time stream was available and existing values are retained.
+ */
+export interface StravaPeakPowerRefresh {
+  peak5MinPower: number | null;
+  peak20MinPower: number | null;
+}
+
+export type StravaSyncOutcome = 'success' | 'failure';
+export type StravaSyncHistoryState = 'unknown' | 'empty' | 'available';
+export type StravaSyncErrorCode =
+  | 'not_connected'
+  | 'credentials_missing'
+  | 'authorization_failed'
+  | 'rate_limited'
+  | 'unavailable'
+  | 'failed';
+
+/** Safe, per-user summary of completed manual and webhook sync attempts. */
+export interface StravaSyncStatus {
+  lastAttemptAt: string | null;
+  lastOutcome: StravaSyncOutcome | null;
+  lastError: string | null;
+  lastSuccessfulImportAt: string | null;
+  historyState: StravaSyncHistoryState;
+}
+
+export interface StravaSyncCompletion {
+  completedAt?: string;
+  outcome: StravaSyncOutcome;
+  errorCode?: StravaSyncErrorCode;
+  imported?: boolean;
+  historyState?: Exclude<StravaSyncHistoryState, 'unknown'>;
+}
 
 /**
  * Result of deleting a cycling activity.
@@ -252,7 +313,11 @@ export interface WeightMetrics {
 export interface LiftingScheduleContext {
   today: { planned: boolean; workoutName?: string; isLowerBody?: boolean };
   tomorrow: { planned: boolean; workoutName?: string; isLowerBody?: boolean };
-  yesterday: { completed: boolean; workoutName?: string; isLowerBody?: boolean };
+  yesterday: {
+    completed: boolean;
+    workoutName?: string;
+    isLowerBody?: boolean;
+  };
 }
 
 // --- VO2 Max Context ---

@@ -25,10 +25,10 @@ struct MealPlanWidgetEntryView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(entry.dayName)
                         .font(.subheadline.weight(.semibold))
-                        .foregroundColor(ThemeColors.ink)
+                        .foregroundColor(ThemeColors.textPrimary)
                     Text("FOOD FOR TODAY")
                         .font(.caption2.weight(.bold))
-                        .foregroundColor(ThemeColors.mutedInk)
+                        .foregroundColor(ThemeColors.textSecondary)
                 }
 
                 Spacer(minLength: 0)
@@ -47,7 +47,7 @@ struct MealPlanWidgetEntryView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .widgetURL(URL(string: "brados://mealplan"))
+        .widgetURL(destinationURL)
     }
 
     private var displayedMeals: [WidgetMealSlot] {
@@ -79,10 +79,10 @@ struct MealPlanWidgetEntryView: View {
             VStack(alignment: .leading, spacing: 0) {
                 Text(slot.label.uppercased())
                     .font(.caption2.weight(.bold))
-                    .foregroundColor(ThemeColors.mutedInk)
+                    .foregroundColor(ThemeColors.textSecondary)
                 Text(slot.meal?.mealName ?? "\u{2014}")
                     .font(.caption.weight(.medium))
-                    .foregroundColor(slot.meal?.mealName != nil ? ThemeColors.ink : ThemeColors.mutedInk)
+                    .foregroundColor(slot.meal?.mealName != nil ? ThemeColors.textPrimary : ThemeColors.textSecondary)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -101,12 +101,17 @@ struct MealPlanWidgetEntryView: View {
                 .foregroundColor(mealPlanColor)
             Text("No Meal Plan")
                 .font(.headline)
+                .foregroundColor(ThemeColors.textPrimary)
             Text("Open app to generate")
                 .font(.caption)
-                .foregroundColor(ThemeColors.mutedInk)
+                .foregroundColor(ThemeColors.textSecondary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .widgetURL(URL(string: "brados://mealplan"))
+        .widgetURL(destinationURL)
+    }
+
+    private var destinationURL: URL? {
+        entry.route?.url ?? URL(string: "brados://mealplan")
     }
 
     private var mealPlanColor: Color {

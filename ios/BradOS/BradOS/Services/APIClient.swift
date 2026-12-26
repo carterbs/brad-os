@@ -76,6 +76,12 @@ final class APIClient: APIClientProtocol {
         // Use a custom session that bypasses proxies for local network access
         if let session = session {
             self.session = session
+        } else if SyntheticQAConfiguration.isEnabled {
+            let config = URLSessionConfiguration.ephemeral
+            config.connectionProxyDictionary = [:]
+            config.requestCachePolicy = .reloadIgnoringLocalCacheData
+            config.protocolClasses = [SyntheticFixtureURLProtocol.self]
+            self.session = URLSession(configuration: config)
         } else {
             let config = URLSessionConfiguration.default
             config.connectionProxyDictionary = [:]
@@ -164,9 +170,13 @@ final class APIClient: APIClientProtocol {
 
     /// Perform POST request with body
     func post<T: Decodable, B: Encodable>(
-        _ path: String, body: B, headers: [String: String]? = nil, encoder override: JSONEncoder? = nil
+        _ path: String,
+        body: B,
+        headers: [String: String]? = nil,
+        encoder override: JSONEncoder? = nil,
+        queryItems: [URLQueryItem]? = nil
     ) async throws -> T {
-        var request = try buildRequest(path: path, method: "POST")
+        var request = try buildRequest(path: path, method: "POST", queryItems: queryItems)
         request.httpBody = try (`override` ?? encoder).encode(body)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if let headers {
@@ -241,12 +251,15 @@ final class APIClient: APIClientProtocol {
         let appCheckStart = CFAbsoluteTimeGetCurrent()
 
         let isTestHost = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-        let hasFirebaseApp = FirebaseApp.app() != nil
+        let isSyntheticQA = SyntheticQAConfiguration.isEnabled
+        let hasFirebaseApp = !isSyntheticQA && FirebaseApp.app() != nil
         // A standalone API may run on localhost while still using the real dev database,
         // so local URLs receive App Check tokens just like hosted URLs.
-        if isTestHost || !hasFirebaseApp {
+        if isSyntheticQA || isTestHost || !hasFirebaseApp {
             if isTestHost {
                 DebugLogger.info("Skipping App Check in XCTest host", attributes: ["source": "APIClient"])
+            } else if isSyntheticQA {
+                DebugLogger.info("Skipping App Check in synthetic QA mode", attributes: ["source": "APIClient"])
             } else {
                 DebugLogger.warn("Skipping App Check because FirebaseApp is not configured", attributes: ["source": "APIClient"])
             }

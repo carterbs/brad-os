@@ -19,6 +19,7 @@ import { getCyclingActivityRepository } from '../repositories/index.js';
 const TAG = '[Cycling Service]';
 import type {
   CyclingActivity,
+  CyclingActivityImport,
   FTPEntry,
   WeightGoal,
   StravaTokens,
@@ -27,7 +28,119 @@ import type {
   ActivityStreamData,
   CreateFTPEntryInput,
   CreateWeightGoalInput,
+  StravaSyncCompletion,
+  StravaSyncErrorCode,
+  StravaSyncHistoryState,
+  StravaSyncStatus,
+  StravaPeakPowerRefresh,
 } from '../shared.js';
+
+const STRAVA_SYNC_ERROR_MESSAGES: Record<StravaSyncErrorCode, string> = {
+  not_connected: 'Strava not connected. Please connect Strava first.',
+  credentials_missing:
+    'Strava sync is unavailable because server credentials are missing.',
+  authorization_failed:
+    'Strava authorization failed. Reconnect Strava and try again.',
+  rate_limited: 'Strava is temporarily limiting syncs. Please try again later.',
+  unavailable: 'Strava is temporarily unavailable. Please try again.',
+  failed: 'Strava sync failed. Please try again.',
+};
+
+const STRAVA_SYNC_ERROR_CODES: readonly StravaSyncErrorCode[] = [
+  'not_connected',
+  'credentials_missing',
+  'authorization_failed',
+  'rate_limited',
+  'unavailable',
+  'failed',
+];
+
+const EMPTY_STRAVA_SYNC_STATUS: StravaSyncStatus = {
+  lastAttemptAt: null,
+  lastOutcome: null,
+  lastError: null,
+  lastSuccessfulImportAt: null,
+  historyState: 'unknown',
+};
+
+export function getStravaSyncErrorMessage(
+  errorCode: StravaSyncErrorCode
+): string {
+  return STRAVA_SYNC_ERROR_MESSAGES[errorCode];
+}
+
+function isStravaSyncErrorCode(value: unknown): value is StravaSyncErrorCode {
+  return (
+    typeof value === 'string' &&
+    STRAVA_SYNC_ERROR_CODES.some((code) => code === value)
+  );
+}
+
+function isStravaSyncHistoryState(
+  value: unknown
+): value is StravaSyncHistoryState {
+  return value === 'unknown' || value === 'empty' || value === 'available';
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function readStravaSyncStatus(data: unknown): StravaSyncStatus {
+  if (!isRecord(data)) {
+    return EMPTY_STRAVA_SYNC_STATUS;
+  }
+
+  const lastOutcome = data['lastOutcome'];
+  const historyState = data['historyState'];
+  const errorCode = data['lastErrorCode'];
+  const lastAttemptAt = data['lastAttemptAt'];
+  const lastSuccessfulImportAt = data['lastSuccessfulImportAt'];
+
+  return {
+    lastAttemptAt: typeof lastAttemptAt === 'string' ? lastAttemptAt : null,
+    lastOutcome:
+      lastOutcome === 'success' || lastOutcome === 'failure'
+        ? lastOutcome
+        : null,
+    lastError:
+      isStravaSyncErrorCode(errorCode) && lastOutcome === 'failure'
+        ? STRAVA_SYNC_ERROR_MESSAGES[errorCode]
+        : null,
+    lastSuccessfulImportAt:
+      typeof lastSuccessfulImportAt === 'string'
+        ? lastSuccessfulImportAt
+        : null,
+    historyState: isStravaSyncHistoryState(historyState)
+      ? historyState
+      : 'unknown',
+  };
+}
+
+function toComparableTimestamp(value: string | null): number | null {
+  if (value === null) {
+    return null;
+  }
+  const timestamp = Date.parse(value);
+  return Number.isFinite(timestamp) ? timestamp : null;
+}
+
+function readStoredStravaSyncErrorCode(
+  data: unknown
+): StravaSyncErrorCode | null {
+  if (!isRecord(data)) {
+    return null;
+  }
+  const errorCode = data['lastErrorCode'];
+  return isStravaSyncErrorCode(errorCode) ? errorCode : null;
+}
+
+function normalizeCompletedAt(value: string | undefined): string {
+  if (value !== undefined && Number.isFinite(Date.parse(value))) {
+    return new Date(value).toISOString();
+  }
+  return new Date().toISOString();
+}
 
 /**
  * Get the Firestore database instance.
@@ -43,6 +156,86 @@ function getUserDoc(userId: string): FirebaseFirestore.DocumentReference {
   const db = getDb();
   const usersCollection = getCollectionName('users');
   return db.collection(usersCollection).doc(userId);
+}
+
+/**
+ * Read the last completed Strava sync attempt and last successful import.
+ */
+export async function getStravaSyncStatus(
+  userId: string
+): Promise<StravaSyncStatus> {
+  const statusDoc = getUserDoc(userId)
+    .collection('integrations')
+    .doc('stravaSyncStatus');
+  const snapshot = await statusDoc.get();
+  return snapshot.exists
+    ? readStravaSyncStatus(snapshot.data())
+    : EMPTY_STRAVA_SYNC_STATUS;
+}
+
+/**
+ * Persist sync status independently from OAuth token writes. The transaction
+ * keeps a late completion from replacing a newer completed attempt.
+ */
+export async function recordStravaSyncCompletion(
+  userId: string,
+  completion: StravaSyncCompletion
+): Promise<void> {
+  const completedAt = normalizeCompletedAt(completion.completedAt);
+  const statusDoc = getUserDoc(userId)
+    .collection('integrations')
+    .doc('stravaSyncStatus');
+
+  await getDb().runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(statusDoc);
+    const previousData = snapshot.exists ? snapshot.data() : undefined;
+    const previous = snapshot.exists
+      ? readStravaSyncStatus(previousData)
+      : EMPTY_STRAVA_SYNC_STATUS;
+    const previousErrorCode = readStoredStravaSyncErrorCode(previousData);
+    const completedTimestamp = Date.parse(completedAt);
+    const previousAttemptTimestamp = toComparableTimestamp(
+      previous.lastAttemptAt
+    );
+    const isLatestAttempt =
+      previousAttemptTimestamp === null ||
+      completedTimestamp >= previousAttemptTimestamp;
+    const previousImportTimestamp = toComparableTimestamp(
+      previous.lastSuccessfulImportAt
+    );
+    const importedAt =
+      completion.outcome === 'success' &&
+      completion.imported === true &&
+      (previousImportTimestamp === null ||
+        completedTimestamp > previousImportTimestamp)
+        ? completedAt
+        : previous.lastSuccessfulImportAt;
+
+    const historyState =
+      isLatestAttempt &&
+      completion.outcome === 'success' &&
+      completion.historyState !== undefined
+        ? completion.historyState
+        : previous.historyState;
+
+    transaction.set(
+      statusDoc,
+      {
+        lastAttemptAt: isLatestAttempt ? completedAt : previous.lastAttemptAt,
+        lastOutcome: isLatestAttempt
+          ? completion.outcome
+          : previous.lastOutcome,
+        lastErrorCode: isLatestAttempt
+          ? completion.outcome === 'failure'
+            ? (completion.errorCode ?? 'failed')
+            : null
+          : previousErrorCode,
+        lastSuccessfulImportAt: importedAt,
+        historyState,
+      },
+      { merge: true }
+    );
+  });
 }
 
 // ============ Cycling Activities ============
@@ -101,7 +294,7 @@ export async function getCyclingActivityByStravaId(
  */
 export async function createCyclingActivity(
   userId: string,
-  activity: Omit<CyclingActivity, 'id'>
+  activity: CyclingActivityImport
 ): Promise<CyclingActivity> {
   const repository = getCyclingActivityRepository();
   const created = await repository.create(userId, activity);
@@ -121,6 +314,29 @@ export async function createCyclingActivity(
 }
 
 /**
+ * Atomically refresh a stored Strava ride and its streams in place.
+ */
+export async function replaceCyclingActivityFromStrava(
+  userId: string,
+  activityId: string,
+  activity: CyclingActivityImport,
+  streams?: Omit<ActivityStreamData, 'createdAt'>,
+  peakPowerRefresh?: StravaPeakPowerRefresh
+): Promise<boolean> {
+  const repository = getCyclingActivityRepository();
+  if (peakPowerRefresh === undefined) {
+    return repository.replaceFromStrava(userId, activityId, activity, streams);
+  }
+  return repository.replaceFromStrava(
+    userId,
+    activityId,
+    activity,
+    streams,
+    peakPowerRefresh
+  );
+}
+
+/**
  * Delete a cycling activity.
  *
  * @param userId - The user ID
@@ -134,7 +350,11 @@ export async function deleteCyclingActivity(
   const repository = getCyclingActivityRepository();
   const result = await repository.delete(userId, activityId);
 
-  info(`${TAG} deleteCyclingActivity`, { userId, activityId, hadStreams: result.hadStreams });
+  info(`${TAG} deleteCyclingActivity`, {
+    userId,
+    activityId,
+    hadStreams: result.hadStreams,
+  });
   return result.deleted;
 }
 
@@ -155,7 +375,11 @@ export async function saveActivityStreams(
   const repository = getCyclingActivityRepository();
   await repository.saveStreams(userId, activityId, streams);
 
-  info(`${TAG} saveActivityStreams`, { userId, activityId, sampleCount: streams.sampleCount });
+  info(`${TAG} saveActivityStreams`, {
+    userId,
+    activityId,
+    sampleCount: streams.sampleCount,
+  });
 }
 
 /**
@@ -256,7 +480,12 @@ export async function createFTPEntry(
 
   await userDoc.collection('ftpHistory').doc(id).set(ftpData);
 
-  info(`${TAG} createFTPEntry`, { userId, value: entry.value, date: entry.date, source: entry.source });
+  info(`${TAG} createFTPEntry`, {
+    userId,
+    value: entry.value,
+    date: entry.date,
+    source: entry.source,
+  });
   return {
     id,
     ...ftpData,
@@ -370,7 +599,11 @@ export async function setStravaTokens(
     athleteId: tokens.athleteId,
   });
 
-  info(`${TAG} setStravaTokens`, { userId, athleteId: tokens.athleteId, expiresAt: tokens.expiresAt });
+  info(`${TAG} setStravaTokens`, {
+    userId,
+    athleteId: tokens.athleteId,
+    expiresAt: tokens.expiresAt,
+  });
 }
 
 /**
@@ -424,7 +657,10 @@ export async function getUserIdByAthleteId(
 ): Promise<string | null> {
   const db = getDb();
   const collectionName = getCollectionName('athleteToUser');
-  const doc = await db.collection(collectionName).doc(athleteId.toString()).get();
+  const doc = await db
+    .collection(collectionName)
+    .doc(athleteId.toString())
+    .get();
 
   if (!doc.exists) {
     return null;
@@ -470,7 +706,13 @@ export async function saveVO2MaxEstimate(
 
   await userDoc.collection('vo2maxEstimates').doc(id).set(estimateData);
 
-  info(`${TAG} saveVO2MaxEstimate`, { userId, value: estimate.value, method: estimate.method, sourcePower: estimate.sourcePower, sourceWeight: estimate.sourceWeight });
+  info(`${TAG} saveVO2MaxEstimate`, {
+    userId,
+    value: estimate.value,
+    method: estimate.method,
+    sourcePower: estimate.sourcePower,
+    sourceWeight: estimate.sourceWeight,
+  });
   return {
     id,
     ...estimate,
@@ -606,7 +848,10 @@ export async function setCyclingProfile(
     profileData['restingHR'] = profile.restingHR;
   }
 
-  await userDoc.collection('settings').doc('cyclingProfile').set(profileData, { merge: true });
+  await userDoc
+    .collection('settings')
+    .doc('cyclingProfile')
+    .set(profileData, { merge: true });
 
   return {
     userId,
@@ -627,13 +872,22 @@ export async function setCyclingProfile(
 export async function updateCyclingActivity(
   userId: string,
   activityId: string,
-  updates: Partial<Pick<CyclingActivity, 'ef' | 'peak5MinPower' | 'peak20MinPower' | 'hrCompleteness'>>
+  updates: Partial<
+    Pick<
+      CyclingActivity,
+      'ef' | 'peak5MinPower' | 'peak20MinPower' | 'hrCompleteness'
+    >
+  >
 ): Promise<boolean> {
   const repository = getCyclingActivityRepository();
   const result = await repository.update(userId, activityId, updates);
 
   if (result) {
-    info(`${TAG} updateCyclingActivity`, { userId, activityId, updatedFields: Object.keys(updates) });
+    info(`${TAG} updateCyclingActivity`, {
+      userId,
+      activityId,
+      updatedFields: Object.keys(updates),
+    });
   }
   return result;
 }

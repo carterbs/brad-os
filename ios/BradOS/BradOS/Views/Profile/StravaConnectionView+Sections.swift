@@ -47,6 +47,69 @@ extension StravaConnectionView {
             SectionHeader(title: "Sync Status")
 
             VStack(spacing: 0) {
+                if let status = syncStatus {
+                    syncSummaryRow(
+                        label: "Last successful import",
+                        value: formatSyncTimestamp(status.lastSuccessfulImportAt),
+                        accessibilityIdentifier: "strava.lastSuccessfulImport"
+                    )
+
+                    Divider()
+                        .background(Theme.strokeSubtle)
+
+                    let outcome = status.lastOutcome == "success"
+                        ? "Succeeded"
+                        : status.lastOutcome == "failure" ? "Failed" : "No attempts yet"
+                    let latestSync = status.lastAttemptAt.map {
+                        "\(outcome) · \(formatSyncTimestamp($0))"
+                    } ?? outcome
+                    syncSummaryRow(
+                        label: "Latest sync",
+                        value: latestSync,
+                        accessibilityIdentifier: "strava.latestSync"
+                    )
+
+                    if let error = status.lastError {
+                        Divider()
+                            .background(Theme.strokeSubtle)
+                        HStack(alignment: .top, spacing: Theme.Spacing.space2) {
+                            Image(systemName: "exclamationmark.circle.fill")
+                                .foregroundStyle(Theme.destructive)
+                            Text(error)
+                                .font(.caption)
+                                .foregroundStyle(Theme.destructive)
+                                .accessibilityIdentifier("strava.syncError")
+                            Spacer(minLength: 0)
+                        }
+                        .padding(Theme.Spacing.space4)
+                    }
+
+                    if status.historyState == "empty" {
+                        Divider()
+                            .background(Theme.strokeSubtle)
+                        Text("No cycling history was found in Strava.")
+                            .font(.caption)
+                            .foregroundStyle(Theme.textSecondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(Theme.Spacing.space4)
+                    }
+                } else if syncStatusRefreshFailed {
+                    Text("Sync status couldn't be refreshed.")
+                        .font(.caption)
+                        .foregroundStyle(Theme.textSecondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(Theme.Spacing.space4)
+                } else {
+                    Text("Loading sync status…")
+                        .font(.caption)
+                        .foregroundStyle(Theme.textSecondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(Theme.Spacing.space4)
+                }
+
+                Divider()
+                    .background(Theme.strokeSubtle)
+
                 HStack {
                     Text("Auto-sync")
                         .foregroundColor(Theme.textPrimary)
@@ -138,6 +201,25 @@ extension StravaConnectionView {
             }
             .daymarkListGroup()
         }
+    }
+
+    @ViewBuilder
+    func syncSummaryRow(
+        label: String,
+        value: String,
+        accessibilityIdentifier: String
+    ) -> some View {
+        HStack(alignment: .top) {
+            Text(label)
+                .foregroundStyle(Theme.textPrimary)
+            Spacer(minLength: Theme.Spacing.space3)
+            Text(value)
+                .multilineTextAlignment(.trailing)
+                .foregroundStyle(Theme.textSecondary)
+                .accessibilityIdentifier(accessibilityIdentifier)
+        }
+        .font(.subheadline)
+        .padding(Theme.Spacing.space4)
     }
 
     // MARK: - Disconnect Section

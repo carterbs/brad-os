@@ -1,6 +1,6 @@
 # Verifying the factory service and Rust scheduler
 
-This is a test specification. The [Rust implementation](../../tools/dev-cli/src/factory) includes bounded exhaustive models, property tests and SQLite recovery tests. The models establish bounded safety results and a conditional progress check for adoption. The goal is to test the same [contract](scheduler.md) at three levels.
+This is a test specification. The [Rust implementation](../../tools/dev-cli/src/factory) includes bounded exhaustive models, property tests and SQLite recovery tests. The models establish bounded safety results and conditional progress checks for adoption and end-to-end delivery. The goal is to test the same [contract](scheduler.md) at three levels.
 
 ## Reproduce the TLC verification
 
@@ -23,18 +23,20 @@ FACTORY_MCP_BIN="$(pwd)/target/debug/factory-mcp" cargo test --locked -p dev-cli
 
 The [artifact model](../../formal/factory/Artifacts.tla) explores 4,104 distinct states over two runs. The runner checks all 256 visibility combinations against Rust. The stdio test uses a fixture worker, the real SQLite scheduler and a real MCP subprocess. It verifies chunk integrity, continuation and refusal of the superseded run.
 
-TLC 2.19 (5a47802), OpenJDK 21.0.13, breadth-first exploration with one worker, seed 42 and fingerprint polynomial 0 produced the following results. Each positive search exhausted its queue. A changed reachable count requires reviewing the state space and updating the runner.
+TLC 2.19 (5a47802), OpenJDK 21.0.13, breadth-first exploration with one worker per process, seed 42 and fingerprint polynomial 0 produced the following results. The runner uses a dynamic pool of up to four independent checks, including the two differential refinements. Each check has its own working directory and Java temporary directory. It reports TLC results in declaration order after all checks complete; a failed check does not suppress its siblings. With a 1 GiB heap limit per TLC case, the concurrent heap is bounded at 4 GiB. Each positive search exhausted its queue. A changed reachable count requires reviewing the state space and updating the runner.
 
 | Configuration | Generated | Distinct | Depth | Result |
 | --- | ---: | ---: | ---: | --- |
 | Admission | 2,304 | 1,152 | 1 | Exact launch order matched |
 | RoleDispatch | 375 | 45 | 9 | All 15 task and attempt combinations matched |
 | Attention | 80 | 40 | 1 | Wait, clear, recovery and claim ownership matched |
-| TaskRecovery | 5,120 | 2,560 | 1 | Rejection, same-task recovery and fresh planning matched |
+| McpRecovery | 28 | 14 | 5 | Real stdio, mailbox, claims and second failure matched |
+| TaskRecovery | 12,288 | 6,144 | 1 | Rejection, same-task recovery and fresh planning matched |
+| WorkerRecovery | 654 | 327 | 4 | 25 recovery routes and 64 protected promotion gate combinations matched |
 | Adoption | 705 | 353 | 5 | Held publication safety and conditional progress |
-| Reconcile | 3,108 | 1,552 | 5 | Ordinary and retained issue publication and confirmation safety |
-| Foreman | 256 | 128 | 1 | Dot admission matched the Rust reducer |
-| Wake | 92,160 | 46,080 | 1 | Every modeled wake decision matched the scheduler |
+| Reconcile | 11,372 | 5,680 | 5 | Publication safety for retained work, projected conflicts and verified carry QA |
+| Foreman | 4,096 | 2,048 | 1 | Dot acceptance and rejection matched the Rust reducer across all modeled actors |
+| Wake | 184,320 | 92,160 | 1 | Every modeled wake decision, including rejected approvals, matched the scheduler |
 | FactoryService | 168 | 84 | 12 | SQLite trace replay and restart matched |
 | IssueGate | 86 | 43 | 1 | All evidence combinations and issue outcomes matched |
 | CodexRead | 5,760 | 2,880 | 1 | Production classifier matched |
@@ -43,6 +45,9 @@ TLC 2.19 (5a47802), OpenJDK 21.0.13, breadth-first exploration with one worker, 
 | Queue1 | 24,769 | 3,744 | 38 | Safety and OneWorker passed |
 | Queue2 | 100,617 | 13,728 | 38 | Safety and OneWorker passed |
 | Delivery | 11,537 | 1,888 | 23 | Safety passed |
+| CandidateQa | 111,828 | 31,724 | 46 | Ordered, ExactEvidence and Protected passed |
+| CandidateDrift | 1,801 | 572 | 18 | FreshAfterDrift, OutstandingWrite and Ownership passed |
+| CandidateBatchProof | 20,922 | 6,537 | 14 | CompleteReceipt, BoundArtifacts and CompleteClearance passed |
 
 [Queue](../../formal/factory/Queue.tla) has two issues, three tasks, a fixed A → B dependency, one retry and zero through two slots. Pending and Sent represent the two durable outbox stages. The provider moves independently during coordinator downtime. An uncertain launch remains Sent until observed. Stale and duplicate receipts leave state unchanged. The three reachable counts match the independent [Rust model](../../tools/dev-cli/src/factory/model.rs).
 
@@ -50,9 +55,19 @@ TLC 2.19 (5a47802), OpenJDK 21.0.13, breadth-first exploration with one worker, 
 
 [Delivery](../../formal/factory/Delivery.tla) permits two patch revisions on each of two issue branches and a batch threshold of two. A branch position represents a commit. The model retains parent witnesses, stale head and base evidence, first-parent order, frozen and tested revisions, uploads and tester access. Demand and quiet expiry share one early trigger. This model retains more history than the Rust abstraction, so their state counts differ.
 
+[CandidateQa](../../formal/factory/CandidateQa.tla) checks a confirmed integration prefix with three feature merges and an intervening maintenance commit. The batch cap of two exercises a full batch and a subsequent partial batch. QA reports bind to the candidate revision and attempt. A repair requires new QA, new CI and propagation to integration. Promotion records an intent before the protected main write and reconciles the exact result after a restart. The four negative controls skip an obligation, retain stale QA after repair, arm a promotion without passing evidence, and lose the promotion intent after the write. CI checks the expected invariant and transition for each counterexample. The model assumes trustworthy Git and evidence observations and a guarded main writer. It checks bounded safety independently of the Rust implementation.
+
+[CandidateDrift](../../formal/factory/CandidateDrift.tla) separates an ordinary integration append from a rewritten source prefix, a moved candidate ref and a changed main predecessor. A drift observation invalidates proof and CI while preserving ownership until an authenticated stop. A qualified replacement binds fresh evidence and retains the earlier promotion intent until authenticated readback resolves it. RetainedDriftQa preserves an old QA result after observation. DriftBeforeReconcile allows replacement with an unresolved protected write. DriftAbandonsOwner allows replacement while the prior run still owns the guest. All three must fail their named invariants. The model assumes trusted observations, a clean replacement merge and a protected compare-and-swap write.
+
+[CandidateBatchProof](../../formal/factory/CandidateBatchProof.tla) checks two ordered scenarios with three criteria across two guest attempts on one pinned build. The fixture reset is a trusted event between scenarios. A completed batch may contain inconclusive criteria and authenticated, scoped failures. Clearance requires every assigned criterion to pass in one isolated guest. PartialCandidateReceipt, MixedGuestReceipt, SharedCriterionArtifact and DirtyCandidateScenario fail at the matching evidence boundary. The model abstracts artifact contents and the simulator reset itself.
+
 ## Foreman escalation
 
-[Reconcile](../../formal/factory/Reconcile.tla) distinguishes ordinary publication, verified recovery of an earlier worker tip and an unverified divergence. Each mode has 512 initial or moved-base states. Only the two authorized modes add eight claim and confirmation states each. [UnsafeRecheck](../../formal/factory/UnsafeRecheck.cfg) bypasses the extra proof and must fail Safety on the second state. The Rust fixture checks the blocked ancestry, identical scoped merge trees, ambiguous publication, preserved hold and fresh Code assignment. Set both `FACTORY_MCP_BIN` and `BRAD_TEST_RECONCILER` to the corresponding debug binaries when running `cargo test --locked -p dev-cli --lib factory::reconcile` to exercise the stdio resolution and receipt against a disposable database.
+[WorkerRecovery](../../formal/factory/WorkerRecovery.tla) hands issue and TestFlight promotion conflicts to workers. Incompatible intent stops for a foreman decision. Missing prerequisites can surface at every modeled stage. Scope expansion requires a fresh Dot command and an owner decision under TaskRecovery. Only confirmed loss of unpublished work allows a single redo with a metric and foreman notice. The model assumes trusted observations and fair dispatch. It makes no guarantee about when a worker or owner responds.
+
+The [comparison](../../tools/dev-cli/examples/verify_factory/worker_recovery.rs) checks current routing and replays historical promotion PR decisions offline. The tag service has no promotion executor. Its disposable Git tests cover the threshold, idle, pinned tag identity, failed checks and receipt recovery. IssueGate also verifies that a clean base advance retains the same worker result and refreshes only hosted evidence. Delivery checks the frozen release ledger separately. CI requires counterexamples for silent rework, missing owner approval and promotion with stale candidate QA. These checks exercise no live services.
+
+[Reconcile](../../formal/factory/Reconcile.tla) distinguishes ordinary publication, verified recovery of an earlier worker tip and an unverified divergence. Each mode has 512 initial or moved-base states. The five authorized modes add eight claim and confirmation states each. CarriedQA requires an authenticated evidence-only child, its rejected publication and a freshly tested conflict proposal. UnverifiedQA cannot leave Held. Revision carry abstracts the additional historical-scope and exact mechanical conflict proof; unverified carry cannot claim publication. [UnsafeRecheck](../../formal/factory/UnsafeRecheck.cfg) bypasses the extra proof and must fail Safety on the second state. The Rust fixture checks the blocked ancestry, identical scoped merge trees, ambiguous publication, preserved hold and fresh Code assignment. Set both `FACTORY_MCP_BIN` and `BRAD_TEST_RECONCILER` to the corresponding debug binaries when running `cargo test --locked -p dev-cli --lib factory::reconcile` to exercise the stdio resolution and receipt against a disposable database.
 
 [Adoption](../../formal/factory/Adoption.tla) covers a gap in the earlier safety models. Delivery combines publication and recording the head in one action. Reconcile begins with equal tips and assumes a host claim before publication. Neither safety invariant requires recovery after an unrecorded worker push. Adoption separately advances the task ref, issue ref and stored head. A stopped blocker can retain two child refs without a receipt. Five stable predicates abstract the exact assignment, ownership, protection, ancestry and checked evidence. Under weak fairness of the authorized host action, a continuously verified held publication eventually gets a receipt. Ref drift can disable that obligation. There is no guarantee of operator availability, evidence creation, atomic GitHub and SQLite reads, general scheduler liveness or eventual merge.
 
@@ -66,11 +81,13 @@ BRAD_TEST_RECONCILER="$PWD/target/debug/factory-reconcile" cargo test --locked -
 cargo test --locked -p dev-cli --test factory_scheduler
 ```
 
+[McpRecovery](../../formal/factory/McpRecovery.tla) starts with one exhausted Code attempt and a free slot. The runner compares the complete set of bounded TLC projections with the actual MCP subprocess, SQLite mailbox, reducer and service claim in disposable fixtures. It includes stopped bound and never-started cases, duplicate requests, stale consumption, late binding and a second transient. StrandedMcpRecovery restores the binding-only gate. UnsafeMcpRecovery resets the budget and reaches backoff. Both must fail their intended invariant. The model assumes a trusted readiness observation and abstracts the provider after claim. It does not prove VM availability, arbitrary interleavings or unrelated tools.
+
 [TaskRecovery](../../formal/factory/TaskRecovery.tla) crosses actors, provider phases, version, target, blocker, binding, outstanding input, action and decision freshness. The [comparison](../../tools/dev-cli/examples/verify_factory/recovery.rs) checks the reducer and successor identity. The standalone fixture `recovery_through_real_stdio` drives the MCP binary through a disposable database and verifies the resumed thread, new turn and feedback with a fake provider. It never calls a model or live factory.
 
-[Foreman](../../formal/factory/Foreman.tla) checks four actors across fresh or stale versions, present or missing proposals, intact or incorrect intent digests, spent decisions and existing links. The [comparison](../../tools/dev-cli/examples/verify_factory/foreman.rs) uses inert reducer inputs and verifies one planning task on acceptance. This does not authenticate the client, compare conversation text to an intent, or prove the new MCP operation exists.
+[Foreman](../../formal/factory/Foreman.tla) checks four actors across acceptance, rejection, Amend and blocked-issue revision, fresh or stale versions, proposal or pre-submission sources, exactness, spent references, existing links and prior rejections. The [comparison](../../tools/dev-cli/examples/verify_factory/foreman.rs) verifies accepted decisions create one planning task, rejected decisions leave issue, run, claim, outbox, release and event state unchanged, and revisions reject previously rejected material or references while allowing fresh material with a fresh agreement. This does not authenticate the client or compare conversation text to an owner decision.
 
-[Wake](../../formal/factory/Wake.tla) checks when Dot may stop polling. The [verifier](../../tools/dev-cli/examples/verify_factory/wake.rs) compares every vector with the [scheduler decision](../../tools/dev-cli/src/factory/wake.rs) called by MCP. It crosses nine issue phases, eight task states, five approval cases and seven flags, including another actionable issue. The invariant independently lists quiet states. A durable matching submission ends the need for Dot to submit, even before a worker starts. Only current assignments can raise a worker wait. SQLite fact extraction, registry freshness and MCP transport are outside this bounded model. A failed read must surface as an error.
+[Wake](../../formal/factory/Wake.tla) checks when Dot may stop polling. The [verifier](../../tools/dev-cli/examples/verify_factory/wake.rs) compares every vector with the [scheduler decision](../../tools/dev-cli/src/factory/wake.rs) called by MCP. It crosses nine issue phases, eight task states, five approval cases and eight flags, including another actionable issue and a durable or pending rejection. The invariant independently lists quiet states. A durable matching submission or rejection ends the need for Dot to act on that entry, even before a worker starts. Only current assignments can raise a worker wait. SQLite fact extraction, registry freshness and MCP transport are outside this bounded model. A failed read must surface as an error.
 
 [Attention](../../formal/factory/Attention.tla) checks two generations with and without an existing wait against ten provider or control inputs. The [production comparison](../../tools/dev-cli/examples/verify_factory/attention.rs) checks slot identity, notification edges, phase and rejection of stale or unauthorized observations. Only a confirmed stop releases the claim. A recovered or uncertain session needs a fresh observation. A live wait and a stopped blocker have distinct resolution paths.
 
@@ -95,7 +112,7 @@ The [service verifier](../../tools/dev-cli/examples/verify_factory/service.rs) s
 
 [IssueGate](../../formal/factory/IssueGate.tla) checks the product of five yes/no facts covering base identity, passing CI, acceptance, protection and the current task generation. The [reducer comparison](../../tools/dev-cli/examples/verify_factory/issue_gate.rs) also exercises 11 lifecycle scenarios, including a non-code completion, repair, unmerged closures, stale base, ambiguous merge and confirmed inclusion. This model assumes trusted receipts and tests the reducer independently of GitHub's behavior.
 
-When changing the service protocol, update the model, its replay mapping, negative controls and integration fixtures in the same PR. Investigate counterexamples and review new state counts before changing the contract digest. These checks cover the specified bounded traces. They do not exhaust all service interleavings, transport failures, provider behavior or runtime configurations.
+When changing the service protocol, update the model, its replay mapping, negative controls and integration fixtures in the same PR. Investigate counterexamples and review new state counts before updating the expected counts. These checks cover the specified bounded traces. They do not exhaust all service interleavings, transport failures, provider behavior or runtime configurations.
 
 ## Compare production behavior with TLA+
 
@@ -105,7 +122,7 @@ The verification runner reads TLC exports, calls the production reducer and fail
 - [Delivery mapping and replay](../../formal/factory/delivery-refinement.md) compares both directions across 1,584 stable states and 2,968 observable edges. The provider supplies the authoritative conditional ref and merge guards.
 - [Admission](../../formal/factory/Admission.tla) specifies exact dispatch order for two waiting planners. The older issue has a larger ID. TLC enumerates both priorities, zero through three waiting intervals with strict priority, global and local limits zero through two and a shared-resource conflict flag. Each vector is replayed by holding capacity, agreeing to both issues and restoring capacity in Rust. This narrows the reservation choices permitted by Queue.
 - [RoleDispatch](../../formal/factory/RoleDispatch.tla) explores a task of each of five kinds, with an initial attempt and two retries. Each generation can be reserved, sent or stopped. Duplicate and stale sends and stops cannot change ownership. The [Rust comparison](../../tools/dev-cli/examples/verify_factory/roles.rs) checks the role on each launch, one live claim, retry parent IDs, stale stop handling and exhaustion. Planning maps to Planner, Code and Check to Worker, Review to Inspector and Integration to Integrator. Foreman never receives a task. The comparison covers role selection independently of the service's graph requirements and the provider's actual model availability.
-- [Kani](../../tools/dev-cli/factory-kani.md) checks production admission predicates directly. [Mutation tests](../../tools/dev-cli/factory-mutations.md) inject eleven production defects, including an over-admission that must produce a TLC mismatch. [SQLite checks](../../tools/dev-cli/factory-invariants.md) quarantine unsafe proposals before they become visible. [Two real local jobs](../../tools/dev-cli/factory-smoke.md) exercise restart and artifact handoff.
+- [Kani](../../tools/dev-cli/factory-kani.md) checks production admission predicates directly. [Mutation tests](../../tools/dev-cli/factory-mutations.md) inject seventeen production defects, including an over-admission that must produce a TLC mismatch. [SQLite checks](../../tools/dev-cli/factory-invariants.md) quarantine unsafe proposals before they become visible. [Two real local jobs](../../tools/dev-cli/factory-smoke.md) exercise restart and artifact handoff.
 
 These results are bounded. They do not prove arbitrary Rust executions equivalent to the models, fairness, provider honesty or independence of every hidden field. A new scheduling feature must extend the relevant model, projection, generated inputs and negative controls together. Stuttering is allowed. Deadlock freedom is outside these checks.
 
@@ -175,13 +192,23 @@ must yield systemError and a failed turn, retain ownership and schedule a read.
 
 The [service tests](../../tools/dev-cli/tests/factory_service.rs) run the real
 `factory-service` binary and pinned App Server on loopback. They replace only
-the Responses endpoint with scripted events. One test checks a planner and two
-worker requests, their models and output schemas, task outcomes and usage.
-The other kills the service after both worker bindings commit. The App Server
-finishes both turns while the service is offline. Restart must recover the
-same assignments, record one satisfied and one blocked check, release both
-claims and verify replay. Missing token notifications leave totals unknown.
-Neither test exercises a live model, GitHub writes or OS-level process fencing.
+the Responses endpoint with scripted events. The four cases check planning,
+worker routing, effective instructions, evidence schemas, outcomes and replay.
+One kills the service after two worker bindings commit. The App Server finishes
+both turns offline. Restart recovers the same assignments and releases both
+claims. Missing token notifications leave totals unknown. A separate crash
+loses a binding and tests recovery from the exact provider input.
+
+The five-turn case records a worker checkpoint, kills the service during the
+continuation, then finishes the turn while the scheduler is offline. After
+restart the dependent check receives both verified endpoint observations.
+The issue reaches `Verified` without a PR, retries, repairs or foreman questions.
+These tests use no live model, GitHub writes or OS-level process fencing.
+
+CI also runs the synthetic simulator broker against an unattended batch and
+checks that expired, failed and stale guest journeys provide no acceptance
+credit. The guest result is simulated. Run these cases with
+`cargo test --locked -p dev-cli --lib factory::service::batch:: -- --ignored --test-threads=1`.
 
 The 2,880 modeled reads and 312 report observations exercise finite projections. They assume
 trusted responses and accurate stop evidence. They cannot prove arbitrary
@@ -190,9 +217,9 @@ JSON, the process supervisor or OpenAI service behavior. See the
 
 ## Prevent accidental drift
 
-The [contract test](../../tools/dev-cli/tests/factory_contract.rs) exhaustively matches protocol enums and checks their names against [Contract.tla](../../formal/factory/Contract.tla). Revision binds the scheduler sources, formal models, verification code, both scheduler and service entry points, [agent configuration and prompts](../../factory) including Markdown, and CI policy to a SHA-256 digest. A changed file under those paths requires a contract review even for a refactor. Inspect the changed inputs, review the model and run the verification suite before recording the digest reported by the contract test. Never update a digest or a coverage count just to make a failure disappear. This detects source changes. It cannot prevent someone with control over the verifier or workflow from weakening it.
+The [contract test](../../tools/dev-cli/tests/factory_contract.rs) exhaustively matches protocol enums and checks their names against [Contract.tla](../../formal/factory/Contract.tla). The test also rejects symlinks and missing source paths. Changes to protocol variants require corresponding declarations in the model. For behavior changes, review the affected transitions, replay mappings and negative controls. Refactors and unrelated manifest edits no longer require a shared checksum update.
 
-The [GitHub ruleset](../../.github/main-ruleset.json) is an installation template. Checking it in has no effect on server settings. An administrator with repository administration write access can apply it once after checking for existing rules. It requires PRs and five up-to-date GitHub Actions checks on main. Keep the ruleset and job names synchronized.
+The [GitHub ruleset](../../.github/main-ruleset.json) is an installation template. Checking it in has no effect on server settings. An administrator with repository administration write access can apply it once after checking for existing rules. It requires PRs and five up-to-date GitHub Actions checks on main. Keep the ruleset and job names synchronized. Integration requires the same five checks and review protections. With “Require branches to be up to date” off for integration, a clean PR keeps its head checks and worker QA as integration advances. The host re-reads protection, mergeability and the actual Git refs before merging. Conflicts and changed issue heads still require repair.
 
 ```sh
 gh api repos/carterbs/brad-os/rules/branches/main
@@ -221,6 +248,8 @@ Use a controlled clock and deterministic fake runtime. Check invariants after ev
 | Scenario | Required observation |
 | --- | --- |
 | Proposal repeated, no agreement | Zero issues and launches. A repeated authenticated agreement creates one issue and one planning task. |
+| Explicit rejection of a proposal or pre-submission idea | Exact text, rationale, UTC date and reference survive MCP and SQLite restart. Same-request replay has one receipt. No issue, planning task, run, claim, outbox effect, public event or wake eligibility appears. |
+| Rejection conflicts with an approval | Stale or conflicting writes preserve the existing decision. Both ingress orderings permit only one terminal outcome. Direct and registered approvals cannot submit a rejected idea. A materially revised fresh proposal remains inert until separately approved. |
 | Cycle, unknown predecessor, duplicate key or unauthorized runner | Entire plan rejected. No partial dispatch. |
 | Two SQLite connections race for the last slot | Exactly one committed claim. Losing writer recomputes after version change. |
 | Five occupied slots, one verified completion | One eligible replacement starts without waiting for the other four. Unknown stop frees none. |
@@ -305,12 +334,21 @@ continue. Watchdog deadlines are independent of worker run time. A completed
 executor pass updates the heartbeat at five-second intervals. At 120 seconds
 without a heartbeat the dashboard and MCP report a stall. At 300 seconds
 without a completed pass the live executor exits so launchd can reopen and
-reconcile the existing journal. Thirty minutes of pending work without a
-worker stopping raises a throughput warning. It never kills a worker.
+reconcile the existing journal. Thirty minutes without a newly accepted plan, source, task, PR, gate or delivery
+raises a throughput warning while work is pending. Separate claim, merge and
+input clocks expose stalled work even while peers advance. Verified results
+count as evidence delivery and clear the issue timer. They do not increment
+the protected merge count. A warning never kills a worker.
 
 ## Worker QA
 
 [WorkerQA](../../formal/factory/WorkerQA.tla) explores two simultaneous leases, testing, integration progression, freeze, evidence and promotion. The positive configuration reaches 111 distinct states from 423 generated states. StaleQA removes the freshness guard and must violate Safety with tip 2 promoted using evidence frozen at 1. The model specifies the promotion obligation. Local verification alone cannot enforce a remote merge. See the [deployment limits](worker-qa.md).
+
+QaRepair models the bounded source, test, regression and evidence inputs used by
+the production repair decision. Its positive configuration reaches 192 distinct
+states. UnsafeQaRepair keeps the negative control that must violate Safe on the
+first observation transition; the Rust comparison checks each positive
+projection against the production reducer.
 
 ## Progress with a slow peer
 
@@ -349,6 +387,20 @@ Permanent outage, conflicting edits and decisions outside approved scope
 require separate escalation. Live acceptance still requires five observed
 protected merges without manual selection.
 
+## Unattended lifecycle acceptance
+
+Run the [batch](../../tools/dev-cli/src/factory/service/batch.rs) in an isolated checkout with Node 22, Git and loopback enabled.
+
+```sh
+scripts/factory-worker-test cargo test --locked -p dev-cli --lib factory::service::batch:: -- --include-ignored --nocapture
+```
+
+The service opens its real SQLite store. A scripted WebSocket peer answers worker turns. Git supplies disposable refs, commit trees, ancestry, conflicting changes and actual merges. GitHub responses, branch protection, hosted check results and the clock are fixtures. The native variant uses the client subprocess, lease and broker with a synthetic guest. The separate [real guest canary](worker-qa.md#guest-keychain-regression) checks actual simulator behavior.
+
+The test requires nine protected merge receipts and one verified evidence delivery, exact criterion coverage, a consumed cross-issue output, no duplicate turns or writes, no operator events and successful journal replay. One additional peer remains active. Faults include losing a launch reply across restart, losing PR and merge responses, CI failure, conflict, a base moving at write time and private continuation. The negative control withholds one merge receipt while passes continue. Nine issues must finish and the missing merge must raise its own alarm. A separate pinned App Server test exercises the actual gateway with scripted model responses.
+
+[LifecycleProgress](../../formal/factory/LifecycleProgress.tla) explores 608 distinct states from 1,138 generated states to depth 51. It checks one producer and a downstream verification task under fair service passes and eventual authoritative reads. The model bounds the crash, repair and base drift. MissedDependencyWake removes only the wake and must produce a temporal counterexample. This model and the service batch establish conditional progress under the modeled failures. Live throughput still requires observation on the deployed build.
+
 ## Executor progress and its limits
 
 ExecutorProgress checks a finite cohort of two approved independent items. One
@@ -360,7 +412,7 @@ for viable work. A fair clock cannot force either remote service to succeed.
 Orphan and Stale must fail with temporal counterexamples. The verifier checks
 the compare outcomes against the Rust selector using simulated GitHub replies.
 
-The service permits at most three automatic read-only preflights per task and
+For legacy plans the service permits at most three automatic read-only preflights per task and
 revision. A changed base requires fresh validation. Ownership changes,
 uncertain writes and holds remain fenced. The health journal tracks unmerged
 age for each active issue independently. Thirty minutes without a merge

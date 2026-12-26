@@ -2,13 +2,23 @@
 
 The live adapter applies the compiled Mac instructions to ordinary work. New Code tasks carry the Worker QA v1 rationale. Their commits must record tests, self-review, UI observations or a justified non-UI exclusion, and the exact Git tree. The observer reads the task commit directly. It rejects missing, duplicate or stale fields. These are worker reports. The host cannot infer visual correctness from a commit message. Private artifacts, existing task graphs, active turns and held work retain their original contracts.
 
+The worker decides what to test and whether the evidence supports the change. Explain the risks, tests, exclusions and limits against each criterion. Preserve explicitly assigned checks, repository requirements, independent reviews, CI and the release process. A lease makes simulator testing available. Incidental words in the task description do not require a guest. For example, a Codex App Server protocol change can be tested with a loopback provider.
+
 The worker owns repairs and repeat verification. An Inspector is optional for an identified exceptional risk. Branch protection remains mandatory. The Integration node keeps its existing dependencies, durable claim and recovery behavior. On a current base the trusted service reconciles all PR history for the issue ref, uses the scoped PR grant at most once and lets the existing observer verify the exact PR and checks. A divergent base gets a read-profile validation turn for the existing clean refresh protocol. A conflict, uncertain write or closed PR needs reconciliation. Never recreate or discard an old candidate. Only the protected merge executor can request inclusion.
 
 ## Five workers and two local Macs
 
+When a restart drops a conflict worker’s simulator connection, the host must confirm the stopped turn has lost its lease and no task ref exists. It may then grant one fresh attempt on the same confirmed issue and integration tips. This can add at most one run to the usual three attempts. No old credentials or QA results transfer.
+
+If integration advances before a conflict proposal is published, the implementor can append a single line of observations to the stop reason. Only the next attempt for that same task, revision, issue tip and prior publication receives those observations. They have no authority over the assignment and cannot satisfy a check.
+
+The foreman can include an optional `verification_method` of up to 2048 bytes in a conflict proposal. The host binds it to the resolution and carries it across integration advances for the same issue, task and tip. The implementor must still supply fresh evidence for every required scenario on the combined tree.
+
 The private executor supports five concurrent assignments. Only a native QA request occupies one of two exclusive slots. Other work proceeds while both slots are busy. A request waits up to 20 minutes for a clean slot. There is no global simulator claim for new plans. Existing claims and blocked candidates retain their original rules.
 
-When the assignment includes local_vm, stage your changes and run the following from the worktree. Supply a standalone Swift XCTestCase outside the staged tree. Use XCUIApplication(bundleIdentifier: "com.bradcarter.brad-os"), activate the installed app and check an actual interaction. Capture named XCTAttachment screenshots with lifetime .keepAlways. Follow the launch environment in the assignment when relaunching.
+The implementor owns routine testing, UI verification and repair. An explicitly assigned native Check can use the same disposable guest with read-only GitHub access and a fresh lease. It runs on the clean assigned tree, reports independent observations and cannot publish. Planning, artifact, assessment and refresh assignments receive no guest lease.
+
+For a Code assignment with local_vm, stage your changes and run the following from the worktree. Supply a standalone Swift XCTestCase outside the staged tree. Use XCUIApplication(bundleIdentifier: "com.bradcarter.brad-os"), activate the installed app and check an actual interaction. Capture named XCTAttachment screenshots with lifetime .keepAlways. Follow the launch environment in the assignment when relaunching.
 
 ```sh
 /Users/bradcarter/.local/share/brados-factory/live/bin/factory-vm Journey.swift proof-1
@@ -22,9 +32,109 @@ When SwiftPM tests are assigned, append `--brados-core` after the evidence direc
 
 A correlated rejection on the first reads of a freshly bound VM turn can race transcript creation. The executor retries only the read once on the same connection within the startup window. An unresolved read follows the normal ownership and revocation rules. Explicit recovery of a blocked recheck on the same confirmed issue head and revision requires another fresh turn and new evidence.
 
-The service gives each eligible Code turn a random loopback bearer lease via the shell environment. Never log or forward it. The listener starts processing after the durable thread and turn binding. It serves only that lease, accepts one request at a time and expires after two hours or earlier on cancellation, quarantine, pause, lost ownership or executor restart. The host fixes all paths and commands. Only a read-only offline kit and the individual job enter each fresh Tart clone. Each guest has a disconnected network adapter, its own loopback API, emulator, telemetry, build directories and iPhone. Guest results are untrusted worker observations. They cannot authorize promotion. The executor logs slot, queue time, digests, reported pass, attachment count and elapsed time.
+The service gives each eligible Code turn a random loopback bearer lease via the shell environment. Never log or forward it. The listener starts processing after the durable thread and turn binding. It serves only that lease, accepts one request at a time and expires after two hours or earlier on cancellation, quarantine, pause, lost ownership or restart of the process that owns the listener. The host fixes all paths and commands. Only a read-only offline kit and the individual job enter each fresh Tart clone. Each guest has a disconnected network adapter, its own loopback API, emulator, telemetry, build directories and iPhone. Guest results are untrusted worker observations. They cannot authorize promotion. The executor logs slot, queue time, digests, reported pass, attachment count and elapsed time.
 
 The MacSlots model covers five claimants, cancellation, restart and dirty disks. DirtyMac must fail when cleanup is bypassed. Never reassign a guest or share a guest between unrelated builds. A leftover clone fences its slot. Confirm no live owner and stop that exact guest before deleting a stale clone. Never remove a lock to recover capacity.
+
+### VM time and expiry
+
+Each bound broker meters up to 7,200 seconds of slot occupation. Admission
+requires 1,800 seconds of unused VM time. Charges start at exclusive claim
+and include setup, failed jobs, interactive idle time and teardown. Coding
+between requests and waiting in the host queue consume no VM time. The
+broker keeps this meter through executor recovery. It never transfers to a
+different owner.
+
+The original two-hour authorization still runs from assignment. The final
+120 seconds remain reserved for checkpointing. A late request may start with
+less than 30 minutes on the wall clock, and will be cut off at checkpoint
+even if it has unused VM time. Cancellation and lost ownership take priority.
+No request extends the deadline or authorizes a replacement lease.
+
+### Interactive simulator diagnostics
+
+The local MCP entry point is `factory-vm --mcp`. A private stdio process
+serves each client. The broker shares the two exclusive guest slots across
+clients and refuses a second controller on the same simulator. Use a verified
+worker checkout and a private lease. The shared seed is not the worker tree.
+Fresh VM-backed Code turns require the registered simulator MCP at startup.
+Use it for interactive iPhone QA. Reserve scripted journeys for final evidence. Never put a lease in a tool argument or
+persistent MCP configuration.
+
+Call `simulator_start`, then poll `simulator_inspect` for the first image.
+Check `simulator_status` for termination. Every frame includes the PNG and
+its accessibility map. The header gives the frame number and PNG size. Each
+subsequent JSON line gives a control ID, role, state, label and a rectangle
+in pixels measured from the top left. Use `simulator_tap_id` with the current
+frame and the returned ID as `label`. The helper checks the control again
+before tapping. Use `simulator_tap`, `simulator_type` or `simulator_swipe`
+for unique controls or scrolling. Explicit `simulator_tap_at` and
+`simulator_type_focused` require the latest frame number. Inspect the
+result after each input. Use `simulator_stop` when finished.
+
+The lab also exposes a CLI for testing the transport directly.
+With matching qualified client, broker and guest binaries, stage the app and
+start `factory-vm --explore frames` in the repository root. Use a new private,
+untracked directory name. Leave that process running. From another terminal
+in the same assigned turn and checkout, run one command at a time.
+
+```sh
+factory-vm --control frames '{"operation":"inspect"}'
+factory-vm --control frames '{"operation":"tap_at","frame":0,"x":0.875,"y":0.923}'
+factory-vm --control frames '{"operation":"swipe","direction":"up"}'
+factory-vm --control frames '{"operation":"type","label":"Reps","text":"10"}'
+factory-vm --control frames '{"operation":"stop"}'
+```
+
+Choose each action from the current screen. For a visual tap use the latest
+frame number and divide the point's pixel coordinates by the image width and
+height. Measure from the upper left. Both fractions must be strictly between
+zero and one. For example, after tapping a field in frame 3 and seeing the
+keyboard in frame 4, use `{"operation":"type_focused","frame":4,"text":"10"}`.
+Stale frame numbers are rejected. The underlying XCTest runner controls the
+foreground BradOS simulator app. This interface does not attach the host
+Computer Use tool to a desktop.
+
+Use `{"operation":"tap","element":"button","label":"Profile"}` for an
+accessibility-based tap when a reliable identifier is available. Inspect can report unavailable
+during startup. Check the long-running process before trying again. Read
+`frame-N.png` and `frame-N.txt` together. A failed selector is reported in the
+text. Tap supports a unique visible button, static_text, text_field or cell.
+Use only synthetic text. Swipes support up, down, left and right. The worker
+cannot select a host window, device, shell command or network destination.
+
+One session occupies one exclusive guest. Its app state persists for up to
+four minutes of XCTest interaction within the twenty-minute guest operation
+limit. Stop promptly to release capacity. Wait for the original process to
+exit. Use `simulator_reset` to erase the assigned simulator, restart synthetic services and obtain a fresh frame on the same build. Old frame IDs expire. Restart with a new directory to change builds.
+The broker checks the turn, lease, session, tree and sequence before acting.
+Exploration invalidates prior proof and cannot issue a receipt. Run the final
+repeatable journey in a fresh guest on the exact staged tree, including all
+required screenshots, Core and hosted tests.
+
+## Surviving executor restarts
+
+With the [independent broker](../../tools/dev-cli/factory-service.md#independent-vm-broker)
+enabled, the executor can restart without stopping an in-flight guest or replacing
+the worker's connection. During restart recovery the broker holds admission and
+result delivery for up to two minutes. Only the same confirmed run, thread and turn
+can resume. Cancellation, pause, quarantine, changed ownership or expiration revokes
+the lease. Recovery never extends the original two-hour deadline.
+
+For each enrolled run the broker retains the latest passing journey, raw guest reply,
+archive digest and tree under the private pool. Starting a new attempt invalidates
+the previous selection. The host checks the requested phone, Watch and hosted test
+summaries for positive counts, matching destinations and zero failures or skips.
+It decodes the screenshots, checks that an initial launch image alone cannot pass,
+and compares the received archive against an independent export of the candidate's
+Git tree. The worker's evidence directory cannot supply this proof. When UI testing does not apply, the Code worker records a reason after `QA-UI: N/A`. Ordinary punctuation before the explanation is accepted. A bare exclusion, conflicting entries, failed request or unverified claim of a guest pass cannot supply that evidence.
+
+A worker may reuse a verified submission for the identical tree, assigned source, task, revision and dependency results. The host checks the original run and session against the original transcript and independently exported archive. The newest attempt takes precedence even if its result is pending or invalid. Dedicated native checks and explicit rechecks still require fresh evidence.
+
+These checks establish what the guest reported for the supplied inputs. They do
+not interpret the pixels, prove that the assertions cover the requirement, or
+authorize a release. Workers must still inspect the screenshots and self-review.
+Keep all credentials and evidence private.
 
 ## Separate operator runner
 
@@ -41,13 +151,9 @@ Factory session IDs select synthetic Firebase configuration, a new loopback emul
 
 A host success does not establish sandbox access. The private provider runs workspace-write with a network proxy. CoreSimulator requires Mach service access beyond ordinary loopback and filesystem permissions. Do not give arbitrary candidate code an unsandboxed shell, the executor identity or access to the host's other simulators. Activation requires a successful worker-level canary with independent device lifecycles and inaccessible host secrets. The local VM command keeps CoreSimulator inside a disposable guest. Operator runner evidence alone cannot qualify that path.
 
-## Batch release rehearsal
+## Release verification
 
-Use a trusted private operator checkout and verified backup. Fetch both refs from the authoritative remote immediately before freezing and verifying. Keep all files private. The operator runs `factory-scheduler freeze-qa DB POLICY > MANIFEST`. It verifies replay and main ancestry, records ordered first-parent integration history and binds the original agreed intents by merge SHA. Review unrelated commits and reverts explicitly. The command rejects empty membership. This is a manual freeze separate from the distribution ledger.
-
-On an isolated QA runner check out the manifest integration SHA detached. Run the trusted binary `factory-batch-test MANIFEST NEW_LOG NEW_RECEIPT` with both outputs outside the checkout. It checks cleanliness before and after the full integration suite and records the candidate digest and log SHA-256. Use a separate clean checkout of that SHA for exploratory UI testing. Read every outcome and constraint, try each criterion and test interactions between features. Preserve failed runs.
-
-Prepare a private evidence JSON object with the manifest digest in `candidate`, the entire receipt in `integration_tests`, an exploratory report reference in `exploratory_ui`, and `observations` keyed by issue ID then exact criterion text with observed results. List all defects under `failures`. Run `factory-scheduler verify-qa DB POLICY MANIFEST EVIDENCE LOG` on the trusted host. Missing evidence, failures, log mismatch or changed refs hold promotion. Recheck the remote, reviews and CI under the protected release process. The CLI validates supplied evidence and local refs. It does not approve, merge or distribute. Never substitute this check for an independently protected promotion gate.
+The [trusted tag service](delivery.md#automatic-internal-testflight-delivery) handles delivery separately from worker QA. Use the read-only plan and synthetic tests for rehearsal. Archived batch manifests remain historical evidence.
 
 Use `factory-scheduler metrics DB POLICY` on successive snapshots to measure merged issues, runs, queue seconds, blocked runs, current graph repairs and retries, active work and archived batch failures. Calculate throughput from deltas over elapsed time. Graph counters can reset when a plan changes.
 
@@ -167,3 +273,30 @@ Large immutable files are identified by filesystem identity, size and
 modification time. This detects operational drift and assumes trusted host
 storage. It does not authenticate a hostile replacement. Keep VM_ROOT private
 and run qualification from a trusted checkout with the approved client.
+
+### Synthetic journey fixtures and timings
+
+Run `factory-vm --preflight Journey.swift` before admission. The optional
+single-line fixture declaration goes below any required hosted marker.
+See the [workout](../../tools/dev-cli/tests/fixtures/WorkoutJourney.swift)
+and [health](../../tools/dev-cli/tests/fixtures/HealthJourney.swift) examples.
+The guest seeds its disposable emulator and checks the app API before the
+app build. The workout uses explicit document IDs in working order. Three
+working sets at 100 lb produce two additional warmups. The recovery example
+uses 2026-02-09 and checks score, HRV and resting heart rate. Choose a
+custom journey for other dates or intentionally empty scenarios.
+
+The phone target includes [FactoryQA](../../tools/dev-cli/src/factory/vm/JourneySupport.swift).
+Use control for a unique hittable element, navigate for a screen that might
+already be restored, replace for plain text fields and relaunch for the guest
+environment. For local SDK typechecking pass JourneySupport.swift alongside
+Journey.swift. Watch journeys use the existing Watch marker and require the
+exact connected pair and a reachable companion before either test starts.
+
+The broker records attempt number and elapsed gap since the previous reply.
+This gap includes worker review and repair time. Host stage durations include
+queue, clone, boot, guest command and cleanup. Inspect the VM QA stages JSON
+in private journey.log for guest durations and the first failure category.
+Overlapping stages run concurrently. The app build includes SwiftLint.
+Diagnostics confer no QA credit. Check requested bundles, screenshots,
+actual product assertions and the final staged tree separately.

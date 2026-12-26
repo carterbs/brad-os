@@ -12,6 +12,7 @@ import { HEALTH_URL, integrationApiUrl } from './api-config.js';
 const MESOCYCLES_URL = integrationApiUrl('mesocycles');
 const PLANS_URL = integrationApiUrl('plans');
 const EXERCISES_URL = integrationApiUrl('exercises');
+const WORKOUTS_URL = integrationApiUrl('workouts');
 
 interface Mesocycle {
   id: string;
@@ -46,6 +47,31 @@ interface Plan {
 interface PlanDay {
   id: string;
   plan_id: string;
+}
+
+interface WorkoutSet {
+  id: string;
+  exercise_id: string;
+  set_number: number;
+  target_reps: number;
+  target_weight: number;
+  actual_reps: number | null;
+  actual_weight: number | null;
+  status: string;
+}
+
+interface WorkoutRead {
+  id: string;
+  status: string;
+  week_number: number;
+  scheduled_date: string;
+  started_at: string | null;
+  completed_at: string | null;
+  exercises: Array<{
+    exercise_id: string;
+    rest_seconds: number;
+    sets: WorkoutSet[];
+  }>;
 }
 
 interface ApiError {
@@ -254,6 +280,143 @@ describe('Mesocycles API (Integration)', () => {
     const last = await (await fetch(integrationApiUrl(`workouts/${sessions[3]}`))).json() as
       ApiResponse<{ exercises: { exercise_id: string; total_sets: number }[] }>;
     expect(last.data.exercises).toMatchObject([{ exercise_id: replacement, total_sets: 2 }]);
+  });
+
+  it('reorders program exercises for pending sessions while freezing active and completed history', async () => {
+    const firstExerciseId = await createTestExercise();
+    const secondExerciseId = await createTestExercise();
+    const headers = { 'Content-Type': 'application/json' };
+    const planResponse = await fetch(PLANS_URL, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ name: `Order Plan ${Date.now()}`, duration_weeks: 4 }),
+    });
+    const { data: plan } = await planResponse.json() as ApiResponse<Plan>;
+    createdPlans.push(plan.id);
+    const dayResponse = await fetch(`${PLANS_URL}/${plan.id}/days`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ day_of_week: 1, name: 'Order Day', sort_order: 0 }),
+    });
+    const { data: day } = await dayResponse.json() as ApiResponse<PlanDay>;
+    for (const [index, exerciseId] of [firstExerciseId, secondExerciseId].entries()) {
+      const response = await fetch(`${PLANS_URL}/${plan.id}/days/${day.id}/exercises`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          exercise_id: exerciseId,
+          sets: 2,
+          reps: 8,
+          weight: 135 + index * 20,
+          rest_seconds: 90 + index * 30,
+          sort_order: index,
+        }),
+      });
+      expect(response.status).toBe(201);
+    }
+
+    const creation = await fetch(MESOCYCLES_URL, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        plan_id: plan.id,
+        start_date: getTestStartDate(),
+        duration_weeks: 4,
+      }),
+    });
+    expect(creation.status).toBe(201);
+    const { data: block } = await creation.json() as ApiResponse<Mesocycle>;
+    createdMesocycles.push(block.id);
+    expect((await fetch(`${MESOCYCLES_URL}/${block.id}/start`, { method: 'PUT' })).status).toBe(200);
+    const details = await (await fetch(`${MESOCYCLES_URL}/${block.id}`))
+      .json() as ApiResponse<MesocycleWithDetails>;
+    const sessions = details.data.weeks
+      .map((week) => week.workouts[0]?.id)
+      .filter((id): id is string => id !== undefined);
+    expect(sessions).toHaveLength(4);
+
+    const readWorkout = async (workoutId: string): Promise<WorkoutRead> => {
+      const response = await fetch(`${WORKOUTS_URL}/${workoutId}`);
+      expect(response.status).toBe(200);
+      return (await response.json() as ApiResponse<WorkoutRead>).data;
+    };
+    const setState = (workout: WorkoutRead): Record<string, WorkoutSet[]> => Object.fromEntries(
+      workout.exercises.map((exercise) => [exercise.exercise_id, exercise.sets])
+    );
+    const activeId = sessions[0];
+    const completedId = sessions[1];
+    const futureId = sessions[2];
+    if (!activeId || !completedId || !futureId) throw new Error('Expected four generated sessions');
+
+    expect((await fetch(`${WORKOUTS_URL}/${activeId}/start`, { method: 'PUT' })).status).toBe(200);
+    const activeBefore = await readWorkout(activeId);
+    expect((await fetch(`${WORKOUTS_URL}/${completedId}/start`, { method: 'PUT' })).status).toBe(200);
+    expect((await fetch(`${WORKOUTS_URL}/${completedId}/complete`, { method: 'PUT' })).status).toBe(200);
+    const completedBefore = await readWorkout(completedId);
+    const futureBefore = await readWorkout(futureId);
+    expect(activeBefore.exercises.map((exercise) => exercise.exercise_id)).toEqual([
+      firstExerciseId,
+      secondExerciseId,
+    ]);
+    expect(activeBefore.status).toBe('in_progress');
+    expect(completedBefore.status).toBe('completed');
+    expect(futureBefore.status).toBe('pending');
+
+    const reordered = await fetch(`${PLANS_URL}/${plan.id}/days/${day.id}/exercise-order`, {
+      method: 'PUT',
+      headers: { ...headers, 'x-timezone-offset': '0' },
+      body: JSON.stringify({ exercise_ids: [secondExerciseId, firstExerciseId] }),
+    });
+    expect(reordered.status).toBe(200);
+    expect((await reordered.json() as ApiResponse<{ workout_ids: string[] }>).data.workout_ids)
+      .toEqual(sessions.slice(2));
+
+    const activeAfter = await readWorkout(activeId);
+    const completedAfter = await readWorkout(completedId);
+    const futureAfter = await readWorkout(futureId);
+    expect(activeAfter.exercises.map((exercise) => exercise.exercise_id)).toEqual([
+      firstExerciseId,
+      secondExerciseId,
+    ]);
+    expect(completedAfter.exercises.map((exercise) => exercise.exercise_id)).toEqual([
+      firstExerciseId,
+      secondExerciseId,
+    ]);
+    expect(futureAfter.exercises.map((exercise) => exercise.exercise_id)).toEqual([
+      secondExerciseId,
+      firstExerciseId,
+    ]);
+    expect(setState(activeAfter)).toEqual(setState(activeBefore));
+    expect(setState(completedAfter)).toEqual(setState(completedBefore));
+    expect(setState(futureAfter)).toEqual(setState(futureBefore));
+    expect(futureAfter.scheduled_date).toBe(futureBefore.scheduled_date);
+    expect(activeAfter.started_at).toBe(activeBefore.started_at);
+    expect(completedAfter.completed_at).toBe(completedBefore.completed_at);
+    expect(futureAfter.week_number).toBe(futureBefore.week_number);
+
+    expect((await fetch(`${MESOCYCLES_URL}/${block.id}/cancel`, { method: 'PUT' })).status).toBe(200);
+    const nextCreation = await fetch(MESOCYCLES_URL, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        plan_id: plan.id,
+        start_date: getTestStartDate(),
+        duration_weeks: 4,
+      }),
+    });
+    expect(nextCreation.status).toBe(201);
+    const { data: nextBlock } = await nextCreation.json() as ApiResponse<Mesocycle>;
+    createdMesocycles.push(nextBlock.id);
+    expect((await fetch(`${MESOCYCLES_URL}/${nextBlock.id}/start`, { method: 'PUT' })).status).toBe(200);
+    const nextDetails = await (await fetch(`${MESOCYCLES_URL}/${nextBlock.id}`))
+      .json() as ApiResponse<MesocycleWithDetails>;
+    const newWorkoutId = nextDetails.data.weeks[0]?.workouts[0]?.id;
+    if (!newWorkoutId) throw new Error('Expected a newly generated workout');
+    const newWorkout = await readWorkout(newWorkoutId);
+    expect(newWorkout.exercises.map((exercise) => exercise.exercise_id)).toEqual([
+      secondExerciseId,
+      firstExerciseId,
+    ]);
   });
 
   it('should list all mesocycles', async () => {

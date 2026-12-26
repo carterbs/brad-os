@@ -17,9 +17,13 @@ For Check results also copy the assigned head into `head` and include a concrete
 
 ## Local factory update
 
+Within your approved scope you choose implementation and verification techniques. Preserve every required observable outcome and all explicit constraints. A proposed implementation or test gesture is guidance unless required by the owner. Resolve reversible engineering problems directly. Run local checks before publication. Hosted-only CI belongs to the service after the PR opens.
+
 For new Code turns with local_vm use Node 22 and scripts/factory-worker-test for tests and commits. Stage the intended tree; from its worktree root run the supplied factory-vm command with temporary Journey.swift and a new private evidence directory. Inspect screenshots and journey.log; require source.txt to match git write-tree. Exercise the changed flow, a failure case and nearby behavior. Repair, restage, and repeat. Record QA-Tree, QA-Tests, QA-Review and QA-UI in the commit. Use synthetic data and loopback only, no physical devices, signing or production. Never print a lease or credentials. Missing access or failed QA means preserving and reporting the candidate, with no host-simulator fallback or widened access. Only the executor allocates exclusive guests. No retroactive VM lease.
 
 Use login=false for every shell command. Check scripts/factory-worker-test node --version before editing. If a command sees a different Node, retry in the original non-login environment with the factory bin directory first on PATH. Never install a replacement or repeat a successful guest build on the host.
+
+The protected integration branch may advance independently. Keep the tested issue head and continue normal publication when this happens. Do not merge integration into your work, rebase, repeat QA or stop solely because integration advanced. The host checks mergeability on the PR and handles actual conflicts. The sibling instructions below apply only to another change on this same issue branch.
 
 Before publication fetch the shared branch again. For a sibling advance before either ref is published, preserve the tested patch privately. Verify the new tip descends from the assigned tip. Use git merge-tree --write-tree on the new issue tip and private candidate. Stop on conflict, opposing intent, scope concerns or uncertain ownership. Never force push.
 

@@ -83,31 +83,130 @@ fn request(socket: &mut TcpStream) -> Option<Value> {
 
 fn job(key: &str, objective: &str) -> Value {
     json!({"key":key,"kind":"Check","objective":objective,"evidence":"Verification result",
-        "deps":[],"paths":[],"criteria":fixtures::plan().tasks[0].criteria,"review":null})
+        "contract":{"inputs":[]},"deps":[],"paths":[],"criteria":fixtures::plan().tasks[0].criteria,"review":null})
 }
 
-fn reply(socket: &mut TcpStream, req: &Value, seen: &mut BTreeSet<&'static str>) {
-    let schema = &req["text"]["format"]["schema"];
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scenario {
+    Ordinary,
+    LostBinding,
+    Crash,
+    Rejoin,
+    Checkpoint,
+}
+
+const PROGRESS: &str =
+    "Upper-bound fixture built. Verify the final minute after the test runner restarts.";
+const LOWER: &str = "A record at the first minute is included.";
+const UPPER: &str = "The final minute is included and the following minute excluded.";
+
+fn assignment(req: &Value) -> Value {
     let text = req["input"].as_array().unwrap().last().unwrap()["content"][0]["text"]
         .as_str()
         .unwrap();
-    let prompt: Value = serde_json::from_str(text).unwrap();
+    serde_json::from_str(text).unwrap()
+}
+
+fn checkpoint_result(prompt: &Value, seen: &mut BTreeSet<&'static str>) -> Value {
+    let submitted = |proof: &str| {
+        json!({"outcome":"submitted","reason":"","target":"",
+        "head":prompt["head"],"tree":"","observations":[{"criterion":"inclusive","result":proof}]})
+    };
+    assert_eq!(prompt["allowed_paths"], json!([]));
+    assert_eq!(prompt["task"]["criteria"], json!(["inclusive"]));
+    assert_eq!(prompt["task"]["contract"]["delivery"], "Verified");
+    let run = prompt["run"].as_u64().unwrap();
+    match (run, prompt["task"]["key"].as_str().unwrap()) {
+        (2, "a") => {
+            assert!(seen.insert("lower"));
+            submitted(LOWER)
+        }
+        (3, "b") => {
+            assert!(seen.insert("fixture"));
+            assert_eq!(prompt["prior_run"], Value::Null);
+            json!({"outcome":"continue","reason":PROGRESS,"target":"",
+                "head":prompt["head"],"tree":"","observations":[]})
+        }
+        (4, "b") => {
+            assert!(seen.contains("fixture") && seen.insert("upper"));
+            assert_eq!(prompt["prior_run"], 3);
+            assert_eq!(prompt["feedback"], format!("Worker checkpoint: {PROGRESS}"));
+            submitted(UPPER)
+        }
+        (5, "c") => {
+            assert!(seen.contains("lower") && seen.contains("upper") && seen.insert("range"));
+            let deps = prompt["dependency_outputs"].as_array().unwrap();
+            assert_eq!(deps.len(), 2);
+            for (receipt, (key, predecessor, observation)) in
+                deps.iter().zip([("a", 2, LOWER), ("b", 4, UPPER)])
+            {
+                assert_eq!(receipt["task"], key);
+                assert_eq!(receipt["run"], predecessor);
+                assert_eq!(receipt["proof"]["head"], prompt["head"]);
+                assert_eq!(receipt["proof"]["observations"]["inclusive"], observation);
+            }
+            submitted("Both endpoints passed on the assigned revision.")
+        }
+        unknown => panic!("unexpected launch {unknown:?}"),
+    }
+}
+
+fn reply(
+    socket: &mut TcpStream,
+    req: &Value,
+    seen: &mut BTreeSet<&'static str>,
+    scenario: Scenario,
+) {
+    let schema = &req["text"]["format"]["schema"];
+    let prompt = assignment(req);
+    let guidance = req["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["role"] == "developer")
+        .flat_map(|item| item["content"].as_array().unwrap())
+        .filter_map(|item| item["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
     assert_eq!(prompt["issue"], 1);
     assert_eq!(prompt["intent"]["outcome"], fixtures::intent().outcome);
     let result = if schema["properties"]["tasks"].is_object() {
+        assert!(guidance.contains("required `contract`") && guidance.contains("available_inputs"));
+        let job_schema = &schema["properties"]["tasks"]["items"]["properties"];
+        assert_eq!(job_schema["contract"]["required"], json!(["inputs"]));
+        assert_eq!(job_schema["kind"]["enum"], json!(["Code", "Check", "Review"]));
+        assert_eq!(prompt["available_inputs"], json!([]));
         assert_eq!(prompt["role"], "Planner");
         assert_eq!(prompt["run"], 1);
         assert!(seen.insert("planner"));
         assert_eq!(req["model"], "gpt-5.4");
-        json!({"outcome":"submitted","reason":"","tasks":[
-            job("a","Verify arithmetic"),job("b","Check missing invoice")]})
+        if scenario == Scenario::Checkpoint {
+            let mut last = job("c", "Check both endpoints on the same source revision");
+            last["deps"] = json!(["a", "b"]);
+            json!({"outcome":"submitted","reason":"","tasks":[
+                job("a","Verify lower endpoint"), job("b","Verify upper endpoint"), last]})
+        } else {
+            json!({"outcome":"submitted","reason":"","tasks":[
+                job("a","Verify arithmetic"),job("b","Check missing invoice")]})
+        }
     } else {
         assert!(seen.contains("planner"));
+        assert!(
+            guidance.contains("This assignment is read-only") && guidance.contains("`continue`")
+        );
+        assert!(!guidance.contains("follow these steps") && !guidance.contains("in `evidence`"));
         let required = schema["required"].as_array().unwrap();
-        for field in ["outcome", "reason", "head", "evidence"] {
+        for field in [
+            "outcome",
+            "reason",
+            "target",
+            "head",
+            "tree",
+            "observations",
+        ] {
             assert!(required.iter().any(|name| name == field));
         }
-        assert_eq!(prompt["head"], "main");
+        assert_eq!(prompt["head"], "1".repeat(40));
         if prompt["task"]["key"] == "a" {
             assert_eq!(req["model"], "gpt-6.3-astra");
             assert_eq!(req["reasoning"]["effort"], "high");
@@ -115,17 +214,19 @@ fn reply(socket: &mut TcpStream, req: &Value, seen: &mut BTreeSet<&'static str>)
             assert_eq!(req["model"], "gpt-5.4-mini");
         }
         assert_eq!(prompt["role"], "Worker");
-        if prompt["task"]["key"] == "a" {
+        if scenario == Scenario::Checkpoint {
+            checkpoint_result(&prompt, seen)
+        } else if prompt["task"]["key"] == "a" {
             assert_eq!(prompt["run"], 2);
             assert_eq!(prompt["task"]["objective"], "Verify arithmetic");
             assert!(seen.insert("a"));
-            json!({"outcome":"submitted","reason":"","head":prompt["head"],"evidence":"2 + 2 equals 4"})
+            json!({"outcome":"submitted","reason":"","head":prompt["head"],"target":"","tree":"","observations":[{"criterion":"inclusive","result":"2 + 2 equals 4"}]})
         } else {
             assert_eq!(prompt["run"], 3);
             assert_eq!(prompt["task"]["key"], "b");
             assert_eq!(prompt["task"]["objective"], "Check missing invoice");
             assert!(seen.insert("b"));
-            json!({"outcome":"blocked","reason":"DOT: Missing invoice. Can I use a synthetic fixture?","head":prompt["head"],"evidence":""})
+            json!({"outcome":"blocked","reason":"DOT: Missing invoice. Can I use a synthetic fixture?","head":prompt["head"],"target":"","tree":"","observations":[]})
         }
     };
     let id = format!("response_{}", seen.len());
@@ -155,16 +256,41 @@ fn reply(socket: &mut TcpStream, req: &Value, seen: &mut BTreeSet<&'static str>)
 #[test]
 #[ignore = "CI provides pinned Codex App Server and loopback access"]
 fn service_plans_and_refills_through_real_codex() {
-    replay(false)
+    replay(Scenario::Ordinary)
 }
 
 #[test]
 #[ignore = "CI provides pinned Codex App Server and loopback access"]
 fn worker_turns_survive_service_crash_without_duplicate_launches() {
-    replay(true)
+    replay(Scenario::Crash)
 }
 
-fn replay(crash: bool) {
+#[test]
+#[ignore = "CI provides pinned Codex App Server and loopback access"]
+fn reconnect_before_completion_keeps_both_workers_and_usage() {
+    replay(Scenario::Rejoin)
+}
+
+#[test]
+#[ignore = "CI provides pinned Codex App Server and loopback access"]
+fn lost_worker_binding_recovers_from_exact_provider_input() {
+    replay(Scenario::LostBinding)
+}
+
+#[test]
+#[ignore = "CI provides pinned Codex App Server and loopback access"]
+fn worker_checkpoint_survives_crash_and_unblocks_dependent_without_intervention() {
+    replay(Scenario::Checkpoint)
+}
+
+fn replay(scenario: Scenario) {
+    let crash = scenario != Scenario::Ordinary;
+    let lose_binding = scenario == Scenario::LostBinding;
+    let paused: &[u64] = match scenario {
+        Scenario::Crash | Scenario::Rejoin => &[2, 3],
+        Scenario::Checkpoint => &[4],
+        _ => &[],
+    };
     const SERVICE: &str = env!("CARGO_BIN_EXE_factory-service");
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().canonicalize().unwrap();
@@ -210,9 +336,10 @@ fn replay(crash: bool) {
     let path = home.join("scheduler.db");
     let mut db = Store::open(&path, allowed.clone()).unwrap();
     let mut agreement = fixtures::agree(1);
-    let Command::Agree { routing, .. } = &mut agreement.command else {
+    let Command::Agree { routing, head, .. } = &mut agreement.command else {
         unreachable!()
     };
+    *head = "1".repeat(40);
     routing.by_task.insert(
         "a".into(),
         Route {
@@ -267,19 +394,58 @@ fn replay(crash: bool) {
                 .unwrap(),
         )
     };
+    if lose_binding {
+        // Crash only the disposable executor between turn/start and Started.
+        rusqlite::Connection::open(&path).unwrap().execute_batch(
+            "CREATE TRIGGER lose_binding BEFORE INSERT ON service_bindings
+            WHEN json_extract(NEW.session,'$.run')=2 BEGIN SELECT RAISE(ABORT,'lost binding'); END;"
+        ).unwrap();
+    }
     let mut service = run();
     let mut workers = vec![];
     let mut restarted = false;
     let mut seen = BTreeSet::new();
     loop {
-        assert!(service.0.try_wait().unwrap().is_none(), "service exited");
+        if (!lose_binding || seen.contains("a")) && service.0.try_wait().unwrap().is_some() {
+            let exit = service.0.wait().unwrap();
+            assert!(
+                lose_binding && !restarted && !exit.success(),
+                "unexpected service exit"
+            );
+            let op = db.launch_key(2).unwrap().unwrap();
+            assert!(db.binding(&op).unwrap().is_none());
+            assert_eq!(db.snapshot().unwrap().claims().len(), 2);
+            rusqlite::Connection::open(&path)
+                .unwrap()
+                .execute_batch("DROP TRIGGER lose_binding")
+                .unwrap();
+            let provider_thread: String = rusqlite::Connection::open(&path)
+                .unwrap()
+                .query_row(
+                    "SELECT thread FROM service_launch WHERE operation=?",
+                    [op],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let mut observer = codex::socket::Socket::connect(&ws).unwrap();
+            loop {
+                assert!(Instant::now() < deadline);
+                let history = observer.read(&provider_thread).unwrap();
+                if history["status"]["type"] == "idle" {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            service = run();
+            restarted = true;
+        }
         match gateway.accept() {
             Ok((mut socket, _)) => {
                 if let Some(req) = request(&mut socket) {
-                    if crash && !restarted && seen.contains("planner") {
+                    if !restarted && paused.contains(&assignment(&req)["run"].as_u64().unwrap()) {
                         workers.push((socket, req));
                     } else {
-                        reply(&mut socket, &req, &mut seen);
+                        reply(&mut socket, &req, &mut seen, scenario);
                     }
                 }
             }
@@ -289,25 +455,56 @@ fn replay(crash: bool) {
             Err(e) => panic!("{e}"),
         }
         let state = db.snapshot().unwrap();
-        if workers.len() == 2
-            && [2, 3].iter().all(|id| {
+        if !paused.is_empty()
+            && workers.len() == paused.len()
+            && paused.iter().all(|id| {
                 state
                     .runs
                     .get(id)
                     .is_some_and(|r| r.phase == RunPhase::Running && r.session.is_some())
             })
         {
-            // Both live workers have crossed the provider boundary. Preserve
+            // The selected workers have crossed the provider boundary. Preserve
             // the App Server while the service loses its volatile notifications.
-            assert_eq!(state.claims().len(), 2);
+            if scenario == Scenario::Checkpoint {
+                assert_eq!(state.feedback[&3], format!("Worker checkpoint: {PROGRESS}"));
+                assert_eq!(state.runs[&4].parent, Some(3));
+                assert_eq!(state.issues[&1].tasks["c"].status, Status::Waiting);
+            } else {
+                assert_eq!(state.claims().len(), 2);
+            }
             drop(service);
+            if scenario == Scenario::Rejoin {
+                service = run();
+                restarted = true;
+                // Both original workers are still in progress. Only return
+                // their final usage once the executor has observed both.
+                loop {
+                    assert!(Instant::now() < deadline, "reconciliation timeout");
+                    let after = db.snapshot().unwrap();
+                    if after.version > state.version
+                        && after.recovering.is_empty()
+                        && paused.iter().all(|id| {
+                            after.runs[id].phase == RunPhase::Running
+                                && after.runs[id].session == state.runs[id].session
+                        })
+                    {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(20));
+                }
+                for (mut socket, req) in workers.drain(..) {
+                    reply(&mut socket, &req, &mut seen, scenario);
+                }
+                continue;
+            }
             for (mut socket, req) in workers.drain(..) {
-                reply(&mut socket, &req, &mut seen);
+                reply(&mut socket, &req, &mut seen, scenario);
             }
             // Ensure completions and usage events really occurred offline
             // before restarting the scheduler, independent of machine speed.
             let mut observer = codex::socket::Socket::connect(&ws).unwrap();
-            for id in [2, 3] {
+            for &id in paused {
                 let binding =
                     codex::Binding::restore(state.runs[&id].session.as_ref().unwrap()).unwrap();
                 loop {
@@ -319,6 +516,12 @@ fn replay(crash: bool) {
                     let turn = history["turns"].as_array().unwrap().last().unwrap();
                     assert_eq!(turn["id"], binding.turn());
                     if turn["status"] == "completed" && history["status"]["type"] == "idle" {
+                        assert!(
+                            turn["items"][0]["clientId"]
+                                .as_str()
+                                .is_some_and(|s| s.len() == 64),
+                            "missing clientId"
+                        );
                         break;
                     }
                     thread::sleep(Duration::from_millis(20));
@@ -328,7 +531,15 @@ fn replay(crash: bool) {
             service = run();
             restarted = true;
         }
-        if state
+        if scenario == Scenario::Checkpoint {
+            if state
+                .issues
+                .get(&1)
+                .is_some_and(|i| i.phase == Phase::Verified)
+            {
+                break;
+            }
+        } else if state
             .issues
             .get(&1)
             .and_then(|i| i.tasks.get("a"))
@@ -345,12 +556,41 @@ fn replay(crash: bool) {
         );
     }
     drop((service, server, db));
-    assert_eq!(seen, BTreeSet::from(["planner", "a", "b"]));
     let db = Store::open_existing(&path, allowed.clone()).unwrap();
     db.verify_replay().unwrap();
     let state = db.snapshot().unwrap();
     let tasks = &state.issues[&1].tasks;
+    assert_eq!(restarted, crash);
+    if scenario == Scenario::Checkpoint {
+        assert_eq!(
+            seen,
+            BTreeSet::from(["planner", "lower", "fixture", "upper", "range"])
+        );
+        assert_eq!(state.runs.len(), 5);
+        assert_eq!(state.issues[&1].phase, Phase::Verified);
+        assert!(
+            state.claims().is_empty() && state.pending.is_empty() && state.attention.is_empty()
+        );
+        assert_eq!(state.runs[&3].phase, RunPhase::Stopped("Continue".into()));
+        assert_eq!(state.runs[&4].parent, Some(3));
+        assert_eq!(state.feedback[&3], format!("Worker checkpoint: {PROGRESS}"));
+        assert!(!state.proofs.contains_key(&3));
+        assert_eq!(state.proofs[&4].observations["inclusive"], UPPER);
+        assert_eq!(state.usage.samples().count(), 5);
+        for (key, run) in [("a", 2), ("b", 4), ("c", 5)] {
+            assert_eq!(tasks[key].status, Status::Satisfied(run));
+            assert_eq!((tasks[key].repairs, tasks[key].retries), (0, 0));
+        }
+        for run in 1..=5 {
+            assert!(db.question(run).unwrap().is_none());
+            let op = db.launch_key(run).unwrap().unwrap();
+            assert_eq!(db.binding(&op).unwrap(), state.runs[&run].session);
+        }
+        return;
+    }
+    assert_eq!(seen, BTreeSet::from(["planner", "a", "b"]));
     assert_eq!(tasks["a"].status, Status::Satisfied(2));
+    assert_eq!(state.proofs[&2].observations["inclusive"], "2 + 2 equals 4");
     assert!(matches!(tasks["b"].status, Status::Blocked(_)));
     assert_eq!(state.usage.samples().count(), 3);
     assert_eq!(state.runs.len(), 3);
@@ -363,7 +603,6 @@ fn replay(crash: bool) {
         .unwrap()
         .iter()
         .all(|e| !e.summary.contains("Missing invoice")));
-    assert_eq!(restarted, crash);
     let output = isolated(SERVICE, &home)
         .arg("usage")
         .arg(&path)
@@ -377,8 +616,10 @@ fn replay(crash: bool) {
         report["issues"]["1"]["tasks"]["plan"]["totals"]["input"],
         20
     );
-    if crash {
-        assert!(report["totals"]["input"].is_null());
+    if crash && scenario != Scenario::Rejoin {
+        if !lose_binding {
+            assert!(report["totals"]["input"].is_null());
+        }
         for run in [2, 3] {
             let operation = db.launch_key(run).unwrap().unwrap();
             assert_eq!(db.binding(&operation).unwrap(), state.runs[&run].session);

@@ -19,3 +19,4 @@ export * from './recovery.js';
 export * from './today-coach.js';
 export * from './shopping-list.js';
 export * from './strava-task.js';
+export * from './intervals-calendar.js';

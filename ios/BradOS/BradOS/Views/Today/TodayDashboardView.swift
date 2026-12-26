@@ -18,63 +18,51 @@ struct TodayDashboardView: View {
 
                 ScrollView {
                     VStack(spacing: 0) {
+                        primaryDashboardCards
+
                         ReadinessCard()
 
                         TodayActivitiesCard(
-                            activities: viewModel.todayActivities.filter { $0.type != .workout },
+                            activities: viewModel.todayActivities,
                             isLoading: viewModel.isLoadingActivities,
                             hasError: viewModel.activitiesError != nil
                         )
-
-                        MealPlanDashboardCard(
-                            todayMeals: viewModel.todayMeals,
-                            isLoading: viewModel.isLoadingMealPlan,
-                            onTap: {
-                                appState.selectedTab = .meals
-                            },
-                            onLongPress: {
-                                Task {
-                                    await viewModel.refreshMealPlan(forceRefresh: true)
-                                }
-                            },
-                            prepAheadMealIds: viewModel.prepAheadMealIds,
-                            prepAheadMeals: viewModel.prepAheadMeals
-                        )
-
-                        WorkoutDashboardCard(
-                            workout: viewModel.workout,
-                            isLoading: viewModel.isLoadingWorkout
-                        ) {
-                            navigateToWorkout()
-                        }
                     }
                 }
             }
             .background(AuroraBackground().ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
             .refreshable {
-                // Pull-to-refresh always forces a reload
-                await viewModel.loadDashboard()
+                await viewModel.loadDashboard(forceRefreshIntervals: true)
                 await healthKitManager.refresh()
                 lastLoadTime = Date()
             }
             .task {
                 await viewModel.loadDashboard()
                 lastLoadTime = Date()
-                // Request HealthKit authorization and load recovery data
-                if healthKitManager.isHealthDataAvailable && !isSkippingSystemPrompts {
-                    try? await healthKitManager.requestAuthorization()
+                // Keep refreshing HealthKit for users who have already completed setup.
+                if healthKitManager.isHealthDataAvailable
+                    && healthKitManager.hasCompletedAuthorizationRequest {
+                    await healthKitManager.refresh()
+                }
+            }
+            .onChange(of: healthKitManager.setupStatus) { _, newStatus in
+                guard newStatus == .requestCompleted else { return }
+                Task {
                     await healthKitManager.refresh()
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
                 Task {
+                    let now = Date()
+                    let crossedLocalDay = !viewModel.calendar.isDate(now, inSameDayAs: viewModel.todayDate)
                     // Skip reload if we loaded recently (API cache handles staleness)
-                    if let lastLoad = lastLoadTime,
+                    if !crossedLocalDay,
+                       let lastLoad = lastLoadTime,
                        Date().timeIntervalSince(lastLoad) < foregroundReloadInterval {
                         return
                     }
-                    await viewModel.loadDashboard()
+                    await viewModel.loadDashboard(date: now)
                     lastLoadTime = Date()
                 }
             }
@@ -85,7 +73,13 @@ struct TodayDashboardView: View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space1) {
             Text("Today")
                 .font(.system(size: 34, weight: .bold))
-            Text(Date.now.formatted(.dateTime.weekday(.wide).month(.wide).day()))
+            Text(
+                MealPlanDateContext(
+                    instant: viewModel.todayDate,
+                    calendar: viewModel.calendar,
+                    locale: viewModel.locale
+                ).formattedDate(template: "EEEE MMMM d")
+            )
                 .font(.subheadline.weight(.semibold))
                 .textCase(.uppercase)
                 .tracking(0.8)
@@ -103,13 +97,51 @@ struct TodayDashboardView: View {
         }
     }
 
-    private var isSkippingSystemPrompts: Bool {
-        #if DEBUG
-        ProcessInfo.processInfo.arguments.contains("-skipSystemPrompts")
-            || ProcessInfo.processInfo.environment["BRAD_OS_SKIP_SYSTEM_PROMPTS"] == "1"
-        #else
-        false
-        #endif
+    @ViewBuilder
+    private var primaryDashboardCards: some View {
+        nextActivitiesCard
+        mealPlanDashboardCard
+    }
+
+    private var nextActivitiesCard: some View {
+        TodayNextActivitiesCard(
+            dateLabel: viewModel.nextScheduleDate.map(viewModel.scheduleDateLabel),
+            workouts: viewModel.nextScheduleWorkouts,
+            rides: viewModel.nextScheduleRides,
+            isLoading: viewModel.isLoadingWorkout || viewModel.isLoadingSchedule || viewModel.isLoadingIntervalsPlan,
+            isRestToday: viewModel.showsRestToday,
+            calendarStatus: viewModel.intervalsPlan?.status,
+            isCalendarStale: viewModel.intervalsPlan?.isStale ?? false,
+            lastSuccessfulAt: viewModel.intervalsPlan?.lastSuccessfulAt,
+            statusMessage: viewModel.nextScheduleStatusMessage,
+            localRideActivities: viewModel.todayActivities.filter { $0.type == .cycling },
+            onWorkoutTap: { workoutId in
+                appState.navigateToWorkout(workoutId)
+            },
+            onConfirmRide: { providerId, activityId in
+                Task { try? await viewModel.confirmPlannedRide(providerId: providerId, activityId: activityId) }
+            }
+        )
+    }
+
+    private var mealPlanDashboardCard: some View {
+        MealPlanDashboardCard(
+            todayMeals: viewModel.todayMeals,
+            isLoading: viewModel.isLoadingMealPlan,
+            onTap: {
+                appState.selectedTab = .meals
+            },
+            onLongPress: {
+                Task {
+                    await viewModel.refreshMealPlan(forceRefresh: true)
+                }
+            },
+            prepAheadMealIds: viewModel.prepAheadMealIds,
+            prepAheadMeals: viewModel.prepAheadMeals,
+            date: viewModel.todayDate,
+            calendar: viewModel.calendar,
+            locale: viewModel.locale
+        )
     }
 
     // MARK: - Navigation
@@ -121,12 +153,24 @@ struct TodayDashboardView: View {
     }
 }
 
+enum TodayDashboardPrimaryCard: Equatable {
+    case workout
+    case meals
+
+    static func first(workout: Workout?, isLoading: Bool) -> Self {
+        WorkoutDashboardCardState(workout: workout, isLoading: isLoading).isReadyWorkout
+            ? .workout
+            : .meals
+    }
+}
+
 // MARK: - Previews
 
 #Preview("With Data") {
     TodayDashboardView()
         .environmentObject(AppState())
         .environmentObject(HealthKitManager())
+        .environmentObject(HealthKitSyncService(healthKitManager: HealthKitManager()))
         .preferredColorScheme(.light)
 }
 
@@ -134,6 +178,7 @@ struct TodayDashboardView: View {
     TodayDashboardView()
         .environmentObject(AppState())
         .environmentObject(HealthKitManager())
+        .environmentObject(HealthKitSyncService(healthKitManager: HealthKitManager()))
         .preferredColorScheme(.light)
 }
 
@@ -141,6 +186,7 @@ struct TodayDashboardView: View {
     TodayDashboardView()
         .environmentObject(AppState())
         .environmentObject(HealthKitManager())
+        .environmentObject(HealthKitSyncService(healthKitManager: HealthKitManager()))
         .preferredColorScheme(.light)
 }
 
@@ -172,7 +218,7 @@ private struct TodayActivitiesCard: View {
                         if activity.completedAt != nil {
                             Label("Completed", systemImage: "checkmark.circle")
                                 .font(.caption)
-                                .foregroundStyle(Theme.success)
+                                .foregroundStyle(Theme.textSecondary)
                         }
                     }
                     .foregroundStyle(Theme.textPrimary)

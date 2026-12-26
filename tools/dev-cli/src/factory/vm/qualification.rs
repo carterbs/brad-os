@@ -2,7 +2,7 @@
 use super::*;
 use std::os::unix::fs::MetadataExt;
 const FIXTURE: &[u8] = include_bytes!("../../../tests/fixtures/KeychainJourney.swift");
-const INPUTS: [&str; 8] = [
+pub(super) const INPUTS: [&str; 8] = [
     "kit/factory-vm",
     "kit/kit.tar",
     "kit/Package.resolved",
@@ -18,8 +18,31 @@ pub(super) fn version(root: &Path) -> io::Result<String> {
     // by filesystem identity and modification time, without hashing it per claim.
     let mut digest = Sha256::new();
     digest.update(FIXTURE);
+    digest.update(include_bytes!("mod.rs"));
     digest.update(include_bytes!("host.rs"));
+    digest.update(include_bytes!("host/handoff.rs"));
     digest.update(include_bytes!("broker.rs"));
+    digest.update(include_bytes!("batch.rs"));
+    digest.update(include_bytes!("batch/client.rs"));
+    digest.update(include_bytes!("relay.rs"));
+    digest.update(include_bytes!("checkout.rs"));
+    digest.update(include_bytes!("registration.rs"));
+    digest.update(include_bytes!("usage.rs"));
+    digest.update(include_bytes!("explore.rs"));
+    digest.update(explore::SOURCE);
+    digest.update(include_bytes!("explore/telemetry.rs"));
+    digest.update(include_bytes!("explore/mcp.rs"));
+    digest.update(include_bytes!("fixture.rs"));
+    digest.update(include_bytes!("guest.rs"));
+    digest.update(include_bytes!("guest/batched.rs"));
+    digest.update(include_bytes!("guest/fast.rs"));
+    digest.update(include_bytes!("guest/meals.rs"));
+    digest.update(include_bytes!("guest/watch.rs"));
+    digest.update(include_bytes!("supervisor.rs"));
+    digest.update(include_bytes!("supervisor/candidate.rs"));
+    digest.update(include_bytes!("proof.rs"));
+    digest.update(include_bytes!("proof/batch.rs"));
+    digest.update(include_bytes!("guest/warm.rs"));
     for input in INPUTS {
         let m = root.join(input).symlink_metadata()?;
         require(m.is_file(), "invalid QA input")?;

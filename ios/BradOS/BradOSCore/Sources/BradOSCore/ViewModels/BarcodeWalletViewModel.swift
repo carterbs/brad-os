@@ -7,9 +7,19 @@ public class BarcodeWalletViewModel: ObservableObject {
     // MARK: - Published State
 
     @Published public var barcodes: [Barcode] = []
+    @Published public var searchText = ""
     @Published public var isLoading = false
     @Published public var error: String?
     @Published public var isSaving = false
+
+    public var filteredBarcodes: [Barcode] {
+        let searchTerm = Self.normalizedSearchText(searchText)
+        guard !searchTerm.isEmpty else { return barcodes }
+
+        return barcodes.filter { barcode in
+            Self.normalizedSearchText(barcode.label).contains(searchTerm)
+        }
+    }
 
     // MARK: - Dependencies
 
@@ -19,6 +29,11 @@ public class BarcodeWalletViewModel: ObservableObject {
 
     public init(apiClient: APIClientProtocol) {
         self.apiClient = apiClient
+    }
+
+    private static func normalizedSearchText(_ text: String) -> String {
+        let foldedText = text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+        return String(foldedText.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) })
     }
 
     // MARK: - Data Loading

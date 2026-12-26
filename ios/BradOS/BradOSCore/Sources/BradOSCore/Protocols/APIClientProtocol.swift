@@ -6,7 +6,10 @@ public protocol APIClientProtocol: Sendable {
     // MARK: - Workouts
 
     /// Get today's scheduled workout (nil if none scheduled)
-    func getTodaysWorkout() async throws -> Workout?
+    func getTodaysWorkout(localDate: String) async throws -> Workout?
+
+    /// Get exact pending and in-progress workout identities for local date bounds.
+    func getWorkoutSchedule(startDate: String, endDate: String) async throws -> [Workout]
 
     /// Get a specific workout by ID
     func getWorkout(id: String) async throws -> Workout
@@ -77,6 +80,13 @@ public protocol APIClientProtocol: Sendable {
     /// Get days for a plan (with exercises populated)
     func getPlanDays(planId: String) async throws -> [PlanDay]
 
+    /// Save an order-only update for the exercises in one plan day.
+    func updatePlanDayExerciseOrder(
+        planId: String,
+        dayId: String,
+        exerciseIds: [String]
+    ) async throws -> PlanDayExerciseOrderResult
+
     // MARK: - Mesocycles
 
     /// Get all mesocycles
@@ -132,6 +142,12 @@ public protocol APIClientProtocol: Sendable {
 
     /// Get calendar data for a specific month
     func getCalendarData(year: Int, month: Int, timezoneOffset: Int?) async throws -> CalendarData
+
+    /// Read a bounded Intervals.icu planned cycling snapshot.
+    func getIntervalsPlannedRides(startDate: String, endDate: String, forceRefresh: Bool) async throws -> IntervalsPlannedRidesResponse
+
+    /// Explicitly link a planned event to an existing canonical BradOS ride.
+    func confirmIntervalsPlannedRide(providerId: String, activityId: String, startDate: String, endDate: String) async throws -> IntervalsPlannedRide
 
     // MARK: - Barcodes
 

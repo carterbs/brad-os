@@ -78,6 +78,35 @@ mod tests {
     }
 
     #[test]
+    fn typed_publication_wait_is_not_a_starved_private_retry() {
+        let mut s = decide(&Snapshot::default(), &agree(1), &policy())
+            .unwrap()
+            .state;
+        s.runs.get_mut(&1).unwrap().stopped = Some(10);
+        let issue = s.issues.get_mut(&1).unwrap();
+        issue.phase = Phase::Active;
+        let t = issue.tasks.get_mut("plan").unwrap();
+        t.spec.kind = Kind::Code;
+        t.status = Status::Checking(1);
+        t.spec.contract = Some(TaskContract {
+            inputs: BTreeSet::new(),
+            output: OutputKind::Change,
+            delivery: Destination::Integration,
+        });
+        assert!(!starved(&s));
+        s.get(1).unwrap().tasks.get_mut("plan").unwrap().status = Status::Blocked("held".into());
+        assert!(!starved(&s));
+        s.get(1)
+            .unwrap()
+            .tasks
+            .get_mut("plan")
+            .unwrap()
+            .spec
+            .contract = None;
+        assert!(starved(&s));
+    }
+
+    #[test]
     fn private_retry_bound_to_stopped_generation_and_budget() {
         let mut s = decide(&Snapshot::default(), &agree(1), &policy())
             .unwrap()
@@ -239,6 +268,9 @@ pub(super) fn starved(s: &Snapshot) -> bool {
         && s.issues.iter().any(|(id, i)| {
             !s.paused.contains(id)
                 && i.phase == Phase::Active
+                // This alarm belongs to the legacy private recovery queue.
+                // Typed workers are observed by the per-issue progress monitor.
+                && i.tasks.values().all(|t| t.spec.contract.is_none())
                 && i.tasks.values().any(|t| {
                     matches!(t.status, Status::Blocked(_) | Status::Checking(_))
                         && t.spec.kind == Kind::Code
@@ -254,9 +286,11 @@ fn eligible(s: &Snapshot, item: &Item) -> bool {
         return false;
     };
     i.phase == Phase::Active
+        && i.tasks.values().all(|t| t.spec.contract.is_none())
         && i.head == item.head
         && i.pr.is_none()
         && i.intent.artifact.is_none()
+        && !decisions::pending(i)
         && !s.paused.contains(&item.issue)
         && s.confirm_blocked(item.issue, &r.key, item.run).is_ok()
         && i.tasks[&r.key].spec.kind == Kind::Code
@@ -376,6 +410,12 @@ impl Service {
                 return refill::refill(&self.policy, &mut self.db, s, at, false);
             }
             self.health.clear("vm-qualification", at)?;
+            if self.host_delivery() && self.db.ingress_count()? == 0 {
+                if let Some(request) = resolution::live(s, &self.policy, &self.db, at, github::get)
+                {
+                    return self.db.enqueue(&request);
+                }
+            }
             return refill::refill(&self.policy, &mut self.db, s, at, true);
         }
         let path = Path::new(identity::ROOT).join("private/recovery-batch.json");
@@ -473,6 +513,7 @@ fn repair(
         || !reason.contains("factory-vm")
         || !reason.contains("refused connections")
         || i.phase != Phase::Active
+        || decisions::pending(i)
         || s.paused.contains(&id)
         || t.spec.kind != Kind::Code
         || t.repairs != 1
@@ -502,9 +543,9 @@ fn repair(
          Verify its HEAD matches the assigned head. Preserve it and reapply only the scoped repair \
          in a fresh private clone. Reproduce CI with the workflow emulator configuration. \
          Use only the new local_vm and fresh evidence. Retain the existing PR and use the exact \
-         assigned issue head as sole parent. If the base moved, also run guest QA against the exact \
-         clean integration merge before publication. Never publish a merge commit.",
-        saved.path,saved.tree
+         assigned issue head as sole parent. Integration advancing alone requires no repeat QA. \
+         Never publish a merge commit.",
+        saved.path, saved.tree
     );
     Some(Envelope {
         at: s.now,

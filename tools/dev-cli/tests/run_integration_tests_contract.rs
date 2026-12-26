@@ -158,6 +158,7 @@ fn configured_runner_command(fixture: &Fixture) -> Command {
     let path = format!("{}:{}", shims.display(), original_path);
 
     let mut cmd = Command::new(brad_run_integration_tests_binary());
+    cmd.env_remove("BRAD_FACTORY_WORKER_TEST"); // These shims exercise the ordinary configurable CLI.
     cmd.env("PATH", path);
     cmd.env("HOME", "/sensitive/real-home");
     cmd.env(
@@ -629,4 +630,16 @@ fn refuses_a_concurrent_runner_before_either_service_binds() {
         fs::read_to_string(&f.state_file).unwrap().trim(),
         "npm run build"
     );
+}
+
+#[test]
+fn worker_rejects_inherited_commands_and_endpoints_before_build() {
+    let fixture = create_fixtures();
+    let output = configured_runner_command(&fixture)
+        .env("BRAD_FACTORY_WORKER_TEST", "1")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("BRAD_IT_"));
+    assert!(!fixture.state_file.exists());
 }

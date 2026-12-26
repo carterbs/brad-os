@@ -3,6 +3,8 @@ import Charts
 import BradOSCore
 
 struct SleepHistoryView: View {
+    @EnvironmentObject private var healthKit: HealthKitService
+    @EnvironmentObject private var syncService: HealthSyncBridge
     @State private var viewModel = SleepHistoryViewModel()
     @State private var selectedDate: Date?
 
@@ -13,6 +15,19 @@ struct SleepHistoryView: View {
                     loadingState
                 } else {
                     currentValueSection
+
+                    if let error = viewModel.error {
+                        statusNotice(error)
+                    }
+                    if let localIssue = syncService.latestReport.localIssue(
+                        for: .sleep,
+                        setupStatus: healthKit.setupStatus
+                    ) {
+                        let message = viewModel.allHistory.isEmpty
+                            ? localIssue
+                            : "\(localIssue). Saved history remains visible."
+                        statusNotice(message)
+                    }
 
                     if !viewModel.history.isEmpty {
                         trendChart
@@ -81,7 +96,7 @@ struct SleepHistoryView: View {
                     Image(systemName: "bed.double.fill")
                         .font(.title3)
                         .foregroundStyle(Theme.textTertiary)
-                    Text("No sleep data")
+                    Text("No sleep data is currently available")
                         .font(.subheadline)
                         .foregroundStyle(Theme.textSecondary)
                     Spacer()
@@ -342,6 +357,20 @@ struct SleepHistoryView: View {
             abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date))
         })
     }
+
+    private func statusNotice(_ message: String) -> some View {
+        HStack(alignment: .top, spacing: Theme.Spacing.space2) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(Theme.warning)
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Theme.Spacing.space1)
+    }
 }
 
 // MARK: - Preview
@@ -350,5 +379,7 @@ struct SleepHistoryView: View {
     NavigationStack {
         SleepHistoryView()
     }
+    .environmentObject(HealthKitManager())
+    .environmentObject(HealthKitSyncService(healthKitManager: HealthKitManager()))
     .preferredColorScheme(.dark)
 }

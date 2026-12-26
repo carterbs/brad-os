@@ -1,14 +1,77 @@
 import Foundation
 import BradOSCore
 
+protocol CompletedWorkoutSetCorrectionClient {
+    func correctCompletedSet(id: String, actualReps: Int, actualWeight: Double) async throws -> WorkoutSet
+}
+
 // MARK: - Workouts, Sets, Exercises, Plans, Mesocycles
 
-extension APIClient {
+extension APIClient: CompletedWorkoutSetCorrectionClient {
 
     // MARK: - Workouts
 
+    /// Compatibility helper for callers that do not have a captured dashboard date.
+    /// Dashboard requests pass their device-local date explicitly.
     func getTodaysWorkout() async throws -> Workout? {
-        try await getOptional("/workouts/today", cacheTTL: CacheTTL.short)
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar.current
+        formatter.timeZone = Calendar.current.timeZone
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return try await getTodaysWorkout(localDate: formatter.string(from: Date()))
+    }
+
+    func getTodaysWorkout(localDate: String) async throws -> Workout? {
+        try await getOptional(
+            "/workouts/today",
+            queryItems: [URLQueryItem(name: "date", value: localDate)],
+            cacheTTL: CacheTTL.short
+        )
+    }
+
+    func getWorkoutSchedule(startDate: String, endDate: String) async throws -> [Workout] {
+        try await get(
+            "/workouts/schedule",
+            queryItems: [
+                URLQueryItem(name: "startDate", value: startDate),
+                URLQueryItem(name: "endDate", value: endDate),
+            ],
+            cacheTTL: CacheTTL.short
+        )
+    }
+
+    func getIntervalsPlannedRides(
+        startDate: String,
+        endDate: String,
+        forceRefresh: Bool
+    ) async throws -> IntervalsPlannedRidesResponse {
+        try await get(
+            "/cycling/planned-rides",
+            queryItems: [
+                URLQueryItem(name: "startDate", value: startDate),
+                URLQueryItem(name: "endDate", value: endDate),
+                URLQueryItem(name: "refresh", value: forceRefresh ? "true" : "false"),
+            ],
+            cacheTTL: forceRefresh ? nil : CacheTTL.short
+        )
+    }
+
+    func confirmIntervalsPlannedRide(
+        providerId: String,
+        activityId: String,
+        startDate: String,
+        endDate: String
+    ) async throws -> IntervalsPlannedRide {
+        struct ConfirmBody: Encodable { let activityId: String }
+        return try await post(
+            "/cycling/planned-rides/\(providerId)/confirm",
+            body: ConfirmBody(activityId: activityId),
+            queryItems: [
+                URLQueryItem(name: "startDate", value: startDate),
+                URLQueryItem(name: "endDate", value: endDate),
+            ]
+        )
     }
 
     func getWorkout(id: String) async throws -> Workout {
@@ -40,27 +103,58 @@ extension APIClient {
             let actualReps: Int
             let actualWeight: Double
         }
-        return try await put(
+        let result: WorkoutSet = try await put(
             "/workout-sets/\(id)/log",
             body: LogSetBody(actualReps: actualReps, actualWeight: actualWeight),
             encoder: snakeCaseEncoder
         )
+        invalidateCache(matching: "/workouts")
+        return result
+    }
+
+    func correctCompletedSet(id: String, actualReps: Int, actualWeight: Double) async throws -> WorkoutSet {
+        struct CorrectionBody: Encodable {
+            let actualReps: Int
+            let actualWeight: Double
+        }
+        let result: WorkoutSet = try await put(
+            "/workout-sets/\(id)/correction",
+            body: CorrectionBody(actualReps: actualReps, actualWeight: actualWeight),
+            encoder: snakeCaseEncoder
+        )
+        invalidateCache(matching: "/workouts")
+        invalidateCache(matching: "/calendar")
+        invalidateCache(matching: "/exercises")
+        return result
     }
 
     func skipSet(id: String) async throws -> WorkoutSet {
-        try await put("/workout-sets/\(id)/skip")
+        let result: WorkoutSet = try await put("/workout-sets/\(id)/skip")
+        invalidateCache(matching: "/workouts")
+        return result
     }
 
     func unlogSet(id: String) async throws -> WorkoutSet {
-        try await put("/workout-sets/\(id)/unlog")
+        let result: WorkoutSet = try await put("/workout-sets/\(id)/unlog")
+        invalidateCache(matching: "/workouts")
+        return result
     }
 
     func addSet(workoutId: String, exerciseId: String) async throws -> ModifySetCountResult {
-        try await post("/workouts/\(workoutId)/exercises/\(exerciseId)/sets/add", body: EmptyBody())
+        let result: ModifySetCountResult = try await post(
+            "/workouts/\(workoutId)/exercises/\(exerciseId)/sets/add",
+            body: EmptyBody()
+        )
+        invalidateCache(matching: "/workouts")
+        return result
     }
 
     func removeSet(workoutId: String, exerciseId: String) async throws -> ModifySetCountResult {
-        try await deleteRequest("/workouts/\(workoutId)/exercises/\(exerciseId)/sets/remove")
+        let result: ModifySetCountResult = try await deleteRequest(
+            "/workouts/\(workoutId)/exercises/\(exerciseId)/sets/remove"
+        )
+        invalidateCache(matching: "/workouts")
+        return result
     }
 
     // MARK: - Exercises
@@ -147,12 +241,27 @@ extension APIClient {
         DebugLogger.info("getPlanDays: fetching days for plan \(planId)", attributes: ["source": "APIClient"])
         let days: [PlanDay] = try await get("/plans/\(planId)/days")
         DebugLogger.info("getPlanDays: got \(days.count) days for plan \(planId)", attributes: ["source": "APIClient"])
+        var exerciseNamesById: [String: String] = [:]
+        do {
+            let exercises = try await getExercises()
+            exerciseNamesById = Dictionary(uniqueKeysWithValues: exercises.map { ($0.id, $0.name) })
+        } catch {
+            DebugLogger.error(
+                "getPlanDays: failed to load exercise names: \(error)",
+                attributes: ["source": "APIClient"]
+            )
+        }
         var enrichedDays: [PlanDay] = []
         for var day in days {
             do {
-                let exercises: [PlanDayExercise] = try await get("/plans/\(planId)/days/\(day.id)/exercises")
-                day.exercises = exercises
-                DebugLogger.info("getPlanDays: day \(day.id) has \(exercises.count) exercises", attributes: ["source": "APIClient"])
+                let dayExercises: [PlanDayExercise] = try await get("/plans/\(planId)/days/\(day.id)/exercises")
+                day.exercises = dayExercises.map { dayExercise in
+                    var enrichedExercise = dayExercise
+                    enrichedExercise.exerciseName = exerciseNamesById[dayExercise.exerciseId]
+                        ?? dayExercise.exerciseName
+                    return enrichedExercise
+                }
+                DebugLogger.info("getPlanDays: day \(day.id) has \(dayExercises.count) exercises", attributes: ["source": "APIClient"])
             } catch {
                 DebugLogger.error("getPlanDays: FAILED to decode exercises for day \(day.id): \(error)", attributes: ["source": "APIClient"])
                 // Continue with empty exercises rather than failing the entire plan
@@ -161,6 +270,25 @@ extension APIClient {
             enrichedDays.append(day)
         }
         return enrichedDays
+    }
+
+    func updatePlanDayExerciseOrder(
+        planId: String,
+        dayId: String,
+        exerciseIds: [String]
+    ) async throws -> PlanDayExerciseOrderResult {
+        struct ExerciseOrderBody: Encodable {
+            let exerciseIds: [String]
+        }
+
+        let result: PlanDayExerciseOrderResult = try await put(
+            "/plans/\(planId)/days/\(dayId)/exercise-order",
+            body: ExerciseOrderBody(exerciseIds: exerciseIds),
+            encoder: snakeCaseEncoder
+        )
+        invalidateCache(matching: "/plans")
+        invalidateCache(matching: "/workouts")
+        return result
     }
 
     // MARK: - Mesocycles

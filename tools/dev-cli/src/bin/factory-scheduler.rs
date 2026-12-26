@@ -11,7 +11,7 @@ use std::{
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const USAGE: &str = "factory-scheduler OP DB POLICY.json [ARGS]
-  metrics | backlog | freeze-qa | verify-qa MANIFEST EVIDENCE LOG | init | apply (one trusted JSON envelope on stdin) | snapshot | incident
+  refresh-gate SENT_GATE_KEY | metrics [EXECUTOR_LOG] | backlog | next-actions | freeze-qa | verify-qa MANIFEST EVIDENCE LOG | init | apply (one trusted JSON envelope on stdin) | snapshot | incident
   events AFTER LIMIT | recover UTC_SECONDS | backup NEW_DB | export-task-routing NEW_DB | verify-replay";
 
 fn create(path: &Path) -> Result<()> {
@@ -50,7 +50,20 @@ fn main() -> Result<()> {
     }
     let mut store = Store::open_existing(path, policy.clone())?;
     match (op.as_str(), args) {
-        ("metrics", []) => output(release_qa::metrics(&store.snapshot()?)),
+        ("refresh-gate", [key]) => {
+            output(dev_cli::factory::github::refresh_gate(&mut store, &policy, key)?)
+        }
+        ("metrics", [] | [_]) => {
+            let snapshot = store.snapshot()?;
+            let mut metrics = release_qa::metrics(&snapshot);
+            metrics["delivery"] = store.delivery_metrics(snapshot.version, None)?;
+            if let Some(log) = args.first() {
+                metrics["simulator"] = dev_cli::factory::store::simulator_metrics(
+                    io::BufReader::new(File::open(log)?),
+                )?;
+            }
+            output(metrics)
+        }
         ("backlog", []) => output(dev_cli::factory::backlog_report::report(
             &store.snapshot()?,
             |n| store.question(n),
@@ -99,6 +112,7 @@ fn main() -> Result<()> {
                 output(frozen)
             }
         }
+        ("next-actions", []) => output(store.snapshot()?.next_actions(&policy)),
         ("snapshot", []) => output(store.snapshot()?),
         ("incident", []) => output(store.incident()?),
         ("apply", []) => {

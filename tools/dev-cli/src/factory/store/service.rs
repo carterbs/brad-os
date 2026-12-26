@@ -53,6 +53,13 @@ CREATE TABLE IF NOT EXISTS service_ingress(
     rejection TEXT,
     UNIQUE(source,id));
 CREATE INDEX IF NOT EXISTS service_pending ON service_ingress(seq) WHERE consumed=0;
+CREATE TABLE IF NOT EXISTS service_merge(
+ operation TEXT PRIMARY KEY NOT NULL REFERENCES outbox(key),
+ effect TEXT NOT NULL, stage TEXT NOT NULL CHECK(stage IN ('claimed','armed','sealed')));
+CREATE TABLE IF NOT EXISTS service_launch(
+ operation TEXT PRIMARY KEY NOT NULL REFERENCES outbox(key),
+ tag TEXT NOT NULL UNIQUE, prompt TEXT NOT NULL, thread TEXT,
+ sealed INTEGER NOT NULL DEFAULT 0 CHECK(sealed=0 OR (sealed=1 AND thread IS NULL)));
 CREATE TABLE IF NOT EXISTS service_bindings(
     operation TEXT PRIMARY KEY NOT NULL REFERENCES outbox(key),
     session TEXT NOT NULL);
@@ -88,7 +95,10 @@ impl Store {
         };
         self.conn
             .execute(
-                "INSERT INTO service_reports VALUES(?,?,?,?) ON CONFLICT(run) DO NOTHING",
+                "INSERT INTO service_reports SELECT ?,?,?,?
+                WHERE NOT EXISTS(SELECT 1 FROM project
+                    WHERE json_extract(snapshot,'$.runs.'||?1||'.phase.Stopped')='owner-abandoned')
+                ON CONFLICT(run) DO NOTHING",
                 params![n, head, report, cutoff],
             )
             .map_err(error)?;
@@ -226,6 +236,10 @@ impl Store {
         tx.commit().map_err(error)
     }
 
+    pub fn check_retry_launch(&self, state: &Snapshot, run: u64, head: &str) -> Result<(), String> {
+        retry_launch(&self.conn, state, run, head)
+    }
+
     /// A successful return acknowledges durable receipt only. Authenticate
     /// the source and actor before handing an envelope to this method.
     pub fn enqueue(&mut self, input: &Envelope) -> Result<(), String> {
@@ -236,7 +250,15 @@ impl Store {
         require(
             !matches!(
                 input.command,
-                Command::Restart { .. }
+                Command::ProjectConflict(_)
+                    | Command::RecoverTask {
+                        action: Recovery::ReviewOnce(_)
+                            | Recovery::RecheckFinding(_)
+                            | Recovery::CompleteFinding(_),
+                        ..
+                    }
+                    | Command::RetireUnbound(_)
+                    | Command::Restart { .. }
                     | Command::CancelObserved { .. }
                     | Command::WithdrawMerge { .. }
             ),
@@ -340,6 +362,20 @@ impl Store {
             let input: Envelope = serde_json::from_str(&body).map_err(error)?;
             let rejection = match self.apply(&input) {
                 Ok(_) => None,
+                // A late binding is a permanent refusal for this request.
+                // Keep the rejection in the mailbox, outside reducer replay.
+                Err(reason)
+                    if reason == RETRY_CONFLICT
+                        && matches!(
+                            input.command,
+                            Command::RecoverTask {
+                                action: Recovery::RetryOnce { .. },
+                                ..
+                            }
+                        ) =>
+                {
+                    Some(reason)
+                }
                 Err(reason) => {
                     // Store::apply journals domain rejections, including stale
                     // revisions. Clock jumps, quarantine and storage failures
@@ -400,11 +436,14 @@ impl Store {
             )
             .map_err(error)?;
         let allow = waiting && protected();
-        self.claim_matching(|e| managed(e) && (allow || !matches!(e, Effect::Launch { .. })))
+        self.claim_matching_with(
+            |e| managed(e) && (allow || !matches!(e, Effect::Launch { .. })),
+            Self::record_worker_claim,
+        )
     }
 
     /// Read the immutable assignment even after the launch has retired.
-    pub(in crate::factory) fn assigned_head(&self, run: u64) -> Result<String, String> {
+    pub fn assigned_head(&self, run: u64) -> Result<String, String> {
         let raw: String = self
             .conn
             .query_row(
@@ -437,9 +476,14 @@ impl Store {
             .execute(
                 "INSERT INTO service_bindings(operation,session)
             SELECT key,? FROM outbox WHERE key=? AND sent=1 AND launch IS NOT NULL
+            AND NOT EXISTS(SELECT 1 FROM project
+                WHERE json_extract(snapshot,'$.runs.'||outbox.launch||'.phase.Stopped')='owner-abandoned')
+            AND NOT EXISTS(SELECT 1 FROM service_launch l WHERE l.operation=outbox.key
+                AND (l.thread IS NULL OR l.thread=?3 OR l.thread IS NOT json_extract(?1,'$.thread')
+                     OR launch IS NOT CAST(json_extract(?1,'$.run') AS TEXT)))
             ON CONFLICT(operation) DO UPDATE SET session=excluded.session
             WHERE service_bindings.session=excluded.session",
-                params![session, key],
+                params![session, key, Self::HOST_PR],
             )
             .map_err(error)?;
         require(

@@ -1,6 +1,38 @@
 import SwiftUI
 import BradOSCore
 
+struct ReadinessRecoveryLoadResult {
+    let recovery: RecoveryData?
+    let status: HealthDataLoadStatus
+}
+
+@MainActor
+enum ReadinessRecoveryLoader {
+    static func load(
+        previousRecovery: RecoveryData?,
+        synchronize: @MainActor () async -> Void,
+        fetch: @MainActor () async throws -> RecoveryData?
+    ) async -> ReadinessRecoveryLoadResult {
+        await synchronize()
+
+        do {
+            let recovery = try await fetch()
+            return ReadinessRecoveryLoadResult(
+                recovery: recovery,
+                status: recovery == nil ? .empty : .loaded
+            )
+        } catch let error as APIError where error.isNotFoundError {
+            return ReadinessRecoveryLoadResult(recovery: nil, status: .empty)
+        } catch {
+            DebugLogger.error(
+                "Failed to load recovery from API: \(error)",
+                attributes: ["source": "ReadinessCard"]
+            )
+            return ReadinessRecoveryLoadResult(recovery: previousRecovery, status: .failed)
+        }
+    }
+}
+
 /// Dashboard card displaying recovery/readiness status from Firebase.
 ///
 /// Architecture: HealthKit → Firebase → App
@@ -9,10 +41,23 @@ import BradOSCore
 /// - HealthKit is only used for auth prompts (to enable the sync)
 struct ReadinessCard: View {
     @EnvironmentObject var healthKit: HealthKitService
-    @State private var syncService: HealthSyncBridge?
+    @EnvironmentObject private var syncService: HealthSyncBridge
     @State private var isShowingDetail = false
     @State private var recovery: RecoveryData?
     @State private var isLoading = false
+    @State private var loadStatus: HealthDataLoadStatus = .idle
+
+    private var recoverySetupNeeded: Bool {
+        syncService.latestReport.recovery == .setupNeeded
+            && healthKit.setupStatus != .requestCompleted
+    }
+
+    private var recoveryLocalIssue: String? {
+        syncService.latestReport.localIssue(
+            for: .recovery,
+            setupStatus: healthKit.setupStatus
+        )
+    }
 
     var body: some View {
         Button(
@@ -30,6 +75,13 @@ struct ReadinessCard: View {
                 RecoveryDetailView(recovery: recovery)
             }
         }
+        .onChange(of: healthKit.setupStatus) { _, newStatus in
+            guard newStatus == .requestCompleted,
+                  syncService.latestReport.recovery == .setupNeeded else { return }
+            Task {
+                await loadRecovery()
+            }
+        }
         .task {
             await loadRecovery()
         }
@@ -41,8 +93,12 @@ struct ReadinessCard: View {
             loadingState
         } else if let recovery = recovery {
             recoveryContent(recovery)
-        } else if !healthKit.isAuthorized {
-            notAuthorizedState
+        } else if loadStatus == .failed {
+            failedState
+        } else if syncService.latestReport.recovery == .unavailable || !healthKit.isHealthDataAvailable {
+            unavailableState
+        } else if recoverySetupNeeded {
+            setupNeededState
         } else {
             noDataState
         }
@@ -52,24 +108,19 @@ struct ReadinessCard: View {
 
     private func loadRecovery() async {
         isLoading = true
+        loadStatus = .loading
         defer { isLoading = false }
 
-        // Initialize sync service if needed
-        if syncService == nil {
-            syncService = ServiceFactory.makeHealthSyncService(healthKit: healthKit)
-        }
-
-        // Sync HealthKit to Firebase first (ensures fresh data)
-        await syncService?.sync()
-
-        // Fetch the latest recovery snapshot from Firebase
-        do {
-            let snapshot = try await DefaultAPIClient.concrete.getLatestRecovery()
-            recovery = snapshot?.toRecoveryData()
-        } catch {
-            DebugLogger.error("Failed to load recovery from API: \(error)", attributes: ["source": "ReadinessCard"])
-            recovery = nil
-        }
+        let result = await ReadinessRecoveryLoader.load(
+            previousRecovery: recovery,
+            synchronize: { await syncService.sync() },
+            fetch: {
+                let snapshot = try await DefaultAPIClient.concrete.getLatestRecovery()
+                return snapshot?.toRecoveryData()
+            }
+        )
+        recovery = result.recovery
+        loadStatus = result.status
     }
 
     // MARK: - Loading State
@@ -85,19 +136,19 @@ struct ReadinessCard: View {
         .daymarkSection()
     }
 
-    // MARK: - Not Authorized State
+    // MARK: - Setup and Availability States
 
-    private var notAuthorizedState: some View {
+    private var setupNeededState: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
             cardHeader(iconColor: Theme.textSecondary)
 
-            Text("Enable HealthKit access to track your recovery.")
+            Text("Health access setup is needed before recovery can sync.")
                 .font(.subheadline)
                 .foregroundColor(Theme.textSecondary)
 
             HStack {
                 Spacer()
-                Button("Enable HealthKit") {
+                Button("Set Up Health Access") {
                     Task {
                         try? await healthKit.requestAuthorization()
                     }
@@ -109,15 +160,47 @@ struct ReadinessCard: View {
         .daymarkSection()
     }
 
+    private var unavailableState: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
+            cardHeader(iconColor: Theme.textSecondary)
+
+            Text("Health data is unavailable on this device. Saved recovery values remain available when present.")
+                .font(.subheadline)
+                .foregroundColor(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .daymarkSection()
+    }
+
+    private var failedState: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
+            cardHeader(iconColor: Theme.warning)
+
+            Text("Recovery data couldn't be loaded. Try again later.")
+                .font(.subheadline)
+                .foregroundColor(Theme.textSecondary)
+
+            if let localIssue = recoveryLocalIssue {
+                statusNotice(localIssue)
+            }
+        }
+        .daymarkSection()
+    }
+
     // MARK: - No Data State
 
     private var noDataState: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
             cardHeader(iconColor: Theme.textSecondary)
 
-            Text("No recovery data available. Wear your Apple Watch to collect HRV and sleep data.")
+            Text("No recovery data is currently available. Health may not have visible HRV or resting heart rate samples for today.")
                 .font(.subheadline)
                 .foregroundColor(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let localIssue = recoveryLocalIssue {
+                statusNotice(localIssue)
+            }
         }
         .daymarkSection()
     }
@@ -144,6 +227,13 @@ struct ReadinessCard: View {
             // Metrics grid
             recoveryMetrics(recovery)
 
+            if loadStatus == .failed {
+                statusNotice("Recovery values are shown from the last successful load; the latest refresh failed.")
+            }
+            if let localIssue = recoveryLocalIssue {
+                statusNotice(localIssue)
+            }
+
             // Action link
             HStack {
                 Spacer()
@@ -158,6 +248,13 @@ struct ReadinessCard: View {
         }
         .daymarkSection()
         .auroraGlow(stateColor(recovery.state))
+    }
+
+    private func statusNotice(_ message: String) -> some View {
+        Text(message)
+            .font(.caption)
+            .foregroundColor(Theme.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private func recoveryScore(_ recovery: RecoveryData) -> some View {
@@ -324,6 +421,7 @@ struct ReadinessCard: View {
         .padding()
         .background(AuroraBackground().ignoresSafeArea())
         .environmentObject(manager)
+        .environmentObject(HealthKitSyncService(healthKitManager: manager))
         .preferredColorScheme(.dark)
 }
 
@@ -334,5 +432,6 @@ struct ReadinessCard: View {
         .padding()
         .background(AuroraBackground().ignoresSafeArea())
         .environmentObject(manager)
+        .environmentObject(HealthKitSyncService(healthKitManager: manager))
         .preferredColorScheme(.dark)
 }

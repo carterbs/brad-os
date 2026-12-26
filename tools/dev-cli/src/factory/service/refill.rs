@@ -6,6 +6,64 @@ mod tests {
     use crate::factory::fixtures::*;
 
     #[test]
+    fn dependency_requires_checked_inclusion_and_no_publication() {
+        let mut s = blocked();
+        let mut peer = s.issues[&1].clone();
+        let wait = continuation::Wait {
+            issue: 91,
+            head: "b".repeat(40),
+        };
+        peer.head = "c".repeat(40);
+        let merge = "d".repeat(40);
+        peer.phase = Phase::Merged(merge.clone());
+        s.issues.insert(91, peer);
+        let tip = "e".repeat(40);
+        for bad in [
+            "",
+            "issue",
+            "task",
+            "pr",
+            "head",
+            "exact",
+            "merge",
+            "moved",
+            "unavailable",
+        ] {
+            let actual = dependency_base(&s, 1, &s.issues[&1].head, &wait, |p| {
+                if p.contains("matching-refs/") || p.contains("pulls?") {
+                    let existing = match bad {
+                        "issue" => p.contains("issue-"),
+                        "task" => p.contains("task-"),
+                        "pr" => p.contains("pulls?"),
+                        _ => false,
+                    };
+                    return Some(if existing { json!([{}]) } else { json!([]) });
+                }
+                if p.ends_with("/heads/integration") {
+                    return Some(
+                        json!({"ref":"refs/heads/integration","object":{"type":"commit","sha":tip}}),
+                    );
+                }
+                let (base, _) = p.split_once("compare/")?.1.split_once("...")?;
+                if bad == "unavailable" {
+                    return None;
+                }
+                let wrong = match bad {
+                    "head" => base == s.issues[&1].head,
+                    "exact" => base == wait.head,
+                    "merge" => base == s.issues[&91].head,
+                    "moved" => base == merge,
+                    _ => false,
+                };
+                Some(
+                    json!({"status":"ahead","merge_base_commit":{"sha":if wrong {"wrong"} else {base}}}),
+                )
+            });
+            assert_eq!(actual.as_ref() == Some(&tip), bad.is_empty(), "{bad}");
+        }
+    }
+
+    #[test]
     fn remote_ownership_and_current_base_are_required() {
         let head = "a".repeat(40);
         let tip = "b".repeat(40);
@@ -35,6 +93,9 @@ mod tests {
                     } else {
                         json!([])
                     });
+                }
+                if p.ends_with("branches/integration/protection") {
+                    return Some(json!({"required_status_checks":{"strict":true}}));
                 }
                 if p.ends_with("/heads/integration") {
                     return Some(
@@ -477,7 +538,8 @@ mod tests {
         assert!(pick(&s, "TLC jar unavailable after publishing", private.clone()).is_none());
         s.runs.insert(3, s.runs[&2].clone());
         assert!(pick(&s, missing, private).is_none());
-        assert!(payload["local_tools"]
+        pinned::attach(&mut payload, true, Kind::Code, || (true, true));
+        assert!(payload["pinned_tools"]
             .as_str()
             .unwrap()
             .contains("tla2tools.jar"));
@@ -487,7 +549,7 @@ mod tests {
             Some(String::new())
         );
         assert_eq!(available_question(Some(q.into()), d.path()), Some(q.into()));
-        let file = d.path().join("tla2tools.jar");
+        let file = d.path().canonicalize().unwrap().join("tla2tools.jar");
         assert!(!verified_file(&file, "bad"));
         std::fs::write(&file, b"abc").unwrap();
         assert!(!verified_file(&file, "bad"));
@@ -661,9 +723,13 @@ fn select(
     }
     let mut choices = vec![];
     for (&id, i) in &s.issues {
+        // Historical handoffs are understood only on their original graphs.
+        if i.tasks.values().any(|t|t.spec.contract.is_some()){continue;}
+
         if i.phase != Phase::Active
             || i.intent.artifact.is_some()
             || i.pr.is_some()
+            || decisions::pending(i)
             || s.paused.contains(&id)
             || s.pending.values().any(|e| match e {
                 Effect::Check { run, .. }
@@ -731,6 +797,10 @@ fn select(
                 choices.push((i.priority, n, id, k, n, String::new(), Reentry::Sibling));
             }
             let Some(q) = q else { continue };
+            // Keep structured waits out of legacy free-text recovery paths.
+            if q.starts_with("WAIT_FOR") {
+                continue;
+            }
             // Legacy workers were sent through app QA even on tooling-only
             // jobs. Treat the diagnostic as a hint, never as an instruction.
             if tooling_checks(i, run)
@@ -788,7 +858,7 @@ fn select(
                 }
                 continue;
             }
-            // A moved integration tip invalidates validation, never the task.
+            // Legacy refresh assignments can explicitly require a new base.
             // Re-enter the read-only role with the original trusted guidance.
             if t.spec.kind == Kind::Code && refresh(s, s.runs[&n].parent) {
                 let parts = q.split_whitespace().collect::<Vec<_>>();
@@ -1022,16 +1092,13 @@ fn missing_tool(q: &str) -> bool {
             && q.contains("unavailable")
             && q.contains("before editing or publishing")
 }
-fn verified_file(file: &Path, expected: &str) -> bool {
-    use sha2::{Digest, Sha256};
-    std::fs::read(file).is_ok_and(|data| format!("{:x}", Sha256::digest(data)) == expected)
-}
+use super::pinned::verified_file;
 fn available_question(q: Option<String>, root: &Path) -> Option<String> {
     q.map(|reason| {
         if missing_tool(&reason)
             && !verified_file(
                 &root.join("bin/verification/tla2tools.jar"),
-                "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88",
+                pinned::TLC_SHA,
             )
         {
             // No question has different meaning for older preflight attempts.
@@ -1041,6 +1108,74 @@ fn available_question(q: Option<String>, root: &Path) -> Option<String> {
         }
     })
 }
+pub(super) fn recovery_base(
+    s: &Snapshot,
+    id: u64,
+    i: &Issue,
+    r: &Run,
+    wait: Option<&continuation::Wait>,
+    mut fetch: impl FnMut(&str) -> Option<Value>,
+) -> Option<String> {
+    let review = continuation::reviewing(s, r);
+    let stopped = if review {
+        s.runs.get(&continuation::original(s, r)?)?
+    } else {
+        r
+    };
+    let private = backlog::base(s, stopped.parent);
+    let base = private.unwrap_or(&i.head);
+    if let Some(wait) = wait {
+        return dependency_base(s, id, base, wait, fetch);
+    }
+    if !review || private.is_some() {
+        return unpublished_base(id, base, &mut fetch);
+    }
+    github::resume_base(id, i, continuation::original(s, r)?, fetch)
+}
+
+fn unpublished_base(
+    id: u64,
+    base: &str,
+    mut fetch: impl FnMut(&str) -> Option<Value>,
+) -> Option<String> {
+    let tip = github::private_base(id, base, &mut fetch)?;
+    let owner = github::BRADOS.split_once('/')?.0;
+    let pulls = fetch(&format!(
+        "repos/{}/pulls?state=all&head={owner}%3Afactory%2Fissue-{id}&per_page=2",
+        github::BRADOS
+    ))?;
+    pulls.as_array()?.is_empty().then_some(tip)
+}
+
+// A journaled merge alone cannot prove that this particular repair landed.
+// Check its ancestry through the peer's head and merge to the protected tip.
+// The same check runs again before resuming a writer.
+fn dependency_base(
+    s: &Snapshot,
+    id: u64,
+    head: &str,
+    wait: &continuation::Wait,
+    mut fetch: impl FnMut(&str) -> Option<Value>,
+) -> Option<String> {
+    let merged = wait.merged(s)?;
+    let peer = &s.issues[&wait.issue].head;
+    let tip = unpublished_base(id, head, &mut fetch)?;
+    for (from, to) in [
+        (wait.head.as_str(), peer.as_str()),
+        (peer.as_str(), merged),
+        (merged, tip.as_str()),
+    ] {
+        if from == to {
+            continue;
+        }
+        let comparison = fetch(&format!("repos/{}/compare/{from}...{to}", github::BRADOS))?;
+        if comparison["status"] != "ahead" || comparison["merge_base_commit"]["sha"] != from {
+            return None;
+        }
+    }
+    Some(tip)
+}
+
 pub(super) fn refill(
     policy: &Policy,
     db: &mut Store,
@@ -1086,15 +1221,25 @@ pub(super) fn refill(
             }
             db.question(n)
         },
-        |n, r| reports::new_context(db, s, n, r),
-        |id, i, r| {
+        |proof, n, r| match proof {
+            continuation::Evidence::RecoveredReport => reports::new_context(db, s, n, r),
+            continuation::Evidence::MissingJob => {
+                db.assigned_head(n).is_ok_and(|head| head == s.issues[&r.issue].head)
+                    && checkpoint::missing_job(
+                        &Path::new(identity::ROOT).join("private"),
+                        Path::new("/private/tmp"),
+                        s,
+                        n,
+                    )
+                    && continuation::no_unpublished_refs(s, n, |p| github::get(p, deadline)).is_some()
+            }
+        },
+        |id, i, r, wait| {
             let n = i.tasks.get(&r.key)?.last?;
             if db.assigned_head(n).ok()? != i.head {
                 return None;
             }
-            github::resume_base(id, i, continuation::original(s, r)?, |path| {
-                github::get(path, deadline)
-            })
+            recovery_base(s, id, i, r, wait, |path| github::get(path, deadline))
         },
     )? {
         db.enqueue(&e)?;
@@ -1105,8 +1250,25 @@ pub(super) fn refill(
             if db.assigned_head(n).ok()? != i.head {
                 return None;
             }
-            let question = db.question(n).ok()??;
-            if !conflict::eligible_report(s, r, &question) {
+            if continuation::reviewing(s, r) {
+                let original = conflict::assessed(s, r)?;
+                if db.assigned_head(original).ok()? != i.head {
+                    return None;
+                }
+            }
+            let question = db.question(n).ok()?.unwrap_or_default();
+            if matches!(&i.tasks[&r.key].status, Status::Blocked(cause) if cause == observe::LOST_ANSWER)
+            {
+                conflict::target(s, r)?;
+                conflict::unpublished(id, n, |path| github::get(path, deadline))?;
+            } else if matches!(&i.tasks[&r.key].status, Status::Blocked(cause) if cause == conflict::LOST)
+            {
+                let old = conflict::target(s, r)?;
+                if !vm_ready || !conflict::lost_report(&question, &old.base, false) {
+                    return None;
+                }
+                conflict::unpublished(id, n, |path| github::get(path, deadline))?;
+            } else if !conflict::eligible_report(s, r, &question) {
                 conflict::retry_suite(
                     vm_ready,
                     conflict::target(s, r).is_some(),
@@ -1138,6 +1300,8 @@ pub fn replay_refresh(moved: bool) -> bool {
                 Some(json!([{}]))
             } else if p.contains("matching-refs/heads/factory/task-") || p.contains("pulls?") {
                 Some(json!([]))
+            } else if p.ends_with("branches/integration/protection") {
+                Some(json!({"required_status_checks":{"strict":true}}))
             } else if p.ends_with("/heads/integration") {
                 Some(json!({"ref":"refs/heads/integration","object":{"type":"commit","sha":tip}}))
             } else if p.ends_with("/heads/factory/issue-1") {

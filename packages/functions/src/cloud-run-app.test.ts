@@ -1,7 +1,7 @@
 import './__tests__/supertest-loopback.setup.js';
 import express from 'express';
 import request from 'supertest';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('./runtime/logger.js', () => ({
   logger: {
@@ -14,10 +14,38 @@ vi.mock('./runtime/logger.js', () => ({
 import { ENDPOINT_MANIFEST } from './endpoint-manifest.js';
 import { API_ROUTE_MOUNTS, createApiRouter } from './api-router.js';
 import { createCloudRunApp } from './cloud-run-app.js';
+import { createMeal, createMealPlanSession } from './__tests__/utils/index.js';
+
+const verifyToken = vi.hoisted(() => vi.fn());
+const mealRepository = vi.hoisted(() => ({ findAll: vi.fn() }));
+const mealPlanSessionRepository = vi.hoisted(() => ({ findLatest: vi.fn() }));
+
+vi.mock('firebase-admin/app-check', () => ({
+  getAppCheck: () => ({ verifyToken }),
+}));
+
+vi.mock('./firebase.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./firebase.js')>();
+  return { ...actual, getFirestoreDb: vi.fn() };
+});
+
+vi.mock('./repositories/meal.repository.js', () => ({
+  MealRepository: vi.fn(() => mealRepository),
+}));
+
+vi.mock('./repositories/mealplan-session.repository.js', () => ({
+  MealPlanSessionRepository: vi.fn(() => mealPlanSessionRepository),
+}));
 
 describe('unified Cloud Run app', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
+  });
+
+  beforeEach(() => {
+    verifyToken.mockReset();
+    mealRepository.findAll.mockReset();
+    mealPlanSessionRepository.findLatest.mockReset();
   });
 
   it('mounts every manifest route exactly once', () => {
@@ -53,8 +81,8 @@ describe('unified Cloud Run app', () => {
       request(app).get('/api/prod/health'),
     ]);
 
-    expect(devResponse.status).toBe(200);
-    expect(prodResponse.status).toBe(200);
+    expect(devResponse.status, JSON.stringify(devResponse.body)).toBe(200);
+    expect(prodResponse.status, JSON.stringify(prodResponse.body)).toBe(200);
     expect(devResponse.body.data.environment).toBe('dev');
     expect(prodResponse.body.data.environment).toBe('prod');
     expect(devResponse.body.data.runtime).toBe('cloud-run');
@@ -126,5 +154,85 @@ describe('unified Cloud Run app', () => {
     expect(() => createCloudRunApp()).toThrow(
       'APP_CHECK_BYPASS cannot be enabled in production'
     );
+  });
+
+  it('requires App Check on mounted meal and latest-plan reads', async () => {
+    vi.stubEnv('APP_CHECK_BYPASS', 'false');
+    const app = createCloudRunApp();
+    const [mealsResponse, latestPlanResponse] = await Promise.all([
+      request(app).get('/api/dev/meals'),
+      request(app).get('/api/dev/mealplans/latest'),
+    ]);
+
+    for (const response of [mealsResponse, latestPlanResponse]) {
+      expect(response.status).toBe(401);
+      expect(response.body).toMatchObject({
+        success: false,
+        error: { code: 'APP_CHECK_MISSING' },
+      });
+    }
+    expect(verifyToken).not.toHaveBeenCalled();
+    expect(mealRepository.findAll).not.toHaveBeenCalled();
+    expect(mealPlanSessionRepository.findLatest).not.toHaveBeenCalled();
+  });
+
+  it('rejects invalid App Check before mounted meal and latest-plan reads', async () => {
+    vi.stubEnv('APP_CHECK_BYPASS', 'false');
+    verifyToken.mockRejectedValue(new Error('synthetic invalid token'));
+    const app = createCloudRunApp();
+    const [mealsResponse, latestPlanResponse] = await Promise.all([
+      request(app)
+        .get('/api/dev/meals')
+        .set('x-firebase-appcheck', 'invalid-synthetic-token'),
+      request(app)
+        .get('/api/dev/mealplans/latest')
+        .set('x-firebase-appcheck', 'invalid-synthetic-token'),
+    ]);
+
+    for (const response of [mealsResponse, latestPlanResponse]) {
+      expect(response.status).toBe(401);
+      expect(response.body).toMatchObject({
+        success: false,
+        error: { code: 'APP_CHECK_INVALID' },
+      });
+    }
+    expect(verifyToken).toHaveBeenCalledTimes(2);
+    expect(verifyToken).toHaveBeenCalledWith('invalid-synthetic-token');
+    expect(mealRepository.findAll).not.toHaveBeenCalled();
+    expect(mealPlanSessionRepository.findLatest).not.toHaveBeenCalled();
+  });
+
+  it('serves mounted meal and latest-plan data after synthetic App Check verification', async () => {
+    vi.stubEnv('APP_CHECK_BYPASS', 'false');
+    vi.stubEnv('ADULT_BREAKFAST_ENABLED', 'false');
+    const meals = [createMeal({ id: 'meal-authenticated', name: 'Synthetic lentil soup' })];
+    const latestSession = createMealPlanSession({ id: 'session-authenticated' });
+    verifyToken.mockResolvedValue({ appId: 'synthetic-app' });
+    mealRepository.findAll.mockResolvedValue(meals);
+    mealPlanSessionRepository.findLatest.mockResolvedValue(latestSession);
+    const app = createCloudRunApp();
+    const [mealsResponse, latestPlanResponse] = await Promise.all([
+      request(app)
+        .get('/api/dev/meals')
+        .set('x-firebase-appcheck', 'valid-synthetic-token'),
+      request(app)
+        .get('/api/dev/mealplans/latest')
+        .set('x-firebase-appcheck', 'valid-synthetic-token'),
+    ]);
+
+    expect(mealsResponse.status).toBe(200);
+    expect(mealsResponse.body).toEqual({ success: true, data: meals });
+    expect(latestPlanResponse.status).toBe(200);
+    expect(latestPlanResponse.body).toMatchObject({
+      success: true,
+      data: {
+        id: 'session-authenticated',
+        plan: latestSession.plan,
+        feature_flags: { adult_breakfast_enabled: false },
+      },
+    });
+    expect(verifyToken).toHaveBeenCalledTimes(2);
+    expect(mealRepository.findAll).toHaveBeenCalledOnce();
+    expect(mealPlanSessionRepository.findLatest).toHaveBeenCalledOnce();
   });
 });

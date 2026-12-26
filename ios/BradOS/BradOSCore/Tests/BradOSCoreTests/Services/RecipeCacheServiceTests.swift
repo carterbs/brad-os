@@ -206,7 +206,10 @@ private final class SpyAPIClient: APIClientProtocol, @unchecked Sendable {
         APIError.internalError("Not implemented in SpyAPIClient")
     }
 
-    func getTodaysWorkout() async throws -> Workout? { throw notImplemented() }
+    func getTodaysWorkout(localDate: String) async throws -> Workout? { throw notImplemented() }
+    func getWorkoutSchedule(startDate: String, endDate: String) async throws -> [Workout] { throw notImplemented() }
+    func getIntervalsPlannedRides(startDate: String, endDate: String, forceRefresh: Bool) async throws -> IntervalsPlannedRidesResponse { throw notImplemented() }
+    func confirmIntervalsPlannedRide(providerId: String, activityId: String, startDate: String, endDate: String) async throws -> IntervalsPlannedRide { throw notImplemented() }
     func getWorkout(id: String) async throws -> Workout { throw notImplemented() }
     func startWorkout(id: String) async throws -> Workout { throw notImplemented() }
     func completeWorkout(id: String) async throws -> Workout { throw notImplemented() }
@@ -228,6 +231,11 @@ private final class SpyAPIClient: APIClientProtocol, @unchecked Sendable {
     func updatePlan(id: String, name: String?, durationWeeks: Int?) async throws -> Plan { throw notImplemented() }
     func deletePlan(id: String) async throws { throw notImplemented() }
     func getPlanDays(planId: String) async throws -> [PlanDay] { throw notImplemented() }
+    func updatePlanDayExerciseOrder(
+        planId: String,
+        dayId: String,
+        exerciseIds: [String]
+    ) async throws -> PlanDayExerciseOrderResult { throw notImplemented() }
     func getMesocycles() async throws -> [Mesocycle] { throw notImplemented() }
     func getActiveMesocycle() async throws -> Mesocycle? { throw notImplemented() }
     func getMesocycle(id: String) async throws -> Mesocycle { throw notImplemented() }

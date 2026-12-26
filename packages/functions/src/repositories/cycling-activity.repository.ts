@@ -9,21 +9,128 @@
  */
 
 import type { Firestore } from 'firebase-admin/firestore';
-import { randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { getFirestoreDb, getCollectionName } from '../firebase.js';
 import type {
   CyclingActivity,
+  CyclingActivityIdentityEvidence,
+  CyclingActivityImport,
   ActivityStreamData,
   CyclingActivityUpdate,
+  StravaPeakPowerRefresh,
   DeleteCyclingActivityResult,
 } from '../types/cycling.js';
-import { cyclingActivityDocSchema } from '../schemas/cycling.schema.js';
+import {
+  cyclingActivityDocSchema,
+  cyclingActivityIdentityEvidenceSchema,
+} from '../schemas/cycling.schema.js';
+import { ConflictError, ValidationError } from '../types/errors.js';
 import {
   isRecord,
   readNumber,
   readString,
   readNumberArray,
 } from './firestore-type-guards.js';
+
+const IMPORT_KEYS_COLLECTION = 'cyclingActivityImportKeys';
+
+/** Return a fingerprint only when all independent identity facts are present. */
+export function cyclingActivityIdentityFingerprint(
+  evidence: CyclingActivityIdentityEvidence | undefined
+): string | null {
+  if (
+    evidence === undefined ||
+    typeof evidence.startTime !== 'string' ||
+    typeof evidence.elapsedSeconds !== 'number' ||
+    !Number.isInteger(evidence.elapsedSeconds) ||
+    evidence.elapsedSeconds <= 0 ||
+    typeof evidence.distanceMeters !== 'number' ||
+    !Number.isFinite(evidence.distanceMeters) ||
+    evidence.distanceMeters <= 0 ||
+    typeof evidence.totalWorkKilojoules !== 'number' ||
+    !Number.isFinite(evidence.totalWorkKilojoules) ||
+    evidence.totalWorkKilojoules <= 0
+  ) {
+    return null;
+  }
+
+  const startMilliseconds = Date.parse(evidence.startTime);
+  if (!Number.isFinite(startMilliseconds)) {
+    return null;
+  }
+
+  const facts = [
+    new Date(startMilliseconds).toISOString(),
+    evidence.elapsedSeconds,
+    evidence.distanceMeters,
+    evidence.totalWorkKilojoules,
+  ];
+  return createHash('sha256').update(JSON.stringify(facts)).digest('hex');
+}
+
+function stableKey(value: string): string {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+function sourceRecordIdFor(activity: CyclingActivityImport): string {
+  const sourceRecordId =
+    activity.sourceRecordId ??
+    activity.sourceIdentities?.[activity.source] ??
+    (activity.source === 'strava' && activity.stravaId !== undefined
+      ? String(activity.stravaId)
+      : undefined);
+  if (sourceRecordId === undefined || sourceRecordId.trim().length === 0) {
+    throw new ValidationError('A source record ID is required for imported activities');
+  }
+  if (
+    activity.source === 'strava' &&
+    activity.stravaId !== undefined &&
+    sourceRecordId !== String(activity.stravaId)
+  ) {
+    throw new ValidationError('Strava source record ID must match the legacy Strava ID');
+  }
+  return sourceRecordId;
+}
+
+function readIndexActivityId(data: unknown): string | null {
+  if (!isRecord(data)) {
+    return null;
+  }
+  return readString(data, 'activityId');
+}
+
+function activityDataFromImport(
+  activity: CyclingActivityImport,
+  userId: string,
+  sourceIdentities: Record<string, string>,
+  identityEvidence: CyclingActivityIdentityEvidence | undefined
+): Record<string, unknown> {
+  const data: Record<string, unknown> = {
+    userId,
+    date: activity.date,
+    durationMinutes: activity.durationMinutes,
+    avgPower: activity.avgPower,
+    normalizedPower: activity.normalizedPower,
+    maxPower: activity.maxPower,
+    avgHeartRate: activity.avgHeartRate,
+    maxHeartRate: activity.maxHeartRate,
+    tss: activity.tss,
+    intensityFactor: activity.intensityFactor,
+    type: activity.type,
+    source: activity.source,
+    sourceIdentities,
+    createdAt: activity.createdAt ?? new Date().toISOString(),
+  };
+
+  if (activity.stravaId !== undefined) data['stravaId'] = activity.stravaId;
+  if (activity.distanceMeters !== undefined) data['distanceMeters'] = activity.distanceMeters;
+  if (identityEvidence !== undefined) data['identityEvidence'] = identityEvidence;
+  if (activity.ef !== undefined) data['ef'] = activity.ef;
+  if (activity.peak5MinPower !== undefined) data['peak5MinPower'] = activity.peak5MinPower;
+  if (activity.peak20MinPower !== undefined) data['peak20MinPower'] = activity.peak20MinPower;
+  if (activity.hrCompleteness !== undefined) data['hrCompleteness'] = activity.hrCompleteness;
+  return data;
+}
 
 export class CyclingActivityRepository {
   private db: Firestore;
@@ -58,6 +165,7 @@ export class CyclingActivityRepository {
       userId: parsed.data.userId,
       date: parsed.data.date,
       durationMinutes: parsed.data.durationMinutes,
+      distanceMeters: parsed.data.distanceMeters,
       avgPower: parsed.data.avgPower,
       normalizedPower: parsed.data.normalizedPower,
       maxPower: parsed.data.maxPower,
@@ -67,6 +175,12 @@ export class CyclingActivityRepository {
       intensityFactor: parsed.data.intensityFactor,
       type: parsed.data.type,
       source: parsed.data.source,
+      sourceIdentities:
+        parsed.data.sourceIdentities ??
+        (parsed.data.stravaId === undefined
+          ? {}
+          : { strava: String(parsed.data.stravaId) }),
+      identityEvidence: parsed.data.identityEvidence,
       ef: parsed.data.ef,
       peak5MinPower: parsed.data.peak5MinPower,
       peak20MinPower: parsed.data.peak20MinPower,
@@ -82,7 +196,10 @@ export class CyclingActivityRepository {
    * @param limit - Optional limit on number of results
    * @returns Array of cycling activities
    */
-  async findAllByUser(userId: string, limit?: number): Promise<CyclingActivity[]> {
+  async findAllByUser(
+    userId: string,
+    limit?: number
+  ): Promise<CyclingActivity[]> {
     const userDoc = this.getUserDoc(userId);
     let query = userDoc.collection('cyclingActivities').orderBy('date', 'desc');
 
@@ -110,9 +227,15 @@ export class CyclingActivityRepository {
    * @param activityId - The activity ID
    * @returns The cycling activity or null if not found
    */
-  async findById(userId: string, activityId: string): Promise<CyclingActivity | null> {
+  async findById(
+    userId: string,
+    activityId: string
+  ): Promise<CyclingActivity | null> {
     const userDoc = this.getUserDoc(userId);
-    const doc = await userDoc.collection('cyclingActivities').doc(activityId).get();
+    const doc = await userDoc
+      .collection('cyclingActivities')
+      .doc(activityId)
+      .get();
 
     if (!doc.exists) {
       return null;
@@ -133,7 +256,10 @@ export class CyclingActivityRepository {
    * @param stravaId - The Strava activity ID
    * @returns The cycling activity or null if not found
    */
-  async findByStravaId(userId: string, stravaId: number): Promise<CyclingActivity | null> {
+  async findByStravaId(
+    userId: string,
+    stravaId: number
+  ): Promise<CyclingActivity | null> {
     const userDoc = this.getUserDoc(userId);
     const snapshot = await userDoc
       .collection('cyclingActivities')
@@ -159,69 +285,456 @@ export class CyclingActivityRepository {
   }
 
   /**
-   * Create a new cycling activity.
+   * Create or coalesce a cycling activity through the shared import identity.
    *
    * @param userId - The user ID
-   * @param activity - The activity data (without id)
-   * @returns The created activity with ID
+   * @param activity - The activity data before a canonical ID is assigned
+   * @returns The canonical activity with a stable ID
    */
-  async create(userId: string, activity: Omit<CyclingActivity, 'id'>): Promise<CyclingActivity> {
+  async create(
+    userId: string,
+    activity: CyclingActivityImport
+  ): Promise<CyclingActivity> {
+    const imported = await this.persistImport(userId, activity);
+    if (imported === null) {
+      throw new ValidationError('Imported cycling activity could not be stored');
+    }
+    return imported;
+  }
+
+  /**
+   * Persist an import and optional refreshed streams in the same transaction.
+   * An expected ID prevents a delayed Strava update from recreating a deleted ride.
+   */
+  private async persistImport(
+    userId: string,
+    activity: CyclingActivityImport,
+    streams?: Omit<ActivityStreamData, 'createdAt'>,
+    expectedActivityId?: string,
+    peakPowerRefresh?: StravaPeakPowerRefresh
+  ): Promise<CyclingActivity | null> {
     const userDoc = this.getUserDoc(userId);
-    const id = randomUUID();
-
-    const activityData: Record<string, unknown> = {
-      stravaId: activity.stravaId,
-      userId: activity.userId,
-      date: activity.date,
-      durationMinutes: activity.durationMinutes,
-      avgPower: activity.avgPower,
-      normalizedPower: activity.normalizedPower,
-      maxPower: activity.maxPower,
-      avgHeartRate: activity.avgHeartRate,
-      maxHeartRate: activity.maxHeartRate,
-      tss: activity.tss,
-      intensityFactor: activity.intensityFactor,
-      type: activity.type,
-      source: activity.source,
-      createdAt: activity.createdAt,
-    };
-
-    if (activity.ef !== undefined) {
-      activityData['ef'] = activity.ef;
+    const activityCollection = userDoc.collection('cyclingActivities');
+    const importKeyCollection = userDoc.collection(IMPORT_KEYS_COLLECTION);
+    const sourceRecordId = sourceRecordIdFor(activity);
+    const sourceKey = stableKey(
+      `${userId}\0source\0${activity.source}\0${sourceRecordId}`
+    );
+    const sourceIndexRef = importKeyCollection.doc(`source-${sourceKey}`);
+    const incomingIdentityEvidence = activity.identityEvidence;
+    if (
+      incomingIdentityEvidence !== undefined &&
+      !cyclingActivityIdentityEvidenceSchema.safeParse(incomingIdentityEvidence).success
+    ) {
+      throw new ValidationError('Imported workout identity evidence is invalid');
     }
-    if (activity.peak5MinPower !== undefined) {
-      activityData['peak5MinPower'] = activity.peak5MinPower;
+    if (expectedActivityId !== undefined && activity.source !== 'strava') {
+      throw new ConflictError('Only a Strava record can refresh a Strava activity');
     }
-    if (activity.peak20MinPower !== undefined) {
-      activityData['peak20MinPower'] = activity.peak20MinPower;
-    }
-    if (activity.hrCompleteness !== undefined) {
-      activityData['hrCompleteness'] = activity.hrCompleteness;
-    }
+    const incomingFingerprint = cyclingActivityIdentityFingerprint(
+      incomingIdentityEvidence
+    );
+    const incomingIdentityIndexRef =
+      incomingFingerprint === null
+        ? null
+        : importKeyCollection.doc(`identity-${incomingFingerprint}`);
+    const proposedId =
+      incomingFingerprint === null
+        ? `import-${sourceKey}`
+        : `import-${stableKey(`${userId}\0${incomingFingerprint}`)}`;
 
-    await userDoc.collection('cyclingActivities').doc(id).set(activityData);
+    return this.db.runTransaction(async (transaction) => {
+      const sourceIndexSnapshot = await transaction.get(sourceIndexRef);
+      const incomingIdentityIndexSnapshot =
+        incomingIdentityIndexRef === null
+          ? null
+          : await transaction.get(incomingIdentityIndexRef);
 
-    return {
-      id,
-      stravaId: activity.stravaId,
-      userId: activity.userId,
-      date: activity.date,
-      durationMinutes: activity.durationMinutes,
-      avgPower: activity.avgPower,
-      normalizedPower: activity.normalizedPower,
-      maxPower: activity.maxPower,
-      avgHeartRate: activity.avgHeartRate,
-      maxHeartRate: activity.maxHeartRate,
-      tss: activity.tss,
-      intensityFactor: activity.intensityFactor,
-      type: activity.type,
-      source: activity.source,
-      ef: activity.ef,
-      peak5MinPower: activity.peak5MinPower,
-      peak20MinPower: activity.peak20MinPower,
-      hrCompleteness: activity.hrCompleteness,
-      createdAt: activity.createdAt,
-    };
+      const legacyDocs =
+        activity.source === 'strava' && activity.stravaId !== undefined
+          ? (
+              await transaction.get(
+                activityCollection
+                  .where('stravaId', '==', activity.stravaId)
+                  .limit(2)
+              )
+            ).docs
+          : [];
+      if (legacyDocs.length > 1) {
+        throw new ConflictError('Multiple stored activities share this Strava ID');
+      }
+
+      const sourceActivityId = sourceIndexSnapshot.exists
+        ? readIndexActivityId(sourceIndexSnapshot.data())
+        : null;
+      const identityActivityId =
+        incomingIdentityIndexSnapshot?.exists === true
+          ? readIndexActivityId(incomingIdentityIndexSnapshot.data())
+          : null;
+      if (sourceIndexSnapshot.exists && sourceActivityId === null) {
+        throw new ConflictError('Stored source identity mapping is invalid');
+      }
+      if (
+        incomingIdentityIndexSnapshot?.exists === true &&
+        identityActivityId === null
+      ) {
+        throw new ConflictError('Stored workout identity mapping is invalid');
+      }
+
+      const legacyActivityId = legacyDocs[0]?.id;
+      const indexedActivityIds = [sourceActivityId, identityActivityId].filter(
+        (id): id is string => id !== null
+      );
+      if (new Set(indexedActivityIds).size > 1) {
+        throw new ConflictError(
+          'Source and workout identities point to different activities'
+        );
+      }
+      if (
+        legacyActivityId !== undefined &&
+        indexedActivityIds.some((id) => id !== legacyActivityId)
+      ) {
+        throw new ConflictError(
+          'Legacy Strava identity points to a different activity'
+        );
+      }
+
+      if (expectedActivityId !== undefined) {
+        if (
+          indexedActivityIds.some((id) => id !== expectedActivityId) ||
+          (legacyActivityId !== undefined && legacyActivityId !== expectedActivityId)
+        ) {
+          throw new ConflictError(
+            'Strava identity resolves to a different canonical activity'
+          );
+        }
+        if (
+          sourceActivityId !== expectedActivityId &&
+          legacyActivityId !== expectedActivityId
+        ) {
+          return null;
+        }
+      }
+
+      const id = indexedActivityIds[0] ?? legacyActivityId ?? proposedId;
+      if (expectedActivityId !== undefined && id !== expectedActivityId) {
+        throw new ConflictError(
+          'Strava identity resolves to a different canonical activity'
+        );
+      }
+      const activityRef = activityCollection.doc(id);
+      const activitySnapshot = await transaction.get(activityRef);
+      if (indexedActivityIds.length > 0 && !activitySnapshot.exists) {
+        throw new ConflictError('Stored import identity points to a missing activity');
+      }
+      if (expectedActivityId !== undefined && !activitySnapshot.exists) {
+        return null;
+      }
+
+      const rawExisting = activitySnapshot.exists
+        ? activitySnapshot.data()
+        : undefined;
+      const existingData = isRecord(rawExisting) ? rawExisting : undefined;
+      if (activitySnapshot.exists && existingData === undefined) {
+        throw new ConflictError('Stored activity for this import identity is invalid');
+      }
+
+      const existingSourceIdentities: Record<string, string> = {};
+      const existingSourceIdentitiesRaw = existingData?.['sourceIdentities'];
+      if (existingSourceIdentitiesRaw !== undefined) {
+        if (!isRecord(existingSourceIdentitiesRaw)) {
+          throw new ConflictError('Stored source identities are invalid');
+        }
+        for (const [sourceName, recordId] of Object.entries(existingSourceIdentitiesRaw)) {
+          if (typeof recordId !== 'string' || recordId.trim().length === 0) {
+            throw new ConflictError('Stored source identities are invalid');
+          }
+          existingSourceIdentities[sourceName] = recordId;
+        }
+      }
+      const existingStravaId =
+        existingData === undefined ? null : readNumber(existingData, 'stravaId');
+      if (
+        existingData?.['stravaId'] !== undefined &&
+        existingStravaId === null
+      ) {
+        throw new ConflictError('Stored Strava identity is invalid');
+      }
+      if (
+        existingStravaId !== null &&
+        existingSourceIdentities['strava'] !== undefined &&
+        existingSourceIdentities['strava'] !== String(existingStravaId)
+      ) {
+        throw new ConflictError('Stored Strava identity conflicts with its provenance');
+      }
+      if (
+        existingStravaId !== null &&
+        existingSourceIdentities['strava'] === undefined
+      ) {
+        existingSourceIdentities['strava'] = String(existingStravaId);
+      }
+
+      for (const [sourceName, recordId] of Object.entries(
+        activity.sourceIdentities ?? {}
+      )) {
+        if (recordId.trim().length === 0) {
+          throw new ValidationError('Imported source identities must be non-empty');
+        }
+        const existingRecordId = existingSourceIdentities[sourceName];
+        if (existingRecordId !== undefined && existingRecordId !== recordId) {
+          throw new ConflictError(
+            'Source record ID is already attached to another import identity'
+          );
+        }
+      }
+      const existingSourceRecordId = existingSourceIdentities[activity.source];
+      if (
+        existingSourceRecordId !== undefined &&
+        existingSourceRecordId !== sourceRecordId
+      ) {
+        throw new ConflictError(
+          'Source record ID is already attached to another import identity'
+        );
+      }
+
+      const existingIdentityEvidenceRaw = existingData?.['identityEvidence'];
+      const existingIdentityEvidenceResult =
+        existingIdentityEvidenceRaw === undefined
+          ? null
+          : cyclingActivityIdentityEvidenceSchema.safeParse(
+              existingIdentityEvidenceRaw
+            );
+      if (existingIdentityEvidenceResult?.success === false) {
+        throw new ConflictError('Stored workout identity evidence is invalid');
+      }
+      const existingIdentityEvidence =
+        existingIdentityEvidenceResult?.success === true
+          ? existingIdentityEvidenceResult.data
+          : undefined;
+      const existingFingerprint = cyclingActivityIdentityFingerprint(
+        existingIdentityEvidence
+      );
+      const isAuthoritativeStravaRefresh =
+        expectedActivityId !== undefined &&
+        activity.source === 'strava' &&
+        id === expectedActivityId &&
+        (sourceActivityId === expectedActivityId ||
+          legacyActivityId === expectedActivityId);
+      let supersededIdentityIndexRef: FirebaseFirestore.DocumentReference | null =
+        null;
+      if (
+        isAuthoritativeStravaRefresh &&
+        existingFingerprint !== null &&
+        incomingFingerprint !== null &&
+        incomingFingerprint !== existingFingerprint
+      ) {
+        supersededIdentityIndexRef = importKeyCollection.doc(
+          `identity-${existingFingerprint}`
+        );
+        const supersededIdentityIndexSnapshot = await transaction.get(
+          supersededIdentityIndexRef
+        );
+        const supersededActivityId = supersededIdentityIndexSnapshot.exists
+          ? readIndexActivityId(supersededIdentityIndexSnapshot.data())
+          : null;
+        if (
+          supersededIdentityIndexSnapshot.exists &&
+          supersededActivityId !== id
+        ) {
+          throw new ConflictError(
+            'Stored workout identity points to a different canonical activity'
+          );
+        }
+      }
+      if (
+        incomingFingerprint !== null &&
+        existingFingerprint !== null &&
+        incomingFingerprint !== existingFingerprint &&
+        !isAuthoritativeStravaRefresh
+      ) {
+        throw new ConflictError(
+          'Source record has conflicting workout identity evidence'
+        );
+      }
+
+      if (
+        activity.stravaId !== undefined &&
+        existingStravaId !== null &&
+        activity.stravaId !== existingStravaId
+      ) {
+        throw new ConflictError(
+          'Stored Strava identity conflicts with the imported record'
+        );
+      }
+
+      const sourceIdentities = {
+        ...existingSourceIdentities,
+        ...activity.sourceIdentities,
+        [activity.source]: sourceRecordId,
+      };
+      const chosenIdentityEvidence =
+        isAuthoritativeStravaRefresh && incomingFingerprint !== null
+          ? incomingIdentityEvidence
+          : existingFingerprint !== null
+          ? existingIdentityEvidence
+          : incomingIdentityEvidence ?? existingIdentityEvidence;
+      const chosenFingerprint = cyclingActivityIdentityFingerprint(
+        chosenIdentityEvidence
+      );
+      const chosenIdentityIndexRef =
+        chosenFingerprint === null
+          ? null
+          : importKeyCollection.doc(`identity-${chosenFingerprint}`);
+      if (
+        chosenIdentityIndexRef !== null &&
+        chosenFingerprint !== incomingFingerprint
+      ) {
+        const chosenIndexSnapshot = await transaction.get(chosenIdentityIndexRef);
+        const chosenActivityId = chosenIndexSnapshot.exists
+          ? readIndexActivityId(chosenIndexSnapshot.data())
+          : null;
+        if (chosenIndexSnapshot.exists && chosenActivityId === null) {
+          throw new ConflictError('Stored workout identity mapping is invalid');
+        }
+        if (chosenActivityId !== null && chosenActivityId !== id) {
+          throw new ConflictError(
+            'Workout identity points to a different canonical activity'
+          );
+        }
+      }
+
+      const incomingData = activityDataFromImport(
+        activity,
+        userId,
+        sourceIdentities,
+        chosenIdentityEvidence
+      );
+      const preferStravaDetails =
+        existingData !== undefined &&
+        activity.source === 'strava' &&
+        (existingData['source'] !== 'strava' ||
+          existingSourceRecordId === sourceRecordId);
+      const persistedData: Record<string, unknown> =
+        existingData === undefined
+          ? incomingData
+          : {
+              ...existingData,
+              sourceIdentities,
+              ...(preferStravaDetails
+                ? {
+                    source: 'strava',
+                    date: activity.date,
+                    durationMinutes: activity.durationMinutes,
+                    type: activity.type,
+                    ...(activity.distanceMeters === undefined ||
+                    activity.distanceMeters <= 0
+                      ? {}
+                      : { distanceMeters: activity.distanceMeters }),
+                    ...(activity.avgPower <= 0
+                      ? {}
+                      : { avgPower: activity.avgPower }),
+                    ...(activity.normalizedPower <= 0
+                      ? {}
+                      : { normalizedPower: activity.normalizedPower }),
+                    ...(activity.maxPower <= 0
+                      ? {}
+                      : { maxPower: activity.maxPower }),
+                    ...(activity.avgHeartRate <= 0
+                      ? {}
+                      : { avgHeartRate: activity.avgHeartRate }),
+                    ...(activity.maxHeartRate <= 0
+                      ? {}
+                      : { maxHeartRate: activity.maxHeartRate }),
+                    ...(activity.tss <= 0 ? {} : { tss: activity.tss }),
+                    ...(activity.intensityFactor <= 0
+                      ? {}
+                      : { intensityFactor: activity.intensityFactor }),
+                    ...(activity.ef === undefined ? {} : { ef: activity.ef }),
+                    ...(activity.peak5MinPower === undefined
+                      ? {}
+                      : { peak5MinPower: activity.peak5MinPower }),
+                    ...(activity.peak20MinPower === undefined
+                      ? {}
+                      : { peak20MinPower: activity.peak20MinPower }),
+                    ...(activity.hrCompleteness === undefined
+                      ? {}
+                      : { hrCompleteness: activity.hrCompleteness }),
+                  }
+                : {}),
+              ...(existingStravaId === null && activity.stravaId !== undefined
+                ? { stravaId: activity.stravaId }
+                : {}),
+              ...(chosenIdentityEvidence === undefined
+                ? {}
+                : { identityEvidence: chosenIdentityEvidence }),
+            };
+
+      if (isAuthoritativeStravaRefresh && peakPowerRefresh !== undefined) {
+        if (
+          peakPowerRefresh.peak5MinPower === null ||
+          !Number.isFinite(peakPowerRefresh.peak5MinPower) ||
+          peakPowerRefresh.peak5MinPower <= 0
+        ) {
+          delete persistedData['peak5MinPower'];
+        } else {
+          persistedData['peak5MinPower'] = peakPowerRefresh.peak5MinPower;
+        }
+        if (
+          peakPowerRefresh.peak20MinPower === null ||
+          !Number.isFinite(peakPowerRefresh.peak20MinPower) ||
+          peakPowerRefresh.peak20MinPower <= 0
+        ) {
+          delete persistedData['peak20MinPower'];
+        } else {
+          persistedData['peak20MinPower'] = peakPowerRefresh.peak20MinPower;
+        }
+      }
+
+      const mapped = this.mapActivityDoc(id, persistedData);
+      if (mapped === null) {
+        throw new ValidationError('Imported cycling activity could not be stored');
+      }
+
+      if (supersededIdentityIndexRef !== null) {
+        transaction.delete(supersededIdentityIndexRef);
+      }
+      transaction.set(activityRef, persistedData);
+      transaction.set(sourceIndexRef, { activityId: id, source: activity.source });
+      if (chosenIdentityIndexRef !== null && chosenFingerprint !== null) {
+        transaction.set(chosenIdentityIndexRef, {
+          activityId: id,
+          fingerprint: chosenFingerprint,
+        });
+      }
+      if (streams !== undefined && streams.sampleCount > 0) {
+        transaction.set(activityRef.collection('streams').doc('data'), {
+          ...streams,
+          createdAt: new Date().toISOString(),
+        });
+      }
+      return mapped;
+    });
+  }
+
+  /**
+   * Replace a Strava activity and its refreshed streams in place while
+   * preserving its canonical identity and stream document association.
+   */
+  async replaceFromStrava(
+    userId: string,
+    activityId: string,
+    activity: CyclingActivityImport,
+    streams?: Omit<ActivityStreamData, 'createdAt'>,
+    peakPowerRefresh?: StravaPeakPowerRefresh
+  ): Promise<boolean> {
+    const saved = await this.persistImport(
+      userId,
+      activity,
+      streams,
+      activityId,
+      peakPowerRefresh
+    );
+    return saved !== null;
   }
 
   /**
@@ -232,7 +745,11 @@ export class CyclingActivityRepository {
    * @param updates - Fields to update
    * @returns True if updated, false if not found
    */
-  async update(userId: string, activityId: string, updates: CyclingActivityUpdate): Promise<boolean> {
+  async update(
+    userId: string,
+    activityId: string,
+    updates: CyclingActivityUpdate
+  ): Promise<boolean> {
     const userDoc = this.getUserDoc(userId);
     const docRef = userDoc.collection('cyclingActivities').doc(activityId);
     const doc = await docRef.get();
@@ -252,27 +769,34 @@ export class CyclingActivityRepository {
    * @param activityId - The activity ID
    * @returns Result containing deleted flag and hadStreams flag
    */
-  async delete(userId: string, activityId: string): Promise<DeleteCyclingActivityResult> {
+  async delete(
+    userId: string,
+    activityId: string
+  ): Promise<DeleteCyclingActivityResult> {
     const userDoc = this.getUserDoc(userId);
     const docRef = userDoc.collection('cyclingActivities').doc(activityId);
-    const doc = await docRef.get();
-
-    if (!doc.exists) {
-      return { deleted: false, hadStreams: false };
-    }
-
-    // Delete streams subcollection doc if it exists
     const streamsDocRef = docRef.collection('streams').doc('data');
-    const streamsDoc = await streamsDocRef.get();
-    let hadStreams = false;
+    const importKeysQuery = userDoc
+      .collection(IMPORT_KEYS_COLLECTION)
+      .where('activityId', '==', activityId);
 
-    if (streamsDoc.exists) {
-      await streamsDocRef.delete();
-      hadStreams = true;
-    }
+    return this.db.runTransaction(async (transaction) => {
+      const activitySnapshot = await transaction.get(docRef);
+      if (!activitySnapshot.exists) {
+        return { deleted: false, hadStreams: false };
+      }
 
-    await docRef.delete();
-    return { deleted: true, hadStreams };
+      const streamsSnapshot = await transaction.get(streamsDocRef);
+      const importKeysSnapshot = await transaction.get(importKeysQuery);
+      for (const importKey of importKeysSnapshot.docs) {
+        transaction.delete(importKey.ref);
+      }
+      if (streamsSnapshot.exists) {
+        transaction.delete(streamsDocRef);
+      }
+      transaction.delete(docRef);
+      return { deleted: true, hadStreams: streamsSnapshot.exists };
+    });
   }
 
   /**
@@ -311,7 +835,10 @@ export class CyclingActivityRepository {
    * @param activityId - The cycling activity document ID
    * @returns The stream data or null if not found
    */
-  async getStreams(userId: string, activityId: string): Promise<ActivityStreamData | null> {
+  async getStreams(
+    userId: string,
+    activityId: string
+  ): Promise<ActivityStreamData | null> {
     const userDoc = this.getUserDoc(userId);
     const doc = await userDoc
       .collection('cyclingActivities')
@@ -337,12 +864,22 @@ export class CyclingActivityRepository {
     const timeRaw = data['time'];
     const cadenceRaw = data['cadence'];
 
-    const rawWatts = wattsRaw === undefined || wattsRaw === null ? undefined : readNumberArray(data, 'watts');
+    const rawWatts =
+      wattsRaw === undefined || wattsRaw === null
+        ? undefined
+        : readNumberArray(data, 'watts');
     const rawHeartrate =
-      heartrateRaw === undefined || heartrateRaw === null ? undefined : readNumberArray(data, 'heartrate');
-    const rawTime = timeRaw === undefined || timeRaw === null ? undefined : readNumberArray(data, 'time');
+      heartrateRaw === undefined || heartrateRaw === null
+        ? undefined
+        : readNumberArray(data, 'heartrate');
+    const rawTime =
+      timeRaw === undefined || timeRaw === null
+        ? undefined
+        : readNumberArray(data, 'time');
     const rawCadence =
-      cadenceRaw === undefined || cadenceRaw === null ? undefined : readNumberArray(data, 'cadence');
+      cadenceRaw === undefined || cadenceRaw === null
+        ? undefined
+        : readNumberArray(data, 'cadence');
 
     const watts = rawWatts === null ? null : rawWatts;
     const heartrate = rawHeartrate === null ? null : rawHeartrate;
@@ -355,7 +892,9 @@ export class CyclingActivityRepository {
       stravaActivityId === null ||
       sampleCount === null ||
       (wattsRaw !== undefined && wattsRaw !== null && watts === null) ||
-      (heartrateRaw !== undefined && heartrateRaw !== null && heartrate === null) ||
+      (heartrateRaw !== undefined &&
+        heartrateRaw !== null &&
+        heartrate === null) ||
       (timeRaw !== undefined && timeRaw !== null && time === null) ||
       (cadenceRaw !== undefined && cadenceRaw !== null && cadence === null) ||
       createdAt === null

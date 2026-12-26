@@ -47,6 +47,9 @@ pub struct Plan {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Spec {
+    /// Absent only on the bootstrap planner and pre-contract journal entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract: Option<TaskContract>,
     pub key: String,
     pub kind: Kind,
     pub objective: String,
@@ -117,6 +120,24 @@ fn valid_path(path: &str) -> bool {
 }
 
 impl Intent {
+    /// Interpret exact proposal text using the scheduler's canonical rules.
+    pub fn from_proposal(text: &str) -> Result<Self, String> {
+        let value = if text.trim_start().starts_with('{') {
+            serde_json::from_str::<Intent>(text).map_err(|_| "invalid structured proposal")?
+        } else {
+            Intent {
+                outcome: text.into(),
+                constraints: "Stay within the approved proposal.".into(),
+                criteria: BTreeSet::from([
+                    "Verify every requirement in the approved outcome.".into()
+                ]),
+                artifact: None,
+            }
+        };
+        value.validate()?;
+        Ok(value)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if blank(&self.outcome)
             || self.criteria.is_empty()
@@ -188,7 +209,10 @@ impl Policy {
                 return Err(format!("invalid runner: {name}"));
             }
         }
-        if self.planner.kind != Kind::Planning || !self.planner.deps.is_empty() {
+        if self.planner.kind != Kind::Planning
+            || !self.planner.deps.is_empty()
+            || self.planner.contract.is_some()
+        {
             return Err("expected independent planner".into());
         }
         self.planner.validate(self)
@@ -268,6 +292,9 @@ impl Plan {
         if self.tasks.is_empty() {
             return Err("empty plan".into());
         }
+        if self.tasks.iter().any(|task| task.contract.is_some()) {
+            self.validate_contracts(intent)?;
+        }
         let mut graph = BTreeMap::new();
         let mut covered = BTreeSet::new();
         for task in &self.tasks {
@@ -293,7 +320,7 @@ impl Plan {
 }
 
 // Iterative Kahn traversal avoids stack exhaustion on untrusted deep plans.
-fn check_dependencies(graph: &BTreeMap<&String, &Spec>) -> Result<(), String> {
+pub(super) fn check_dependencies(graph: &BTreeMap<&String, &Spec>) -> Result<(), String> {
     let mut dependents: BTreeMap<_, Vec<_>> = BTreeMap::new();
     let mut counts = BTreeMap::new();
     let mut ready = Vec::new();

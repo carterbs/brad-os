@@ -1,190 +1,185 @@
 import Foundation
 import BradOSCore
 
+private enum HealthHistorySyncFailure: Error {
+    case unavailable
+    case query
+    case history
+    case upload
+
+    var outcome: HealthSyncOutcome {
+        switch self {
+        case .unavailable: .unavailable
+        case .query: .failed(.query)
+        case .history: .failed(.history)
+        case .upload: .failed(.upload)
+        }
+    }
+}
+
+private struct HistoryBackfillState {
+    let key: String
+    let done: Bool
+    let shouldMark: Bool
+    let syncDays: Int
+}
+
 // MARK: - History Sync Methods
 
 extension HealthKitSyncService {
 
     /// Sync HRV history from HealthKit to Firebase in bulk.
     @discardableResult
-    func syncHRVHistory(days: Int? = nil) async -> Bool {
-        do {
-            let backfillDone = UserDefaults.standard.bool(forKey: hrvBackfillCompleteKey)
-            let syncDays = days ?? (backfillDone ? 7 : 3650)
-            let shouldMarkBackfill = days == nil
+    func syncHRVHistory(days: Int? = nil) async -> HealthSyncOutcome {
+        let backfill = backfillState(for: hrvBackfillCompleteKey, days: days)
 
-            let hkReadings = try await healthKitManager.fetchHRVHistory(days: syncDays)
-            guard !hkReadings.isEmpty else {
-                if shouldMarkBackfill && !backfillDone {
-                    UserDefaults.standard.set(true, forKey: hrvBackfillCompleteKey)
-                }
-                return true
-            }
+        let hkReadings: [HRVReading]
+        switch await readHistory(label: "HRV", query: {
+            try await healthKitManager.fetchHRVHistory(days: backfill.syncDays)
+        }) {
+        case .success(let readings): hkReadings = readings
+        case .failure(let failure): return failure.outcome
+        }
+        guard !hkReadings.isEmpty else {
+            markBackfillComplete(backfill)
+            return .successfulRead(sampleCount: 0, newEntryCount: 0)
+        }
 
-            let dailyReadings = aggregateByDate(hkReadings) { $0.valueMs }
-            let existingDates = days == nil ? try await existingHRVDates(days: syncDays) : []
+        let dailyReadings = aggregateByDate(hkReadings) { $0.valueMs }
+        let existingDates: Set<String>
+        switch await loadExistingDates(
+            label: "HRV",
+            days: days,
+            syncDays: backfill.syncDays,
+            fetch: existingHRVDates
+        ) {
+        case .success(let dates): existingDates = dates
+        case .failure(let failure): return failure.outcome
+        }
 
-            let newEntries = dailyReadings.compactMap { dateStr, values -> HRVSyncEntry? in
-                guard !existingDates.contains(dateStr) else { return nil }
-                let avg = values.reduce(0, +) / Double(values.count)
-                return HRVSyncEntry(
-                    date: dateStr,
-                    avgMs: avg,
-                    minMs: values.min() ?? avg,
-                    maxMs: values.max() ?? avg,
-                    sampleCount: values.count,
-                    source: "healthkit"
-                )
-            }
-
-            guard !newEntries.isEmpty else {
-                markBackfillComplete(
-                    forKey: hrvBackfillCompleteKey,
-                    done: backfillDone,
-                    shouldMark: shouldMarkBackfill
-                )
-                return true
-            }
-
-            let totalAdded = try await syncInBatches(newEntries) { batch in
-                try await APIClient.shared.syncHRVBulk(entries: batch)
-            }
-            DebugLogger.info("Synced \(totalAdded) HRV entries", attributes: ["source": "HealthKitSyncService"])
-            markBackfillComplete(
-                forKey: hrvBackfillCompleteKey,
-                done: backfillDone,
-                shouldMark: shouldMarkBackfill
+        let newEntries = dailyReadings.compactMap { dateStr, values -> HRVSyncEntry? in
+            guard !existingDates.contains(dateStr) else { return nil }
+            let avg = values.reduce(0, +) / Double(values.count)
+            return HRVSyncEntry(
+                date: dateStr,
+                avgMs: avg,
+                minMs: values.min() ?? avg,
+                maxMs: values.max() ?? avg,
+                sampleCount: values.count,
+                source: "healthkit"
             )
-            return true
-        } catch {
-            DebugLogger.error("HRV sync failed (non-fatal): \(error)", attributes: ["source": "HealthKitSyncService"])
-            HealthKitBackgroundLogger.error(
-                "HRV delta sync failed: \(error.localizedDescription)"
-            )
-            return false
+        }
+
+        return await finishHistorySync(
+            label: "HRV",
+            sampleCount: hkReadings.count,
+            entries: newEntries,
+            backfill: backfill
+        ) { batch in
+            try await APIClient.shared.syncHRVBulk(entries: batch)
         }
     }
 
     /// Sync RHR history from HealthKit to Firebase in bulk.
     @discardableResult
-    func syncRHRHistory(days: Int? = nil) async -> Bool {
-        do {
-            let backfillDone = UserDefaults.standard.bool(forKey: rhrBackfillCompleteKey)
-            let syncDays = days ?? (backfillDone ? 7 : 3650)
-            let shouldMarkBackfill = days == nil
+    func syncRHRHistory(days: Int? = nil) async -> HealthSyncOutcome {
+        let backfill = backfillState(for: rhrBackfillCompleteKey, days: days)
 
-            let hkReadings = try await healthKitManager.fetchRHRHistory(days: syncDays)
-            guard !hkReadings.isEmpty else {
-                markBackfillComplete(
-                    forKey: rhrBackfillCompleteKey,
-                    done: backfillDone,
-                    shouldMark: shouldMarkBackfill
-                )
-                return true
-            }
+        let hkReadings: [RHRReading]
+        switch await readHistory(label: "RHR", query: {
+            try await healthKitManager.fetchRHRHistory(days: backfill.syncDays)
+        }) {
+        case .success(let readings): hkReadings = readings
+        case .failure(let failure): return failure.outcome
+        }
+        guard !hkReadings.isEmpty else {
+            markBackfillComplete(backfill)
+            return .successfulRead(sampleCount: 0, newEntryCount: 0)
+        }
 
-            let dailyReadings = aggregateByDate(hkReadings) { $0.valueBpm }
-            let existingDates = days == nil ? try await existingRHRDates(days: syncDays) : []
+        let dailyReadings = aggregateByDate(hkReadings) { $0.valueBpm }
+        let existingDates: Set<String>
+        switch await loadExistingDates(
+            label: "RHR",
+            days: days,
+            syncDays: backfill.syncDays,
+            fetch: existingRHRDates
+        ) {
+        case .success(let dates): existingDates = dates
+        case .failure(let failure): return failure.outcome
+        }
 
-            let newEntries = dailyReadings.compactMap { dateStr, values -> RHRSyncEntry? in
-                guard !existingDates.contains(dateStr) else { return nil }
-                let avg = values.reduce(0, +) / Double(values.count)
-                return RHRSyncEntry(
-                    date: dateStr,
-                    avgBpm: avg,
-                    sampleCount: values.count,
-                    source: "healthkit"
-                )
-            }
-
-            guard !newEntries.isEmpty else {
-                markBackfillComplete(
-                    forKey: rhrBackfillCompleteKey,
-                    done: backfillDone,
-                    shouldMark: shouldMarkBackfill
-                )
-                return true
-            }
-
-            let totalAdded = try await syncInBatches(newEntries) { batch in
-                try await APIClient.shared.syncRHRBulk(entries: batch)
-            }
-            DebugLogger.info("Synced \(totalAdded) RHR entries", attributes: ["source": "HealthKitSyncService"])
-            markBackfillComplete(
-                forKey: rhrBackfillCompleteKey,
-                done: backfillDone,
-                shouldMark: shouldMarkBackfill
+        let newEntries = dailyReadings.compactMap { dateStr, values -> RHRSyncEntry? in
+            guard !existingDates.contains(dateStr) else { return nil }
+            let avg = values.reduce(0, +) / Double(values.count)
+            return RHRSyncEntry(
+                date: dateStr,
+                avgBpm: avg,
+                sampleCount: values.count,
+                source: "healthkit"
             )
-            return true
-        } catch {
-            DebugLogger.error("RHR sync failed (non-fatal): \(error)", attributes: ["source": "HealthKitSyncService"])
-            HealthKitBackgroundLogger.error(
-                "RHR delta sync failed: \(error.localizedDescription)"
-            )
-            return false
+        }
+
+        return await finishHistorySync(
+            label: "RHR",
+            sampleCount: hkReadings.count,
+            entries: newEntries,
+            backfill: backfill
+        ) { batch in
+            try await APIClient.shared.syncRHRBulk(entries: batch)
         }
     }
 
     /// Sync sleep history from HealthKit to Firebase in bulk.
     @discardableResult
-    func syncSleepHistory(days: Int? = nil) async -> Bool {
-        do {
-            let backfillDone = UserDefaults.standard.bool(forKey: sleepBackfillCompleteKey)
-            let syncDays = days ?? (backfillDone ? 7 : 3650)
-            let shouldMarkBackfill = days == nil
+    func syncSleepHistory(days: Int? = nil) async -> HealthSyncOutcome {
+        let backfill = backfillState(for: sleepBackfillCompleteKey, days: days)
 
-            let hkNights = try await healthKitManager.fetchSleepHistory(days: syncDays)
-            guard !hkNights.isEmpty else {
-                markBackfillComplete(
-                    forKey: sleepBackfillCompleteKey,
-                    done: backfillDone,
-                    shouldMark: shouldMarkBackfill
-                )
-                return true
-            }
+        let hkNights: [(date: String, metrics: SleepMetrics)]
+        switch await readHistory(label: "Sleep", query: {
+            try await healthKitManager.fetchSleepHistory(days: backfill.syncDays)
+        }) {
+        case .success(let nights): hkNights = nights
+        case .failure(let failure): return failure.outcome
+        }
+        guard !hkNights.isEmpty else {
+            markBackfillComplete(backfill)
+            return .successfulRead(sampleCount: 0, newEntryCount: 0)
+        }
 
-            let existingDates = days == nil ? try await existingSleepDates(days: syncDays) : []
+        let existingDates: Set<String>
+        switch await loadExistingDates(
+            label: "Sleep",
+            days: days,
+            syncDays: backfill.syncDays,
+            fetch: existingSleepDates
+        ) {
+        case .success(let dates): existingDates = dates
+        case .failure(let failure): return failure.outcome
+        }
 
-            let newEntries = hkNights.compactMap { dateStr, metrics -> SleepSyncEntry? in
-                guard !existingDates.contains(dateStr), metrics.totalSleep > 0 else { return nil }
-                return SleepSyncEntry(
-                    date: dateStr,
-                    totalSleepMinutes: Int(metrics.totalSleep / 60),
-                    inBedMinutes: Int(metrics.inBed / 60),
-                    coreMinutes: Int(metrics.core / 60),
-                    deepMinutes: Int(metrics.deep / 60),
-                    remMinutes: Int(metrics.rem / 60),
-                    awakeMinutes: Int(metrics.awake / 60),
-                    sleepEfficiency: min(metrics.efficiency, 100),
-                    source: "healthkit"
-                )
-            }
-
-            guard !newEntries.isEmpty else {
-                markBackfillComplete(
-                    forKey: sleepBackfillCompleteKey,
-                    done: backfillDone,
-                    shouldMark: shouldMarkBackfill
-                )
-                return true
-            }
-
-            let totalAdded = try await syncInBatches(newEntries) { batch in
-                try await APIClient.shared.syncSleepBulk(entries: batch)
-            }
-            DebugLogger.info("Synced \(totalAdded) sleep entries", attributes: ["source": "HealthKitSyncService"])
-            markBackfillComplete(
-                forKey: sleepBackfillCompleteKey,
-                done: backfillDone,
-                shouldMark: shouldMarkBackfill
+        let newEntries = hkNights.compactMap { dateStr, metrics -> SleepSyncEntry? in
+            guard !existingDates.contains(dateStr), metrics.totalSleep > 0 else { return nil }
+            return SleepSyncEntry(
+                date: dateStr,
+                totalSleepMinutes: Int(metrics.totalSleep / 60),
+                inBedMinutes: Int(metrics.inBed / 60),
+                coreMinutes: Int(metrics.core / 60),
+                deepMinutes: Int(metrics.deep / 60),
+                remMinutes: Int(metrics.rem / 60),
+                awakeMinutes: Int(metrics.awake / 60),
+                sleepEfficiency: min(metrics.efficiency, 100),
+                source: "healthkit"
             )
-            return true
-        } catch {
-            DebugLogger.error("Sleep sync failed (non-fatal): \(error)", attributes: ["source": "HealthKitSyncService"])
-            HealthKitBackgroundLogger.error(
-                "Sleep delta sync failed: \(error.localizedDescription)"
-            )
-            return false
+        }
+
+        return await finishHistorySync(
+            label: "Sleep",
+            sampleCount: hkNights.count,
+            entries: newEntries,
+            backfill: backfill
+        ) { batch in
+            try await APIClient.shared.syncSleepBulk(entries: batch)
         }
     }
 
@@ -228,6 +223,77 @@ extension HealthKitSyncService {
     }
 
     // MARK: - Helpers
+
+    private func backfillState(for key: String, days: Int?) -> HistoryBackfillState {
+        let done = userDefaults.bool(forKey: key)
+        return HistoryBackfillState(
+            key: key,
+            done: done,
+            shouldMark: days == nil,
+            syncDays: days ?? (done ? 7 : 3650)
+        )
+    }
+
+    private func readHistory<Value>(
+        label: String,
+        query: () async throws -> Value
+    ) async -> Result<Value, HealthHistorySyncFailure> {
+        do {
+            return .success(try await query())
+        } catch HealthKitError.notAvailable {
+            return .failure(.unavailable)
+        } catch {
+            logHistorySyncFailure("\(label) query", error: error)
+            return .failure(.query)
+        }
+    }
+
+    private func loadExistingDates(
+        label: String,
+        days: Int?,
+        syncDays: Int,
+        fetch: (Int) async throws -> Set<String>
+    ) async -> Result<Set<String>, HealthHistorySyncFailure> {
+        guard days == nil else { return .success([]) }
+        do {
+            return .success(try await fetch(syncDays))
+        } catch {
+            logHistorySyncFailure("\(label) history lookup", error: error)
+            return .failure(.history)
+        }
+    }
+
+    private func finishHistorySync<Entry>(
+        label: String,
+        sampleCount: Int,
+        entries: [Entry],
+        backfill: HistoryBackfillState,
+        upload: ([Entry]) async throws -> Int
+    ) async -> HealthSyncOutcome {
+        guard !entries.isEmpty else {
+            markBackfillComplete(backfill)
+            return .successfulRead(sampleCount: sampleCount, newEntryCount: 0)
+        }
+
+        let totalAdded: Int
+        do {
+            totalAdded = try await syncInBatches(entries, upload: upload)
+        } catch {
+            logHistorySyncFailure("\(label) upload", error: error)
+            return .failed(.upload)
+        }
+
+        DebugLogger.info(
+            "Synced \(totalAdded) \(label) entries",
+            attributes: ["source": "HealthKitSyncService"]
+        )
+        markBackfillComplete(backfill)
+        return .successfulRead(
+            sampleCount: sampleCount,
+            newEntryCount: entries.count,
+            uploadedCount: totalAdded
+        )
+    }
 
     private func aggregateByDate<T>(
         _ readings: [T],
@@ -275,8 +341,21 @@ extension HealthKitSyncService {
 
     private func markBackfillComplete(forKey key: String, done: Bool, shouldMark: Bool) {
         if shouldMark && !done {
-            UserDefaults.standard.set(true, forKey: key)
+            userDefaults.set(true, forKey: key)
         }
+    }
+
+    private func markBackfillComplete(_ state: HistoryBackfillState) {
+        markBackfillComplete(
+            forKey: state.key,
+            done: state.done,
+            shouldMark: state.shouldMark
+        )
+    }
+
+    private func logHistorySyncFailure(_ label: String, error: Error) {
+        DebugLogger.error("\(label) failed (non-fatal): \(error)", attributes: ["source": "HealthKitSyncService"])
+        HealthKitBackgroundLogger.error("\(label) failed: \(error.localizedDescription)")
     }
 }
 

@@ -3,10 +3,10 @@ EXTENDS Naturals
 CONSTANT Strict
 VARIABLES src, tests, regression, evidence, phase, grant, decision
 vars == <<src,tests,regression,evidence,phase,grant,decision>>
-Init == /\ src \in 0..2 /\ tests \in 0..3
+Init == /\ src \in 0..3 /\ tests \in 0..3
         /\ regression \in 0..1 /\ evidence \in 0..1
         /\ phase = "submitted" /\ grant = FALSE /\ decision = <<>>
-Eligible == src <= 1 /\ tests \in 1..2 /\ regression = 1 /\ evidence = 1
+Eligible == src <= 2 /\ tests \in 1..2 /\ regression = 1 /\ evidence = 1
 Observe == /\ phase = "submitted"
            /\ grant' = (Eligible \/ ~Strict)
            /\ decision' = <<src, tests, regression, evidence, IF grant' THEN 1 ELSE 0>>
