@@ -76,6 +76,7 @@ impl Worker {
             run,
             head.trim(),
             lease.credential(),
+            None,
         )
         .unwrap();
         let registration = Registration::new(&root.join("interactive/socket"), command).unwrap();

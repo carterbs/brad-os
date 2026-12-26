@@ -14,6 +14,9 @@ use std::{
 
 #[path = "automatic.rs"]
 mod automatic;
+#[path = "certified.rs"]
+mod certified;
+pub(crate) use certified::persist_main_qa_clearance;
 #[cfg(test)]
 #[path = "tag_tests.rs"]
 mod tests;
@@ -27,6 +30,8 @@ struct Config {
     checks: Vec<RequiredCheck>,
     build: qa::MacBuildConfig,
     automatic: Option<automatic::Automatic>,
+    #[serde(default, deserialize_with = "certified::configured_path")]
+    certified_main: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,6 +195,8 @@ fn deliver(
     let tf = &c.build.testflight;
     let group = &tf.internal_group;
     let destination = destination(c);
+    let acceptance_qa =
+        certified::digest(c, &source.commit, &source.tree)?.unwrap_or_else(|| "not_run".into());
     let dir = &c.directory;
     let path = receipt_path(c, tag);
     let checkpoint = |r: &Receipt| save(dir, &path, r);
@@ -197,6 +204,11 @@ fn deliver(
         ci(&source.commit)?;
         if resolve()? != source {
             return Err("tag changed during delivery".to_string());
+        }
+        if certified::digest(c, &source.commit, &source.tree)?.unwrap_or_else(|| "not_run".into())
+            != acceptance_qa
+        {
+            return Err("Main QA clearance changed during delivery".into());
         }
         Ok(())
     };
@@ -210,6 +222,9 @@ fn deliver(
         Some(r) if r.tag != tag || r.source != source || r.destination != destination => {
             return Err("tag or destination changed; choose a new tag".into())
         }
+        Some(r) if r.acceptance_qa != acceptance_qa => {
+            return Err("Main QA clearance changed since delivery began".into());
+        }
         Some(r) if r.receipt.is_some() => return Ok(r),
         Some(r) => r,
         None => {
@@ -221,7 +236,7 @@ fn deliver(
                 destination,
                 version: tf.version.clone(),
                 number,
-                acceptance_qa: "not_run".into(),
+                acceptance_qa: acceptance_qa.clone(),
                 upload: WriteState::NotStarted,
                 build_id: None,
                 assignment: WriteState::NotStarted,
@@ -329,7 +344,8 @@ fn load(path: &Path) -> Result<Config, String> {
         }
         Ok(())
     };
-    private(path.parent().ok_or("missing host directory")?, true)?;
+    let trusted = path.parent().ok_or("missing host directory")?;
+    private(trusted, true)?;
     private(path, false)?;
     let c: Config =
         serde_json::from_slice(&fs::read(path).map_err(|_| "missing host configuration")?)
@@ -345,7 +361,7 @@ fn load(path: &Path) -> Result<Config, String> {
         || c.directory
             .canonicalize()
             .map_err(|_| "missing storage")?
-            .starts_with(root)
+            .starts_with(&root)
         || c.repository.split('/').count() != 2
         || c.repository.split('/').any(|part| {
             part.is_empty()
@@ -360,7 +376,14 @@ fn load(path: &Path) -> Result<Config, String> {
     {
         return Err("invalid host repository, storage or CI policy".into());
     }
+    certified::validate_config(&c, &root, trusted)?;
     Ok(c)
+}
+
+/// Read-only check for the configured host release policy. Candidate service
+/// health and a qualified baseline are checked separately at cutover.
+pub(crate) fn certified_main_enabled(path: &Path, repository: &str) -> bool {
+    load(path).is_ok_and(|c| c.repository == repository && c.certified_main.is_some())
 }
 
 fn pause(deadline: Instant) -> Result<(), String> {
@@ -400,7 +423,28 @@ fn wait_checks(
     }
 }
 
-fn execute(c: &Config, tag: &str, expected: Option<&Source>) -> Result<Receipt, String> {
+fn authorized_source(
+    c: &Config,
+    remote: &str,
+    tag: &str,
+    expected: Option<(&Source, Option<&str>)>,
+) -> Result<Source, String> {
+    let current = resolve(&c.root, remote, tag)?;
+    let clearance = certified::verify(c, remote, &current)?;
+    if let Some((pinned, verified_clearance)) = expected {
+        automatic::matches_source(&current, pinned)?;
+        if clearance.as_deref() != verified_clearance {
+            return Err("Main QA clearance changed before delivery".into());
+        }
+    }
+    Ok(current)
+}
+
+fn execute(
+    c: &Config,
+    tag: &str,
+    expected: Option<(&Source, Option<&str>)>,
+) -> Result<Receipt, String> {
     let remote = format!("https://github.com/{}.git", c.repository);
     let mut apple = testflight::LiveTestFlight::new(c.build.testflight.clone())?;
     let deadline = Instant::now() + Duration::from_secs(3600);
@@ -408,13 +452,7 @@ fn execute(c: &Config, tag: &str, expected: Option<&Source>) -> Result<Receipt, 
         c,
         tag,
         &mut apple,
-        || {
-            let current = resolve(&c.root, &remote, tag)?;
-            if let Some(pinned) = expected {
-                automatic::matches_source(&current, pinned)?;
-            }
-            Ok(current)
-        },
+        || authorized_source(c, &remote, tag, expected),
         |sha| wait_checks(c, sha, crate::factory::github::get, || pause(deadline)),
         |sha, number| archive(c, sha, number),
         || pause(deadline),

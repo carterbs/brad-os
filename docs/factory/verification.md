@@ -45,12 +45,21 @@ TLC 2.19 (5a47802), OpenJDK 21.0.13, breadth-first exploration with one worker p
 | Queue1 | 24,769 | 3,744 | 38 | Safety and OneWorker passed |
 | Queue2 | 100,617 | 13,728 | 38 | Safety and OneWorker passed |
 | Delivery | 11,537 | 1,888 | 23 | Safety passed |
+| CandidateQa | 111,828 | 31,724 | 46 | Ordered, ExactEvidence and Protected passed |
+| CandidateDrift | 1,801 | 572 | 18 | FreshAfterDrift, OutstandingWrite and Ownership passed |
+| CandidateBatchProof | 20,922 | 6,537 | 14 | CompleteReceipt, BoundArtifacts and CompleteClearance passed |
 
 [Queue](../../formal/factory/Queue.tla) has two issues, three tasks, a fixed A → B dependency, one retry and zero through two slots. Pending and Sent represent the two durable outbox stages. The provider moves independently during coordinator downtime. An uncertain launch remains Sent until observed. Stale and duplicate receipts leave state unchanged. The three reachable counts match the independent [Rust model](../../tools/dev-cli/src/factory/model.rs).
 
 [Blind](../../formal/factory/Blind.cfg) deliberately permits unsafe resend at capacity one. TLC returned invariant exit code 12 for OneWorker. The shortest counterexample agrees to issue 1, accepts its plan, reserves A, sends the launch, starts A remotely without acknowledging it and resends blindly. State 7 has one claim and two external workers. CI requires this failure and prints the trace. A tool failure or a passing negative control fails CI.
 
 [Delivery](../../formal/factory/Delivery.tla) permits two patch revisions on each of two issue branches and a batch threshold of two. A branch position represents a commit. The model retains parent witnesses, stale head and base evidence, first-parent order, frozen and tested revisions, uploads and tester access. Demand and quiet expiry share one early trigger. This model retains more history than the Rust abstraction, so their state counts differ.
+
+[CandidateQa](../../formal/factory/CandidateQa.tla) checks a confirmed integration prefix with three feature merges and an intervening maintenance commit. The batch cap of two exercises a full batch and a subsequent partial batch. QA reports bind to the candidate revision and attempt. A repair requires new QA, new CI and propagation to integration. Promotion records an intent before the protected main write and reconciles the exact result after a restart. The four negative controls skip an obligation, retain stale QA after repair, arm a promotion without passing evidence, and lose the promotion intent after the write. CI checks the expected invariant and transition for each counterexample. The model assumes trustworthy Git and evidence observations and a guarded main writer. It checks bounded safety independently of the Rust implementation.
+
+[CandidateDrift](../../formal/factory/CandidateDrift.tla) separates an ordinary integration append from a rewritten source prefix, a moved candidate ref and a changed main predecessor. A drift observation invalidates proof and CI while preserving ownership until an authenticated stop. A qualified replacement binds fresh evidence and retains the earlier promotion intent until authenticated readback resolves it. RetainedDriftQa preserves an old QA result after observation. DriftBeforeReconcile allows replacement with an unresolved protected write. DriftAbandonsOwner allows replacement while the prior run still owns the guest. All three must fail their named invariants. The model assumes trusted observations, a clean replacement merge and a protected compare-and-swap write.
+
+[CandidateBatchProof](../../formal/factory/CandidateBatchProof.tla) checks two ordered scenarios with three criteria across two guest attempts on one pinned build. The fixture reset is a trusted event between scenarios. A completed batch may contain inconclusive criteria and authenticated, scoped failures. Clearance requires every assigned criterion to pass in one isolated guest. PartialCandidateReceipt, MixedGuestReceipt, SharedCriterionArtifact and DirtyCandidateScenario fail at the matching evidence boundary. The model abstracts artifact contents and the simulator reset itself.
 
 ## Foreman escalation
 

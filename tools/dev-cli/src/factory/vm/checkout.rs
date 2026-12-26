@@ -25,6 +25,87 @@ pub(super) struct BoundCheckout {
     registration: PathBuf,
 }
 
+pub(super) struct Candidate {
+    tree: String,
+    scratch: PathBuf,
+    pin: File,
+}
+
+impl Candidate {
+    pub(super) fn new(root: &Path, tree: &str) -> io::Result<Self> {
+        let scratch = root.join("scratch");
+        let pin = open(
+            &scratch,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW,
+            Mode::empty(),
+        )?
+        .into();
+        let candidate = Self {
+            tree: tree.into(),
+            scratch,
+            pin,
+        };
+        candidate.scratch()?;
+        require(
+            crate::factory::github::valid_sha(tree),
+            "invalid candidate tree",
+        )?;
+        Ok(candidate)
+    }
+
+    pub(super) fn tree(&self) -> &str {
+        &self.tree
+    }
+
+    pub(super) fn scratch(&self) -> io::Result<&Path> {
+        let m = self.scratch.symlink_metadata()?;
+        let pin = self.pin.metadata()?;
+        require(
+            m.is_dir()
+                && m.uid() == rustix::process::geteuid().as_raw()
+                && m.mode() & 0o777 == 0o700
+                && (m.dev(), m.ino()) == (pin.dev(), pin.ino())
+                && self.scratch.canonicalize()? == self.scratch,
+            "invalid candidate scratch",
+        )?;
+        Ok(&self.scratch)
+    }
+}
+
+pub(super) fn pinned_git(repo: &Path) -> Command {
+    let mut git = Command::new("/usr/bin/git");
+    git.current_dir(repo)
+        .env_clear()
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .args(["-c", "core.fsmonitor=false"]);
+    git
+}
+
+pub(super) fn exact_tree(repo: &Path, tree: &str) -> io::Result<()> {
+    let mut git = pinned_git(repo);
+    let actual = git_output(
+        git.args(["rev-parse", "--verify", "HEAD^{tree}"]),
+        "candidate tree",
+    )?;
+    require(
+        actual == format!("{tree}\n").as_bytes(),
+        "wrong candidate tree",
+    )?;
+    for cached in [false, true] {
+        let mut git = pinned_git(repo);
+        git.args(["diff", "--quiet", "--no-ext-diff", "--no-textconv"]);
+        if cached {
+            git.arg("--cached");
+        }
+        git.args(["HEAD", "--"]);
+        git_output(&mut git, "clean candidate source")?;
+    }
+    Ok(())
+}
+
 fn metadata_line(path: &Path) -> io::Result<String> {
     let file: File = open(
         path,
@@ -245,5 +326,50 @@ pub(super) mod tests {
         assert!(assignment.verify().is_err());
         fs::set_permissions(root, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(assignment.bind().is_err());
+    }
+
+    #[test]
+    fn candidate_tree_requires_immutable_clean_checkout() {
+        let (_dir, assignment) = job();
+        let repo = assignment.root.join("worktree");
+        let path = repo.join("fixture");
+        let write = |text| fs::write(&path, text).unwrap();
+        write("committed");
+        git(&repo, &["add", "fixture"]);
+        git(&repo, &["commit", "-m", "fixture"]);
+        let tree = git(&repo, &["rev-parse", "HEAD^{tree}"]);
+        exact_tree(&repo, &tree).unwrap();
+        assert!(exact_tree(&repo, &"b".repeat(40)).is_err());
+        write("unstaged");
+        assert!(exact_tree(&repo, &tree).is_err());
+        git(&repo, &["add", "fixture"]);
+        write("committed");
+        assert!(exact_tree(&repo, &tree).is_err());
+        git(&repo, &["reset", "--hard"]);
+        exact_tree(&repo, &tree).unwrap();
+    }
+
+    #[test]
+    fn candidate_scratch_must_be_private_and_keep_its_inode() {
+        let (_dir, assignment) = job();
+        let root = assignment.root;
+        let scratch = root.join("scratch");
+        assert!(Candidate::new(&root, &"a".repeat(40)).is_err());
+        fs::create_dir(&scratch).unwrap();
+        fs::set_permissions(&scratch, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(Candidate::new(&root, "bad").is_err());
+        let candidate = Candidate::new(&root, &"a".repeat(40)).unwrap();
+        assert_eq!(candidate.scratch().unwrap(), scratch);
+        fs::set_permissions(&scratch, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(candidate.scratch().is_err());
+        let moved = root.join("moved-scratch");
+        fs::rename(&scratch, &moved).unwrap();
+        symlink(&moved, &scratch).unwrap();
+        assert!(candidate.scratch().is_err());
+        assert!(Candidate::new(&root, &"a".repeat(40)).is_err());
+        fs::remove_file(&scratch).unwrap();
+        fs::create_dir(&scratch).unwrap();
+        fs::set_permissions(&scratch, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(candidate.scratch().is_err());
     }
 }

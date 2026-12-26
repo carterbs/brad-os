@@ -2,6 +2,7 @@
 //! Only trusted adapters may construct provider observations and Dot commands.
 //! All deadlines are seconds on the recorded logical clock.
 pub mod agents;
+pub mod async_qa;
 pub mod backlog_report;
 pub mod codex;
 pub mod github;

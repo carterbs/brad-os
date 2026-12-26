@@ -351,6 +351,41 @@ fn host_only_one_argument_and_local_receipts() {
         write(&doc);
         assert!(archive(&cfg, "invalid", "1").is_err());
     }
+    let clearance = t.path().join("qa-clearance");
+    doc["certified_main"] = json!(null);
+    write(&doc);
+    assert!(!certified_main_enabled(&path, &c.repository));
+    doc["certified_main"] = json!("relative");
+    write(&doc);
+    assert!(load(&path).is_err());
+    doc["certified_main"] = json!(clearance);
+    write(&doc);
+    assert!(load(&path).is_err());
+    fs::create_dir(&clearance).unwrap();
+    fs::set_permissions(&clearance, fs::Permissions::from_mode(0o700)).unwrap();
+    doc["certified_main"] = json!(clearance.canonicalize().unwrap());
+    write(&doc);
+    assert!(certified_main_enabled(&path, &c.repository));
+    assert!(!certified_main_enabled(&path, "fixture/other"));
+    assert_eq!(load(&path).unwrap().release_branch(), "main");
+    let elsewhere = tempfile::tempdir().unwrap();
+    fs::set_permissions(elsewhere.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    doc["certified_main"] = json!(elsewhere.path().canonicalize().unwrap());
+    write(&doc);
+    assert!(load(&path)
+        .err()
+        .unwrap()
+        .contains("trusted host directory"));
+    let untrusted = c.root.join("qa-clearance");
+    fs::create_dir(&untrusted).unwrap();
+    fs::set_permissions(&untrusted, fs::Permissions::from_mode(0o700)).unwrap();
+    doc["certified_main"] = json!(untrusted.canonicalize().unwrap());
+    write(&doc);
+    assert!(load(&path).is_err());
+    doc.as_object_mut().unwrap().remove("certified_main");
+    write(&doc);
+    assert!(!certified_main_enabled(&path, &c.repository));
+    assert_eq!(load(&path).unwrap().release_branch(), "integration");
     doc["repository"] = json!("../wrong");
     write(&doc);
     assert!(load(&path).is_err());

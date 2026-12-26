@@ -7,9 +7,16 @@ mod telemetry;
 mod tests;
 
 pub(super) fn serve() -> io::Result<()> {
-    mcp::serve(None)
+    mcp::serve(None, None)
 }
-pub(super) fn assigned(issue: &str, run: &str, head: &str, dev: &str, ino: &str) -> io::Result<()> {
+pub(super) fn assigned(
+    issue: &str,
+    run: &str,
+    head: &str,
+    dev: &str,
+    ino: &str,
+    tree: Option<&str>,
+) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
     let parse = |s: &str| {
         s.parse::<u64>()
@@ -22,19 +29,23 @@ pub(super) fn assigned(issue: &str, run: &str, head: &str, dev: &str, ino: &str)
         (m.dev(), m.ino()) == (parse(dev)?, parse(ino)?),
         "job replaced",
     )?;
+    let candidate = tree
+        .map(|tree| checkout::Candidate::new(&root, tree))
+        .transpose()?;
     let assignment = checkout::Assignment {
         root,
         issue: parse(issue)?,
         run: parse(run)?,
         head: head.into(),
     };
-    mcp::serve(Some((assignment, pin)))
+    mcp::serve(Some((assignment, pin)), candidate)
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
     Inspect {},
+    Reset {},
     TapId { frame: u32, label: String },
     TapAt { frame: u32, x: f64, y: f64 },
     TypeFocused { frame: u32, text: String },
@@ -99,11 +110,20 @@ fn bounded(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
     Ok(data)
 }
 
+#[derive(Serialize)]
+struct Step {
+    index: u32,
+    command: Action,
+}
+
 fn exchange(folder: &Path, index: u32, command: Action) -> io::Result<Frame> {
-    let mut temp = tempfile::NamedTempFile::new_in(folder)?;
-    serde_json::to_writer(&mut temp, &command)?;
-    temp.persist_noclobber(folder.join(format!("request-{index}.json")))?;
     let hierarchy = folder.join(format!("tree-{index}.txt"));
+    let request = folder.join("request.json");
+    if !hierarchy.try_exists()? && !request.try_exists()? {
+        let mut temp = tempfile::NamedTempFile::new_in(folder)?;
+        serde_json::to_writer(&mut temp, &Step { index, command })?;
+        temp.persist_noclobber(request)?;
+    }
     let started = Instant::now();
     while !hierarchy.try_exists()? {
         require(
@@ -139,7 +159,7 @@ fn step_in(
     index: u32,
     job: &Path,
     phone: &Path,
-    resolve: impl FnOnce(&mut Command) -> io::Result<Vec<u8>>,
+    mut resolve: impl FnMut(&mut Command) -> io::Result<Vec<u8>>,
     input: impl Read,
     writer: impl Write,
 ) -> io::Result<()> {
@@ -156,22 +176,78 @@ fn step_in(
                 .all(|b| b.is_ascii_hexdigit() || b == b'-'),
         "invalid simulator identifier",
     )?;
-    let path = resolve(Command::new("/usr/bin/xcrun").args([
-        "simctl",
-        "get_app_container",
-        device.trim(),
-        "local.qa.Checks.xctrunner",
-        "data",
-    ]))?;
-    let folder = Path::new(std::str::from_utf8(&path).map_err(Error::other)?.trim()).join("tmp");
-    require(folder.is_absolute(), "invalid simulator container")?;
     let mut bytes = Vec::new();
     use io::BufRead;
     io::BufReader::new(input.take(4097)).read_until(b'\n', &mut bytes)?;
     require(bytes.len() <= 4096, "oversized action")?;
-    let command = action(&bytes)?;
+    let mut command = action(&bytes)?;
+    let reset = matches!(command, Action::Reset {});
+    if reset {
+        require(index > 0, "inspect before resetting")?;
+        reset_guest(
+            phone
+                .parent()
+                .ok_or(Error::other("invalid exploration directory"))?,
+            index,
+        )?;
+        command = Action::Inspect {};
+    }
+    let started = Instant::now();
+    let folder = loop {
+        let path = resolve(Command::new("/usr/bin/xcrun").args([
+            "simctl",
+            "get_app_container",
+            device.trim(),
+            "local.qa.Checks.xctrunner",
+            "data",
+        ]));
+        match path {
+            Err(_) if reset && started.elapsed() < Duration::from_secs(55) => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            other => {
+                let path = other?;
+                let folder =
+                    Path::new(std::str::from_utf8(&path).map_err(Error::other)?.trim()).join("tmp");
+                require(folder.is_absolute(), "invalid simulator container")?;
+                if reset && !folder.join("runner-ready").is_file() {
+                    require(
+                        started.elapsed() < Duration::from_secs(55),
+                        "fresh runner did not start",
+                    )?;
+                    std::thread::sleep(Duration::from_millis(200));
+                    continue;
+                }
+                break folder;
+            }
+        }
+    };
     serde_json::to_writer(writer, &exchange(&folder, index, command)?)?;
     Ok(())
+}
+
+fn reset_guest(work: &Path, index: u32) -> io::Result<()> {
+    let ready = work.join("reset-ready");
+    require(
+        !ready.try_exists()?,
+        "unexpected scenario reset acknowledgement",
+    )?;
+    let mut temp = tempfile::NamedTempFile::new_in(work)?;
+    write!(temp, "{index}")?;
+    temp.persist_noclobber(work.join("reset-request"))?;
+    let start = Instant::now();
+    while !ready.try_exists()? {
+        require(
+            start.elapsed() < Duration::from_secs(125),
+            "scenario reset timed out",
+        )?;
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    require(
+        fs::read_to_string(&ready)? == index.to_string(),
+        "wrong scenario reset acknowledgement",
+    )?;
+    fs::remove_file(ready)
 }
 
 pub(super) const CONTROL: &[u8] = b"\0factory-control-v1";
@@ -199,19 +275,22 @@ impl std::fmt::Display for StaleTree {
 impl std::error::Error for StaleTree {}
 
 fn control_with(lease: &str, dir: &Path, command: &str, repo: &Path) -> io::Result<()> {
+    control_for(lease, dir, command, repo, None)
+}
+
+fn control_for(
+    lease: &str,
+    dir: &Path,
+    command: &str,
+    repo: &Path,
+    pinned_tree: Option<&str>,
+) -> io::Result<()> {
     let session = fs::read_to_string(dir.join("session"))?;
     let tree = fs::read_to_string(dir.join("tree"))?;
     let command = action(command.as_bytes())?;
     // A stale build must still be releasable by its original owner.
     if !matches!(command, Action::Stop {}) {
-        let checked = git_output(
-            Command::new("/usr/bin/git")
-                .current_dir(repo)
-                .env_remove(ENV)
-                .arg("write-tree"),
-            "staged tree",
-        )?;
-        if checked != format!("{tree}\n").as_bytes() {
+        if source_tree(repo, pinned_tree)? != tree {
             return Err(Error::other(StaleTree));
         }
     }
@@ -266,15 +345,40 @@ pub(super) fn start(dir: &Path) -> io::Result<()> {
 }
 
 fn start_with(lease: &str, dir: &Path, repo: &Path) -> io::Result<()> {
-    let git = || {
-        let mut c = Command::new("/usr/bin/git");
-        c.current_dir(repo).env_remove(ENV);
-        c
+    start_for(lease, dir, repo, None)
+}
+
+fn source_tree(repo: &Path, pinned_tree: Option<&str>) -> io::Result<String> {
+    if let Some(tree) = pinned_tree {
+        checkout::exact_tree(repo, tree).map_err(|_| Error::other(StaleTree))?;
+        return Ok(tree.to_owned());
+    }
+    let result = git_output(
+        Command::new("/usr/bin/git")
+            .current_dir(repo)
+            .env_remove(ENV)
+            .arg("write-tree"),
+        "staged tree",
+    )?;
+    Ok(String::from_utf8(result)
+        .map_err(Error::other)?
+        .trim()
+        .to_owned())
+}
+
+fn start_for(lease: &str, dir: &Path, repo: &Path, pinned_tree: Option<&str>) -> io::Result<()> {
+    let tree = source_tree(repo, pinned_tree)?;
+    let mut git = if pinned_tree.is_some() {
+        checkout::pinned_git(repo)
+    } else {
+        let mut git = Command::new("/usr/bin/git");
+        git.current_dir(repo).env_remove(ENV);
+        git
     };
-    let tree = String::from_utf8(git_output(git().arg("write-tree"), "staged tree")?)
-        .map_err(Error::other)?;
-    let tree = tree.trim();
-    let archive = git_output(git().args(archive_args(tree, false)), "staged archive")?;
+    let archive = git_output(
+        git.args(archive_args(&tree, pinned_tree.is_some())),
+        "staged archive",
+    )?;
     require(archive.len() <= MAX_SOURCE, "archive too large")?;
     let mut nonce = [0; 16];
     File::open("/dev/urandom")?.read_exact(&mut nonce)?;
@@ -282,14 +386,14 @@ fn start_with(lease: &str, dir: &Path, repo: &Path) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     fs::DirBuilder::new().mode(0o700).create(dir)?;
     fs::write(dir.join("session"), &session)?;
-    fs::write(dir.join("tree"), tree)?;
+    fs::write(dir.join("tree"), &tree)?;
     fs::write(dir.join("next"), "0")?;
     let mut body = tempfile::NamedTempFile::new_in(dir)?;
     let marker = format!("\0factory-explore-v1 {session}");
     body.write_all(&(marker.len() as u32).to_be_bytes())?;
     body.write_all(marker.as_bytes())?;
     body.write_all(&archive)?;
-    let reply = send(lease, body.path(), tree)?;
+    let reply = send(lease, body.path(), &tree)?;
     require(reply == b"closed", "exploration interrupted")
 }
 
@@ -364,7 +468,7 @@ impl Controller<'_> {
         &self,
         queued: Instant,
         mut active: impl FnMut() -> bool,
-        mut step: impl FnMut(u32, &[u8]) -> io::Result<Vec<u8>>,
+        mut step: impl FnMut(u32, &[u8], Duration) -> io::Result<Vec<u8>>,
     ) -> io::Result<Vec<u8>> {
         let mut telemetry = telemetry::Telemetry::since(queued);
         let mut index = 0;
@@ -395,7 +499,15 @@ impl Controller<'_> {
                 broker::respond(stream, "409 Conflict", b"")?;
                 continue;
             }
-            let result = step(index, &serde_json::to_vec(&command)?);
+            let result = step(
+                index,
+                &serde_json::to_vec(&command)?,
+                Duration::from_secs(if matches!(command, Action::Reset {}) {
+                    215
+                } else {
+                    35
+                }),
+            );
             (self.check)()?;
             require(active() && self.connected(), "exploration ended")?;
             telemetry.record(index, &command, step_started.elapsed(), &result);

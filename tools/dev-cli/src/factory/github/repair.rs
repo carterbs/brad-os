@@ -2,6 +2,28 @@ use super::*;
 use crate::factory::QaRepair;
 use std::path::Path;
 
+/// Keep pure GitHub observations available to the replay and simulation paths.
+pub(super) fn require_host_proof(
+    state: &Snapshot,
+    effect: &Effect,
+    result: Option<Receipt>,
+    verify: impl FnOnce(&Snapshot, u64, &str) -> Result<bool, String>,
+) -> Result<Option<Receipt>, String> {
+    if let ("brados-live", Some(Receipt::PublishedRepair(commit, _))) =
+        (state.project.as_str(), &result)
+    {
+        let Effect::Publish { run, candidate, .. } = effect else {
+            return Err("unexpected extra-path publication".into());
+        };
+        if candidate != commit || !verify(state, *run, commit)? {
+            return Ok(Some(Receipt::Failed(
+                "extra-path repair requires exact-tree host VM evidence".into(),
+            )));
+        }
+    }
+    Ok(result)
+}
+
 impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
     pub(super) fn publication(
         &mut self,
@@ -174,6 +196,59 @@ mod tests {
         };
         api.publication(p, s, 2, &sha('b'))
     }
+    #[test]
+    fn live_extra_paths_require_proof_for_the_published_candidate() {
+        let (mut s, p, d, t) = sample();
+        let proof = observe(&s, &p, &d, &t);
+        let publish = Effect::Publish {
+            run: 2,
+            parent: sha('a'),
+            candidate: sha('b'),
+        };
+        for verified in [false, true] {
+            let got = require_host_proof(&s, &publish, proof.clone(), |_, run, commit| {
+                assert_eq!((run, commit), (2, sha('b').as_str()));
+                Ok(verified)
+            })
+            .unwrap();
+            assert_eq!(
+                matches!(got, Some(Receipt::PublishedRepair(_, _))),
+                verified
+            );
+            assert_eq!(matches!(got, Some(Receipt::Failed(_))), !verified);
+        }
+        let check = Effect::Check {
+            run: 2,
+            parent: sha('a'),
+        };
+        assert!(require_host_proof(&s, &check, proof.clone(), |_, _, _| unreachable!()).is_err());
+        let unrelated = Effect::Publish {
+            run: 2,
+            parent: sha('a'),
+            candidate: sha('d'),
+        };
+        assert!(matches!(
+            require_host_proof(&s, &unrelated, proof.clone(), |_, _, _| unreachable!()),
+            Ok(Some(Receipt::Failed(_)))
+        ));
+        assert!(
+            require_host_proof(&s, &publish, proof.clone(), |_, _, _| Err(
+                "receipt inaccessible".into()
+            ))
+            .is_err()
+        );
+        let scoped = Some(Receipt::Published(sha('b')));
+        assert_eq!(
+            require_host_proof(&s, &publish, scoped.clone(), |_, _, _| unreachable!()).unwrap(),
+            scoped
+        );
+        s.project = "demo".into();
+        assert_eq!(
+            require_host_proof(&s, &publish, proof.clone(), |_, _, _| unreachable!()).unwrap(),
+            proof
+        );
+    }
+
     #[test]
     fn scoped_repair_survives_replay_and_expires_on_revision() {
         let (mut s, p, d, t) = sample();

@@ -129,7 +129,7 @@ pub fn poll(
             )));
         }
     }
-    Ok(result)
+    repair::require_host_proof(state, effect, result, super::vm::proof::verified_required)
 }
 
 fn poll_with(

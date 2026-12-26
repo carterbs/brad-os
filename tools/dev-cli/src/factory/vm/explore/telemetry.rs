@@ -44,6 +44,7 @@ impl Telemetry {
     ) -> Value {
         let operation = match action {
             Action::Inspect {} => "inspect",
+            Action::Reset {} => "reset",
             Action::Tap { .. } => "tap",
             Action::TapAt { .. } => "tap_at",
             Action::TapId { .. } => "tap_id",
@@ -54,6 +55,7 @@ impl Telemetry {
         };
         let outcome = match result {
             Err(_) if index == 0 => "unavailable",
+            Err(_) if matches!(action, Action::Reset {}) => "reset_unconfirmed",
             Err(_) => "lost_response",
             Ok(_) if matches!(action, Action::Stop {}) => "closed",
             Ok(bytes) => frame_outcome(bytes),
@@ -86,8 +88,16 @@ fn frame_outcome(bytes: &[u8]) -> &'static str {
             .is_ok_and(|image| image.len() <= LIMIT && image.starts_with(b"\x89PNG\r\n\x1a\n"))
     {
         "invalid_frame"
-    } else if frame.hierarchy.starts_with("Action failed.") {
+    } else {
+        frame_status(&frame.hierarchy)
+    }
+}
+
+pub(super) fn frame_status(hierarchy: &str) -> &'static str {
+    if hierarchy.starts_with("Action failed.") {
         "action_failed"
+    } else if hierarchy.starts_with("Action unconfirmed.") {
+        "action_unconfirmed"
     } else {
         "frame"
     }
@@ -132,7 +142,33 @@ mod tests {
             stats.event(2, &inspect, latency, &error)["outcome"],
             "lost_response"
         );
+        let reset = stats.event(3, &Action::Reset {}, latency, &error);
+        assert_eq!(reset["action"], "reset");
+        assert_eq!(reset["outcome"], "reset_unconfirmed");
         stats.record(2, &Action::Stop {}, latency, &Ok(b"closed".to_vec()));
+    }
+
+    #[test]
+    fn unconfirmed_tap_stays_distinct_from_action_failure_or_a_frame() {
+        let mut stats = Telemetry::since(Instant::now());
+        let action = Action::TapId {
+            frame: 0,
+            label: "f0-1".into(),
+        };
+        let time = Duration::ZERO;
+        let unknown =
+            screen("Action unconfirmed. Tap dispatched with no observed accessibility change.");
+        let event = stats.event(1, &action, time, &unknown);
+        assert_eq!(event["outcome"], "action_unconfirmed");
+        assert!(event["first_screen_ms"].is_null());
+        assert_eq!(
+            frame_outcome(&screen("Action failed. target changed").unwrap()),
+            "action_failed"
+        );
+        assert_eq!(
+            frame_outcome(&screen("ordinary observation").unwrap()),
+            "frame"
+        );
     }
 
     #[test]

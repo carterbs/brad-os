@@ -6,10 +6,22 @@ mod package;
 mod qa;
 mod state;
 pub mod tag;
+pub(crate) use tag::{certified_main_enabled, persist_main_qa_clearance};
 mod testflight;
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+/// Written by the trusted promoter after observing the protected main update.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MainQaClearance {
+    pub repository: String,
+    pub commit: String,
+    pub tree: String,
+    pub candidate: String,
+    pub evidence_digest: String,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RequiredCheck {
     pub name: String,

@@ -13,6 +13,11 @@ final class Explore: XCTestCase {
         let text: String?
     }
 
+    struct Step: Decodable {
+        let index: UInt32
+        let command: Command
+    }
+
     enum Failure: Error { case invalidInput }
 
     @MainActor
@@ -21,39 +26,58 @@ final class Explore: XCTestCase {
         let app = XCUIApplication(bundleIdentifier: "com.bradcarter.brad-os")
         app.activate()
         let folder = FileManager.default.temporaryDirectory
-        let deadline = ProcessInfo.processInfo.systemUptime + 240
-        var index: UInt32 = 0
+        let deadline = ProcessInfo.processInfo.systemUptime + 1_200
+        // simctl can report the container before XCTest has finished
+        // installing the runner. Signal from inside the actual event loop.
+        try Data("ready".utf8).write(to: folder.appendingPathComponent("runner-ready"), options: .atomic)
+        var previous: UInt32?
         var targets: [String: Control] = [:]
         while ProcessInfo.processInfo.systemUptime < deadline {
-            let request = folder.appendingPathComponent("request-\(index).json")
+            let request = folder.appendingPathComponent("request.json")
             guard let data = try? Data(contentsOf: request) else {
                 RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
                 continue
             }
             try FileManager.default.removeItem(at: request)
-            let command = try JSONDecoder().decode(Command.self, from: data)
-            guard app.state == .runningForeground else { throw Failure.invalidInput }
-            var errorMessage = ""
-            do {
-                try perform(command, in: app, index: index, targets: targets)
-            } catch {
-                errorMessage = "Action failed. Inspect visible controls before retrying.\n"
+            let step = try JSONDecoder().decode(Step.self, from: data)
+            let index = step.index
+            let command = step.command
+            if let previous {
+                // Only the startup inspection can be retried after a lost response.
+                if index == previous && command.operation == "inspect" { continue }
+                guard index > previous && index - previous == 1 else { throw Failure.invalidInput }
+            } else {
+                guard command.operation == "inspect" else { throw Failure.invalidInput }
             }
-            targets = try capture(app, index: index, folder: folder, error: errorMessage)
-            index += 1
+            guard app.state == .runningForeground else { throw Failure.invalidInput }
+            let taps = ["tap", "tap_id", "tap_at"].contains(command.operation)
+            let beforeTap = taps ? try Control.visible(in: app.snapshot()) : nil
+            var errorMessage = ""
+            var tapPoint: CGVector? = nil
+            do {
+                tapPoint = try perform(command, in: app, index: index, targets: targets)
+            } catch {
+                errorMessage = "Action failed. Inspect the current screen before sending another action.\n"
+            }
+            targets = try capture(
+                app, index: index, folder: folder, error: errorMessage, beforeTap: beforeTap, tapPoint: tapPoint
+            )
+            previous = index
         }
         XCTFail("Exploration ended")
     }
 
     @MainActor
-    private func perform(_ command: Command, in app: XCUIApplication, index: UInt32, targets: [String: Control]) throws {
+    private func perform(
+        _ command: Command, in app: XCUIApplication, index: UInt32, targets: [String: Control]
+    ) throws -> CGVector? {
         switch command.operation {
         case "inspect": break
         case "tap_id":
             guard index > 0, command.frame == index - 1, let id = command.label, let target = targets[id] else {
                 throw Failure.invalidInput
             }
-            try target.tap(in: app)
+            return try target.tap(in: app)
         case "tap_at":
             guard let x = command.x, let y = command.y, x > 0, y > 0, x < 1, y < 1 else {
                 throw Failure.invalidInput
@@ -88,10 +112,14 @@ final class Explore: XCTestCase {
             }
         default: throw Failure.invalidInput
         }
+        return nil
     }
 
     @MainActor
-    private func capture(_ app: XCUIApplication, index: UInt32, folder: URL, error: String) throws -> [String: Control] {
+    private func capture(
+        _ app: XCUIApplication, index: UInt32, folder: URL, error: String,
+        beforeTap: [Control]?, tapPoint: CGVector?
+    ) throws -> [String: Control] {
         // Bracket the screenshot with cheap, bulk AX snapshots. During a transition
         // discard mismatched geometry instead of pairing pixels with a later tree.
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.8))
@@ -106,9 +134,17 @@ final class Explore: XCTestCase {
                 continue
             }
             guard let pixels = UIImage(data: png)?.cgImage else { throw Failure.invalidInput }
-            var tree = Data(error.utf8)
-            let header: [String: Any] = ["frame": index, "width": pixels.width, "height": pixels.height,
+            var notice = error
+            if notice.isEmpty, let beforeTap, beforeTap == after {
+                notice = "Action unconfirmed. Tap dispatched with no observed accessibility change. "
+                    + "Verify the expected behavior before sending another action.\n"
+            }
+            var tree = Data(notice.utf8)
+            var header: [String: Any] = ["frame": index, "width": pixels.width, "height": pixels.height,
                                          "boundsFormat": "x,y,width,height in PNG pixels from top left"]
+            if let tapPoint, index > 0 {
+                header["tapPoint"] = ["frame": index - 1, "x": tapPoint.dx, "y": tapPoint.dy]
+            }
             tree.append(try JSONSerialization.data(withJSONObject: header))
             tree.append(10)
             var targets: [String: Control] = [:]
@@ -168,7 +204,7 @@ private struct Control: Equatable {
     }
 
     @MainActor
-    func tap(in app: XCUIApplication) throws {
+    func tap(in app: XCUIApplication) throws -> CGVector {
         let name = [identifier, label, placeholder].first { !$0.isEmpty }
         guard enabled, let name, app.state == .runningForeground, app.frame == viewport else {
             throw Explore.Failure.invalidInput
@@ -176,9 +212,16 @@ private struct Control: Equatable {
         let query = app.descendants(matching: type).matching(identifier: name)
         guard query.count == 1 else { throw Explore.Failure.invalidInput }
         let element = query.element
-        guard element.isHittable, try Control(element.snapshot(), viewport: app.frame) == self,
-              app.state == .runningForeground else { throw Explore.Failure.invalidInput }
-        element.tap()
+        guard element.isHittable, try Control(element.snapshot(), viewport: viewport) == self,
+              app.state == .runningForeground, app.frame == viewport else { throw Explore.Failure.invalidInput }
+        let clipped = bounds.intersection(viewport)
+        guard !clipped.isEmpty, !clipped.isInfinite else { throw Explore.Failure.invalidInput }
+        let x = (clipped.midX - viewport.minX) / viewport.width
+        let y = (clipped.midY - viewport.minY) / viewport.height
+        guard x > 0, x < 1, y > 0, y < 1 else { throw Explore.Failure.invalidInput }
+        let point = CGVector(dx: x, dy: y)
+        app.coordinate(withNormalizedOffset: point).tap()
+        return point
     }
 
     private var role: String {

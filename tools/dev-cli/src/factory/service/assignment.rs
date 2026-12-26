@@ -3,6 +3,10 @@
 //! of superseded, repository-owned workflow text are replaced.
 use super::*;
 
+#[path = "async_contract.rs"]
+mod async_contract;
+pub(super) use async_contract::{forward_defects, live_post_merge_qa, post_merge_qa};
+
 const WORKER: &str = include_str!("../../../../../factory/prompts/worker.md");
 const INSPECTOR: &str = include_str!("../../../../../factory/prompts/inspector.md");
 const ASSIGNMENT: &str = include_str!("../../../../../factory/prompts/assignment.md");
@@ -98,7 +102,7 @@ pub(super) fn simulator(
     if !registered {
         return false;
     }
-    instructions.push_str("\nUse the assigned simulator MCP for interactive iPhone QA. For required or chosen iPhone UI testing, stage synthetic-only changes in checkpoint.job/worktree linked to checkpoint.job/source on your assigned branch. Call simulator_start and simulator_inspect. Match the screenshot to the current accessibility rows, prefer simulator_tap_id on a unique match and inspect again after each action. Call simulator_stop before editing or running final QA. If MCP is unavailable, report the blocker. Never substitute CLI exploration. The factory-vm journey is for separate final verification. MCP observations cannot replace required screenshots, Core, hosted, Watch or other exact-tree checks.");
+    instructions.push_str("\nUse the assigned simulator MCP for interactive iPhone QA. For required or chosen iPhone UI testing, stage synthetic-only changes in checkpoint.job/worktree linked to checkpoint.job/source on your assigned branch. Call simulator_start and simulator_inspect. Match the screenshot to the current accessibility rows, prefer simulator_tap_id on a unique match and inspect again after each action. Call simulator_stop before editing or running final QA. If simulator_start returns an approval rejection, report simulator_start_unavailable as an infrastructure blocker. If MCP is otherwise unavailable, report the blocker. Never substitute CLI exploration. The factory-vm journey is for separate final verification. MCP observations cannot replace required screenshots, Core, hosted, Watch or other exact-tree checks.");
     if let Some(vm) = prompt["local_vm"].as_str() {
         prompt["local_vm"] = json!(vm.replace("For this Code turn use the factory-vm command below for simulator verification.", "Use the factory-vm command below only for final verification.").replace("If required or chosen, follow the factory-vm instructions below.", "Use simulator MCP for interactive testing and the factory-vm instructions below only for final verification."));
     }

@@ -14,6 +14,8 @@ Start with the [operator CLI](../../tools/dev-cli/factory-cli.md) and [local ser
 
 Before changing Codex or the runtime boundary, follow the [App Server upgrade checklist](verification.md#codex-app-server-upgrades) and [worker signal contract](../../tools/dev-cli/factory-codex.md).
 
+See [post-merge simulator QA](async-qa.md) for the offline observer, batch policy and cutover prerequisites.
+
 ## Who does what
 
 The [foreman MCP server](../../factory/mcp/README.md) supports local stdio and journal replay. The diagram includes planned external services. Dot remains the owner's conversational foreman. The local service implements the SQLite queue, Codex dispatch and GitHub reconciliation. Host isolation, authenticated remote access, release execution and notification transport require separate provisioning.

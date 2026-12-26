@@ -106,7 +106,7 @@ cannot select a host window, device, shell command or network destination.
 One session occupies one exclusive guest. Its app state persists for up to
 four minutes of XCTest interaction within the twenty-minute guest operation
 limit. Stop promptly to release capacity. Wait for the original process to
-exit. Restart with a new directory to change builds or reset the scenario.
+exit. Use `simulator_reset` to erase the assigned simulator, restart synthetic services and obtain a fresh frame on the same build. Old frame IDs expire. Restart with a new directory to change builds.
 The broker checks the turn, lease, session, tree and sequence before acting.
 Exploration invalidates prior proof and cannot issue a receipt. Run the final
 repeatable journey in a fresh guest on the exact staged tree, including all

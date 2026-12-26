@@ -10,6 +10,7 @@ use std::{
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
+pub(in crate::factory) mod batch;
 mod broker;
 mod checkout;
 mod registration;
@@ -98,6 +99,9 @@ fn request(url: &str, body: &Path) -> io::Result<Vec<u8>> {
     send(url, body, &"a".repeat(40))
 }
 fn send(url: &str, body: &Path, tree: &str) -> io::Result<Vec<u8>> {
+    send_with_limit(url, body, tree, MAX_REPLY)
+}
+fn send_with_limit(url: &str, body: &Path, tree: &str, limit: usize) -> io::Result<Vec<u8>> {
     require(
         crate::factory::github::valid_sha(tree),
         "invalid source tree",
@@ -144,9 +148,9 @@ fn send(url: &str, body: &Path, tree: &str) -> io::Result<Vec<u8>> {
         .stdout
         .take()
         .unwrap()
-        .take(MAX_REPLY as u64 + 1)
+        .take(limit as u64 + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() > MAX_REPLY {
+    if bytes.len() > limit {
         let _ = child.kill();
     }
     let status = child.wait()?;
@@ -169,7 +173,7 @@ fn send(url: &str, body: &Path, tree: &str) -> io::Result<Vec<u8>> {
         }
     }
     require(
-        status.success() && bytes.len() <= MAX_REPLY,
+        status.success() && bytes.len() <= limit,
         "VM unavailable or reply exceeded limit",
     )?;
     Ok(bytes)
@@ -281,9 +285,15 @@ fn archive_args(tree: &str, core: bool) -> Vec<&str> {
 }
 pub fn client(args: Vec<String>) -> io::Result<()> {
     match args.as_slice() {
+        [flag, manifest, output] if flag == "--candidate-batch" => {
+            return batch::run(Path::new(manifest), Path::new(output))
+        }
         [flag, path] if flag == "--mcp-relay" => return relay::connect(Path::new(path)),
         [flag, issue, run, head, dev, ino] if flag == "--assigned-mcp" => {
-            return explore::assigned(issue, run, head, dev, ino)
+            return explore::assigned(issue, run, head, dev, ino, None)
+        }
+        [flag, issue, run, head, dev, ino, tree] if flag == "--assigned-candidate-mcp" => {
+            return explore::assigned(issue, run, head, dev, ino, Some(tree))
         }
         [flag] if flag == "--mcp" => return explore::serve(),
         [flag, dir] if flag == "--explore" => return explore::start(Path::new(dir)),
@@ -295,8 +305,12 @@ pub fn client(args: Vec<String>) -> io::Result<()> {
         }
         _ => {}
     }
-    if args == ["--guest"] {
-        return guest::main();
+    match args.as_slice() {
+        [flag] if flag == "--guest" => return guest::main(),
+        [flag] if flag == "--guest-candidate" => return guest::candidate(),
+        [flag] if flag == "--guest-handoff" => return guest::handoff(),
+        [flag] if flag == "--guest-finish" => return guest::finish(),
+        _ => {}
     }
     println!("{}", preflight::SERVICES);
     let (test, dest, core, prior) = match args.as_slice() {
@@ -312,7 +326,7 @@ pub fn client(args: Vec<String>) -> io::Result<()> {
         }
         _ => {
             return Err(Error::other(
-                "usage: factory-vm --preflight Journey.swift | factory-vm Journey.swift NEW_EVIDENCE_DIRECTORY [--brados-core [--reuse-core PRIOR_DIRECTORY]]",
+                "usage: factory-vm --preflight Journey.swift | factory-vm Journey.swift NEW_EVIDENCE_DIRECTORY [--brados-core [--reuse-core PRIOR_DIRECTORY]] | factory-vm --candidate-batch Batch.json NEW_EVIDENCE_DIRECTORY",
             ))
         }
     };
@@ -495,14 +509,40 @@ pub(in crate::factory) mod integration {
             r#"#!/bin/sh
 echo "$@" >> operations
 if test "$1" = exec && test "$2" = -i; then
+    if test "$5" = --guest-finish; then
+        cat > warm-plan.json
+        test -s warm-plan.json && test -e warm-handoff || exit 4
+        cat supervised.json
+        exit 0
+    fi
     test "$5" = --guest-step || exit 2
-    test "$(cat)" = '{"operation":"inspect"}' || exit 3
-    echo '{"image":"iVBORw0KGgo=","hierarchy":"Profile"}'
+    case "$(cat)" in
+      '{"operation":"inspect"}')
+        echo '{"image":"iVBORw0KGgo=","hierarchy":"Profile"}' ;;
+      '{"operation":"reset"}')
+        test ! -e reset-fails || exit 3
+        echo '{"image":"iVBORw0KGgo=","hierarchy":"Today"}' ;;
+      *) exit 3 ;;
+    esac
     exit 0
 fi
 case "$1:$3" in
 run:*) exec /bin/sleep 30 ;;
 exec:*/factory-vm)
+  if test "$4" = --guest-candidate; then
+    touch warm-candidate-running
+    attempts=0
+    until test -e warm-handoff; do
+      attempts=$((attempts + 1))
+      test "$attempts" -lt 300 || exit 4
+      /bin/sleep 0.1
+    done
+    exit 0
+  elif test "$4" = --guest-handoff; then
+    test -e warm-candidate-running || exit 4
+    touch warm-handoff
+    exit 0
+  fi
   archive=$(find . -name source.tar.gz -print -quit)
   if test -e explore-run; then
     touch interactive-running
