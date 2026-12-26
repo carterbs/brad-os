@@ -905,7 +905,7 @@ impl Service {
             && verification.is_none()
             && private.is_none()
             && proposal.is_none()
-            && resume.is_none()
+            && (resume.is_none() || attempt.parent.is_some())
             && self.merge_enabled
             && self.host_delivery()
             && assignment::live_post_merge_qa(&state, run, &self.policy, profile);
@@ -982,7 +982,7 @@ impl Service {
                 .as_ref()
                 .filter(|_| !result::fresh_verifier(&state, run)),
             reserved.is_some(),
-            refresh || tools_only,
+            refresh || tools_only || post_merge_qa,
         );
         if review {
             let problem = self
