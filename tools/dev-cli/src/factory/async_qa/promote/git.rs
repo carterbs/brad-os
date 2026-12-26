@@ -48,7 +48,7 @@ pub(super) fn contains(repo: &Path, parent: &str, head: &str) -> Result<bool, St
     }
 }
 
-pub(super) fn object(repo: &Path, head: &str) -> Result<Commit, String> {
+pub(in crate::factory::async_qa) fn object(repo: &Path, head: &str) -> Result<Commit, String> {
     if !valid_sha(head) {
         return Err("invalid Git candidate identity".into());
     }

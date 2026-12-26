@@ -26,6 +26,75 @@ pub struct Consumer<'a> {
     pub receipts: &'a Path,
 }
 
+impl Coordinator {
+    // Resolve from the entire durable queue, including merges observed on a
+    // previous poll. Never fold unrelated arrivals into a frozen batch.
+    pub(super) fn reconcile_repairs(
+        &mut self,
+        repo: &Path,
+        snapshot: &Snapshot,
+    ) -> Result<(), String> {
+        use crate::factory::Phase;
+        let mut fixes = Vec::new();
+        for commit in self.queue.queued() {
+            let [item] = commit.obligations.as_slice() else {
+                continue;
+            };
+            let Some(digest) = self.defects.linked_repair(snapshot, item.issue) else {
+                continue;
+            };
+            let issue = snapshot
+                .issues
+                .get(&item.issue)
+                .ok_or("missing linked repair")?;
+            if issue.phase != Phase::Merged(commit.oid.clone()) {
+                continue;
+            }
+            if issue.head != item.implementation_head
+                || issue.digest != item.intent_digest
+                || issue.intent != item.intent
+            {
+                return Err("linked repair receipt changed".into());
+            }
+            fixes.push((commit.clone(), item.issue, digest));
+        }
+        for (commit, linked, digest) in fixes {
+            let base = self.candidate()?.head.clone();
+            let merged = promote::object(repo, &commit.oid)?;
+            if merged.tree != commit.tree || merged.parents.first() != Some(&commit.first_parent) {
+                return Err("repair merge no longer matches integration".into());
+            }
+            let (head, tree) = if commit.first_parent == base {
+                (commit.oid.clone(), commit.tree)
+            } else {
+                // An intervening feature must stay queued. Only the independently
+                // merged fix itself may extend the exact candidate here.
+                let branch = &snapshot.issues[&linked].head;
+                let fix = promote::object(repo, branch)?;
+                if merged.parents.get(1) != Some(branch) || fix.parents != [base.clone()] {
+                    return Err(
+                        "linked fix must extend the frozen candidate without unrelated changes"
+                            .into(),
+                    );
+                }
+                (branch.clone(), fix.tree)
+            };
+            let repair = Repair {
+                issue: self.defects.origin(&digest).ok_or("missing defect")?,
+                head,
+                tree,
+                first_parent: base,
+                defect_digest: digest,
+                forward_integration: commit.oid,
+            };
+            self.repair(repair, linked, snapshot, |a, b| {
+                promote::includes(repo, a, b)
+            })?;
+        }
+        Ok(())
+    }
+}
+
 impl Consumer<'_> {
     pub fn poll(&self, remote: &mut impl RemoteWriter, now: u64) -> Result<Next, String> {
         remote.protection()?;
@@ -85,6 +154,12 @@ impl Consumer<'_> {
                 return Err("concurrent QA poll".into());
             }
             current.enqueue(&delta, now)?;
+            if current.active_run.is_none()
+                && current.drift_fence.is_none()
+                && current.defects.awaiting_repair()
+            {
+                current.reconcile_repairs(self.repository, snapshot)?;
+            }
             let wait = if let Some(run) = current.active_run {
                 Some(Next::Assigned(run))
             } else if current.queue.active().is_none() {

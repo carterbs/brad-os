@@ -127,6 +127,13 @@ impl Defects {
         self.entries.values().any(|entry| entry.repair.is_none())
     }
 
+    pub(super) fn linked_repair(&self, state: &Snapshot, issue: u64) -> Option<String> {
+        self.entries.iter().find_map(|(digest, entry)| {
+            (entry.repair.is_none() && state.links.get(&entry.key(digest)) == Some(&issue))
+                .then(|| digest.clone())
+        })
+    }
+
     pub fn origin(&self, key: &str) -> Option<u64> {
         self.entries.get(key).map(|entry| entry.issue)
     }

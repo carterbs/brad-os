@@ -11,7 +11,7 @@ pub(super) fn includes(repo: &std::path::Path, a: &str, b: &str) -> Result<bool,
 mod github;
 mod local;
 pub use git::{carrier, carry_forward};
-pub(super) use git::{preserve_main, recompose};
+pub(super) use git::{object, preserve_main, recompose};
 pub use github::{Github, GithubWriter};
 pub use local::Local;
 

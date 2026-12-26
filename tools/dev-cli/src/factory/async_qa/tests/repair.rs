@@ -209,13 +209,57 @@ fn failed_candidate_requires_linked_repair_propagation_and_exact_reverification(
         forward_integration: integration,
     };
     assert!(qa.repair(fix.clone(), 8, &submitted, ancestry).is_err());
-    let approved = agree(&mut db, &pending, &submitted, &candidate.head);
+    let approved = agree(&mut db, &pending, &submitted, &forward_merge.oid);
     assert_eq!(approved, db.snapshot().unwrap());
     assert_eq!(approved.links[&pending.key], 8);
     assert!(qa.repair(fix.clone(), 8, &approved, ancestry).is_err());
     let intent = approved.issues[&8].intent.clone();
     forward_merge.obligations[0].intent_digest = hash(&intent);
     forward_merge.obligations[0].intent = intent;
+    // A separate branch from the frozen head can be merged after unrelated
+    // work. The candidate must include only the fix, never its merge parent.
+    let make = |parents: &[&str]| {
+        let mut args = vec![
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgSign=false",
+            "commit-tree",
+            &later.tree,
+        ];
+        for parent in parents {
+            args.extend(["-p", parent]);
+        }
+        git(&repo, &args, "independent work")
+    };
+    let other = make(&[&candidate.head]);
+    for valid in [false, true] {
+        let mut alternate: Coordinator = journal::read(root).unwrap().unwrap();
+        let mut adjacent = later.clone();
+        adjacent.first_parent = candidate.head.clone();
+        adjacent.oid = other.clone();
+        let mut merged = forward_merge.clone();
+        merged.first_parent = other.clone();
+        merged.tree = later.tree.clone();
+        merged.oid = if valid {
+            make(&[&other, &fix.head])
+        } else {
+            make(&[&other])
+        };
+        let mut receipt = approved.clone();
+        receipt.issues.get_mut(&8).unwrap().phase =
+            crate::factory::Phase::Merged(merged.oid.clone());
+        alternate.enqueue(&[adjacent, merged], 10).unwrap();
+        assert_eq!(alternate.reconcile_repairs(&repo, &receipt).is_ok(), valid);
+        if valid {
+            assert_eq!(alternate.candidate().unwrap().head, fix.head);
+            assert_eq!(alternate.candidate().unwrap().tree, fix.tree);
+        } else {
+            assert_eq!(alternate.candidate().unwrap(), &candidate);
+        }
+    }
     qa.enqueue(&[forward_merge, later], 10).unwrap();
     let mut wrong_scope = fix.clone();
     wrong_scope.issue = 3;
@@ -224,12 +268,30 @@ fn failed_candidate_requires_linked_repair_propagation_and_exact_reverification(
     unpropagated.forward_integration = candidate.head.clone();
     assert!(qa.repair(unpropagated, 8, &approved, ancestry).is_err());
     assert_eq!(qa.candidate().unwrap(), &candidate);
-    qa.repair(fix, 8, &approved, ancestry).unwrap();
     save(root, qa);
-
+    let consumer = pipeline::Consumer {
+        directory: root,
+        database: &db_path,
+        repository: &repo,
+        policy: &policy,
+        maintenance: &BTreeSet::new(),
+        receipts: receipts.path(),
+    };
+    let tip = remote.tip("integration").unwrap().unwrap();
+    let mut poll =
+        |snapshot| consumer.step(&mut remote, &tip, snapshot, 12, |_| panic!("old evidence"));
     assert!(matches!(
-        Coordinator::advance(root, &mut remote, None).unwrap(),
-        Progress::Action(Action::PublishRef(_))
+        poll(&approved).unwrap(),
+        pipeline::Next::Repair(_)
+    ));
+    let mut merged = approved.clone();
+    merged.issues.get_mut(&8).unwrap().phase = crate::factory::Phase::Merged(fix.head.clone());
+    let mut wrong = merged.clone();
+    wrong.issues.get_mut(&8).unwrap().head = candidate.head.clone();
+    assert!(poll(&wrong).is_err());
+    assert!(matches!(
+        poll(&merged).unwrap(),
+        pipeline::Next::Promotion(Progress::Action(Action::PublishRef(_)))
     ));
     assert!(matches!(
         Coordinator::advance(root, &mut remote, None).unwrap(),
