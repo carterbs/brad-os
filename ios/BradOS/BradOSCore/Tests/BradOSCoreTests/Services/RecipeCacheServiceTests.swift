@@ -222,6 +222,7 @@ private final class SpyAPIClient: APIClientProtocol, @unchecked Sendable {
     func updateExercise(id: String, name: String?, weightIncrement: Double?) async throws -> Exercise { throw notImplemented() }
     func deleteExercise(id: String) async throws { throw notImplemented() }
     func getExerciseHistory(id: String) async throws -> ExerciseHistory { throw notImplemented() }
+    func getPreviousExerciseSession(id: String, excludingWorkoutId: String) async throws -> PreviousExerciseSession? { throw notImplemented() }
     func getPlans() async throws -> [Plan] { throw notImplemented() }
     func getPlan(id: String) async throws -> Plan { throw notImplemented() }
     func createPlan(name: String, durationWeeks: Int) async throws -> Plan { throw notImplemented() }

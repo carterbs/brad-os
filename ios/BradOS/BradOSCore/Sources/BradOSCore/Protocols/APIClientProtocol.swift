@@ -57,6 +57,12 @@ public protocol APIClientProtocol: Sendable {
     /// Get exercise history
     func getExerciseHistory(id: String) async throws -> ExerciseHistory
 
+    /// Get the most recent completed exercise session, excluding the current workout.
+    func getPreviousExerciseSession(
+        id: String,
+        excludingWorkoutId: String
+    ) async throws -> PreviousExerciseSession?
+
     // MARK: - Plans
 
     /// Get all plans
@@ -203,4 +209,140 @@ public protocol APIClientProtocol: Sendable {
 
     /// Get sleep history entries
     func getSleepHistory(days: Int) async throws -> [SleepHistoryEntry]
+}
+
+/// In-memory workout behavior for previews and tests.
+public extension MockAPIClient {
+    // MARK: - Workouts
+
+    func getTodaysWorkout() async throws -> Workout? {
+        await simulateDelay()
+        try checkForError()
+        return mockWorkout
+    }
+
+    func getWorkout(id: String) async throws -> Workout {
+        await simulateDelay()
+        try checkForError()
+        guard let workout = mockWorkout else {
+            throw APIError.notFound("Workout \(id) not found")
+        }
+        return workout
+    }
+
+    func startWorkout(id: String) async throws -> Workout {
+        await simulateDelay()
+        try checkForError()
+        guard var workout = mockWorkout else {
+            throw APIError.notFound("Workout \(id) not found")
+        }
+        workout.status = .inProgress
+        workout.startedAt = Date()
+        mockWorkout = workout
+        return workout
+    }
+
+    func completeWorkout(id: String) async throws -> Workout {
+        await simulateDelay()
+        try checkForError()
+        guard var workout = mockWorkout else {
+            throw APIError.notFound("Workout \(id) not found")
+        }
+        workout.status = .completed
+        workout.completedAt = Date()
+        mockWorkout = workout
+        return workout
+    }
+
+    func skipWorkout(id: String) async throws -> Workout {
+        await simulateDelay()
+        try checkForError()
+        guard var workout = mockWorkout else {
+            throw APIError.notFound("Workout \(id) not found")
+        }
+        workout.status = .skipped
+        mockWorkout = workout
+        return workout
+    }
+
+    // MARK: - Workout Sets
+
+    func logSet(id: String, actualReps: Int, actualWeight: Double) async throws -> WorkoutSet {
+        await simulateDelay()
+        try checkForError()
+        return WorkoutSet(
+            id: id,
+            workoutId: "mock-workout-1",
+            exerciseId: "mock-exercise-1",
+            setNumber: 1,
+            targetReps: actualReps,
+            targetWeight: actualWeight,
+            actualReps: actualReps,
+            actualWeight: actualWeight,
+            status: .completed
+        )
+    }
+
+    func skipSet(id: String) async throws -> WorkoutSet {
+        await simulateDelay()
+        try checkForError()
+        return WorkoutSet(
+            id: id,
+            workoutId: "mock-workout-1",
+            exerciseId: "mock-exercise-1",
+            setNumber: 1,
+            targetReps: 10,
+            targetWeight: 100,
+            actualReps: nil,
+            actualWeight: nil,
+            status: .skipped
+        )
+    }
+
+    func unlogSet(id: String) async throws -> WorkoutSet {
+        await simulateDelay()
+        try checkForError()
+        return WorkoutSet(
+            id: id,
+            workoutId: "mock-workout-1",
+            exerciseId: "mock-exercise-1",
+            setNumber: 1,
+            targetReps: 10,
+            targetWeight: 100,
+            actualReps: nil,
+            actualWeight: nil,
+            status: .pending
+        )
+    }
+
+    func addSet(workoutId: String, exerciseId: String) async throws -> ModifySetCountResult {
+        await simulateDelay()
+        try checkForError()
+        let newSet = WorkoutSet(
+            id: "mock-set-\(UUID().uuidString.prefix(8))",
+            workoutId: workoutId,
+            exerciseId: exerciseId,
+            setNumber: 4,
+            targetReps: 10,
+            targetWeight: 100,
+            actualReps: nil,
+            actualWeight: nil,
+            status: .pending
+        )
+        return ModifySetCountResult(
+            currentWorkoutSet: newSet,
+            futureWorkoutsAffected: 5,
+            futureSetsModified: 5
+        )
+    }
+
+    func removeSet(workoutId: String, exerciseId: String) async throws -> ModifySetCountResult {
+        await simulateDelay()
+        try checkForError()
+        return ModifySetCountResult(
+            currentWorkoutSet: nil,
+            futureWorkoutsAffected: 5,
+            futureSetsModified: 5
+        )
+    }
 }

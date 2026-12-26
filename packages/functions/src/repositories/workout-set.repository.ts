@@ -5,6 +5,7 @@ import type {
   UpdateWorkoutSetDTO,
   WorkoutSetStatus,
   CompletedSetRow,
+  PreviousExerciseSession,
 } from '../shared.js';
 import { BaseRepository } from './base.repository.js';
 import { getCollectionName } from '../firebase.js';
@@ -219,6 +220,79 @@ export class WorkoutSetRepository extends BaseRepository<
         return this.parseEntity(doc.id, data);
       })
       .filter((set): set is WorkoutSet => set !== null);
+  }
+
+  async findPreviousCompletedSessionByExerciseId(
+    exerciseId: string,
+    excludedWorkoutId: string
+  ): Promise<PreviousExerciseSession | null> {
+    const snapshot = await this.collection
+      .where('exercise_id', '==', exerciseId)
+      .get();
+    const setsByWorkout = new Map<string, WorkoutSet[]>();
+
+    for (const doc of snapshot.docs) {
+      const data = doc.data();
+      if (!isRecord(data)) {
+        continue;
+      }
+      const set = this.parseEntity(doc.id, data);
+      if (set === null) {
+        continue;
+      }
+      const workoutSets = setsByWorkout.get(set.workout_id) ?? [];
+      workoutSets.push(set);
+      setsByWorkout.set(set.workout_id, workoutSets);
+    }
+
+    const workoutsCollection = this.db.collection(getCollectionName('workouts'));
+    const candidates = await Promise.all(
+      [...setsByWorkout.entries()].map(async ([workoutId, sets]) => {
+        if (workoutId === excludedWorkoutId) {
+          return null;
+        }
+
+        const workoutDoc = await workoutsCollection.doc(workoutId).get();
+        const data = workoutDoc.data();
+        if (!workoutDoc.exists || !isRecord(data)) {
+          return null;
+        }
+        const workout = this.parseCompletedWorkoutSummary(data);
+        if (workout === null) {
+          return null;
+        }
+
+        return {
+          exercise_id: exerciseId,
+          workout_id: workoutId,
+          completed_at: workout.completed_at,
+          scheduled_date: workout.scheduled_date,
+          sets: sets
+            .sort((left, right) => left.set_number - right.set_number)
+            .map((set) => {
+              const hasRecordedValues =
+                set.status === 'completed' &&
+                set.actual_weight !== null &&
+                set.actual_reps !== null;
+              return {
+                set_number: set.set_number,
+                status: set.status,
+                actual_weight: hasRecordedValues ? set.actual_weight : null,
+                actual_reps: hasRecordedValues ? set.actual_reps : null,
+              };
+            }),
+        } satisfies PreviousExerciseSession;
+      })
+    );
+
+    return candidates
+      .filter((session): session is PreviousExerciseSession => session !== null)
+      .sort((left, right) => {
+        const leftDate = left.completed_at ?? left.scheduled_date;
+        const rightDate = right.completed_at ?? right.scheduled_date;
+        const dateOrder = rightDate.localeCompare(leftDate);
+        return dateOrder !== 0 ? dateOrder : right.workout_id.localeCompare(left.workout_id);
+      })[0] ?? null;
   }
 
   async findCompletedByExerciseId(exerciseId: string): Promise<CompletedSetRow[]> {

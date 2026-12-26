@@ -32,6 +32,7 @@ struct WorkoutView: View {
 
     // Most recent completed set by exercise ID, loaded independently of logging
     @State private var lastSetByExerciseID: [String: HistorySet] = [:]
+    @State private var previousSessionStateByExerciseID: [String: PreviousSessionReferenceState] = [:]
 
     // Full-screen timer overlay
     @State var showingTimerOverlay = false
@@ -142,14 +143,20 @@ struct WorkoutView: View {
         .task(id: workout?.id) {
             guard let exercises = workout?.exercises else {
                 lastSetByExerciseID = [:]
+                previousSessionStateByExerciseID = [:]
                 return
             }
 
             lastSetByExerciseID = [:]
+            previousSessionStateByExerciseID = [:]
             await loadLastSetReferences(for: exercises)
+            await loadPreviousSessionReferences(for: exercises, currentWorkoutID: workoutId)
         }
         .refreshable {
             await loadWorkout()
+            if let exercises = workout?.exercises {
+                await loadPreviousSessionReferences(for: exercises, currentWorkoutID: workoutId)
+            }
         }
         .alert("Complete Workout?", isPresented: $showingCompleteAlert) {
             Button("Cancel", role: .cancel) {}
@@ -368,6 +375,8 @@ struct WorkoutView: View {
                 ExerciseCard(
                     exercise: exercise,
                     lastSet: lastSetByExerciseID[exercise.exerciseId],
+                    currentWorkoutID: workoutId,
+                    previousSessionState: previousSessionStateByExerciseID[exercise.exerciseId] ?? PreviousSessionReferenceState(),
                     isEditable: workoutStatus == .inProgress,
                     localEdits: localSetEditsForExercise(exercise.exerciseId),
                     onSetEdited: { setId, weight, reps, editedField in
@@ -388,11 +397,55 @@ struct WorkoutView: View {
                     },
                     onRemoveSet: {
                         Task { await removeSet(exerciseId: exercise.exerciseId) }
+                    },
+                    onRetryPreviousSession: {
+                        Task {
+                            await loadPreviousSessionReference(
+                                for: exercise.exerciseId,
+                                excludingWorkoutID: workoutId
+                            )
+                        }
                     }
                 )
                 .id(exercise.exerciseId)
             }
         }
+    }
+
+    private func loadPreviousSessionReferences(
+        for exercises: [WorkoutExercise],
+        currentWorkoutID: String
+    ) async {
+        for exerciseID in Set(exercises.map(\.exerciseId)) {
+            guard !Task.isCancelled else { return }
+            await loadPreviousSessionReference(
+                for: exerciseID,
+                excludingWorkoutID: currentWorkoutID
+            )
+        }
+    }
+
+    private func loadPreviousSessionReference(
+        for exerciseID: String,
+        excludingWorkoutID: String
+    ) async {
+        var state = previousSessionStateByExerciseID[exerciseID] ?? PreviousSessionReferenceState()
+        state.beginLoading()
+        previousSessionStateByExerciseID[exerciseID] = state
+
+        do {
+            let session = try await apiClient.getPreviousExerciseSession(
+                id: exerciseID,
+                excludingWorkoutId: excludingWorkoutID
+            )
+            guard !Task.isCancelled else { return }
+            state.receive(session, for: exerciseID, excluding: excludingWorkoutID)
+        } catch {
+            guard !Task.isCancelled else { return }
+            state.markUnavailable()
+        }
+
+        previousSessionStateByExerciseID[exerciseID] = state
     }
 
     private func loadLastSetReferences(for exercises: [WorkoutExercise]) async {

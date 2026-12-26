@@ -52,6 +52,7 @@ final class SyntheticFixtureStore: @unchecked Sendable {
     private let lock = NSLock()
     private var workout: Workout
     private var mealSession: MealPlanSession
+    private var previousSessionFailuresRemaining = 0
 
     private init() {
         workout = Self.makeWorkout()
@@ -147,6 +148,12 @@ final class SyntheticFixtureStore: @unchecked Sendable {
             return Self.calendarData()
         case ("GET", let route) where route.hasPrefix("/exercises/") && route.hasSuffix("/history"):
             return Self.exerciseHistory(path: route)
+        case ("GET", let route) where route.hasPrefix("/exercises/") && route.hasSuffix("/previous-session"):
+            if previousSessionFailuresRemaining > 0 {
+                previousSessionFailuresRemaining -= 1
+                throw URLError(.timedOut)
+            }
+            return Self.previousExerciseSession(path: route)
         default:
             throw URLError(.unsupportedURL)
         }
@@ -157,6 +164,13 @@ final class SyntheticFixtureStore: @unchecked Sendable {
         defer { lock.unlock() }
         workout = Self.makeWorkout()
         mealSession = Self.makeMealSession()
+        previousSessionFailuresRemaining = 0
+    }
+
+    func failNextPreviousExerciseSessionRequest() {
+        lock.lock()
+        defer { lock.unlock() }
+        previousSessionFailuresRemaining += 1
     }
 
     private func updateSet(request: URLRequest, path: String) throws -> WorkoutSet {
@@ -331,6 +345,14 @@ final class SyntheticFixtureStore: @unchecked Sendable {
             WorkoutSet(
                 id: "synthetic-set-3", workoutId: workoutID, exerciseId: "synthetic-bench",
                 setNumber: 3, targetReps: 10, targetWeight: 135, status: .pending
+            ),
+            WorkoutSet(
+                id: "synthetic-set-4", workoutId: workoutID, exerciseId: "synthetic-bench",
+                setNumber: 4, targetReps: 10, targetWeight: 135, status: .pending
+            ),
+            WorkoutSet(
+                id: "synthetic-set-5", workoutId: workoutID, exerciseId: "synthetic-bench",
+                setNumber: 5, targetReps: 10, targetWeight: 135, status: .pending
             ),
         ]
         let exercise = WorkoutExercise(
@@ -524,6 +546,24 @@ final class SyntheticFixtureStore: @unchecked Sendable {
             exerciseName: "Bench Press",
             entries: [],
             personalRecord: nil
+        )
+    }
+
+    private static func previousExerciseSession(path: String) -> PreviousExerciseSession {
+        let components = path.split(separator: "/")
+        let exerciseId = components.count > 1 ? String(components[1]) : "synthetic-bench"
+        let now = Date()
+        let previousDate = Calendar.current.date(byAdding: .day, value: -1, to: now) ?? now
+        return PreviousExerciseSession(
+            exerciseId: exerciseId,
+            workoutId: "synthetic-previous-workout",
+            completedAt: previousDate,
+            scheduledDate: previousDate,
+            sets: [
+                PreviousExerciseSet(setNumber: 1, status: .completed, actualWeight: 130.5, actualReps: 10),
+                PreviousExerciseSet(setNumber: 2, status: .skipped, actualWeight: nil, actualReps: nil),
+                PreviousExerciseSet(setNumber: 3, status: .completed, actualWeight: 132.5, actualReps: 8),
+            ]
         )
     }
 

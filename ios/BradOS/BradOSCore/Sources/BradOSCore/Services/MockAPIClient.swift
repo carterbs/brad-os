@@ -24,6 +24,7 @@ public final class MockAPIClient: APIClientProtocol, @unchecked Sendable {
     public var mockActiveMesocycle: Mesocycle?
     public var mockMeditationStats: MeditationStats?
     public var mockExerciseHistory: ExerciseHistory?
+    public var mockPreviousExerciseSessions: [String: PreviousExerciseSession] = [:]
     public var calendarDataHandler: (@Sendable () async throws -> CalendarData)?
     public var mockCalendarData: CalendarData?
     public var mockBarcodes: [Barcode] = []
@@ -62,149 +63,16 @@ public final class MockAPIClient: APIClientProtocol, @unchecked Sendable {
 
     // MARK: - Helper Methods
 
-    private func simulateDelay() async {
+    func simulateDelay() async {
         if delay > 0 {
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
         }
     }
 
-    private func checkForError() throws {
+    func checkForError() throws {
         if shouldFail {
             throw mockError ?? APIError.internalError("Mock error for testing")
         }
-    }
-
-    // MARK: - Workouts
-
-    public func getTodaysWorkout() async throws -> Workout? {
-        await simulateDelay()
-        try checkForError()
-        return mockWorkout
-    }
-
-    public func getWorkout(id: String) async throws -> Workout {
-        await simulateDelay()
-        try checkForError()
-        guard let workout = mockWorkout else {
-            throw APIError.notFound("Workout \(id) not found")
-        }
-        return workout
-    }
-
-    public func startWorkout(id: String) async throws -> Workout {
-        await simulateDelay()
-        try checkForError()
-        guard var workout = mockWorkout else {
-            throw APIError.notFound("Workout \(id) not found")
-        }
-        workout.status = .inProgress
-        workout.startedAt = Date()
-        mockWorkout = workout
-        return workout
-    }
-
-    public func completeWorkout(id: String) async throws -> Workout {
-        await simulateDelay()
-        try checkForError()
-        guard var workout = mockWorkout else {
-            throw APIError.notFound("Workout \(id) not found")
-        }
-        workout.status = .completed
-        workout.completedAt = Date()
-        mockWorkout = workout
-        return workout
-    }
-
-    public func skipWorkout(id: String) async throws -> Workout {
-        await simulateDelay()
-        try checkForError()
-        guard var workout = mockWorkout else {
-            throw APIError.notFound("Workout \(id) not found")
-        }
-        workout.status = .skipped
-        mockWorkout = workout
-        return workout
-    }
-
-    // MARK: - Workout Sets
-
-    public func logSet(id: String, actualReps: Int, actualWeight: Double) async throws -> WorkoutSet {
-        await simulateDelay()
-        try checkForError()
-        return WorkoutSet(
-            id: id,
-            workoutId: "mock-workout-1",
-            exerciseId: "mock-exercise-1",
-            setNumber: 1,
-            targetReps: actualReps,
-            targetWeight: actualWeight,
-            actualReps: actualReps,
-            actualWeight: actualWeight,
-            status: .completed
-        )
-    }
-
-    public func skipSet(id: String) async throws -> WorkoutSet {
-        await simulateDelay()
-        try checkForError()
-        return WorkoutSet(
-            id: id,
-            workoutId: "mock-workout-1",
-            exerciseId: "mock-exercise-1",
-            setNumber: 1,
-            targetReps: 10,
-            targetWeight: 100,
-            actualReps: nil,
-            actualWeight: nil,
-            status: .skipped
-        )
-    }
-
-    public func unlogSet(id: String) async throws -> WorkoutSet {
-        await simulateDelay()
-        try checkForError()
-        return WorkoutSet(
-            id: id,
-            workoutId: "mock-workout-1",
-            exerciseId: "mock-exercise-1",
-            setNumber: 1,
-            targetReps: 10,
-            targetWeight: 100,
-            actualReps: nil,
-            actualWeight: nil,
-            status: .pending
-        )
-    }
-
-    public func addSet(workoutId: String, exerciseId: String) async throws -> ModifySetCountResult {
-        await simulateDelay()
-        try checkForError()
-        let newSet = WorkoutSet(
-            id: "mock-set-\(UUID().uuidString.prefix(8))",
-            workoutId: workoutId,
-            exerciseId: exerciseId,
-            setNumber: 4,
-            targetReps: 10,
-            targetWeight: 100,
-            actualReps: nil,
-            actualWeight: nil,
-            status: .pending
-        )
-        return ModifySetCountResult(
-            currentWorkoutSet: newSet,
-            futureWorkoutsAffected: 5,
-            futureSetsModified: 5
-        )
-    }
-
-    public func removeSet(workoutId: String, exerciseId: String) async throws -> ModifySetCountResult {
-        await simulateDelay()
-        try checkForError()
-        return ModifySetCountResult(
-            currentWorkoutSet: nil,
-            futureWorkoutsAffected: 5,
-            futureSetsModified: 5
-        )
     }
 
     // MARK: - Exercises
@@ -713,6 +581,19 @@ public final class MockAPIClient: APIClientProtocol, @unchecked Sendable {
 // MARK: - Preview Helpers
 
 public extension MockAPIClient {
+    func getPreviousExerciseSession(
+        id: String,
+        excludingWorkoutId: String
+    ) async throws -> PreviousExerciseSession? {
+        await simulateDelay()
+        try checkForError()
+        guard let session = mockPreviousExerciseSessions[id],
+              session.workoutId != excludingWorkoutId else {
+            return nil
+        }
+        return session
+    }
+
     /// Create a mock client with loading state simulation
     static func withDelay(_ seconds: TimeInterval) -> MockAPIClient {
         let client = MockAPIClient()

@@ -5,7 +5,7 @@ import { asyncHandler } from '../middleware/async-handler.js';
 import { createResourceRouter } from '../middleware/create-resource-router.js';
 import { ExerciseRepository } from '../repositories/exercise.repository.js';
 import { WorkoutSetRepository } from '../repositories/workout-set.repository.js';
-import type { ExerciseHistory, ExerciseHistoryEntry } from '../shared.js';
+import type { ExerciseHistory, ExerciseHistoryEntry, PreviousExerciseSession } from '../shared.js';
 import { getFirestoreDb } from '../firebase.js';
 
 let workoutSetRepo: WorkoutSetRepository | null = null;
@@ -31,6 +31,23 @@ export const exercisesApp = createResourceRouter({
     app.get('/custom', asyncHandler(async (_req: Request, res: Response, _next: NextFunction) => {
       const exercises = await getRouterRepo().findCustomExercises();
       res.json({ success: true, data: exercises });
+    }));
+
+    app.get('/:id/previous-session', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+      const id = req.params['id'] ?? '';
+      const exercise = await getRouterRepo().findById(id);
+      if (exercise === null) {
+        next(new NotFoundError('Exercise', id));
+        return;
+      }
+
+      const excludedWorkoutId = req.query['exclude_workout_id'];
+      const previousSession: PreviousExerciseSession | null =
+        await getWorkoutSetRepo().findPreviousCompletedSessionByExerciseId(
+          id,
+          typeof excludedWorkoutId === 'string' ? excludedWorkoutId : ''
+        );
+      res.json({ success: true, data: previousSession });
     }));
 
     app.get('/:id/history', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {

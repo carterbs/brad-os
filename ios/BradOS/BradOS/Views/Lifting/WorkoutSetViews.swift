@@ -17,6 +17,8 @@ enum EditedField {
 struct ExerciseCard: View {
     let exercise: WorkoutExercise
     let lastSet: HistorySet?
+    let currentWorkoutID: String
+    let previousSessionState: PreviousSessionReferenceState
     let isEditable: Bool
     let localEdits: [String: SetEditState]
     let onSetEdited: (String, Double, Int, EditedField) -> Void
@@ -25,10 +27,14 @@ struct ExerciseCard: View {
     let onSkipSet: (WorkoutSet) -> Void
     let onAddSet: () -> Void
     let onRemoveSet: () -> Void
+    let onRetryPreviousSession: () -> Void
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var isComparisonExpanded = false
+    @State private var showingComparisonSheet = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
-            // Header
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(exercise.exerciseName)
@@ -39,12 +45,7 @@ struct ExerciseCard: View {
                         .font(.caption)
                         .foregroundColor(Theme.textSecondary)
 
-                    if isEditable, let lastSet {
-                        Text("Last completed: \(formatWeight(lastSet.weight)) lbs × \(lastSet.reps) reps")
-                            .font(.caption)
-                            .foregroundColor(Theme.textSecondary)
-                            .monospacedDigit()
-                    }
+                    previousSessionDisclosure
                 }
 
                 Spacer()
@@ -58,50 +59,26 @@ struct ExerciseCard: View {
             Divider()
                 .background(Theme.divider)
 
-            // Sets
-            VStack(spacing: Theme.Spacing.space2) {
-                // Header row
-                HStack {
-                    Text("Set")
-                        .frame(width: 40)
-                    Text("Weight")
-                        .frame(maxWidth: .infinity)
-                    Text("Reps")
-                        .frame(maxWidth: .infinity)
-                    Text("")
-                        .frame(width: 44)
-                }
-                .font(.caption)
-                .foregroundColor(Theme.textSecondary)
+            if isComparisonExpanded && !dynamicTypeSize.isAccessibilitySize {
+                ViewThatFits(in: .horizontal) {
+                    setTable(showsPreviousColumn: true)
+                        .frame(minWidth: 300, alignment: .leading)
 
-                // Warm-up sets (visual reminder, non-interactive)
-                if !exercise.warmupSets.isEmpty {
-                    ForEach(exercise.warmupSets) { warmup in
-                        WarmupSetRow(warmupSet: warmup)
+                    VStack(alignment: .leading, spacing: Theme.Spacing.space3) {
+                        Button("View previous session in a sheet") {
+                            showingComparisonSheet = true
+                        }
+                        .font(.subheadline)
+                        .foregroundColor(Theme.interactivePrimary)
+                        .frame(minHeight: 44)
+
+                        setTable(showsPreviousColumn: false)
                     }
-
-                    Divider()
-                        .background(Theme.divider)
-                        .padding(.vertical, 2)
                 }
-
-                ForEach(exercise.sets, id: \.id) { workoutSet in
-                    SetRow(
-                        workoutSet: workoutSet,
-                        isEditable: isEditable,
-                        canLog: canLogSet(workoutSet),
-                        localEdit: localEdits[workoutSet.id],
-                        onEdited: { weight, reps, editedField in
-                            onSetEdited(workoutSet.id, weight, reps, editedField)
-                        },
-                        onLog: { onLogSet(workoutSet) },
-                        onUnlog: { onUnlogSet(workoutSet) },
-                        onSkip: { onSkipSet(workoutSet) }
-                    )
-                }
+            } else {
+                setTable(showsPreviousColumn: false)
             }
 
-            // Add/Remove Set Buttons
             if isEditable {
                 HStack(spacing: Theme.Spacing.space4) {
                     Button(action: onAddSet) {
@@ -112,6 +89,7 @@ struct ExerciseCard: View {
                         .font(.subheadline)
                         .foregroundColor(Theme.interactivePrimary)
                     }
+                    .frame(minHeight: 44)
 
                     Spacer()
 
@@ -124,11 +102,197 @@ struct ExerciseCard: View {
                             .font(.subheadline)
                             .foregroundColor(Theme.destructive)
                         }
+                        .frame(minHeight: 44)
                     }
                 }
             }
         }
         .daymarkSection(padding: Theme.Spacing.space4)
+        .sheet(isPresented: $showingComparisonSheet) {
+            PreviousExerciseSessionSheet(
+                exercise: exercise,
+                currentWorkoutId: currentWorkoutID,
+                state: previousSessionState,
+                onRetry: onRetryPreviousSession
+            )
+        }
+    }
+
+    private var previousSessionDisclosure: some View {
+        Button {
+            if dynamicTypeSize.isAccessibilitySize {
+                showingComparisonSheet = true
+            } else {
+                isComparisonExpanded.toggle()
+            }
+        } label: {
+            HStack(alignment: .top, spacing: Theme.Spacing.space2) {
+                Text(disclosureSummary)
+                    .font(.caption)
+                    .foregroundColor(Theme.textSecondary)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .monospacedDigit()
+
+                Spacer(minLength: 0)
+
+                Image(systemName: dynamicTypeSize.isAccessibilitySize ? "arrow.up.right.and.arrow.down.left" : (isComparisonExpanded ? "chevron.up" : "chevron.down"))
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(Theme.interactivePrimary)
+                    .padding(.top, 2)
+            }
+            .contentShape(Rectangle())
+            .frame(minHeight: 44, alignment: .leading)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("previous-session-disclosure-\(exercise.exerciseId)")
+        .accessibilityLabel(disclosureSummary)
+        .accessibilityValue(isComparisonExpanded ? "Expanded" : "Collapsed")
+        .accessibilityHint(
+            dynamicTypeSize.isAccessibilitySize
+                ? "Opens the previous-session comparison in a sheet."
+                : "Shows the previous completed session beside today's sets."
+        )
+    }
+
+    private var disclosureSummary: String {
+        if let session = validPreviousSession {
+            guard let previousSet = session.latestRecordedSet,
+                  let weight = previousSet.actualWeight,
+                  let reps = previousSet.actualReps else {
+                return "Last completed: no sets recorded"
+            }
+            return "Last completed: \(formatWeight(weight)) lbs × \(reps) reps"
+        }
+        if previousSessionState.isUnavailable {
+            if let lastSet {
+                return "Last completed: comparison unavailable; last recorded \(formatWeight(lastSet.weight)) lbs × \(lastSet.reps) reps"
+            }
+            return "Last completed: comparison unavailable"
+        }
+        if previousSessionState.isLoading {
+            return lastSet.map {
+                "Last completed: loading; last recorded \(formatWeight($0.weight)) lbs × \($0.reps) reps"
+            } ?? "Last completed: loading"
+        }
+        return "Last completed: no previous session"
+    }
+
+    private var validPreviousSession: PreviousExerciseSession? {
+        guard let session = previousSessionState.session,
+              session.exerciseId == exercise.exerciseId,
+              session.workoutId != currentWorkoutID else { return nil }
+        return session
+    }
+
+    @ViewBuilder
+    private func setTable(showsPreviousColumn: Bool) -> some View {
+        VStack(spacing: Theme.Spacing.space2) {
+            if showsPreviousColumn {
+                previousSessionStatus
+            }
+
+            HStack(spacing: showsPreviousColumn ? Theme.Spacing.space1 : Theme.Spacing.space2) {
+                Text("Set")
+                    .frame(width: 40)
+                if showsPreviousColumn {
+                    Text("Previous\n(lbs × reps)")
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(width: 84)
+                }
+                Text("Weight")
+                    .frame(maxWidth: .infinity, minHeight: 32)
+                Text("Reps")
+                    .frame(maxWidth: .infinity, minHeight: 32)
+                Text("")
+                    .frame(width: 44)
+            }
+            .font(.caption)
+            .foregroundColor(Theme.textSecondary)
+
+            if !exercise.warmupSets.isEmpty {
+                ForEach(exercise.warmupSets) { warmup in
+                    WarmupSetRow(warmupSet: warmup, showsPreviousColumn: showsPreviousColumn)
+                }
+
+                Divider()
+                    .background(Theme.divider)
+                    .padding(.vertical, 2)
+            }
+
+            ForEach(exercise.sets.sorted { $0.setNumber < $1.setNumber }, id: \.id) { workoutSet in
+                SetRow(
+                    workoutSet: workoutSet,
+                    isEditable: isEditable,
+                    canLog: canLogSet(workoutSet),
+                    localEdit: localEdits[workoutSet.id],
+                    showsPreviousColumn: showsPreviousColumn,
+                    previousSet: validPreviousSession?.set(forNumber: workoutSet.setNumber),
+                    onEdited: { weight, reps, editedField in
+                        onSetEdited(workoutSet.id, weight, reps, editedField)
+                    },
+                    onLog: { onLogSet(workoutSet) },
+                    onUnlog: { onUnlogSet(workoutSet) },
+                    onSkip: { onSkipSet(workoutSet) }
+                )
+            }
+
+            if showsPreviousColumn, let session = validPreviousSession {
+                let currentSetNumbers = Set(exercise.sets.map(\.setNumber))
+                let previousOnlySetNumbers = session
+                    .alignedSetNumbers(with: Array(currentSetNumbers))
+                    .filter { !currentSetNumbers.contains($0) }
+                ForEach(previousOnlySetNumbers, id: \.self) { setNumber in
+                    if let previousSet = session.set(forNumber: setNumber) {
+                        PreviousOnlySetRow(set: previousSet)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var previousSessionStatus: some View {
+        if let session = validPreviousSession {
+            VStack(alignment: .leading, spacing: Theme.Spacing.space1) {
+                Text("Previous session · \(session.sessionDate.formatted(date: .abbreviated, time: .omitted))")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(Theme.textPrimary)
+                    .accessibilityIdentifier("previous-session-date")
+                if previousSessionState.isUnavailable {
+                    Text("Refresh failed; showing the saved comparison from this session.")
+                        .font(.caption)
+                        .foregroundColor(Theme.textSecondary)
+                } else if previousSessionState.isLoading {
+                    Text("Refreshing saved comparison…")
+                        .font(.caption)
+                        .foregroundColor(Theme.textSecondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else if previousSessionState.isLoading {
+            Text("Loading previous session…")
+                .font(.caption)
+                .foregroundColor(Theme.textSecondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else if previousSessionState.isUnavailable {
+            VStack(alignment: .leading, spacing: Theme.Spacing.space1) {
+                Text("Previous-session comparison is unavailable.")
+                    .font(.caption)
+                    .foregroundColor(Theme.textSecondary)
+                Button("Try again", action: onRetryPreviousSession)
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(Theme.interactivePrimary)
+                    .frame(minHeight: 44)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            Text("No previous completed session for this exercise.")
+                .font(.caption)
+                .foregroundColor(Theme.textSecondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
     private var completedSets: Int {
@@ -136,23 +300,23 @@ struct ExerciseCard: View {
     }
 
     private var canRemoveSet: Bool {
-        // Can only remove if there's more than one set and at least one is pending
         exercise.sets.count > 1 && exercise.sets.contains { $0.status == .pending }
     }
 
     private func formatWeight(_ weight: Double) -> String {
         let formattedWeight = String(weight)
-        guard formattedWeight.hasSuffix(".0") else { return formattedWeight }
-        return String(formattedWeight.dropLast(2))
+        guard !formattedWeight.hasSuffix(".0") else {
+            return String(formattedWeight.dropLast(2))
+        }
+        return formattedWeight
     }
 
     /// Determines if a set can be logged - only the first pending set can be logged
     private func canLogSet(_ workoutSet: WorkoutSet) -> Bool {
         guard workoutSet.status == .pending else { return false }
-        // Find the first pending set number
         let firstPendingSetNumber = exercise.sets
             .filter { $0.status == .pending }
-            .map { $0.setNumber }
+            .map(\.setNumber)
             .min()
         return workoutSet.setNumber == firstPendingSetNumber
     }
@@ -164,6 +328,8 @@ struct SetRow: View {
     let isEditable: Bool
     let canLog: Bool
     let localEdit: SetEditState?
+    let showsPreviousColumn: Bool
+    let previousSet: PreviousExerciseSet?
     let onEdited: (Double, Int, EditedField) -> Void
     let onLog: () -> Void
     let onUnlog: () -> Void
@@ -177,7 +343,7 @@ struct SetRow: View {
     @State private var isUserEditingReps = false
 
     var body: some View {
-        HStack {
+        HStack(spacing: showsPreviousColumn ? Theme.Spacing.space1 : Theme.Spacing.space2) {
             // Set number with status indicator
             ZStack {
                 Circle()
@@ -192,6 +358,18 @@ struct SetRow: View {
             }
             .frame(width: 40)
 
+            if showsPreviousColumn {
+                Text(previousSet?.comparisonText ?? "—")
+                    .font(.caption)
+                    .foregroundColor(Theme.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(width: 84)
+                    .accessibilityLabel(
+                        "Set \(workoutSet.setNumber) previous: \(previousSet?.comparisonText ?? "no previous set")"
+                    )
+            }
+
             // Weight input
             TextField("Weight", text: $weightText, onEditingChanged: { editing in
                 isUserEditingWeight = editing
@@ -204,7 +382,8 @@ struct SetRow: View {
                 .background(inputBackground)
                 .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous))
                 .disabled(!canEdit)
-                .frame(maxWidth: .infinity)
+                .accessibilityIdentifier("workout-set-\(workoutSet.id)-weight")
+                .frame(minWidth: 48, maxWidth: .infinity)
                 .onChange(of: weightText) { _, newValue in
                     if isUserEditingWeight, let weight = Double(newValue) {
                         onEdited(weight, Int(repsText) ?? workoutSet.targetReps, .weight)
@@ -223,7 +402,8 @@ struct SetRow: View {
                 .background(inputBackground)
                 .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous))
                 .disabled(!canEdit)
-                .frame(maxWidth: .infinity)
+                .accessibilityIdentifier("workout-set-\(workoutSet.id)-reps")
+                .frame(minWidth: 48, maxWidth: .infinity)
                 .onChange(of: repsText) { _, newValue in
                     if isUserEditingReps, let reps = Int(newValue) {
                         onEdited(Double(weightText) ?? workoutSet.targetWeight, reps, .reps)
@@ -283,6 +463,8 @@ struct SetRow: View {
                     .font(.title2)
                     .foregroundColor(Theme.textSecondary)
             }
+            .accessibilityLabel("Log set \(workoutSet.setNumber)")
+            .accessibilityIdentifier("workout-set-\(workoutSet.id)-log")
             .frame(width: 44)
         } else if workoutSet.status == .pending && isEditable && !canLog {
             // Show disabled circle for pending sets that can't be logged yet
@@ -336,9 +518,10 @@ struct SetRow: View {
 /// Row displaying a warm-up set (non-interactive visual reminder)
 struct WarmupSetRow: View {
     let warmupSet: WarmupSet
+    let showsPreviousColumn: Bool
 
     var body: some View {
-        HStack {
+        HStack(spacing: showsPreviousColumn ? Theme.Spacing.space1 : Theme.Spacing.space2) {
             // "W" badge instead of set number
             ZStack {
                 Circle()
@@ -351,6 +534,16 @@ struct WarmupSetRow: View {
                     .foregroundColor(Theme.textSecondary)
             }
             .frame(width: 40)
+
+            if showsPreviousColumn {
+                Text("Warm-up")
+                    .font(.caption)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(width: 84)
+                    .frame(minHeight: Theme.Dimensions.inputHeight)
+                    .accessibilityLabel("Warm-up set, not included in previous-session comparison")
+            }
 
             // Weight (read-only)
             Text(formatWeight(warmupSet.targetWeight))
