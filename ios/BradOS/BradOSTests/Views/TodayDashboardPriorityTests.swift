@@ -74,10 +74,12 @@ struct ContentViewNavigationTests {
 
     @Test("meal widget links replace lifting navigation and repeat delivery")
     func mealWidgetLinkReplacesLiftingNavigation() throws {
-        let appState = AppState()
+        let cacheService = try makeScopedCacheService(environment: "https://api.example.test/api/dev")
+        let appState = AppState(mealPlanCacheService: cacheService)
         appState.selectedWorkoutId = "draft-workout"
         appState.isShowingLiftingContext = true
-        let url = try #require(URL(string: "brados://mealplan?date=2026-07-06&sessionId=widget-session"))
+        let scopeToken = try #require(cacheService.currentScopeToken())
+        let url = try #require(URL(string: "brados://mealplan?date=2026-07-06&sessionId=widget-session&scope=\(scopeToken)"))
 
         appState.openMealPlan(from: url)
         let firstDelivery = try #require(appState.mealPlanWidgetRouteDelivery)
@@ -97,6 +99,22 @@ struct ContentViewNavigationTests {
         #expect(appState.selectedWorkoutId == "draft-workout")
     }
 
+    @Test("widget links from a retired API environment do not navigate")
+    func oldEnvironmentWidgetLinkIsIgnored() throws {
+        let cacheService = try makeScopedCacheService(environment: "https://api.example.test/api/prod")
+        let oldToken = try #require(cacheService.currentScopeToken())
+        let appState = AppState(mealPlanCacheService: cacheService)
+        appState.selectedTab = .today
+        let oldURL = try #require(URL(string: "brados://mealplan?date=2026-07-06&sessionId=same-session&scope=\(oldToken)"))
+
+        #expect(cacheService.activate(scope: try makeCacheScope("https://api.example.test/api/dev")))
+        appState.openMealPlan(from: oldURL)
+
+        #expect(appState.selectedTab == .today)
+        #expect(appState.mealPlanWidgetRouteDelivery == nil)
+        #expect(!appState.isShowingMealPlan)
+    }
+
     @Test("unlinked launch restores lifting and stretch links retain the workout")
     func unlinkedLaunchRestoresLiftingAndStretchKeepsWorkout() {
         let appState = AppState()
@@ -110,6 +128,22 @@ struct ContentViewNavigationTests {
         #expect(appState.rootDestination == .stretch)
         #expect(!appState.isShowingLiftingContext)
         #expect(appState.selectedWorkoutId == "draft-workout")
+    }
+
+    private func makeScopedCacheService(environment: String) throws -> MealPlanCacheService {
+        let containerURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let service = MealPlanCacheService(containerURL: containerURL)
+        #expect(service.activate(scope: try makeCacheScope(environment)))
+        return service
+    }
+
+    private func makeCacheScope(_ environment: String) throws -> MealPlanCacheScope {
+        let apiBaseURL = try #require(URL(string: environment))
+        let scope = MealPlanCacheScope(
+            installationIdentifier: "51d1a6c4-727c-4b24-bf53-63e05d6a5e2b",
+            apiBaseURL: apiBaseURL
+        )
+        return try #require(scope)
     }
 }
 

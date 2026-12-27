@@ -51,6 +51,10 @@ struct MealPlanView: View {
                 guard hasFinishedInitialLoad, let delivery else { return }
                 applyMealPlanWidgetRoute(delivery)
             }
+            .onReceive(NotificationCenter.default.publisher(for: MealPlanCacheService.scopeDidChangeNotification)) { _ in
+                viewModel.resetForScopeChange()
+                widgetDaySelection = nil
+            }
         }
     }
 
@@ -131,17 +135,28 @@ struct MealPlanView: View {
                 .font(.body)
                 .foregroundColor(Theme.textSecondary)
 
-            Button(action: {
-                Task { await viewModel.generatePlan() }
-            }, label: {
-                HStack {
-                    Image(systemName: "sparkles")
-                    Text("Generate Plan")
-                }
-                .frame(maxWidth: .infinity)
-            })
-            .buttonStyle(PrimaryButtonStyle())
-            .padding(.top, Theme.Spacing.space2)
+            if viewModel.hasNoSavedData {
+                Text(viewModel.isOfflineWithoutSavedData
+                    ? "No saved meal plan is available on this device. Connect to check the current plan."
+                    : "No saved meal plan is available on this device. Connect to check the current plan or generate one.")
+                    .font(.subheadline)
+                    .foregroundColor(Theme.textSecondary)
+                    .accessibilityIdentifier("meal-plan-no-saved-data")
+            }
+
+            if !viewModel.isOfflineWithoutSavedData {
+                Button(action: {
+                    Task { await viewModel.generatePlan() }
+                }, label: {
+                    HStack {
+                        Image(systemName: "sparkles")
+                        Text("Generate Plan")
+                    }
+                    .frame(maxWidth: .infinity)
+                })
+                .buttonStyle(PrimaryButtonStyle())
+                .padding(.top, Theme.Spacing.space2)
+            }
 
             if let error = viewModel.error {
                 Text(error)
@@ -176,6 +191,8 @@ struct MealPlanView: View {
     private func sessionContent(_ session: MealPlanSession) -> some View {
         if session.isFinalized {
             finalizedContent(session)
+        } else if viewModel.isShowingCachedData {
+            cachedDraftContent
         } else {
             MealPlanEditingView(viewModel: viewModel)
         }
@@ -187,6 +204,7 @@ struct MealPlanView: View {
     private func finalizedContent(_: MealPlanSession) -> some View {
         ScrollView {
             VStack(spacing: 20) {
+                cacheStatusBanner
                 finalizedBadge
 
                 TodayFocusView(
@@ -194,16 +212,81 @@ struct MealPlanView: View {
                     changedSlots: viewModel.changedSlots,
                     prepAheadMealIds: viewModel.prepAheadMealIds,
                     widgetSelection: widgetDaySelection,
-                    recipeCache: viewModel.recipeCache
+                    recipeCache: viewModel.recipeCache,
+                    planWeekStartDate: viewModel.cachedSnapshot?.weekStartDate
                 )
 
-                SaveToGroceryListButton(viewModel: viewModel)
-
-                newPlanButton
+                if !viewModel.isShowingCachedData {
+                    SaveToGroceryListButton(viewModel: viewModel)
+                    newPlanButton
+                }
             }
             .padding(Theme.Spacing.space4)
             .padding(.bottom, Theme.Spacing.space7)
         }
+    }
+
+    @ViewBuilder
+    private var cachedDraftContent: some View {
+        ScrollView {
+            VStack(spacing: 20) {
+                cacheStatusBanner
+                TodayFocusView(
+                    plan: viewModel.visiblePlan,
+                    changedSlots: viewModel.changedSlots,
+                    prepAheadMealIds: viewModel.prepAheadMealIds,
+                    widgetSelection: widgetDaySelection,
+                    recipeCache: viewModel.recipeCache,
+                    planWeekStartDate: viewModel.cachedSnapshot?.weekStartDate
+                )
+            }
+            .padding(Theme.Spacing.space4)
+            .padding(.bottom, Theme.Spacing.space7)
+        }
+    }
+
+    @ViewBuilder
+    private var cacheStatusBanner: some View {
+        if viewModel.isShowingCachedData, let snapshot = viewModel.cachedSnapshot {
+            VStack(alignment: .leading, spacing: Theme.Spacing.space1) {
+                Label(
+                    viewModel.snapshotIsForCurrentWeek
+                        ? "Saved copy · last verified \(formatted(snapshot.verifiedAt))"
+                        : "Saved week of \(formattedWeek(snapshot.weekStartDate)) · no saved plan for this week",
+                    systemImage: "clock.arrow.circlepath"
+                )
+                .font(.caption.weight(.medium))
+                .foregroundColor(Theme.textSecondary)
+
+                if let error = viewModel.error {
+                    Text(error == "No meal plan found"
+                        ? "No current plan was returned. The saved plan is still available."
+                        : "Refresh failed. The saved plan is still available.")
+                        .font(.caption)
+                        .foregroundColor(Theme.textSecondary)
+                        .accessibilityLabel(error)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Theme.Spacing.space2)
+            .accessibilityIdentifier("meal-plan-cache-status")
+        }
+    }
+
+    private func formatted(_ date: Date) -> String {
+        DateFormatter.localizedString(from: date, dateStyle: .medium, timeStyle: .short)
+    }
+
+    private func formattedWeek(_ date: String?) -> String {
+        guard let date, MealPlanWeekDate.isValidMonday(date) else { return "an earlier week" }
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.locale = .current
+        formatter.dateFormat = "yyyy-MM-dd"
+        guard let parsed = formatter.date(from: date) else { return date }
+        formatter.setLocalizedDateFormatFromTemplate("MMM d")
+        return formatter.string(from: parsed)
     }
 
     // MARK: - Finalized Badge

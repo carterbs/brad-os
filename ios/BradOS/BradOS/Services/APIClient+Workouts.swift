@@ -199,6 +199,16 @@ extension APIClient: CompletedWorkoutSetCorrectionClient {
         try await get("/exercises/\(id)/history")
     }
 
+    func getPreviousExerciseSession(
+        id: String,
+        excludingWorkoutId: String
+    ) async throws -> PreviousExerciseSession? {
+        try await getOptional(
+            "/exercises/\(id)/previous-session",
+            queryItems: [URLQueryItem(name: "exclude_workout_id", value: excludingWorkoutId)]
+        )
+    }
+
     // MARK: - Plans
 
     func getPlans() async throws -> [Plan] {

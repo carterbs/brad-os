@@ -124,10 +124,7 @@ extension StravaConnectionView {
                     .background(Theme.strokeSubtle)
 
                 HStack {
-                    Text(
-                        "New rides will automatically sync to BradOS " +
-                        "as context for Today Coach."
-                    )
+                    Text("New rides automatically sync to BradOS and appear in your cycling history.")
                         .font(.caption)
                         .foregroundStyle(Theme.textSecondary)
                     Spacer()
@@ -156,7 +153,7 @@ extension StravaConnectionView {
                         Text(
                             isSyncing
                                 ? "Syncing..."
-                                : "Sync Historical Rides"
+                                : "Sync Now"
                         )
                         Spacer()
                     }
@@ -252,7 +249,7 @@ extension StravaConnectionView {
                     .font(.system(size: 48))
                     .foregroundColor(Color.orange)
 
-                Text("Connect Strava to give Today Coach context from your rides")
+                Text("Connect Strava to import rides and automatically sync new activities.")
                     .multilineTextAlignment(.center)
                     .foregroundStyle(Theme.textSecondary)
 

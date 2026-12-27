@@ -17,6 +17,7 @@ public class RecipeCacheService: ObservableObject {
 
     /// All recipes keyed by mealId
     private var recipesByMealId: [String: Recipe] = [:]
+    private var loadGeneration = 0
 
     private let apiClient: APIClientProtocol
 
@@ -31,10 +32,13 @@ public class RecipeCacheService: ObservableObject {
             return
         }
         log.info("[cache] loading ingredients + recipes from API…")
+        let requestGeneration = loadGeneration
 
         async let ingredientsResult = fetchIngredients()
         async let recipesResult = fetchRecipes()
         let (ingredientOutcome, recipeOutcome) = await (ingredientsResult, recipesResult)
+
+        guard requestGeneration == loadGeneration else { return }
 
         guard case .success(let loadedIngredients) = ingredientOutcome else {
             self.error = "Failed to load ingredient data"
@@ -120,5 +124,14 @@ public class RecipeCacheService: ObservableObject {
         }
         log.info("[tuples] produced \(results.count) ingredient tuples from \(mealIds.count) meals")
         return results
+    }
+
+    /// Retires in-memory recipe data and ignores loads started in the prior scope.
+    public func resetForScopeChange() {
+        loadGeneration += 1
+        ingredientsById = [:]
+        recipesByMealId = [:]
+        isLoaded = false
+        error = nil
     }
 }

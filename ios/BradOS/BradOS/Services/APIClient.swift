@@ -76,7 +76,7 @@ final class APIClient: APIClientProtocol {
         // Use a custom session that bypasses proxies for local network access
         if let session = session {
             self.session = session
-        } else if SyntheticQAConfiguration.isEnabled {
+        } else if SyntheticQAConfiguration.isEnabled || SyntheticQAConfiguration.isOfflineModeEnabled {
             let config = URLSessionConfiguration.ephemeral
             config.connectionProxyDictionary = [:]
             config.requestCachePolicy = .reloadIgnoringLocalCacheData

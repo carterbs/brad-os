@@ -17,6 +17,10 @@ final class SyntheticFixtureURLProtocol: URLProtocol {
     // swiftlint:enable static_over_final_class
 
     override func startLoading() {
+        if ProcessInfo.processInfo.environment["BRAD_OS_SYNTHETIC_OFFLINE"] == "1" {
+            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+            return
+        }
         do {
             let data = try SyntheticFixtureStore.shared.response(for: request)
             guard let url = request.url,
@@ -52,10 +56,13 @@ final class SyntheticFixtureStore: @unchecked Sendable {
     private let lock = NSLock()
     private var workout: Workout
     private var mealSession: MealPlanSession
+    private var cyclingSyncStatus: CyclingSyncStatus
+    private var previousSessionFailuresRemaining = 0
 
     private init() {
         workout = Self.makeWorkout()
         mealSession = Self.makeMealSession()
+        cyclingSyncStatus = Self.makeCyclingSyncStatus()
     }
 
     func response(for request: URLRequest) throws -> Data {
@@ -78,6 +85,9 @@ final class SyntheticFixtureStore: @unchecked Sendable {
         }
         if path.hasPrefix("/health-sync/") {
             return try healthResponse(method: method, path: path)
+        }
+        if path.hasPrefix("/cycling/") {
+            return try cyclingResponse(method: method, path: path)
         }
         return try auxiliaryResponse(method: method, path: path)
     }
@@ -133,6 +143,29 @@ final class SyntheticFixtureStore: @unchecked Sendable {
         }
     }
 
+    private func cyclingResponse(method: String, path: String) throws -> any Encodable {
+        switch (method, path) {
+        case ("GET", "/cycling/sync"):
+            return cyclingSyncStatus
+        case ("POST", "/cycling/sync"):
+            let timestamp = ISO8601DateFormatter().string(from: Date())
+            cyclingSyncStatus = CyclingSyncStatus(
+                lastAttemptAt: timestamp,
+                lastOutcome: "success",
+                lastError: nil,
+                lastSuccessfulImportAt: timestamp,
+                historyState: "available"
+            )
+            return CyclingSyncResponse(
+                imported: 2,
+                skipped: 1,
+                message: "Imported 2 activities, skipped 1 (synthetic fixture)."
+            )
+        default:
+            throw URLError(.unsupportedURL)
+        }
+    }
+
     private func auxiliaryResponse(method: String, path: String) throws -> any Encodable {
         switch (method, path) {
         case ("GET", "/stretch-sessions/latest"), ("GET", "/meditation-sessions/latest"):
@@ -147,6 +180,12 @@ final class SyntheticFixtureStore: @unchecked Sendable {
             return Self.calendarData()
         case ("GET", let route) where route.hasPrefix("/exercises/") && route.hasSuffix("/history"):
             return Self.exerciseHistory(path: route)
+        case ("GET", let route) where route.hasPrefix("/exercises/") && route.hasSuffix("/previous-session"):
+            if previousSessionFailuresRemaining > 0 {
+                previousSessionFailuresRemaining -= 1
+                throw URLError(.timedOut)
+            }
+            return Self.previousExerciseSession(path: route)
         default:
             throw URLError(.unsupportedURL)
         }
@@ -157,6 +196,14 @@ final class SyntheticFixtureStore: @unchecked Sendable {
         defer { lock.unlock() }
         workout = Self.makeWorkout()
         mealSession = Self.makeMealSession()
+        cyclingSyncStatus = Self.makeCyclingSyncStatus()
+        previousSessionFailuresRemaining = 0
+    }
+
+    func failNextPreviousExerciseSessionRequest() {
+        lock.lock()
+        defer { lock.unlock() }
+        previousSessionFailuresRemaining += 1
     }
 
     private func updateSet(request: URLRequest, path: String) throws -> WorkoutSet {
@@ -314,6 +361,18 @@ final class SyntheticFixtureStore: @unchecked Sendable {
         encoder.dateEncodingStrategy = .iso8601
         return try encoder.encode(Envelope(data: AnyEncodable(data)))
     }
+}
+
+extension SyntheticFixtureStore {
+    private static func makeCyclingSyncStatus() -> CyclingSyncStatus {
+        CyclingSyncStatus(
+            lastAttemptAt: nil,
+            lastOutcome: nil,
+            lastError: nil,
+            lastSuccessfulImportAt: nil,
+            historyState: "unknown"
+        )
+    }
 
     private static func makeWorkout() -> Workout {
         let now = Date()
@@ -331,6 +390,14 @@ final class SyntheticFixtureStore: @unchecked Sendable {
             WorkoutSet(
                 id: "synthetic-set-3", workoutId: workoutID, exerciseId: "synthetic-bench",
                 setNumber: 3, targetReps: 10, targetWeight: 135, status: .pending
+            ),
+            WorkoutSet(
+                id: "synthetic-set-4", workoutId: workoutID, exerciseId: "synthetic-bench",
+                setNumber: 4, targetReps: 10, targetWeight: 135, status: .pending
+            ),
+            WorkoutSet(
+                id: "synthetic-set-5", workoutId: workoutID, exerciseId: "synthetic-bench",
+                setNumber: 5, targetReps: 10, targetWeight: 135, status: .pending
             ),
         ]
         let exercise = WorkoutExercise(
@@ -524,6 +591,24 @@ final class SyntheticFixtureStore: @unchecked Sendable {
             exerciseName: "Bench Press",
             entries: [],
             personalRecord: nil
+        )
+    }
+
+    private static func previousExerciseSession(path: String) -> PreviousExerciseSession {
+        let components = path.split(separator: "/")
+        let exerciseId = components.count > 1 ? String(components[1]) : "synthetic-bench"
+        let now = Date()
+        let previousDate = Calendar.current.date(byAdding: .day, value: -1, to: now) ?? now
+        return PreviousExerciseSession(
+            exerciseId: exerciseId,
+            workoutId: "synthetic-previous-workout",
+            completedAt: previousDate,
+            scheduledDate: previousDate,
+            sets: [
+                PreviousExerciseSet(setNumber: 1, status: .completed, actualWeight: 130.5, actualReps: 10),
+                PreviousExerciseSet(setNumber: 2, status: .skipped, actualWeight: nil, actualReps: nil),
+                PreviousExerciseSet(setNumber: 3, status: .completed, actualWeight: 132.5, actualReps: 8),
+            ]
         )
     }
 
