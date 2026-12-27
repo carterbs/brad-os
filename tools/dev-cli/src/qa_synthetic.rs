@@ -694,35 +694,30 @@ pub fn launch_scenario<'a>(
         &artifact_dir,
         "simulator-install",
     )?;
-    let api_url = fixture_server.base_url.clone();
-    let launch_args = vec![
-        "simctl".to_string(),
-        "launch".to_string(),
-        "--terminate-running-process".to_string(),
-        "--environment".to_string(),
-        format!("BRAD_OS_API_URL={api_url}"),
-        "--environment".to_string(),
-        "BRAD_OS_OTEL_BASE_URL=http://127.0.0.1:4318".to_string(),
-        "--environment".to_string(),
-        "BRAD_OS_SKIP_SYSTEM_PROMPTS=1".to_string(),
-        "--environment".to_string(),
-        "BRAD_OS_SYNTHETIC_QA=YES".to_string(),
-        "--environment".to_string(),
-        "XCTestConfigurationFilePath=synthetic-qa".to_string(),
-        udid.clone(),
-        APP_BUNDLE_ID.to_string(),
-    ];
-    if let Err(error) = run_checked(
+    run_checked(
         runner,
         "xcrun",
-        launch_args,
+        vec![
+            "simctl".to_string(),
+            "launch".to_string(),
+            "--terminate-running-process".to_string(),
+            udid.clone(),
+            APP_BUNDLE_ID.to_string(),
+        ],
         Some(&project_dir),
-        &[],
+        &[
+            ("SIMCTL_CHILD_BRAD_OS_API_URL", &fixture_server.base_url),
+            (
+                "SIMCTL_CHILD_BRAD_OS_OTEL_BASE_URL",
+                "http://127.0.0.1:4318",
+            ),
+            ("SIMCTL_CHILD_BRAD_OS_SKIP_SYSTEM_PROMPTS", "1"),
+            ("SIMCTL_CHILD_BRAD_OS_SYNTHETIC_QA", "YES"),
+            ("SIMCTL_CHILD_XCTestConfigurationFilePath", "synthetic-qa"),
+        ],
         &artifact_dir,
         "simulator-launch",
-    ) {
-        return Err(error);
-    }
+    )?;
 
     // Keep the exact created simulator alive for interactive inspection. Dropping
     // the session shuts down and deletes only this UDID.
@@ -956,9 +951,38 @@ mod tests {
             vec![("BRAD_OS_SYNTHETIC_QA".into(), "YES".into())]
         );
         assert_eq!(calls[install_index].args[2], SYNTHETIC_UDID);
+        let launch_call = &calls[launch_index];
         assert_eq!(
-            calls[launch_index].args[calls[launch_index].args.len() - 2],
-            SYNTHETIC_UDID
+            launch_call.args,
+            [
+                "simctl",
+                "launch",
+                "--terminate-running-process",
+                SYNTHETIC_UDID,
+                APP_BUNDLE_ID
+            ]
+        );
+        assert_eq!(
+            launch_call.env,
+            vec![
+                (
+                    "SIMCTL_CHILD_BRAD_OS_API_URL".into(),
+                    session.fixture_server.as_ref().unwrap().base_url.clone()
+                ),
+                (
+                    "SIMCTL_CHILD_BRAD_OS_OTEL_BASE_URL".into(),
+                    "http://127.0.0.1:4318".into()
+                ),
+                (
+                    "SIMCTL_CHILD_BRAD_OS_SKIP_SYSTEM_PROMPTS".into(),
+                    "1".into()
+                ),
+                ("SIMCTL_CHILD_BRAD_OS_SYNTHETIC_QA".into(), "YES".into()),
+                (
+                    "SIMCTL_CHILD_XCTestConfigurationFilePath".into(),
+                    "synthetic-qa".into()
+                ),
+            ]
         );
         let ordered = commands(&calls);
         assert_eq!(
