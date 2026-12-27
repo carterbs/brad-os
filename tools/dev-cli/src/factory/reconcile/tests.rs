@@ -2132,6 +2132,54 @@ fn rejected_publication_remains_blocked_until_fresh_qa_assignment() {
         matches!(launched.pending.values().collect::<Vec<_>>().as_slice(),
         [Effect::Launch { run: 3, resume: None, head, .. }] if head == &request.candidate)
     );
+
+    let mut rejected = launched;
+    let attempt = rejected.runs.get_mut(&3).unwrap();
+    attempt.phase = RunPhase::Stopped("Submitted".into());
+    attempt.started = Some(1);
+    attempt.stopped = Some(2);
+    let binding = codex::Binding::new(3, "fresh".into(), "turn".into()).unwrap();
+    attempt.session = Some(serde_json::to_string(&binding).unwrap());
+    rejected
+        .issues
+        .get_mut(&1)
+        .unwrap()
+        .tasks
+        .get_mut(key)
+        .unwrap()
+        .status = Status::Blocked("rebuild candidate".into());
+    rejected
+        .assigned_sources
+        .insert(3, request.candidate.clone());
+    rejected.proofs.insert(
+        3,
+        TaskProof {
+            head: request.candidate.clone(),
+            tree: Some(request.tree.clone()),
+            observations: initial.proofs[&run].observations.clone(),
+        },
+    );
+    assert_eq!(rejected.recheck_receipt(Some(3)), Some(&request));
+    assert_eq!(rejected.stopped_recovery(1, key, 3), Some("guidance"));
+    let mut other_tree = rejected.clone();
+    other_tree.proofs.get_mut(&3).unwrap().tree = Some("4".repeat(40));
+    assert!(other_tree.recheck_receipt(Some(3)).is_none());
+    assert_eq!(other_tree.stopped_recovery(1, key, 3), None);
+    let mut other_source = rejected.clone();
+    other_source
+        .assigned_sources
+        .insert(3, request.head.clone());
+    assert!(other_source.recheck_receipt(Some(3)).is_none());
+    rejected
+        .reconciliations
+        .get_mut(&request.id)
+        .unwrap()
+        .request
+        .recheck
+        .as_mut()
+        .unwrap()
+        .published_conflict = None;
+    assert!(rejected.recheck_receipt(Some(3)).is_none());
 }
 
 #[test]
