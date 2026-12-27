@@ -102,6 +102,9 @@ fn prepare_with(
             retained.trim() == format!("{} {}", a.retained_tree, parent),
             "wrong retained tree or ancestry",
         )?;
+        if let Some(review) = &a.published_conflict {
+            return check_published_conflict(dir, r, a, review, parent, paths);
+        }
         for (from, to) in [(r.head.as_str(), parent), (parent, r.base.as_str())] {
             run(git(dir).args(["merge-base", "--is-ancestor", from, to]))?;
         }
@@ -178,6 +181,32 @@ fn prepare_with(
         }
     }
     check_paths(dir, from, &r.candidate, paths)
+}
+
+fn check_published_conflict(
+    dir: &Path,
+    r: &Request,
+    a: &Recheck,
+    review: &PublishedConflict,
+    retained_parent: &str,
+    paths: &BTreeSet<String>,
+) -> Result<(), String> {
+    let published_tree = run(git(dir).args(["show", "-s", "--format=%T", &a.published]))?;
+    require(
+        retained_parent == r.base
+            && a.retained_tree == r.tree
+            && published_tree.trim() == review.published_tree,
+        "wrong published or reviewed current-base tree",
+    )?;
+    check_paths(dir, &r.head, &a.published, paths)?;
+    let merge_base = exact_merge_base(dir, &a.published, &r.base)?;
+    let (raw, conflicts) = conflict_tree(dir, &a.published, &r.base, Some(&merge_base), paths)?;
+    require(
+        conflicts == review.conflicts && changed(dir, &raw, &r.candidate)? == conflicts,
+        "resolution differs outside the reviewed conflicting paths",
+    )?;
+    check_paths(dir, &r.base, &r.candidate, paths)?;
+    safe_modes(dir, r)
 }
 
 fn exact_merge_base(dir:&Path,head:&str,base:&str)->Result<String,String> {
@@ -319,8 +348,8 @@ fn safe_modes(dir:&Path,r:&Request)->Result<(),String>{
 }
 
 mod projection;
-use projection::{conflicts,projected_tree};
-pub(in crate::factory) use projection::{projection_preflight,published_preflight};
+use projection::{conflict_tree, conflicts, projected_tree};
+pub(in crate::factory) use projection::{projection_preflight, published_preflight};
 
 fn check_paths(dir: &Path, from: &str, to: &str, paths: &BTreeSet<String>) -> Result<(), String> {
     let diff = run(git(dir).args(["diff", "--no-renames", "--name-only", "-z", from, to]))?;

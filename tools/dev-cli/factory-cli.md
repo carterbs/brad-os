@@ -116,6 +116,14 @@ Use this host-only mode under the same authorized issue hold, drained mailbox, p
 4. The host conditionally advances only the existing issue ref from the published tip. An uncertain send stays fenced. The same request can confirm an observed resolution but cannot send again. Inspect the receipt, replay, current base and both histories before any separately authorized release of the hold. A changed base requires fresh assessment.
 5. Once released, use `live_resolve_stopped_task` for the exact blocked generation and check `live_get_request`. The successor keeps the parent link and receives a new thread with Worker QA v1. It must have a fresh local VM channel. Confirm an actual passing interaction journey, named screenshots, staged source identity and observations for the changed flow, failure case and nearby behavior. The reconciliation receipt supplies no QA credit.
 
+### Reconcile a published Code result rejected for QA metadata
+
+Use the retained recheck procedure with the current stopped `Submitted` run in both `run` and `published_run`. The Code task must have exhausted its repair budget and be blocked because the published commit has invalid Worker QA metadata. The recorded worker proof must still bind the original assignment and exact published tree. Keep every task ref and the original evidence.
+
+Require a separate owner decision for the exact conflict resolution. Include `recheck.published_conflict` in both the request and its review evidence. Set `owner_decision` to the unique decision reference, `published_tree` to the original proof tree, and `conflicts` to the exact list of in-scope Git conflict paths. Set `retained` to a reviewed single-parent commit on current protected integration. Its tree must equal the tested two-parent resolution. The resolution can differ from Git's automatic result only in the reviewed conflict paths.
+
+Verify the existing task ref, held issue, and protected merge requirements before sending. If integration moves after publication, confirm the remote result and reassess the base under the hold. Release the hold separately and guide the exact stopped run through normal recovery. A new worker must perform fresh QA on the reconciled tree before the factory can create a PR.
+
 ### Correct a duplicated app directory on a submitted recheck
 
 When the publisher meets the submitted recovery requirements above but integration has advanced, preserve both candidates. This exception only replaces `ios/BradOS/BradOS/BradOSTests/Views` with `ios/BradOS/BradOSTests/Views` on the blocked writer. Obtain explicit owner authorization for that exact substitution and authenticate the decision independently. Do not revise the issue or reuse the old QA results.
