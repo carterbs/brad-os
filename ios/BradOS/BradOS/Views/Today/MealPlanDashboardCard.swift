@@ -110,6 +110,9 @@ struct MealPlanDashboardCard: View {
     var onLongPress: (() -> Void)?
     var prepAheadMealIds: Set<String> = []
     var prepAheadMeals: [MealPlanEntry] = []
+    var isShowingCachedPlan = false
+    var cachedPlanIsForCurrentWeek = true
+    var cachedPlanVerifiedAt: Date?
     var date = Date()
     var calendar: Calendar = .current
     var locale: Locale = .current
@@ -173,8 +176,17 @@ struct MealPlanDashboardCard: View {
                 .font(.headline)
                 .foregroundColor(Theme.textPrimary)
 
+            if isShowingCachedPlan {
+                Text(cachedPlanStatus)
+                    .font(.caption)
+                    .foregroundColor(Theme.textSecondary)
+                    .accessibilityIdentifier("today.mealPlanCacheStatus")
+            }
+
             if todayMeals.isEmpty {
-                Text("No finalized meal plan")
+                Text(isShowingCachedPlan && !cachedPlanIsForCurrentWeek
+                    ? "No saved plan for this week"
+                    : "No finalized meal plan")
                     .font(.subheadline)
                     .foregroundColor(Theme.textSecondary)
             } else {
@@ -236,6 +248,13 @@ struct MealPlanDashboardCard: View {
 
     private var todayDayName: String {
         dateContext.weekdayName
+    }
+
+    private var cachedPlanStatus: String {
+        guard cachedPlanIsForCurrentWeek else { return "Saved plan is from an earlier week" }
+        guard let cachedPlanVerifiedAt else { return "Saved copy · not refreshed" }
+        let verifiedAt = DateFormatter.localizedString(from: cachedPlanVerifiedAt, dateStyle: .medium, timeStyle: .short)
+        return "Saved copy · last verified \(verifiedAt)"
     }
 
     private func refreshMealPlan() {

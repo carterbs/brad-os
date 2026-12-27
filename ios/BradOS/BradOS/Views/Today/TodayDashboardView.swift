@@ -53,6 +53,9 @@ struct TodayDashboardView: View {
                     await healthKitManager.refresh()
                 }
             }
+            .onReceive(NotificationCenter.default.publisher(for: MealPlanCacheService.scopeDidChangeNotification)) { _ in
+                viewModel.resetMealPlanForScopeChange()
+            }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
                 Task {
                     // Skip reload if we loaded recently (API cache handles staleness)
@@ -132,6 +135,9 @@ struct TodayDashboardView: View {
             },
             prepAheadMealIds: viewModel.prepAheadMealIds,
             prepAheadMeals: viewModel.prepAheadMeals,
+            isShowingCachedPlan: viewModel.isShowingCachedMealPlan,
+            cachedPlanIsForCurrentWeek: viewModel.cachedMealPlanIsForCurrentWeek,
+            cachedPlanVerifiedAt: viewModel.cachedMealPlanSnapshot?.verifiedAt,
             date: viewModel.todayDate,
             calendar: viewModel.calendar,
             locale: viewModel.locale

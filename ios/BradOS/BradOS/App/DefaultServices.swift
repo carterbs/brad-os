@@ -19,7 +19,6 @@ enum DefaultAPIClient {
 @MainActor
 enum ViewModelFactory {
     private static let mealPlanRecipeCache = RecipeCacheService(apiClient: APIClient.shared)
-    private static let syntheticMealPlanCache = SyntheticMealPlanCacheService()
     private static let syntheticUserDefaults = SyntheticQAUserDefaults()
 
     static func makeCalendarViewModel() -> CalendarViewModel {
@@ -27,27 +26,21 @@ enum ViewModelFactory {
     }
 
     static func makeDashboardViewModel() -> DashboardViewModel {
-        if SyntheticQAConfiguration.isEnabled {
-            return DashboardViewModel(
-                apiClient: APIClient.shared,
-                cacheService: syntheticMealPlanCache,
-                userDefaults: syntheticUserDefaults
-            )
-        }
-        return DashboardViewModel(apiClient: APIClient.shared)
+        DashboardViewModel(
+            apiClient: APIClient.shared,
+            cacheService: MealPlanCacheProvider.current,
+            userDefaults: SyntheticQAConfiguration.isEnabled ? syntheticUserDefaults : UserDefaults.standard
+        )
     }
 
     static func makeMealPlanViewModel() -> MealPlanViewModel {
         let apiClient = APIClient.shared
-        if SyntheticQAConfiguration.isEnabled {
-            return MealPlanViewModel(
-                apiClient: apiClient,
-                recipeCache: mealPlanRecipeCache,
-                cacheService: syntheticMealPlanCache,
-                userDefaults: syntheticUserDefaults
-            )
-        }
-        return MealPlanViewModel(apiClient: apiClient, recipeCache: mealPlanRecipeCache)
+        return MealPlanViewModel(
+            apiClient: apiClient,
+            recipeCache: mealPlanRecipeCache,
+            cacheService: MealPlanCacheProvider.current,
+            userDefaults: SyntheticQAConfiguration.isEnabled ? syntheticUserDefaults : UserDefaults.standard
+        )
     }
 
     static func makeBarcodeWalletViewModel() -> BarcodeWalletViewModel {
@@ -59,11 +52,39 @@ enum ViewModelFactory {
     }
 }
 
-private struct SyntheticMealPlanCacheService: MealPlanCacheServiceProtocol {
-    func getCachedSession() -> MealPlanSession? { nil }
-    func cache(_: MealPlanSession) {}
-    func invalidate() {}
-    func isCached(sessionId _: String) -> Bool { false }
+private enum MealPlanCacheProvider {
+    private static let syntheticService: MealPlanCacheService = {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        return MealPlanCacheService(containerURL: caches.appendingPathComponent("synthetic-meal-plan", isDirectory: true))
+    }()
+
+    static var current: MealPlanCacheServiceProtocol {
+        SyntheticQAConfiguration.isEnabled ? syntheticService : MealPlanCacheService.shared
+    }
+
+    @discardableResult
+    static func activateCurrentScope(onScopeChange: () -> Void) -> Bool {
+        MealPlanCacheScopeActivation.activate(
+            cacheService: current,
+            scope: APIClient.shared.configuration.mealPlanCacheScope,
+            onScopeChange: onScopeChange
+        )
+    }
+}
+
+enum MealPlanCacheScopeActivation {
+    @discardableResult
+    static func activate(
+        cacheService: MealPlanCacheServiceProtocol,
+        scope: MealPlanCacheScope?,
+        onScopeChange: () -> Void
+    ) -> Bool {
+        let changed = scope.map { cacheService.activate(scope: $0) } ?? cacheService.deactivateScope()
+        if changed {
+            onScopeChange()
+        }
+        return changed
+    }
 }
 
 private final class SyntheticQAUserDefaults: UserDefaultsProtocol {
@@ -92,6 +113,15 @@ private final class SyntheticQAUserDefaults: UserDefaultsProtocol {
 /// Views use these factory methods so that the type names (from Services/) don't appear in View files.
 @MainActor
 enum ServiceFactory {
+    static var mealPlanCacheService: MealPlanCacheServiceProtocol {
+        MealPlanCacheProvider.current
+    }
+
+    @discardableResult
+    static func activateMealPlanCacheScope(onScopeChange: () -> Void) -> Bool {
+        MealPlanCacheProvider.activateCurrentScope(onScopeChange: onScopeChange)
+    }
+
     static func makeGuidedMeditationService() -> GuidedMeditationService {
         GuidedMeditationService.shared
     }

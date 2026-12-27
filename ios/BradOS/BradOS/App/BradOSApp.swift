@@ -18,6 +18,13 @@ struct BradOSApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        ServiceFactory.activateMealPlanCacheScope {
+            if !SyntheticQAConfiguration.isEnabled {
+                WidgetCenter.shared.reloadAllTimelines()
+            }
+        }
+        UserDefaults.standard.removeObject(forKey: "mealPlanSessionId")
+
         let workoutState = WorkoutStateManager()
         _workoutStateManager = StateObject(wrappedValue: workoutState)
         _restTimerManager = StateObject(
@@ -104,6 +111,13 @@ struct BradOSApp: App {
                         WidgetCenter.shared.reloadAllTimelines()
                     }
                 }
+                .onReceive(
+                    NotificationCenter.default.publisher(
+                        for: MealPlanCacheService.scopeDidChangeNotification
+                    )
+                ) { _ in
+                    appState.clearMealPlanWidgetRoute()
+                }
                 .onChange(of: scenePhase) { _, newPhase in
                     handleScenePhaseChange(from: newPhase)
                 }
@@ -165,6 +179,7 @@ struct BradOSApp: App {
 }
 
 /// Global app state for navigation and shared data
+@MainActor
 class AppState: ObservableObject {
     @Published var selectedTab: MainTab
     @Published var isShowingLiftingContext: Bool = false
@@ -173,10 +188,13 @@ class AppState: ObservableObject {
     @Published var isShowingMealPlan: Bool = false
     @Published private(set) var mealPlanWidgetRouteDelivery: MealPlanWidgetRouteDelivery?
 
+    private let mealPlanCacheService: MealPlanCacheServiceProtocol
+
     /// Selected workout ID for navigation to workout detail
     @Published var selectedWorkoutId: String?
 
-    init() {
+    init(mealPlanCacheService: MealPlanCacheServiceProtocol? = nil) {
+        self.mealPlanCacheService = mealPlanCacheService ?? ServiceFactory.mealPlanCacheService
         let savedWorkoutId = SyntheticQAConfiguration.isEnabled
             ? nil
             : WorkoutStateManager().loadState()?.workoutId
@@ -209,6 +227,12 @@ class AppState: ObservableObject {
     /// Meals tab. Undated or invalid links intentionally carry a nil route so
     /// the meal view falls back to its normal current-day selection.
     func openMealPlan(from url: URL) {
+        guard
+            let route = MealPlanWidgetRoute(url: url),
+            mealPlanCacheService.isCurrentScope(token: route.scopeToken)
+        else {
+            return
+        }
         clearContextNavigation()
         selectedTab = .meals
         let now = Date()
@@ -218,9 +242,13 @@ class AppState: ObservableObject {
             locale: .current
         ).dayIndex
         mealPlanWidgetRouteDelivery = MealPlanWidgetRouteDelivery(
-            route: MealPlanWidgetRoute(url: url),
+            route: route,
             todayDayIndex: todayDayIndex
         )
+    }
+
+    func clearMealPlanWidgetRoute() {
+        mealPlanWidgetRouteDelivery = nil
     }
 
     func openStretch() {
