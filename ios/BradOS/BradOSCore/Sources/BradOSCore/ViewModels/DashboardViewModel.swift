@@ -28,6 +28,9 @@ public class DashboardViewModel: ObservableObject {
     @Published public var todayMeals: [MealPlanEntry] = []
     @Published public var prepAheadMealIds: Set<String> = []
     @Published public var prepAheadMeals: [MealPlanEntry] = []
+    @Published public private(set) var cachedMealPlanSnapshot: MealPlanCacheSnapshot?
+    @Published public private(set) var isShowingCachedMealPlan = false
+    @Published public private(set) var cachedMealPlanIsForCurrentWeek = true
     @Published public private(set) var todayDate: Date
 
     // Independent loading states for each card
@@ -177,11 +180,7 @@ public class DashboardViewModel: ObservableObject {
     /// Refresh meal plan data, optionally bypassing cache
     public func refreshMealPlan(forceRefresh: Bool = false, date: Date = Date()) async {
         todayDate = date
-        if forceRefresh {
-            cacheService.invalidate()
-            userDefaults.removeObject(forKey: Self.mealPlanSessionIdKey)
-        }
-        await loadMealPlan(at: date)
+        await loadMealPlan(at: date, forceRefresh: forceRefresh)
     }
 
     // MARK: - Private Loading Methods
@@ -332,36 +331,63 @@ public class DashboardViewModel: ObservableObject {
         }
     }
 
-    private func loadMealPlan(at now: Date) async {
+    private func loadMealPlan(at now: Date, forceRefresh: Bool = false) async {
         isLoadingMealPlan = true
         defer { isLoadingMealPlan = false }
+        let scopeToken = cacheService.currentScopeToken()
 
         // Check disk cache first
-        if let cached = cacheService.getCachedSession(), cached.isFinalized {
-            populateMealPlan(from: cached, at: now)
+        if !forceRefresh, let cached = cacheService.getCachedSnapshot(), cached.session.isFinalized,
+           cacheService.isCurrentScope(token: cached.generationToken) {
+            populateMealPlan(from: cached, at: now, isCached: true)
             return
+        }
+        let currentSnapshot = cachedMealPlanSnapshot ?? (forceRefresh ? cacheService.getCachedSnapshot() : nil)
+        if forceRefresh, let cached = currentSnapshot, cached.session.isFinalized,
+           cacheService.isCurrentScope(token: cached.generationToken) {
+            populateMealPlan(from: cached, at: now, isCached: true)
         }
 
         // Fall through to API
         do {
             let session = try await apiClient.getLatestMealPlanSession()
+            guard cacheService.isCurrentScope(token: scopeToken) else { return }
             if let session = session, session.isFinalized {
-                populateMealPlan(from: session, at: now)
-                cacheService.cache(session)
+                let verifiedAt = Date()
+                let weekStartDate = MealPlanWeekDate.currentWeekStart(for: now, calendar: calendar)
+                let snapshot = MealPlanCacheSnapshot(
+                    session: session,
+                    verifiedAt: verifiedAt,
+                    weekStartDate: weekStartDate,
+                    generationToken: cacheService.currentScopeToken()
+                )
+                cacheService.cache(session, verifiedAt: verifiedAt, weekStartDate: weekStartDate)
+                populateMealPlan(from: snapshot, at: now, isCached: false)
             } else {
-                todayMeals = []
-                prepAheadMealIds = []
-                prepAheadMeals = []
+                clearCurrentWeekMeals()
+                cachedMealPlanSnapshot = nil
+                isShowingCachedMealPlan = false
             }
         } catch {
+            guard cacheService.isCurrentScope(token: scopeToken) else { return }
             // Meal plan loading is best-effort; don't set an error
-            todayMeals = []
-            prepAheadMealIds = []
-            prepAheadMeals = []
+            if cachedMealPlanSnapshot == nil {
+                clearCurrentWeekMeals()
+            }
         }
     }
 
-    private func populateMealPlan(from session: MealPlanSession, at now: Date) {
+    private func populateMealPlan(from snapshot: MealPlanCacheSnapshot, at now: Date, isCached: Bool) {
+        let session = snapshot.session
+        cachedMealPlanSnapshot = snapshot
+        isShowingCachedMealPlan = isCached
+        cachedMealPlanIsForCurrentWeek = snapshot.weekStartDate.map {
+            MealPlanWeekDate.isCurrentWeek($0, at: now, calendar: calendar)
+        } ?? true
+        guard cachedMealPlanIsForCurrentWeek else {
+            clearCurrentWeekMeals()
+            return
+        }
         let dateContext = MealPlanDateContext(instant: now, calendar: calendar, locale: locale)
         let todayDayIndex = dateContext.dayIndex
         let ids = Self.extractPrepAheadIds(from: session)
@@ -384,6 +410,22 @@ public class DashboardViewModel: ObservableObject {
                 }
                 return $0.slotSortOrder < $1.slotSortOrder
             }
+    }
+
+    /// Clears in-memory Today data after an installation or API-environment reset.
+    public func resetMealPlanForScopeChange() {
+        cachedMealPlanSnapshot = nil
+        isShowingCachedMealPlan = false
+        cachedMealPlanIsForCurrentWeek = true
+        clearCurrentWeekMeals()
+        userDefaults.removeObject(forKey: Self.mealPlanSessionIdKey)
+        isLoadingMealPlan = false
+    }
+
+    private func clearCurrentWeekMeals() {
+        todayMeals = []
+        prepAheadMealIds = []
+        prepAheadMeals = []
     }
 
     /// Extract meal IDs that are prep-ahead from a session's meals snapshot

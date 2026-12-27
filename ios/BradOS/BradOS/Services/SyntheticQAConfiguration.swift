@@ -9,4 +9,12 @@ enum SyntheticQAConfiguration {
         false
         #endif
     }
+
+    static var isOfflineModeEnabled: Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        ProcessInfo.processInfo.environment["BRAD_OS_SYNTHETIC_OFFLINE"] == "1"
+        #else
+        false
+        #endif
+    }
 }

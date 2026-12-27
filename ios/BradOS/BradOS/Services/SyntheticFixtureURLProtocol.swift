@@ -17,6 +17,10 @@ final class SyntheticFixtureURLProtocol: URLProtocol {
     // swiftlint:enable static_over_final_class
 
     override func startLoading() {
+        if ProcessInfo.processInfo.environment["BRAD_OS_SYNTHETIC_OFFLINE"] == "1" {
+            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+            return
+        }
         do {
             let data = try SyntheticFixtureStore.shared.response(for: request)
             guard let url = request.url,

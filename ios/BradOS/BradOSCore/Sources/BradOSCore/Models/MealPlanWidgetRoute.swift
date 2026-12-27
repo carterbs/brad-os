@@ -8,6 +8,7 @@ import Foundation
 public struct MealPlanWidgetRoute: Equatable, Sendable {
     public let localDate: String
     public let sessionId: String
+    public let scopeToken: String
     public let dayIndex: Int
 
     public var url: URL? {
@@ -16,14 +17,15 @@ public struct MealPlanWidgetRoute: Equatable, Sendable {
         components.host = "mealplan"
         components.queryItems = [
             URLQueryItem(name: "date", value: localDate),
-            URLQueryItem(name: "sessionId", value: sessionId)
+            URLQueryItem(name: "sessionId", value: sessionId),
+            URLQueryItem(name: "scope", value: scopeToken)
         ]
         return components.url
     }
 
-    public init?(sessionId: String, displayedAt date: Date, calendar: Calendar) {
+    public init?(sessionId: String, displayedAt date: Date, calendar: Calendar, scopeToken: String) {
         guard let localDate = Self.localDate(for: date, calendar: calendar) else { return nil }
-        self.init(localDate: localDate, sessionId: sessionId)
+        self.init(localDate: localDate, sessionId: sessionId, scopeToken: scopeToken)
     }
 
     public init?(url: URL) {
@@ -38,30 +40,35 @@ public struct MealPlanWidgetRoute: Equatable, Sendable {
 
         let dateItems = queryItems.filter { $0.name == "date" }
         let sessionItems = queryItems.filter { $0.name == "sessionId" }
+        let scopeItems = queryItems.filter { $0.name == "scope" }
         guard
             dateItems.count == 1,
             sessionItems.count == 1,
+            scopeItems.count == 1,
             let date = dateItems[0].value,
-            let sessionId = sessionItems[0].value
+            let sessionId = sessionItems[0].value,
+            let scopeToken = scopeItems[0].value
         else {
             return nil
         }
 
-        self.init(localDate: date, sessionId: sessionId)
+        self.init(localDate: date, sessionId: sessionId, scopeToken: scopeToken)
     }
 
-    public init?(localDate: String, sessionId: String) {
+    public init?(localDate: String, sessionId: String, scopeToken: String) {
         guard
             let dayIndex = Self.dayIndex(forLocalDate: localDate),
             !sessionId.isEmpty,
             sessionId == sessionId.trimmingCharacters(in: .whitespacesAndNewlines),
-            sessionId.count <= 256
+            sessionId.count <= 256,
+            UUID(uuidString: scopeToken) != nil
         else {
             return nil
         }
 
         self.localDate = localDate
         self.sessionId = sessionId
+        self.scopeToken = scopeToken.lowercased()
         self.dayIndex = dayIndex
     }
 
@@ -189,7 +196,14 @@ public struct MealPlanWidgetSnapshot {
     public let isEmpty: Bool
     public let route: MealPlanWidgetRoute?
 
-    public init(session: MealPlanSession?, at date: Date, calendar: Calendar, locale: Locale) {
+    public init(
+        session: MealPlanSession?,
+        at date: Date,
+        calendar: Calendar,
+        locale: Locale,
+        weekStartDate: String? = nil,
+        scopeToken: String? = nil
+    ) {
         let dateContext = MealPlanDateContext(instant: date, calendar: calendar, locale: locale)
         self.date = date
         self.dayName = dateContext.weekdayName
@@ -197,7 +211,14 @@ public struct MealPlanWidgetSnapshot {
         guard
             let session,
             session.isFinalized,
-            let route = MealPlanWidgetRoute(sessionId: session.id, displayedAt: date, calendar: calendar)
+            scopeToken != nil,
+            weekStartDate.map({ MealPlanWeekDate.isCurrentWeek($0, at: date, calendar: calendar) }) ?? true,
+            let route = MealPlanWidgetRoute(
+                sessionId: session.id,
+                displayedAt: date,
+                calendar: calendar,
+                scopeToken: scopeToken ?? ""
+            )
         else {
             self.meals = []
             self.isEmpty = true
