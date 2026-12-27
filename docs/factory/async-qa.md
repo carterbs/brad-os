@@ -167,3 +167,21 @@ For a rollback, stop new deferrals, preserve outstanding claims and keep the
 certified release gate closed until every deferred change is reconciled.
 Never switch delivery back to unverified integration while coverage is pending.
 Keep the private journals, VM receipts and promotion history for recovery.
+
+### Moving an earlier plan to candidate QA
+
+An operator may enroll a reviewed, unpublished Code task for one new
+assignment. Preserve its issue, accepted plan, source and stopped checkpoint
+chain. The private `candidate-migrations` journal holds only the exact
+`migration_key` digests for these transitions. Bind each grant to the task
+definition, issue, policy, intent, graph, revision and last attempt. Pin the
+source too, except when a first assignment must wait for dependency merges.
+In that case require the scheduler's bound revision and exact consumed inputs.
+
+Before granting, check both issue and task refs for unexpected publication.
+Save unpublished work and inspect the stopped handoff. Use the ordinary
+versioned scheduler controls to resume the task. A new worker thread receives
+the prior checkpoint locations without inheriting the previous session.
+Changed attempts, PRs, missing receipts and mandatory native checks retain
+the ordinary path. The active consumer, certified release and qualified VM
+checks still apply. Remove the private grants after the reviewed launches.

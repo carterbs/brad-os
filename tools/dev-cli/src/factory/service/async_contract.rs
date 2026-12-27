@@ -2,6 +2,12 @@
 //! The assignment packet describes the gate but cannot authorize it.
 use super::*;
 
+#[path = "async_migration.rs"]
+mod migration;
+use migration::migrated;
+#[cfg(test)]
+use migration::migration_key;
+
 const CODE: &str = include_str!("../../../../../factory/prompts/async-code.md");
 const PLAN: &str = include_str!("../../../../../factory/prompts/async-planner.md");
 
@@ -16,6 +22,9 @@ const NATIVE_CHECKS: &[&str] = &[
     "xcuitest",
     "xcodebuild",
     "xcode build",
+    "build-for-testing",
+    "native build",
+    "native compil",
     "watchos",
     "watch simulator",
     "paired watch",
@@ -130,11 +139,17 @@ pub(in crate::factory::service) fn live_post_merge_qa(
     policy: &Policy,
     profile: Option<&str>,
 ) -> bool {
-    let Some(planner) = first_planner(s, run, policy, profile) else {
-        return false;
-    };
     let Ok(at) = now() else { return false };
     let private = Path::new(identity::ROOT).join("private");
+    // A reviewed transition changes only the activation boundary for this
+    // launch. All consumer, release and VM readiness checks still apply.
+    let planner = if profile == Some("code") && migrated(s, run, policy, &private) {
+        run
+    } else if let Some(id) = first_planner(s, run, policy, profile) {
+        id
+    } else {
+        return false;
+    };
     enrolled(
         &private,
         policy,
@@ -264,6 +279,9 @@ pub(in crate::factory::service) fn post_merge_qa(
 
 #[cfg(test)]
 mod tests {
+    mod migration_tests {
+        include!("async_migration_tests.rs");
+    }
     use super::*;
     use crate::factory::fixtures::{agree, policy};
 
@@ -543,6 +561,9 @@ mod tests {
             "Publish only with passing QA evidence from the simulator",
             "Before publication run the UI journey",
             "Run BradOSTests for the changed view model",
+            "Run the native build using the pinned offline kit",
+            "Verify native compilation before publication",
+            "Run build-for-testing on the test bundle",
             "Run swift test",
             "Keep the XCTest target green",
             "Exercise paired Watch behavior",

@@ -4,18 +4,14 @@ use super::*;
 use serde_json::{json, Value};
 use std::net::{SocketAddr, TcpListener};
 
-pub(super) fn configure(api: &mut Command) -> io::Result<Option<Server>> {
+pub(super) fn configure(api: &mut Command, journey: &str) -> io::Result<Option<Server>> {
     let mut service = None;
-    install(
-        api,
-        &fs::read_to_string("Journey/Checks/Journey.swift")?,
-        || {
-            let listener = listen()?;
-            let endpoint = listener.endpoint;
-            service = Some(listener);
-            Ok(endpoint)
-        },
-    )?;
+    install(api, journey, || {
+        let listener = listen()?;
+        let endpoint = listener.endpoint;
+        service = Some(listener);
+        Ok(endpoint)
+    })?;
     Ok(service)
 }
 

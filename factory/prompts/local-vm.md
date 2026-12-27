@@ -10,6 +10,8 @@ You own the simulator checks for this turn. This route replaces historical reque
 
 For assigned app-hosted BradOSTests, put exactly `// factory-vm: BradOSTests` on the first line of Journey.swift. The guest runs the BradOS scheme's BradOSTests target after the UI journey. Require the separate BradOSTests hosted suite section in journey.log with a positive test count and TEST SUCCEEDED. A failed suite or a missing section cannot satisfy the requirement. Record the result separately from BradOSCore and the UI test. A Watch build does not establish paired Watch behavior.
 
+Use the assigned guest for native app compilation and hosted tests, including when there is no UI journey. From the staged checkout run `/Users/bradcarter/.local/share/brados-factory/live/bin/factory-vm --build-for-testing NEW_EVIDENCE_DIR` to compile the app and test bundle, or use `--brados-tests` to build and run BradOSTests. Check native.log and the first line of native-source.txt against `git write-tree`. These modes use the operator's pinned offline SwiftPM kit. They supply build or hosted evidence only. Complete any assigned simulator journey separately. If the kit is missing or differs from the staged pins, preserve the exact tree and report the guest diagnostic. Do not invoke Xcode on the worker host, download packages or copy host caches.
+
 Include these separate lines on the final task commit, with concrete results and no private data.
 QA-Tree: <40 lowercase hex characters from git write-tree>
 QA-Tests: <commands and outcomes>

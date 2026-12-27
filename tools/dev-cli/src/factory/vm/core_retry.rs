@@ -112,6 +112,7 @@ fn receipt_covers_the_full_inputs_lease_and_original_logs() {
         log: tests::UI_ERROR.into(),
         images: vec![],
         core: Some(tests::LOG.into()),
+        native: None,
     };
     let load_valid = || load(dir, "secret", "tree", "archive");
     assert!(load_valid().is_err());

@@ -34,6 +34,8 @@ pub(super) fn version(root: &Path) -> io::Result<String> {
     digest.update(include_bytes!("explore/mcp.rs"));
     digest.update(include_bytes!("fixture.rs"));
     digest.update(include_bytes!("guest.rs"));
+    digest.update(include_bytes!("guest/offline.rs"));
+    digest.update(include_bytes!("native.rs"));
     digest.update(include_bytes!("guest/batched.rs"));
     digest.update(include_bytes!("guest/fast.rs"));
     digest.update(include_bytes!("guest/meals.rs"));

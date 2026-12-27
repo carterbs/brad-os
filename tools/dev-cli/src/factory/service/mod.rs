@@ -241,6 +241,11 @@ fn native_check(spec: &Spec, profile: Option<&str>, refresh: bool) -> bool {
                     "xcuitest",
                     "xctest",
                     "bradostests",
+                    "xcodebuild",
+                    "xcode build",
+                    "build-for-testing",
+                    "native build",
+                    "native compil",
                     "factory-vm",
                     "locked-mac-qa",
                     "swift test",
@@ -318,6 +323,13 @@ fn only_assigned_native_checks_get_read_only_vm() {
     task.evidence.clear();
     task.objective = "Run XCTest".into();
     assert!(native_check(&task, Some("read"), false));
+    for requirement in [
+        "Compile the native build",
+        "Run xcodebuild build-for-testing",
+    ] {
+        task.objective = requirement.into();
+        assert!(native_check(&task, Some("read"), false));
+    }
 }
 
 #[test]
@@ -905,7 +917,7 @@ impl Service {
             && verification.is_none()
             && private.is_none()
             && proposal.is_none()
-            && resume.is_none()
+            && (resume.is_none() || attempt.parent.is_some())
             && self.merge_enabled
             && self.host_delivery()
             && assignment::live_post_merge_qa(&state, run, &self.policy, profile);
@@ -982,7 +994,7 @@ impl Service {
                 .as_ref()
                 .filter(|_| !result::fresh_verifier(&state, run)),
             reserved.is_some(),
-            refresh || tools_only,
+            refresh || tools_only || post_merge_qa,
         );
         if review {
             let problem = self
