@@ -1,6 +1,7 @@
 # iOS Build and Run Guide
 
 For unattended synthetic verification use [Native tests on a locked Mac](locked-mac-qa.md).
+For guest setup and internal distribution, see [Internal TestFlight and disposable Mac QA](internal-testflight-and-vm-qa.md).
 
 ## Default Workflow (Humans + Agents)
 
