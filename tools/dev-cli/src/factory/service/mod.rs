@@ -813,6 +813,7 @@ impl Service {
         {
             return Err("prior run binding mismatch".into());
         }
+        let prior = prior.filter(|_| !state.recheck_parent(attempt.parent));
         let mut prompt = json!({"role":role,"repo":self.agents.repo,"base":self.agents.base,"head":head,
       "project":state.project,"issue":issue,"run":run,"operation":key,"intent":state.issues[&issue].intent,
       "allowed_paths":self.policy.paths,"task":spec,"prerequisites":attempt.deps,
