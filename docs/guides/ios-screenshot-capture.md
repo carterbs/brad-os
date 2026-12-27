@@ -21,11 +21,11 @@ The Daymark primary-tab pass `c05176a65756d208b97a6b328bdad02893fc0e7b`, content
 
 ## Disposable simulator and fixture setup
 
-Use Node 22 and an isolated Mac QA runner. A session ID beginning with `factory-` starts a fresh local API and Firestore emulator with synthetic Firebase configuration. Do not use a normal `qa:start` session for capture because it connects to shared development Firestore. The VM-backed worker flow uses its own disposable simulator and loopback emulator instead of these host commands.
+Use Node 22 and an isolated Mac QA runner. A session ID beginning with `synthetic-` starts a fresh local API and Firestore emulator with synthetic Firebase configuration. Do not use a normal `qa:start` session for capture because it connects to shared development Firestore.
 
 ```sh
-session="factory-capture-$(date -u +%Y%m%d%H%M%S)"
-scripts/factory-worker-test npm run qa:start -- --id "$session" --device "iPhone 17 Pro"
+session="synthetic-capture-$(date -u +%Y%m%d%H%M%S)"
+npm run qa:start -- --id "$session" --device "iPhone 17 Pro"
 ```
 
 Read only the API port and simulator UDID from the new session's state file. The published PNGs are 552 × 1200; normalize the iPhone 17 Pro simulator capture to that size for consistent gallery dimensions. This refresh was inspected in the disposable Xcode 26.5 / iOS 26.5 simulator run.
@@ -111,14 +111,13 @@ Use the normal app navigation and wait until each screen shows loaded synthetic 
 5. Profile: select **Profile**, scroll to the Health and Settings rows, and capture that area without the Strava row.
 6. Do not capture Today for this gallery refresh. Keep it out of the gallery until the deferred decision is revisited.
 
-On a turn assigned with `local_vm`, follow its `factory-vm` instructions instead of running host simulator commands. Attach named screenshots in the XCTest journey, inspect each PNG, and keep journey evidence outside the staged tree. If a screenshot is copied into `docs/`, stage it and repeat the VM run into a fresh evidence directory so `source.txt` matches `git write-tree` for the final staged tree.
 
 For Meals, use `surface=meal-plan`; for the other surfaces use `lifting`, `stretching`, and `profile`. Capture each screen after the listed content is visible. Compare the five output names and 552 × 1200 dimensions with the published PNGs. The meal generator can assign fixture names to different weekdays on another run; the Health activity date, lifting schedule weekday, and Today heading also follow the capture date.
 
 After checking the screenshots, stop only the session you created:
 
 ```sh
-scripts/factory-worker-test npm run qa:stop -- --id "$session" --shutdown-simulator
+npm run qa:stop -- --id "$session" --shutdown-simulator
 ```
 
 ## Review checklist

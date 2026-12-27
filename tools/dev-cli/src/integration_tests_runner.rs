@@ -331,9 +331,13 @@ impl Drop for ProcessSession {
 }
 
 pub fn run_integration_tests() -> i32 {
-    let worker = env::var_os("BRAD_FACTORY_WORKER_TEST").is_some();
-    if worker && env::vars_os().any(|(key, _)| key.as_encoded_bytes().starts_with(b"BRAD_IT_")) {
-        eprintln!("Worker fixtures require a fresh environment without BRAD_IT_ overrides");
+    let worker = env::var_os("BRAD_IT_ISOLATED").is_some();
+    if worker
+        && env::vars_os().any(|(key, _)| {
+            key != "BRAD_IT_ISOLATED" && key.as_encoded_bytes().starts_with(b"BRAD_IT_")
+        })
+    {
+        eprintln!("Isolated fixtures require a fresh environment without BRAD_IT_ overrides");
         return 1;
     }
     run_with_config(IntegrationTestConfig::from_env(), worker)
@@ -511,7 +515,7 @@ fn run_with_config(mut config: IntegrationTestConfig, worker: bool) -> i32 {
 
     if worker && !job::closed(&config) {
         eprintln!(
-            "Could not verify worker endpoint shutdown. Leave any remaining listener untouched."
+            "Could not verify isolated endpoint shutdown. Leave any remaining listener untouched."
         );
         return 1;
     }

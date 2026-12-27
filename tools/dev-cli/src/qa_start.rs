@@ -58,7 +58,7 @@ pub fn run(raw_args: &[String], root_dir: &Path, qa_state_root: &Path) -> io::Re
         ));
     }
 
-    let isolated = sanitized_session.starts_with("factory-");
+    let isolated = sanitized_session.starts_with("synthetic-");
     let project_id = if isolated {
         format!("demo-brad-{}", ports::checksum_seed(&sanitized_session)?)
     } else {
@@ -351,7 +351,7 @@ fn start_api(
             "Standalone API build failed with exit code {build_status}"
         )));
     }
-    let isolated = sanitized_session.starts_with("factory-");
+    let isolated = sanitized_session.starts_with("synthetic-");
     if isolated {
         if action != ApiStartupAction::StartFresh {
             return Err(io::Error::other("factory API must be fresh"));
@@ -1048,7 +1048,7 @@ mod tests {
     }
 
     #[test]
-    fn factory_config_never_overwrites_local_credentials() {
+    fn synthetic_config_never_overwrites_local_credentials() {
         let root = tempdir().unwrap();
         let dir = root.path().join("ios/BradOS/BradOS");
         fs::create_dir_all(&dir).unwrap();
@@ -1060,7 +1060,7 @@ mod tests {
         assert_eq!(fs::read_to_string(path).unwrap(), "local");
         for arg in ["--no-api", "--no-otel"] {
             assert!(run(
-                &args_of(&["--id", "factory-x", arg]),
+                &args_of(&["--id", "synthetic-x", arg]),
                 root.path(),
                 root.path()
             )
