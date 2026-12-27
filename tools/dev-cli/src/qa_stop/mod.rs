@@ -84,7 +84,7 @@ fn run_internal<R: CommandRunner>(
             )
             .map_err(|error| error.to_string())?;
             messages.push(api_pid_file);
-            if session_id.starts_with("factory-") {
+            if session_id.starts_with("synthetic-") {
                 let seed = crate::qa_start::ports::checksum_seed(&session_id)
                     .map_err(|e| e.to_string())?;
                 let identity = QaProcessIdentity::new(
@@ -117,7 +117,7 @@ fn run_internal<R: CommandRunner>(
             }
 
             if let Some(simulator_udid) = context.simulator_udid.as_deref() {
-                if session_id.starts_with("factory-")
+                if session_id.starts_with("synthetic-")
                     && !is_owner_of_lock(
                         &Path::new(qa_state_root)
                             .join("device-locks")

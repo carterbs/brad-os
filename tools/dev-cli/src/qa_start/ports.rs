@@ -96,8 +96,8 @@ mod tests {
     #[test]
     fn concurrent_hash_collisions_get_separate_triples() {
         let dir = tempdir().unwrap();
-        let (first, _guard) = reserve(dir.path(), "factory-1").unwrap();
-        let (second, _other) = reserve(dir.path(), "factory-1").unwrap();
+        let (first, _guard) = reserve(dir.path(), "synthetic-1").unwrap();
+        let (second, _other) = reserve(dir.path(), "synthetic-1").unwrap();
         assert!(first.api.abs_diff(second.api) >= 20);
         assert_eq!(second.otel, second.api + 1);
     }
