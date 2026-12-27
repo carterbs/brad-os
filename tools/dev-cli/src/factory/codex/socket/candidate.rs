@@ -13,20 +13,6 @@ const PROFILE: &str = "candidate-qa";
 const BAD_PATH: &str = "invalid candidate QA paths";
 const BAD_SETTINGS: &str = "unexpected candidate QA execution settings";
 const BAD_MCP: &str = "unavailable or unexpected candidate QA MCP tools";
-const TOOLS: [&str; 11] = [
-    "simulator_inspect",
-    "simulator_reset",
-    "simulator_start",
-    "simulator_status",
-    "simulator_stop",
-    "simulator_swipe",
-    "simulator_tap",
-    "simulator_tap_at",
-    "simulator_tap_id",
-    "simulator_type",
-    "simulator_type_focused",
-];
-
 pub(in crate::factory) struct CandidateLaunch<'a> {
     pub source: &'a Path,
     pub scratch: &'a Path,
@@ -104,12 +90,6 @@ impl CandidateLaunch<'_> {
         if let Some(parent) = Path::new(job).parent().filter(|p| *p != Path::new("/")) {
             filesystem[parent.to_str().ok_or(BAD_PATH)?] = json!("deny");
         }
-        // The operator authorizes these tools on this assigned candidate
-        // server only. All other MCP calls still require approval.
-        let approvals = TOOLS
-            .into_iter()
-            .map(|tool| (tool.into(), json!({"approval_mode":"approve"})))
-            .collect::<serde_json::Map<String, Value>>();
         Ok(json!({
             "model": self.model, "modelProvider": "openai", "cwd": source,
             "developerInstructions": self.instructions, "ephemeral": false,
@@ -125,11 +105,7 @@ impl CandidateLaunch<'_> {
                 "shell_environment_policy":{
                     "inherit":"none", "set":{"PATH":"/usr/bin:/bin:/usr/sbin:/sbin","GIT_OPTIONAL_LOCKS":"0"}
                 },
-                "mcp_servers":{"simulator":{
-                    "command":bin,"args":["--mcp-relay",self.relay],
-                    "cwd":deployment.join("bin"),"enabled":true,"required":true,
-                    "tool_timeout_sec":240,"enabled_tools":TOOLS,"default_tools_approval_mode":"prompt","tools":approvals
-                }}
+                "mcp_servers":assigned_simulator(deployment, self.relay)
             }
         }))
     }
@@ -179,8 +155,8 @@ fn simulator_only(response: &Value) -> bool {
         && server["resources"] == json!([])
         && server["resourceTemplates"] == json!([])
         && server["tools"].as_object().is_some_and(|tools| {
-            tools.len() == TOOLS.len()
-                && TOOLS
+            tools.len() == SIMULATOR_TOOLS.len()
+                && SIMULATOR_TOOLS
                     .iter()
                     .all(|name| tools.get(*name).is_some_and(|tool| tool["name"] == *name))
         })
