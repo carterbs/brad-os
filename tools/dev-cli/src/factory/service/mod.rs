@@ -391,7 +391,12 @@ fn vm_repairs_never_reuse_a_dead_channel() {
     assert!(prompt["repair"].as_str().unwrap().contains("--brados-core"));
 }
 
-fn recheck_prompt(prompt: &mut Value, reserved: bool, resume: bool) -> Result<(), String> {
+fn recheck_prompt(
+    prompt: &mut Value,
+    instructions: &mut String,
+    reserved: bool,
+    resume: bool,
+) -> Result<(), String> {
     require(
         reserved && !resume && prompt["local_vm"].is_string(),
         "retained Code recheck requires a fresh worker VM channel",
@@ -408,17 +413,21 @@ fn recheck_prompt(prompt: &mut Value, reserved: bool, resume: bool) -> Result<()
         "Record Worker QA v1 on a new single-parent task commit. If no repairs are needed, ",
         "use --allow-empty with normal hooks. Never reuse prior evidence."
     ));
+    instructions.push_str("\nFollow the dedicated recheck packet for publication. Create and publish a new single-parent QA commit with the assigned head as its parent. Use --allow-empty with normal hooks when the verified source tree is unchanged. Verify both remote refs point to that new commit before reporting submitted.");
     Ok(())
 }
 
 #[test]
 fn recheck_needs_a_new_vm_channel_and_explicit_worker_qa() {
     let mut prompt = json!({"task":{"rationale":"legacy"}});
-    assert!(recheck_prompt(&mut prompt, true, false).is_err());
+    let mut publication = String::new();
+    assert!(recheck_prompt(&mut prompt, &mut publication, true, false).is_err());
     prompt["local_vm"] = json!(include_str!("../../../../../factory/prompts/local-vm.md"));
-    assert!(recheck_prompt(&mut prompt, true, true).is_err());
-    assert!(recheck_prompt(&mut prompt, false, false).is_err());
-    recheck_prompt(&mut prompt, true, false).unwrap();
+    assert!(recheck_prompt(&mut prompt, &mut publication, true, true).is_err());
+    assert!(recheck_prompt(&mut prompt, &mut publication, false, false).is_err());
+    recheck_prompt(&mut prompt, &mut publication, true, false).unwrap();
+    assert!(publication.contains("publish a new single-parent QA commit"));
+    assert!(publication.contains("both remote refs point to that new commit"));
     assert_eq!(prompt["task"]["rationale"], github::WORKER_QA);
     let instructions = prompt["recheck"].as_str().unwrap();
     for term in [
@@ -1016,10 +1025,6 @@ impl Service {
             }
         } else if refresh {
             prompt = refresh_assignment(&prompt);
-        } else if state.recheck_parent(attempt.parent) {
-            if let Err(reason) = recheck_prompt(&mut prompt, reserved.is_some(), prior.is_some()) {
-                return self.report(run, Report::Blocked(reason));
-            }
         }
         if let Some(x) = proposal {
             if review || refresh || spec.kind != Kind::Code || (!tools_only && reserved.is_none()) {
@@ -1097,6 +1102,16 @@ impl Service {
                 if native {
                     instructions.push_str("\nOnly when a guest explicitly reports vm_revoked, vm_expired, vm_budget or vm_checkpoint before publication, preserve your checkpoint and return blocked with reason exactly DOT: VM_LOST <assigned head> unpublished. Substitute the full assignment SHA. Never use this for failed tests, permission decisions, scope changes, or an uncertain write.");
                 }
+            }
+        }
+        if !review && !refresh && state.recheck_parent(attempt.parent) {
+            if let Err(reason) = recheck_prompt(
+                &mut prompt,
+                &mut instructions,
+                reserved.is_some(),
+                resume_thread.is_some(),
+            ) {
+                return self.report(run, Report::Blocked(reason));
             }
         }
         if let Some(v) = verification {

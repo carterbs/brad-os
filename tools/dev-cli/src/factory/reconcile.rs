@@ -148,6 +148,7 @@ impl Snapshot {
         // dead broker or drop the worker evidence requirement. Walk only the
         // stopped, same-generation lineage back to a confirmed receipt.
         let mut next = parent;
+        let mut submitted_tree = None;
         while let Some(id) = next {
             let run = self.runs.get(&id)?;
             let issue = self.issues.get(&run.issue)?;
@@ -155,25 +156,42 @@ impl Snapshot {
                 return None;
             }
             if let Some(claim) = self.reconciliations.values().find(|c| {
+                let request = &c.request;
                 c.observed_base.is_some()
-                    && c.request.issue == run.issue
-                    && c.request.candidate == issue.head
-                    && c.request
-                        .recheck
-                        .as_ref()
-                        .is_some_and(|a| a.run == id && a.task == run.key)
-                    || c.observed_base.is_some()
-                        && c.request.issue == run.issue
-                        && c.request.candidate == issue.head
-                        && c.request
-                            .revision_carry
-                            .as_ref()
-                            .is_some_and(|a| a.run == id && a.task == run.key)
+                    && request.issue == run.issue
+                    && request.candidate == issue.head
+                    && if let Some(recheck) = &request.recheck {
+                        recheck.run == id
+                            && recheck.task == run.key
+                            && submitted_tree.is_none_or(|tree| {
+                                recheck.published_conflict.is_some() && tree == request.tree
+                            })
+                    } else {
+                        submitted_tree.is_none()
+                            && request
+                                .revision_carry
+                                .as_ref()
+                                .is_some_and(|carry| carry.run == id && carry.task == run.key)
+                    }
             }) {
                 return Some(&claim.request);
             }
-            if !matches!(&run.phase, RunPhase::Stopped(reason) if reason == "blocked") {
-                return None;
+            match &run.phase {
+                RunPhase::Stopped(reason) if reason == "blocked" => {}
+                RunPhase::Stopped(reason) if reason == "Submitted" => {
+                    // A failed check can leave Submitted in history without
+                    // advancing the issue. Follow only its unchanged proof.
+                    let proof = self.proofs.get(&id)?;
+                    let tree = proof.tree.as_deref()?;
+                    if self.assigned_sources.get(&id) != Some(&issue.head)
+                        || proof.head != issue.head
+                        || submitted_tree.is_some_and(|previous| previous != tree)
+                    {
+                        return None;
+                    }
+                    submitted_tree = Some(tree);
+                }
+                _ => return None,
             }
             next = run.parent.filter(|p| {
                 *p < id

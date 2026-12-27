@@ -61,9 +61,10 @@ impl Snapshot {
                     matches!(&r.phase,RunPhase::Stopped(reason) if reason=="blocked")
                         || (matches!(&r.phase, RunPhase::Stopped(reason) if reason == "Submitted")
                             && self.recheck_receipt(Some(run)).is_some_and(|receipt| {
-                                receipt.recheck.as_ref().is_some_and(|recheck| {
-                                    recheck.run == run && recheck.published_conflict.is_some()
-                                })
+                                receipt
+                                    .recheck
+                                    .as_ref()
+                                    .is_some_and(|recheck| recheck.published_conflict.is_some())
                             }))
                 })
                 && match (r.started, r.session.as_deref()) {
