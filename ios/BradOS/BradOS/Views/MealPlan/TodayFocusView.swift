@@ -15,6 +15,7 @@ struct TodayFocusView: View {
     var prepAheadMealIds: Set<String> = []
     let widgetSelection: MealPlanDaySelection?
     let recipeCache: RecipeCacheService
+    let planWeekStartDate: String?
 
     @State private var selectedMeal: MealPlanEntry?
     @State private var selection: TodayFocusSelectionState
@@ -29,6 +30,7 @@ struct TodayFocusView: View {
         prepAheadMealIds: Set<String> = [],
         widgetSelection: MealPlanDaySelection? = nil,
         recipeCache: RecipeCacheService = .shared,
+        planWeekStartDate: String? = nil,
         now: Date = Date(),
         calendar: Calendar = .current,
         locale: Locale = .current
@@ -38,14 +40,18 @@ struct TodayFocusView: View {
         self.prepAheadMealIds = prepAheadMealIds
         self.widgetSelection = widgetSelection
         self.recipeCache = recipeCache
+        self.planWeekStartDate = planWeekStartDate
         let dateContext = MealPlanDateContext(instant: now, calendar: calendar, locale: locale)
         self.dateContext = dateContext
         self.dayNames = dateContext.weekdayNames(abbreviated: true)
         self.fullDayNames = dateContext.weekdayNames()
+        let planWeekIsCurrent = planWeekStartDate.map {
+            MealPlanWeekDate.isCurrentWeek($0, at: now, calendar: calendar)
+        } ?? true
         _selection = State(
             initialValue: TodayFocusSelectionState(
-                todayDayIndex: widgetSelection?.todayDayIndex ?? dateContext.dayIndex,
-                selectedDayIndex: widgetSelection?.dayIndex
+                todayDayIndex: dateContext.dayIndex,
+                selectedDayIndex: widgetSelection?.dayIndex ?? (planWeekIsCurrent ? dateContext.dayIndex : 0)
             )
         )
     }
@@ -186,7 +192,10 @@ struct TodayFocusView: View {
     }
 
     func isToday(_ dayIndex: Int) -> Bool {
-        selection.isToday(dayIndex)
+        let planWeekIsCurrent = planWeekStartDate.map {
+            MealPlanWeekDate.isCurrentWeek($0, at: dateContext.instant, calendar: dateContext.calendar)
+        } ?? true
+        return planWeekIsCurrent && selection.isToday(dayIndex)
     }
     @ViewBuilder
     private func recipePreview(for entry: MealPlanEntry) -> some View {

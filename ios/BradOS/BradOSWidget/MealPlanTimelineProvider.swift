@@ -56,31 +56,38 @@ struct MealPlanTimelineProvider: TimelineProvider {
         let now = Date()
         let calendar = Calendar.current
         let locale = Locale.current
-        let session = MealPlanCacheService.shared.getCachedSession()
-        completion(makeEntry(at: now, calendar: calendar, locale: locale, session: session))
+        let snapshot = MealPlanCacheService.shared.getCachedSnapshot()
+        completion(makeEntry(at: now, calendar: calendar, locale: locale, snapshot: snapshot))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<MealPlanWidgetEntry>) -> Void) {
         let now = Date()
         let calendar = Calendar.current
         let locale = Locale.current
-        let session = MealPlanCacheService.shared.getCachedSession()
-        completion(makeTimeline(at: now, calendar: calendar, locale: locale, session: session))
+        let snapshot = MealPlanCacheService.shared.getCachedSnapshot()
+        completion(makeTimeline(at: now, calendar: calendar, locale: locale, snapshot: snapshot))
     }
 
     func makeEntry(
         at now: Date,
         calendar: Calendar,
         locale: Locale,
-        session: MealPlanSession?
+        snapshot: MealPlanCacheSnapshot?
     ) -> MealPlanWidgetEntry {
-        let snapshot = MealPlanWidgetSnapshot(session: session, at: now, calendar: calendar, locale: locale)
+        let widgetSnapshot = MealPlanWidgetSnapshot(
+            session: snapshot?.session,
+            at: now,
+            calendar: calendar,
+            locale: locale,
+            weekStartDate: snapshot?.weekStartDate,
+            scopeToken: snapshot?.generationToken
+        )
         return MealPlanWidgetEntry(
-            date: snapshot.date,
-            dayName: snapshot.dayName,
-            meals: snapshot.meals,
-            isEmpty: snapshot.isEmpty,
-            route: snapshot.route
+            date: widgetSnapshot.date,
+            dayName: widgetSnapshot.dayName,
+            meals: widgetSnapshot.meals,
+            isEmpty: widgetSnapshot.isEmpty,
+            route: widgetSnapshot.route
         )
     }
 
@@ -92,9 +99,9 @@ struct MealPlanTimelineProvider: TimelineProvider {
         at now: Date,
         calendar: Calendar,
         locale: Locale,
-        session: MealPlanSession?
+        snapshot: MealPlanCacheSnapshot?
     ) -> Timeline<MealPlanWidgetEntry> {
-        let entry = makeEntry(at: now, calendar: calendar, locale: locale, session: session)
+        let entry = makeEntry(at: now, calendar: calendar, locale: locale, snapshot: snapshot)
         let policy = nextRefreshDate(after: now, calendar: calendar, locale: locale)
             .map { TimelineReloadPolicy.after($0) } ?? .atEnd
         return Timeline(entries: [entry], policy: policy)

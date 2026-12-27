@@ -127,6 +127,8 @@ struct MealPlanViewModelTests {
 
         #expect(vm.session == cachedSession)
         #expect(vm.currentPlan == cachedSession.plan)
+        #expect(vm.isShowingCachedData)
+        #expect(vm.cachedSnapshot?.session.id == cachedSession.id)
         #expect(vm.isLoading == false)
         // error may be set for missing recipes (shouldFail=true prevents recipe cache loading)
     }
@@ -201,6 +203,7 @@ struct MealPlanViewModelTests {
         await vm.loadExistingSession()
 
         #expect(vm.session == draft)
+        #expect(vm.isShowingCachedData)
         #expect(vm.currentPlan == draft.plan)
         #expect(vm.isLoading == false)
         #expect(cacheService.screenCacheReadCount == 1)
@@ -387,6 +390,80 @@ struct MealPlanViewModelTests {
         #expect(cacheService.cachedSession?.isFinalized == true)
     }
 
+    @Test("verified freshness stays separate from the plan week")
+    @MainActor
+    func verifiedFreshnessStaysSeparateFromPlanWeek() async throws {
+        let createdAt = try #require(ISO8601DateFormatter().date(from: "2026-07-08T00:15:00Z"))
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = try #require(TimeZone(secondsFromGMT: 0))
+        let session = MealPlanSession(
+            id: "dated-plan",
+            plan: [makePlanEntry(dayIndex: 0, mealType: .breakfast, mealId: "meal-1", mealName: "Breakfast")],
+            mealsSnapshot: [],
+            history: [],
+            isFinalized: true,
+            createdAt: createdAt,
+            updatedAt: createdAt
+        )
+        let apiClient = MockAPIClient()
+        apiClient.mockLatestMealPlanSession = session
+        let viewModel = MealPlanViewModel(
+            apiClient: apiClient,
+            recipeCache: RecipeCacheService(apiClient: apiClient),
+            cacheService: RecordingMealPlanCacheService(),
+            userDefaults: MockUserDefaults(),
+            calendar: utc
+        )
+
+        let expectedWeek = try #require(MealPlanWeekDate.currentWeekStart(for: Date(), calendar: utc))
+        await viewModel.loadExistingSession()
+
+        #expect(viewModel.cachedSnapshot?.weekStartDate == expectedWeek)
+        #expect(viewModel.cachedSnapshot?.weekStartDate != "2026-07-06")
+        #expect(viewModel.cachedSnapshot?.verifiedAt != createdAt)
+    }
+
+    @Test("a saved plan from another week stays dated and is not presented as this week")
+    @MainActor
+    func priorWeekSnapshotIsNotPresentedAsCurrent() async throws {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = try #require(TimeZone(secondsFromGMT: 0))
+        let currentWeek = try #require(MealPlanWeekDate.currentWeekStart(for: Date(), calendar: utc))
+        let currentWeekDate = try #require(ISO8601DateFormatter().date(from: currentWeek + "T00:00:00Z"))
+        let priorWeekDate = try #require(utc.date(byAdding: .day, value: -7, to: currentWeekDate))
+        let lastWeek = try #require(MealPlanWeekDate.localDate(for: priorWeekDate, calendar: utc))
+        let session = makeSession(
+            id: "prior-week-session",
+            isFinalized: true,
+            plan: [makePlanEntry(dayIndex: 0, mealType: .breakfast, mealId: "meal-1", mealName: "Prior Week Oats")],
+            mealsSnapshot: []
+        )
+        let cacheService = RecordingMealPlanCacheService(
+            cachedSnapshot: MealPlanCacheSnapshot(
+                session: session,
+                verifiedAt: Date(),
+                weekStartDate: lastWeek,
+                generationToken: nil
+            )
+        )
+        let apiClient = MockAPIClient()
+        apiClient.shouldFail = true
+        let viewModel = MealPlanViewModel(
+            apiClient: apiClient,
+            recipeCache: RecipeCacheService(apiClient: apiClient),
+            cacheService: cacheService,
+            userDefaults: MockUserDefaults(),
+            calendar: utc
+        )
+
+        await viewModel.loadExistingSession()
+
+        #expect(viewModel.session?.id == "prior-week-session")
+        #expect(viewModel.cachedSnapshot?.weekStartDate == lastWeek)
+        #expect(viewModel.snapshotIsForCurrentWeek == false)
+        #expect(viewModel.isShowingCachedData)
+    }
+
     @Test("loadExistingSession latest failure leaves view model stable")
     @MainActor
     func loadExistingSessionLatestFailureLeavesViewModelStable() async {
@@ -477,6 +554,7 @@ struct MealPlanViewModelTests {
         #expect(cacheService.cachedSession == latestSession)
         #expect(cacheService.screenSession == latestSession)
         #expect(mockDefaults.string(forKey: "mealPlanSessionId") == nil)
+        #expect(!vm.isShowingCachedData)
         #expect(vm.isRefreshing == false)
         #expect(vm.error == nil)
     }
@@ -499,8 +577,8 @@ struct MealPlanViewModelTests {
             cacheService: cacheService,
             userDefaults: MockUserDefaults()
         )
-        vm.session = existing
-        vm.currentPlan = existing.plan
+        await vm.loadExistingSession()
+        #expect(vm.isShowingCachedData)
 
         await vm.forceRefresh()
 
@@ -508,8 +586,109 @@ struct MealPlanViewModelTests {
         #expect(vm.currentPlan == existing.plan)
         #expect(cacheService.screenSession == existing)
         #expect(cacheService.screenInvalidateCallCount == 0)
+        #expect(vm.isShowingCachedData)
         #expect(vm.isRefreshing == false)
         #expect(vm.error == "Failed to refresh meal plan")
+    }
+
+    @Test("empty cache and failed fetch have a distinct no-saved-data state")
+    @MainActor
+    func emptyCacheAndFailedFetchHaveDistinctState() async {
+        let mock = MockAPIClient()
+        mock.shouldFail = true
+        mock.mockError = APIError.network(URLError(.notConnectedToInternet))
+        let vm = MealPlanViewModel(
+            apiClient: mock,
+            recipeCache: RecipeCacheService(apiClient: mock),
+            cacheService: RecordingMealPlanCacheService(),
+            userDefaults: MockUserDefaults()
+        )
+
+        await vm.loadExistingSession()
+
+        #expect(vm.session == nil)
+        #expect(vm.hasNoSavedData)
+        #expect(vm.isOfflineWithoutSavedData)
+        #expect(!vm.isShowingCachedData)
+
+        await vm.generatePlan()
+
+        #expect(vm.session == nil)
+        #expect(vm.error == nil)
+    }
+
+    @Test("cached drafts remain read only without a successful online refresh")
+    @MainActor
+    func cachedDraftIsReadOnly() async throws {
+        let draft = makeSession(
+            id: "offline-draft",
+            isFinalized: false,
+            plan: [makePlanEntry(dayIndex: 0, mealType: .dinner, mealId: "meal-1", mealName: "Saved Dinner")],
+            mealsSnapshot: [makeMeal(id: "meal-1", name: "Saved Dinner", mealType: .dinner)]
+        )
+        let mock = MockAPIClient()
+        let cacheService = RecordingMealPlanCacheService(screenSession: draft)
+        let vm = MealPlanViewModel(
+            apiClient: mock,
+            recipeCache: RecipeCacheService(apiClient: mock),
+            cacheService: cacheService,
+            userDefaults: MockUserDefaults()
+        )
+
+        await vm.loadExistingSession()
+        vm.toggleSwap(for: try #require(vm.currentPlan.first))
+        vm.critiqueText = "Change the dinner"
+        await vm.sendCritique()
+        vm.startNewPlan()
+
+        #expect(vm.isShowingCachedData)
+        #expect(vm.queuedActions.isEmpty)
+        #expect(vm.session == draft)
+        #expect(vm.critiqueText == "Change the dinner")
+        #expect(cacheService.screenInvalidateCallCount == 0)
+    }
+
+    @Test("late response from a prior scope cannot repopulate the screen")
+    @MainActor
+    func lateResponseFromPriorScopeIsDiscarded() async throws {
+        let containerURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let cacheService = MealPlanCacheService(containerURL: containerURL)
+        let installationID = "51d1a6c4-727c-4b24-bf53-63e05d6a5e2b"
+        let productionURL = try #require(URL(string: "https://api.example.test/api/prod"))
+        let developmentURL = try #require(URL(string: "https://api.example.test/api/dev"))
+        let production = try #require(MealPlanCacheScope(
+            installationIdentifier: installationID,
+            apiBaseURL: productionURL
+        ))
+        let development = try #require(MealPlanCacheScope(
+            installationIdentifier: installationID,
+            apiBaseURL: developmentURL
+        ))
+        #expect(cacheService.activate(scope: production))
+        let mock = MockAPIClient()
+        mock.delay = 0.1
+        mock.mockLatestMealPlanSession = makeSession(
+            id: "same-session-id",
+            isFinalized: true,
+            plan: [makePlanEntry(dayIndex: 0, mealType: .breakfast, mealId: "meal-1", mealName: "Old Scope Oats")],
+            mealsSnapshot: [makeMeal(id: "meal-1", name: "Old Scope Oats", mealType: .breakfast)]
+        )
+        let vm = MealPlanViewModel(
+            apiClient: mock,
+            recipeCache: RecipeCacheService(apiClient: mock),
+            cacheService: cacheService,
+            userDefaults: MockUserDefaults()
+        )
+
+        let load = Task { await vm.loadExistingSession() }
+        await Task.yield()
+        try await Task.sleep(nanoseconds: 10_000_000)
+        #expect(cacheService.activate(scope: development))
+        await load.value
+
+        #expect(vm.session == nil)
+        #expect(vm.currentPlan.isEmpty)
+        #expect(cacheService.getCachedSnapshot() == nil)
     }
 
     @Test("generatePlan success stores session id and refreshes shopping list")
@@ -941,6 +1120,7 @@ struct MealPlanViewModelTests {
 
 private final class RecordingMealPlanCacheService: MealPlanCacheServiceProtocol, @unchecked Sendable {
     private(set) var cachedSession: MealPlanSession?
+    private(set) var cachedSnapshot: MealPlanCacheSnapshot?
     private(set) var screenSession: MealPlanSession?
     private(set) var cacheCallCount = 0
     private(set) var invalidateCallCount = 0
@@ -948,18 +1128,47 @@ private final class RecordingMealPlanCacheService: MealPlanCacheServiceProtocol,
     private(set) var screenCacheCallCount = 0
     private(set) var screenInvalidateCallCount = 0
 
-    init(cachedSession: MealPlanSession? = nil, screenSession: MealPlanSession? = nil) {
+    init(
+        cachedSession: MealPlanSession? = nil,
+        screenSession: MealPlanSession? = nil,
+        cachedSnapshot: MealPlanCacheSnapshot? = nil
+    ) {
         self.cachedSession = cachedSession
         self.screenSession = screenSession
+        self.cachedSnapshot = cachedSnapshot
     }
 
     func getCachedSession() -> MealPlanSession? {
-        cachedSession
+        cachedSnapshot?.session ?? cachedSession
+    }
+
+    func getCachedSnapshot() -> MealPlanCacheSnapshot? {
+        if let cachedSnapshot { return cachedSnapshot }
+        return cachedSession.map {
+            MealPlanCacheSnapshot(
+                session: $0,
+                verifiedAt: $0.updatedAt,
+                weekStartDate: nil,
+                generationToken: nil
+            )
+        }
     }
 
     func cache(_ session: MealPlanSession) {
         cacheCallCount += 1
         cachedSession = session
+        cachedSnapshot = nil
+    }
+
+    func cache(_ session: MealPlanSession, verifiedAt: Date, weekStartDate: String?) {
+        cacheCallCount += 1
+        cachedSession = session
+        cachedSnapshot = MealPlanCacheSnapshot(
+            session: session,
+            verifiedAt: verifiedAt,
+            weekStartDate: weekStartDate,
+            generationToken: nil
+        )
     }
 
     func getCachedScreenSession() -> MealPlanSession? {
@@ -980,6 +1189,7 @@ private final class RecordingMealPlanCacheService: MealPlanCacheServiceProtocol,
     func invalidate() {
         invalidateCallCount += 1
         cachedSession = nil
+        cachedSnapshot = nil
     }
 
     func isCached(sessionId: String) -> Bool {
