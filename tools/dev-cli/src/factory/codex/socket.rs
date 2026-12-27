@@ -3,6 +3,7 @@
 use crate::factory::service::identity;
 use serde_json::{json, Value};
 use std::net::{Ipv4Addr, TcpStream};
+use std::path::Path;
 use std::time::{Duration, Instant};
 use tungstenite::client::IntoClientRequest;
 use tungstenite::{client::client_with_config, protocol::WebSocketConfig, Message, WebSocket};
@@ -11,6 +12,34 @@ mod candidate;
 #[cfg(test)]
 pub(in crate::factory) use candidate::tests::{candidate_inventory, candidate_settings};
 pub(in crate::factory) use candidate::{CandidateContinuation, CandidateLaunch};
+
+const SIMULATOR_TOOLS: [&str; 11] = [
+    "simulator_inspect",
+    "simulator_reset",
+    "simulator_start",
+    "simulator_status",
+    "simulator_stop",
+    "simulator_swipe",
+    "simulator_tap",
+    "simulator_tap_at",
+    "simulator_tap_id",
+    "simulator_type",
+    "simulator_type_focused",
+];
+
+fn assigned_simulator(deployment: &Path, relay: &Path) -> Value {
+    // This relay is assigned by the host for one VM lease.
+    let approvals = SIMULATOR_TOOLS
+        .into_iter()
+        .map(|tool| (tool.into(), json!({"approval_mode":"approve"})))
+        .collect::<serde_json::Map<String, Value>>();
+    let bin = deployment.join("bin");
+    json!({"simulator": {
+        "command":bin.join("factory-vm"), "cwd":bin, "args":["--mcp-relay",relay],
+        "enabled":true, "required":true, "tool_timeout_sec":240,
+        "enabled_tools":SIMULATOR_TOOLS, "default_tools_approval_mode":"prompt", "tools":approvals
+    }})
+}
 
 pub(crate) enum ArtifactAccess {
     Source,
@@ -348,11 +377,7 @@ impl Socket {
             if profile != Some("code") || vm.is_none() || resume.is_some() || artifact.is_some() {
                 return Err("simulator requires a fresh Code VM".into());
             }
-            params["config"]["mcp_servers"] = json!({"simulator":{
-                "command":format!("{}/bin/factory-vm",identity::ROOT),
-                "args":["--mcp-relay",path],"cwd":format!("{}/bin",identity::ROOT),
-                "enabled":true,"required":true
-            }});
+            params["config"]["mcp_servers"] = assigned_simulator(Path::new(identity::ROOT), path);
         }
         let method = if let Some(thread) = resume {
             params["threadId"] = json!(thread);
@@ -844,11 +869,26 @@ pub(in crate::factory) mod tests {
                 );
                 let servers = &r["params"]["config"]["mcp_servers"];
                 if requested == "code" {
+                    assert_eq!(r["params"]["approvalPolicy"], "on-request");
+                    assert_eq!(r["params"]["approvalsReviewer"], "user");
+                    assert_eq!(servers.as_object().unwrap().len(), 1);
                     assert_eq!(servers["simulator"]["required"], true);
                     assert_eq!(
                         servers["simulator"]["args"],
                         json!(["--mcp-relay", "/test/sock"])
                     );
+                    assert_eq!(servers["simulator"]["enabled_tools"], json!(SIMULATOR_TOOLS));
+                    assert_eq!(servers["simulator"]["default_tools_approval_mode"], "prompt");
+                    assert_eq!(
+                        servers["simulator"]["tools"].as_object().unwrap().len(),
+                        SIMULATOR_TOOLS.len()
+                    );
+                    for tool in SIMULATOR_TOOLS {
+                        assert_eq!(
+                            servers["simulator"]["tools"][tool],
+                            json!({"approval_mode":"approve"})
+                        );
+                    }
                     assert!(!servers.to_string().contains("lab"));
                 } else {
                     assert!(servers.is_null());

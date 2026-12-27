@@ -86,7 +86,7 @@ pub(in crate::factory) fn candidate_settings(source: &Path, scratch: &Path) -> V
 }
 
 pub(in crate::factory) fn candidate_inventory() -> Value {
-    let tools = TOOLS
+    let tools = SIMULATOR_TOOLS
         .into_iter()
         .map(|name| (name.to_owned(), json!({"name":name})))
         .collect::<serde_json::Map<String, Value>>();
@@ -138,8 +138,8 @@ fn verifies_fresh_thread_and_simulator_then_arms_before_the_turn() {
         json!({"simulator":{
             "command":fixture.deployment.join("bin/factory-vm"),"cwd":fixture.deployment.join("bin"),
             "enabled":true,"required":true,"args":["--mcp-relay",fixture.relay],
-            "tool_timeout_sec":240,"enabled_tools":TOOLS,"default_tools_approval_mode":"prompt",
-            "tools":TOOLS.into_iter().map(|tool| (tool.into(),json!({"approval_mode":"approve"})))
+            "tool_timeout_sec":240,"enabled_tools":SIMULATOR_TOOLS,"default_tools_approval_mode":"prompt",
+            "tools":SIMULATOR_TOOLS.into_iter().map(|tool| (tool.into(),json!({"approval_mode":"approve"})))
                 .collect::<serde_json::Map<String, Value>>()
         }})
     );
@@ -408,7 +408,7 @@ for line in sys.stdin:
         result = {{}}
     print(json.dumps({{"jsonrpc":"2.0","id":msg["id"],"result":result}}), flush=True)
 "#,
-            json!(TOOLS)
+            json!(SIMULATOR_TOOLS)
         ),
     )
     .unwrap();

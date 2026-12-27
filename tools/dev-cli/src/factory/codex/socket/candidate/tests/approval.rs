@@ -48,7 +48,7 @@ for line in sys.stdin:
         result = {{}}
     print(json.dumps({{"jsonrpc":"2.0","id":req["id"],"result":result}}), flush=True)
 "#,
-            json!(TOOLS.into_iter().chain([UNLISTED]).collect::<Vec<_>>())
+            json!(SIMULATOR_TOOLS.into_iter().chain([UNLISTED]).collect::<Vec<_>>())
         ),
     )
     .unwrap();
@@ -120,7 +120,7 @@ fn fixture_provider(gateway: TcpListener, steps: &[(&str, String)]) {
             .iter()
             .map(|tool| tool["name"].as_str().unwrap())
             .collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(names, TOOLS.into_iter().collect());
+        assert_eq!(names, SIMULATOR_TOOLS.into_iter().collect());
 
         if post > 0 {
             let id = format!("call-{}", post - 1);
@@ -288,13 +288,23 @@ fn pinned_app_server_denies_unapproved_simulator_start() {
 #[test]
 #[ignore = "requires pinned local Codex, macOS sandbox and loopback"]
 fn pinned_independent_qa_runs_only_the_eleven_explicitly_approved_tools() {
+    assert_pinned_assigned_tools("never");
+}
+
+#[test]
+#[ignore = "requires pinned local Codex, macOS sandbox and loopback"]
+fn pinned_worker_qa_uses_assigned_tools_with_on_request_policy() {
+    assert_pinned_assigned_tools("on-request");
+}
+
+fn assert_pinned_assigned_tools(policy: &str) {
     let f = Fixture::new();
     let marker = fixture_relay(&f);
     let gateway = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}/v1", gateway.local_addr().unwrap());
     let (mut socket, _server) = isolated_server(&f, &endpoint);
     let provider = thread::spawn(move || {
-        let mut steps = TOOLS
+        let mut steps = SIMULATOR_TOOLS
             .into_iter()
             .map(|tool| (tool, format!("fixture invoked {tool}")))
             .collect::<Vec<_>>();
@@ -307,9 +317,27 @@ fn pinned_independent_qa_runs_only_the_eleven_explicitly_approved_tools() {
     ask.model = "gpt-5.4";
     ask.schema = json!({"type":"object","additionalProperties":false,"required":["result"],
         "properties":{"result":{"type":"string"}}});
-    let (thread_id, turn) = socket
-        .launch_candidate_at(ask, &f.deployment, &f.home, |_| Ok("fixture-armed".into()))
-        .unwrap();
+    let (thread_id, turn) = if policy == "never" {
+        socket
+            .launch_candidate_at(ask, &f.deployment, &f.home, |_| Ok("fixture-armed".into()))
+            .unwrap()
+    } else {
+        // Use the shared relay configuration and the worker's general policy.
+        let mut settings = ask.configure(&f.deployment, &f.home).unwrap();
+        settings["approvalPolicy"] = json!(policy);
+        let started = socket.call("thread/start", settings).unwrap();
+        assert_eq!(started["approvalPolicy"], policy);
+        assert_eq!(started["approvalsReviewer"], "user");
+        let thread = id(&started["thread"]["id"]).unwrap();
+        let turn = socket
+            .call(
+                "turn/start",
+                json!({"threadId":thread,"clientUserMessageId":"fixture-armed",
+                    "outputSchema":ask.schema,"input":[{"type":"text","text":ask.prompt}]}),
+            )
+            .unwrap();
+        (thread.into(), id(&turn["turn"]["id"]).unwrap().into())
+    };
     let binding = Binding::new(1, thread_id, turn).unwrap();
 
     let deadline = Instant::now() + Duration::from_secs(24);
@@ -332,7 +360,7 @@ fn pinned_independent_qa_runs_only_the_eleven_explicitly_approved_tools() {
                         })
                         .map(|item| item["tool"].as_str().unwrap())
                         .collect::<Vec<_>>();
-                    assert_eq!(called, TOOLS);
+                    assert_eq!(called, SIMULATOR_TOOLS);
                     break;
                 }
             }
@@ -346,7 +374,7 @@ fn pinned_independent_qa_runs_only_the_eleven_explicitly_approved_tools() {
             .unwrap()
             .lines()
             .collect::<Vec<_>>(),
-        TOOLS
+        SIMULATOR_TOOLS
     );
     provider.join().unwrap();
 }
