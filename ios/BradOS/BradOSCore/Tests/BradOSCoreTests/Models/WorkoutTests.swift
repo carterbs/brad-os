@@ -86,6 +86,31 @@ struct WorkoutTests {
         let workout = try makeDecoder().decode(Workout.self, from: json)
         #expect(workout.status == .inProgress)
     }
+
+    @Test("applies a session order by exercise id without changing set identity or values")
+    func appliesSessionOrderByExerciseId() {
+        let workout = Workout.mockTodayWorkout.applyingExerciseOrder([
+            "mock-exercise-4",
+            "mock-exercise-1",
+        ])
+        let exercises = workout.exercises ?? []
+        let firstExercise = exercises.first
+        let secondExercise = exercises.last
+
+        #expect(exercises.map(\.exerciseId) == ["mock-exercise-4", "mock-exercise-1"])
+        #expect(firstExercise?.sets.map(\.id) == ["mock-set-4", "mock-set-5", "mock-set-6"])
+        #expect(firstExercise?.sets.first?.targetWeight == 95)
+        #expect(secondExercise?.sets.map(\.id) == ["mock-set-1", "mock-set-2", "mock-set-3"])
+        #expect(secondExercise?.restSeconds == 90)
+    }
+
+    @Test("ignores an invalid saved order instead of dropping workout exercises")
+    func ignoresInvalidSessionOrder() {
+        let original = Workout.mockTodayWorkout
+        let reordered = original.applyingExerciseOrder(["missing-exercise"])
+
+        #expect(reordered.exercises?.map(\.exerciseId) == original.exercises?.map(\.exerciseId))
+    }
 }
 
 @Suite("WorkoutExercise")

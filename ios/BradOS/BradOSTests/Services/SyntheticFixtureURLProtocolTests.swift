@@ -30,9 +30,45 @@ struct SyntheticFixtureURLProtocolTests {
         #expect(today.id == SyntheticFixtureStore.workoutID)
         #expect(detail.id == today.id)
         #expect(today.status == .inProgress)
-        #expect(todaySets.map(\.status) == [.completed, .completed, .pending])
+        #expect(todaySets.map(\.status) == [.completed, .completed, .pending, .pending, .pending])
         #expect(detailSets.map(\.id) == todaySets.map(\.id))
         #expect(detailSets.map(\.status) == todaySets.map(\.status))
+    }
+
+    @Test("previous-session API returns actuals, dates and skipped positions")
+    func previousSessionAPIUsesSyntheticExerciseFixture() async throws {
+        SyntheticFixtureStore.shared.reset()
+        let client = makeClient()
+        let session = try #require(
+            try await client.getPreviousExerciseSession(
+                id: "synthetic-bench",
+                excludingWorkoutId: SyntheticFixtureStore.workoutID
+            )
+        )
+
+        #expect(session.exerciseId == "synthetic-bench")
+        #expect(session.workoutId == "synthetic-previous-workout")
+        #expect(session.sets.map(\.setNumber) == [1, 2, 3])
+        #expect(session.set(forNumber: 1)?.comparisonText == "130.5 × 10")
+        #expect(session.set(forNumber: 2)?.comparisonText == "Skipped")
+        #expect(session.set(forNumber: 3)?.comparisonText == "132.5 × 8")
+    }
+
+    @Test("previous-session refresh failure stays a failed API read")
+    func previousSessionFixtureCanFailForRecoveryChecks() async throws {
+        SyntheticFixtureStore.shared.reset()
+        SyntheticFixtureStore.shared.failNextPreviousExerciseSessionRequest()
+        let client = makeClient()
+
+        do {
+            _ = try await client.getPreviousExerciseSession(
+                id: "synthetic-bench",
+                excludingWorkoutId: SyntheticFixtureStore.workoutID
+            )
+            Issue.record("The synthetic previous-session failure unexpectedly succeeded")
+        } catch let error as APIError {
+            #expect(error.isNetworkError)
+        }
     }
 
     @Test("logging a set refreshes Today and workout detail from shared state")
@@ -52,10 +88,10 @@ struct SyntheticFixtureURLProtocolTests {
 
         #expect(today.id == SyntheticFixtureStore.workoutID)
         #expect(detail.id == today.id)
-        #expect(todaySets.map(\.status) == [.completed, .completed, .completed])
-        #expect(todaySets.map(\.actualReps) == [10, 8, 9])
-        #expect(todaySets.last == logged)
-        #expect(detailSets.last == logged)
+        #expect(todaySets.map(\.status) == [.completed, .completed, .completed, .pending, .pending])
+        #expect(todaySets.map(\.actualReps) == [10, 8, 9, nil, nil])
+        #expect(todaySets.first(where: { $0.id == logged.id }) == logged)
+        #expect(detailSets.first(where: { $0.id == logged.id }) == logged)
         #expect(detailSets.map(\.status) == todaySets.map(\.status))
     }
 
@@ -73,7 +109,7 @@ struct SyntheticFixtureURLProtocolTests {
         }
         _ = try SyntheticFixtureStore.shared.response(for: request)
         let workout = try await makeClient().getWorkout(id: SyntheticFixtureStore.workoutID)
-        let set = try #require(workout.exercises?.first?.sets.last)
+        let set = try #require(workout.exercises?.first?.sets.first(where: { $0.id == "synthetic-set-3" }))
         #expect(set.actualReps == 7)
         #expect(set.actualWeight == 117.5)
     }

@@ -34,13 +34,22 @@ pub(super) fn eligible(share: &str) -> io::Result<bool> {
     Ok(plain(&journey, &members))
 }
 
-fn schedule(
+fn recheck(trace: &Trace, probe: impl FnOnce() -> bool) -> io::Result<()> {
+    trace.run(Stage::BackendRecheck, || {
+        require(
+            probe(),
+            "guest service health check failed before installation",
+        )
+    })
+}
+
+fn schedule<B: Send>(
     create: impl FnOnce() -> io::Result<String> + Send,
     prepare: impl FnOnce() -> io::Result<()>,
-    services: impl FnOnce() -> io::Result<()> + Send,
+    services: impl FnOnce() -> io::Result<B> + Send,
     build_and_boot: impl FnOnce(&str) -> io::Result<()>,
     health: impl FnOnce() -> io::Result<()>,
-) -> io::Result<String> {
+) -> io::Result<(String, B)> {
     std::thread::scope(|scope| {
         let device = scope.spawn(create);
         prepare()?;
@@ -58,9 +67,9 @@ fn schedule(
             .join()
             .map_err(|_| Error::other("backend startup interrupted"));
         let id = built?;
-        joined??;
+        let backend = joined??;
         health()?;
-        Ok(id)
+        Ok((id, backend))
     })
 }
 
@@ -112,23 +121,23 @@ fn create() -> io::Result<String> {
     Ok(device)
 }
 
-pub(super) fn start(share: &str, timing: &Timing) -> io::Result<String> {
+pub(super) fn start(share: &str, timing: &Timing) -> io::Result<(String, batched::Backend)> {
     schedule(
-        create,
+        || timing.trace.run(Stage::Simulator, create),
         || {
-            prepare(share)?;
+            timing.trace.run(Stage::Inputs, || prepare(share))?;
             require(
                 !Path::new(".nvmrc").try_exists()?,
                 "unexpected Core test inputs",
             )?;
-            compile_backend()?;
+            timing.trace.run(Stage::BackendCompile, compile_backend)?;
             timing.mark("typescript");
             Ok(())
         },
         || {
-            start_backend()?;
+            let backend = timing.trace.run(Stage::BackendReady, start_backend)?;
             timing.mark("services");
-            Ok(())
+            Ok(backend)
         },
         |id| {
             let start = Instant::now();
@@ -136,17 +145,21 @@ pub(super) fn start(share: &str, timing: &Timing) -> io::Result<String> {
             let native = project::install()?;
             timing.mark(if native { "native" } else { "swiftpm" });
             let dest = format!("platform=iOS Simulator,id={id}");
-            logged(phone_build(&dest, native), false)?;
+            timing.trace.with_log(Stage::AppBuild, "qa.log", || {
+                logged(phone_build(&dest, native), false)
+            })?;
             timing.mark("build_end");
             timing.record("cold_build", start.elapsed());
             if native {
                 project::verify()?;
             }
-            logged(cmd("xcrun", &["simctl", "boot", id]), false)?;
-            logged(cmd("xcrun", &["simctl", "bootstatus", id]), false)?;
+            timing.trace.run(Stage::Simulator, || {
+                logged(cmd("xcrun", &["simctl", "boot", id]), false)?;
+                logged(cmd("xcrun", &["simctl", "bootstatus", id]), false)
+            })?;
             timing.mark("booted");
             Ok(())
         },
-        || require(healthy(), "guest services stopped before installation"),
+        || recheck(&timing.trace, healthy),
     )
 }

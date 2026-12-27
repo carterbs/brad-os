@@ -449,6 +449,8 @@ describe('CyclingActivityRepository', () => {
               maxPower: 400,
               avgHeartRate: 145,
               maxHeartRate: 170,
+              peak5MinPower: 200,
+              peak20MinPower: 190,
               tss: 60,
               intensityFactor: 0.8,
               type: 'fun',
@@ -476,6 +478,7 @@ describe('CyclingActivityRepository', () => {
         maxPower: 420,
         avgHeartRate: 148,
         maxHeartRate: 176,
+        peak5MinPower: 210,
         tss: 70,
         intensityFactor: 0.86,
         type: 'fun' as const,
@@ -500,7 +503,8 @@ describe('CyclingActivityRepository', () => {
         'user-1',
         'activity-1',
         replacement,
-        streams
+        streams,
+        { peak5MinPower: 210, peak20MinPower: null }
       );
 
       expect(replaced).toBe(true);
@@ -512,7 +516,11 @@ describe('CyclingActivityRepository', () => {
         date: replacement.date,
         distanceMeters: 32000,
         avgPower: 205,
+        peak5MinPower: 210,
       });
+      expect(transaction.set.mock.calls[0]?.[1]).not.toHaveProperty(
+        'peak20MinPower'
+      );
       expect(transaction.set.mock.calls[3]?.[1]).toMatchObject({
         activityId: 'activity-1',
         watts: [200, 220],

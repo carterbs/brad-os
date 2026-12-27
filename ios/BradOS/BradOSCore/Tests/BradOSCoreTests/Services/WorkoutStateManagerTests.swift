@@ -207,6 +207,51 @@ struct WorkoutStateManagerTests {
         #expect(resumedB?.workoutId == "workout-b")
     }
 
+    @Test("session exercise order survives relaunch and preserves workout recovery state")
+    func exerciseOrderSurvivesRelaunchWithoutReplacingRecoveryState() {
+        let defaults = MockUserDefaults()
+        let manager = WorkoutStateManager(userDefaults: defaults)
+        manager.initializeForWorkout(workoutId: "workout-order")
+        manager.updateSet(setId: "set-complete", reps: 8, weight: 135, status: .completed)
+        manager.updatePendingEdit(setId: "set-pending", weight: 145, reps: 9)
+        manager.updateCurrentExercise(exerciseId: "exercise-current")
+        let timer = StoredTimerState(
+            id: UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE") ?? UUID(),
+            startedAt: Date(timeIntervalSince1970: 100),
+            targetSeconds: 90,
+            exerciseId: "exercise-current",
+            exerciseName: "Bench Press",
+            setNumber: 2
+        )
+        manager.saveTimerState(timer)
+
+        #expect(manager.updateExerciseOrder(
+            ["exercise-next", "exercise-current"],
+            forWorkoutId: "workout-order"
+        ))
+
+        let restored = WorkoutStateManager(userDefaults: defaults).loadState(for: "workout-order")
+
+        #expect(restored?.exerciseOrder == ["exercise-next", "exercise-current"])
+        #expect(restored?.sets["set-complete"]?.actualReps == 8)
+        #expect(restored?.sets["set-complete"]?.actualWeight == 135)
+        #expect(restored?.pendingEdits["set-pending"]?.weight == 145)
+        #expect(restored?.pendingEdits["set-pending"]?.reps == 9)
+        #expect(restored?.currentExerciseId == "exercise-current")
+        #expect(restored?.activeTimer?.id == timer.id)
+        #expect(restored?.activeTimer?.deadline == timer.deadline)
+    }
+
+    @Test("session order rejects duplicate ids and a different workout")
+    func sessionOrderRejectsInvalidOrMismatchedWorkouts() {
+        let manager = WorkoutStateManager(userDefaults: MockUserDefaults())
+        manager.initializeForWorkout(workoutId: "workout-order")
+
+        #expect(manager.updateExerciseOrder(["exercise-a", "exercise-a"], forWorkoutId: "workout-order") == false)
+        #expect(manager.updateExerciseOrder(["exercise-a", "exercise-b"], forWorkoutId: "other-workout") == false)
+        #expect(manager.currentState?.exerciseOrder == nil)
+    }
+
     @Test("loadState decodes drafts written before exercise tracking")
     func loadStateDecodesLegacyDraft() {
         let defaults = MockUserDefaults()

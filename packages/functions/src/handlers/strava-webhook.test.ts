@@ -396,13 +396,30 @@ describe('Strava Webhook Handler', () => {
           watts: [200, 220],
           heartrate: [140, 148],
           sampleCount: 2,
-        })
+        }),
+        { peak5MinPower: null, peak20MinPower: null }
       );
       expect(
         mockCyclingService.recordStravaSyncCompletion
       ).toHaveBeenCalledWith(
         'default-user',
         expect.objectContaining({ outcome: 'success', imported: true })
+      );
+
+      const calculatedPeakCalls =
+        mockStravaService.calculatePeakPower.mock.calls.length;
+      mockStravaService.fetchActivityStreams.mockResolvedValue({});
+      await processStravaActivityEvent(activityEvent('update'));
+
+      expect(mockCyclingService.replaceCyclingActivityFromStrava).toHaveBeenLastCalledWith(
+        'default-user',
+        'existing-ride',
+        expect.any(Object),
+        undefined,
+        undefined
+      );
+      expect(mockStravaService.calculatePeakPower).toHaveBeenCalledTimes(
+        calculatedPeakCalls
       );
     });
 

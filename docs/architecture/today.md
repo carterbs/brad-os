@@ -2,7 +2,7 @@
 
 ## Data Flow
 
-TodayDashboardView -> DashboardViewModel (BradOSCore) -> APIClient -> factual calendar, workout and meal handlers.
+TodayDashboardView -> DashboardViewModel (BradOSCore) -> shared APIClient -> factual activity calendar, date-bounded workout schedule, read-only planned cycling calendar, and meal handlers.
 
 ## iOS Layer
 
@@ -10,7 +10,9 @@ TodayDashboardView -> DashboardViewModel (BradOSCore) -> APIClient -> factual ca
 - `ios/BradOS/BradOS/Views/Today/ReadinessCard.swift` displays stored recovery data and opens its detail view.
 - `ios/BradOS/BradOS/Views/Today/WorkoutDashboardCard.swift` shows workout status.
 - `ios/BradOS/BradOS/Views/Today/MealPlanDashboardCard.swift` shows today's meals and prep-ahead entries.
-- `ios/BradOS/BradOSCore/Sources/BradOSCore/ViewModels/DashboardViewModel.swift` loads calendar activities, workout and meal data independently.
+- `ios/BradOS/BradOSCore/Sources/BradOSCore/ViewModels/DashboardViewModel.swift` loads completed calendar activities, exact workout schedule identities, planned cycling events, and meal data independently.
+- `GET /workouts/today?date=YYYY-MM-DD` continues the exact in-progress workout first, then returns a pending workout for that local date. `GET /workouts/schedule` supplies dated pending/in-progress identities without making future lifts startable.
+- `GET /cycling/planned-rides` requests only bounded Intervals.icu planned ride events using the server-side API key. A local confirmation links one provider event to one canonical BradOS ride; provider events never count as completed activities by themselves.
 
 Calendar activities retain their recorded completion timestamps. Workout navigation opens the selected workout and meal navigation opens the JEV meal tab. Health data remains available through the recovery card and Health tab.
 
@@ -22,3 +24,5 @@ The iOS dashboard no longer requests Today Coach recommendations. Backend retire
 - [Cycling Data](cycling.md)
 - [Meal Planning](meal-planning.md)
 - [Health](health.md)
+
+Intervals.icu event IDs, category, type, `start_date_local`, name, and `moving_time` are read from the provider [API schema](https://intervals.icu/api/v1/docs); Basic API-key authentication and calendar bounds follow the [provider API guide](https://forum.intervals.icu/t/api-access-to-intervals-icu/609). Completion evidence is the numeric provider event `id` from an authoritative bounded refresh plus an explicit local link to an existing canonical BradOS cycling activity ID. No date/title matching is used, and one canonical ride can link to at most one provider event.

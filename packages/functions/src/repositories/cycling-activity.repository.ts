@@ -17,6 +17,7 @@ import type {
   CyclingActivityImport,
   ActivityStreamData,
   CyclingActivityUpdate,
+  StravaPeakPowerRefresh,
   DeleteCyclingActivityResult,
 } from '../types/cycling.js';
 import {
@@ -309,7 +310,8 @@ export class CyclingActivityRepository {
     userId: string,
     activity: CyclingActivityImport,
     streams?: Omit<ActivityStreamData, 'createdAt'>,
-    expectedActivityId?: string
+    expectedActivityId?: string,
+    peakPowerRefresh?: StravaPeakPowerRefresh
   ): Promise<CyclingActivity | null> {
     const userDoc = this.getUserDoc(userId);
     const activityCollection = userDoc.collection('cyclingActivities');
@@ -612,7 +614,7 @@ export class CyclingActivityRepository {
         activity.source === 'strava' &&
         (existingData['source'] !== 'strava' ||
           existingSourceRecordId === sourceRecordId);
-      const persistedData =
+      const persistedData: Record<string, unknown> =
         existingData === undefined
           ? incomingData
           : {
@@ -667,6 +669,27 @@ export class CyclingActivityRepository {
                 : { identityEvidence: chosenIdentityEvidence }),
             };
 
+      if (isAuthoritativeStravaRefresh && peakPowerRefresh !== undefined) {
+        if (
+          peakPowerRefresh.peak5MinPower === null ||
+          !Number.isFinite(peakPowerRefresh.peak5MinPower) ||
+          peakPowerRefresh.peak5MinPower <= 0
+        ) {
+          delete persistedData['peak5MinPower'];
+        } else {
+          persistedData['peak5MinPower'] = peakPowerRefresh.peak5MinPower;
+        }
+        if (
+          peakPowerRefresh.peak20MinPower === null ||
+          !Number.isFinite(peakPowerRefresh.peak20MinPower) ||
+          peakPowerRefresh.peak20MinPower <= 0
+        ) {
+          delete persistedData['peak20MinPower'];
+        } else {
+          persistedData['peak20MinPower'] = peakPowerRefresh.peak20MinPower;
+        }
+      }
+
       const mapped = this.mapActivityDoc(id, persistedData);
       if (mapped === null) {
         throw new ValidationError('Imported cycling activity could not be stored');
@@ -701,13 +724,15 @@ export class CyclingActivityRepository {
     userId: string,
     activityId: string,
     activity: CyclingActivityImport,
-    streams?: Omit<ActivityStreamData, 'createdAt'>
+    streams?: Omit<ActivityStreamData, 'createdAt'>,
+    peakPowerRefresh?: StravaPeakPowerRefresh
   ): Promise<boolean> {
     const saved = await this.persistImport(
       userId,
       activity,
       streams,
-      activityId
+      activityId,
+      peakPowerRefresh
     );
     return saved !== null;
   }

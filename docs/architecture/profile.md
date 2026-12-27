@@ -12,7 +12,6 @@ ProfileView -> NavigationLink destinations -> various ViewModels/Services -> API
   - `ios/BradOS/BradOS/Views/Profile/WeightGoalView+Charts.swift`
   - `ios/BradOS/BradOS/Views/Profile/HealthMetricHistoryView.swift` (HRV/RHR charts)
   - `ios/BradOS/BradOS/Views/Profile/SleepHistoryView.swift`
-  - `ios/BradOS/BradOS/Views/Profile/FoodScannerView.swift`
   - `ios/BradOS/BradOS/Views/Profile/TextToSpeechView.swift`
   - `ios/BradOS/BradOS/Views/Profile/HealthSyncView.swift`
 - **ViewModels:**

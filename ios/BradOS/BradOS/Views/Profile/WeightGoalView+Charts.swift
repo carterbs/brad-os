@@ -36,7 +36,7 @@ extension WeightGoalView {
                         Text(nearest.date, format: .dateTime.month(.abbreviated).day())
                             .font(.caption)
                             .foregroundStyle(Theme.textSecondary)
-                        Text(String(format: "%.1f lbs", nearest.weight))
+                        Text("\(WeightGoalView.formatWeightValue(nearest.weight)) lbs")
                             .font(.caption)
                             .fontWeight(.semibold)
                             .monospacedDigit()
@@ -144,9 +144,6 @@ extension WeightGoalView {
                                         if let date: Date = chart.value(atX: x) {
                                             selectedDate = date
                                         }
-                                    }
-                                    .onEnded { _ in
-                                        selectedDate = nil
                                     }
                             )
                     }
@@ -257,7 +254,7 @@ extension WeightGoalView {
                 Text("Projected Weight")
                     .font(.subheadline)
                     .foregroundStyle(Theme.textPrimary)
-                Text(String(format: "~%.0f lbs in 2 weeks", projected))
+                Text("~\(WeightGoalView.formatWeightValue(projected)) lbs in 2 weeks")
                     .font(.caption)
                     .monospacedDigit()
                     .foregroundStyle(Theme.textSecondary)

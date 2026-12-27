@@ -797,6 +797,7 @@ fn checked_adoption_cli() {
         resolution: None,
         recheck: Some(Recheck {
             correction: None,
+            published_conflict: None,
             task: "a".into(),
             run: 3,
             published_run: 2,
@@ -1992,3 +1993,333 @@ fn tooling_plan(path_name: &str) -> Plan {
 
 #[path = "published_tests.rs"]
 mod published_tests;
+
+#[test]
+fn rejected_publication_remains_blocked_until_fresh_qa_assignment() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = policy();
+    let mut db = Store::open(&dir.path().join("factory.db"), p.clone()).unwrap();
+    let mut request = seed(&mut db);
+    let mut initial = db.snapshot().unwrap();
+    let run = 2;
+    let key = "a";
+    let published_tree = "1".repeat(40);
+    initial.runs.get_mut(&run).unwrap().phase = RunPhase::Stopped("Submitted".into());
+    let task = initial
+        .issues
+        .get_mut(&1)
+        .unwrap()
+        .tasks
+        .get_mut(key)
+        .unwrap();
+    task.repairs = p.repair_limit;
+    task.status = Status::Blocked(MISSING_PUBLISHED_QA.into());
+    task.spec.contract = Some(TaskContract {
+        inputs: BTreeSet::new(),
+        output: OutputKind::Change,
+        delivery: Destination::Integration,
+    });
+    initial.assigned_sources.insert(run, request.head.clone());
+    initial.proofs.insert(
+        run,
+        TaskProof {
+            head: request.head.clone(),
+            tree: Some(published_tree.clone()),
+            observations: BTreeMap::from([("inclusive".into(), "synthetic check".into())]),
+        },
+    );
+    request.recheck = Some(Recheck {
+        correction: None,
+        published_conflict: Some(PublishedConflict {
+            owner_decision: "owner-reviewed-conflict".into(),
+            published_tree,
+            conflicts: BTreeSet::from(["src/conflict.swift".into()]),
+        }),
+        task: key.into(),
+        run,
+        published_run: run,
+        published: "2".repeat(40),
+        retained: "3".repeat(40),
+        retained_tree: request.tree.clone(),
+    });
+    let claim = request.envelope(None, &initial);
+    let guide = |state: &Snapshot| Envelope {
+        id: "guide".into(),
+        expected: Some(state.version),
+        command: Command::RecoverTask {
+            issue: 1,
+            key: key.into(),
+            run,
+            action: Recovery::Guide {
+                rationale: "retest resolved tree".into(),
+                options: None,
+            },
+        },
+        ..agree(1)
+    };
+    for (edit, message) in [
+        (
+            (|s: &mut Snapshot| {
+                s.paused.remove(&1);
+            }) as fn(&mut Snapshot),
+            "hold and drain",
+        ),
+        (
+            |s| {
+                s.proofs.get_mut(&2).unwrap().tree = Some("4".repeat(40));
+            },
+            "exact stopped",
+        ),
+        (
+            |s| {
+                s.attention.insert(2);
+            },
+            "exact stopped",
+        ),
+        (
+            |s| {
+                s.issues
+                    .get_mut(&1)
+                    .unwrap()
+                    .tasks
+                    .get_mut("a")
+                    .unwrap()
+                    .repairs -= 1;
+            },
+            "budget remains",
+        ),
+    ] {
+        let mut bad = initial.clone();
+        edit(&mut bad);
+        assert!(decide(&bad, &claim, &p).unwrap_err().contains(message));
+    }
+    assert!(decide(&initial, &guide(&initial), &p).is_err());
+    let claimed = decide(&initial, &claim, &p).unwrap().state;
+    assert!(decide(&claimed, &guide(&claimed), &p).is_err());
+    let confirmed = decide(
+        &claimed,
+        &request.envelope(Some(request.base.clone()), &claimed),
+        &p,
+    )
+    .unwrap()
+    .state;
+    assert_eq!(confirmed.issues[&1].head, request.candidate);
+    assert_eq!(confirmed.issues[&1].tasks, initial.issues[&1].tasks);
+    assert_eq!(confirmed.runs, initial.runs);
+    assert_eq!(confirmed.proofs, initial.proofs);
+    assert!(confirmed.paused.contains(&1));
+    let released = decide(
+        &confirmed,
+        &Envelope {
+            id: "release-hold".into(),
+            expected: Some(confirmed.version),
+            command: Command::Resolve {
+                issue: 1,
+                key: None,
+                reason: "confirmed repair".into(),
+            },
+            ..agree(1)
+        },
+        &p,
+    )
+    .unwrap()
+    .state;
+    assert_eq!(released.stopped_recovery(1, key, run), Some("guidance"));
+    let launched = decide(&released, &guide(&released), &p).unwrap().state;
+    assert_eq!(launched.runs[&3].parent, Some(run));
+    assert!(launched.recheck_parent(launched.runs[&3].parent));
+    assert!(
+        matches!(launched.pending.values().collect::<Vec<_>>().as_slice(),
+        [Effect::Launch { run: 3, resume: None, head, .. }] if head == &request.candidate)
+    );
+}
+
+#[test]
+fn rejected_publication_checks_exact_refs_and_conflict_only_resolution() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(root)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "--template=", "-b", "integration"]);
+    std::fs::create_dir(root.join("src")).unwrap();
+    let path = "src/fixture.swift";
+    let write = |path, content| std::fs::write(root.join(path), content).unwrap();
+    let tree = || git(&["write-tree"]);
+    write(path, "original\n");
+    git(&["add", path]);
+    git(&["commit", "-m", "original"]);
+    let head = git(&["rev-parse", "HEAD"]);
+    git(&["switch", "-c", "published"]);
+    write(path, "worker copy\n");
+    git(&["add", path]);
+    git(&["commit", "-m", "worker"]);
+    let published = git(&["rev-parse", "HEAD"]);
+    let published_tree = tree();
+    git(&["switch", "integration"]);
+    write(path, "integration fixture\n");
+    git(&["add", path]);
+    git(&["commit", "-m", "integration"]);
+    let base = git(&["rev-parse", "HEAD"]);
+    write(path, "worker copy and integration fixture\n");
+    git(&["add", path]);
+    let mut db = Store::open(&root.join("fixture.db"), policy()).unwrap();
+    let mut request = seed_head(&mut db, &head);
+    request.base = base;
+    let offer = |mut request: Request| {
+        request.tree = tree();
+        let retained = git(&[
+            "commit-tree",
+            &request.tree,
+            "-p",
+            &request.base,
+            "-m",
+            "snapshot",
+        ]);
+        request.candidate = git(&[
+            "commit-tree",
+            &request.tree,
+            "-p",
+            &published,
+            "-p",
+            &request.base,
+            "-m",
+            "resolution",
+        ]);
+        git(&["update-ref", "refs/heads/retained", &retained]);
+        git(&["update-ref", "refs/heads/resolution", &request.candidate]);
+        git(&[
+            "bundle",
+            "create",
+            "resolution.bundle",
+            "retained",
+            "resolution",
+        ]);
+        request.recheck = Some(Recheck {
+            correction: None,
+            published_conflict: Some(PublishedConflict {
+                owner_decision: "fixture-decision".into(),
+                published_tree: published_tree.clone(),
+                conflicts: BTreeSet::from([path.into()]),
+            }),
+            task: "a".into(),
+            run: 2,
+            published_run: 2,
+            published: published.clone(),
+            retained,
+            retained_tree: request.tree.clone(),
+        });
+        request
+    };
+    let request = offer(request);
+    let allowed = BTreeSet::from(["src".into()]);
+    let work = tempfile::tempdir().unwrap();
+    let verify = |r: &Request, paths: &BTreeSet<String>| {
+        transport::prepare(work.path(), r, &root.join("resolution.bundle"), paths)
+    };
+    verify(&request, &allowed).unwrap();
+    assert!(verify(&request, &BTreeSet::from(["other".into()])).is_err());
+    let mut wrong = request.clone();
+    wrong
+        .recheck
+        .as_mut()
+        .unwrap()
+        .published_conflict
+        .as_mut()
+        .unwrap()
+        .published_tree = request.tree.clone();
+    assert!(
+        verify(&wrong, &allowed)
+            .unwrap_err()
+            .contains("wrong published")
+    );
+    let mut wrong = request.clone();
+    wrong
+        .recheck
+        .as_mut()
+        .unwrap()
+        .published_conflict
+        .as_mut()
+        .unwrap()
+        .conflicts
+        .insert("src/other".into());
+    assert!(
+        verify(&wrong, &allowed)
+            .unwrap_err()
+            .contains("outside the reviewed")
+    );
+
+    let checks = github::CHECKS.map(str::to_string).into_iter().collect();
+    let observe = |task_tip: &str, integration: &str, issue_tip: &str, message: &str| {
+        github::reconciliation_refs(&request, &checks, |raw| {
+            let path = raw.strip_prefix("repos/carterbs/brad-os/")?;
+            if let Some(name) = path.strip_prefix("git/ref/heads/") {
+                let sha = match name {
+                    "integration" => integration,
+                    "factory/issue-1" => issue_tip,
+                    "factory/task-1-2" => task_tip,
+                    _ => return None,
+                };
+                return Some(
+                    json!({"ref": format!("refs/heads/{name}"), "object":{"type":"commit","sha":sha}}),
+                );
+            }
+            if let Some(sha) = path.strip_prefix("git/commits/") {
+                if sha == published {
+                    return Some(
+                        json!({"sha":sha,"tree":{"sha":published_tree},"parents":[{"sha":head}],"message":message}),
+                    );
+                }
+                if sha == request.candidate {
+                    return Some(
+                        json!({"sha":sha,"tree":{"sha":request.tree},"parents":[{"sha":published},{"sha":request.base}]}),
+                    );
+                }
+                return None;
+            }
+            if path == "pulls?state=all&head=carterbs%3Afactory%2Fissue-1&per_page=2" {
+                return Some(json!([]));
+            }
+            github::fixture_protection(raw)
+        })
+    };
+    assert_eq!(
+        observe(&published, &request.base, &published, "QA-Tree: wrong"),
+        Some((published.clone(), request.base.clone()))
+    );
+    let valid =
+        format!("QA-Tree: {published_tree}\nQA-Tests: passed\nQA-Review: passed\nQA-UI: passed");
+    assert!(observe(&published, &request.base, &published, &valid).is_none());
+    assert!(observe(&head, &request.base, &published, "QA-Tree: wrong").is_none());
+    assert!(observe(&published, &head, &published, "QA-Tree: wrong").is_none());
+    assert_eq!(
+        observe(&published, &head, &request.candidate, "QA-Tree: wrong"),
+        Some((request.candidate.clone(), head.clone()))
+    );
+
+    write("src/other", "unrelated\n");
+    git(&["add", "src/other"]);
+    let adulterated = offer(request);
+    assert!(
+        verify(&adulterated, &allowed)
+            .unwrap_err()
+            .contains("outside the reviewed")
+    );
+}

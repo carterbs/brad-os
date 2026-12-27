@@ -18,6 +18,7 @@ fn obsolete_provider_selection_cannot_prepare_a_release() {
             .env("BRAD_STRAVA_CLIENT_SECRET_VERSION", "3")
             .env("BRAD_STRAVA_VERIFY_TOKEN_SECRET_VERSION", "4")
             .env("BRAD_TYPESAFE_SECRET_VERSION", "1")
+            .env("BRAD_INTERVALS_SECRET_VERSION", "2")
             .env("MEALPLAN_CRITIQUE_PROVIDER", value)
             .env_remove("BRAD_CLOUD_RUN_SERVICE_URL")
             .env_remove("JEV_MODEL")
@@ -85,6 +86,7 @@ fn config(service_url: Option<&str>, plan_only: bool) -> DeploymentConfig {
             strava_client_secret: "3".to_string(),
             strava_verify_token: "4".to_string(),
             typesafe: None,
+            intervals: None,
         },
         jev_model: "jev-1.13.0".to_string(),
         service_url: service_url.map(str::to_string),
@@ -234,7 +236,7 @@ initialDelaySeconds=0,timeoutSeconds=1,periodSeconds=1,failureThreshold=60"
         .args
         .iter()
         .filter(|arg| arg.starts_with("--set-secrets="))
-        .all(|arg| !arg.contains("TYPESAFE_API_KEY")));
+        .all(|arg| !arg.contains("TYPESAFE_API_KEY") && !arg.contains("INTERVALS_API_KEY")));
 }
 
 #[test]
@@ -242,6 +244,7 @@ fn configured_typesafe_secret_is_pinned_and_preserves_other_feature_secrets() {
     let service_url = "https://brad-os-api.example.run.app";
     let mut deployment = config(Some(service_url), false);
     deployment.secret_versions.typesafe = Some("5".to_string());
+    deployment.secret_versions.intervals = Some("6".to_string());
     deployment.jev_model = "jev-1.14.0".to_string();
     let mut description: serde_json::Value =
         serde_json::from_str(&service_description(service_url)).unwrap();
@@ -255,6 +258,10 @@ fn configured_typesafe_secret_is_pinned_and_preserves_other_feature_secrets() {
     entries.push(json!({
         "name": "TYPESAFE_API_KEY",
         "valueFrom": {"secretKeyRef": {"name": "TYPESAFE_API_KEY", "key": "5"}}
+    }));
+    entries.push(json!({
+        "name": "INTERVALS_API_KEY",
+        "valueFrom": {"secretKeyRef": {"name": "INTERVALS_API_KEY", "key": "6"}}
     }));
     let runner = FakeRunner::with_results(vec![
         ok("built"),
@@ -279,6 +286,7 @@ fn configured_typesafe_secret_is_pinned_and_preserves_other_feature_secrets() {
         "STRAVA_CLIENT_SECRET=STRAVA_CLIENT_SECRET:3",
         "STRAVA_WEBHOOK_VERIFY_TOKEN=STRAVA_WEBHOOK_VERIFY_TOKEN:4",
         "TYPESAFE_API_KEY=TYPESAFE_API_KEY:5",
+        "INTERVALS_API_KEY=INTERVALS_API_KEY:6",
     ] {
         assert!(secrets.contains(binding));
     }
@@ -338,16 +346,49 @@ fn readback_rejects_typesafe_secret_and_model_drift() {
     assert!(error.contains("environment JEV_MODEL"));
 }
 
+
+#[test]
+fn readback_rejects_unpinned_or_wrong_intervals_secret_binding() {
+    let service_url = "https://brad-os-api.example.run.app";
+    let image = format!(
+        "us-central1-docker.pkg.dev/brad-os/brad-os-api/brad-os-api@sha256:{}",
+        "f".repeat(64)
+    );
+    let mut deployment = config(Some(service_url), false);
+    deployment.secret_versions.intervals = Some("6".to_string());
+    for reference in [
+        None,
+        Some(json!({"name": "INTERVALS_API_KEY", "key": "latest"})),
+        Some(json!({"name": "INTERVALS_API_KEY", "key": "7"})),
+        Some(json!({"name": "WRONG_SECRET", "key": "6"})),
+    ] {
+        let mut payload: serde_json::Value =
+            serde_json::from_str(&service_description(service_url)).unwrap();
+        if let Some(reference) = reference {
+            payload["spec"]["template"]["spec"]["containers"][0]["env"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"name": "INTERVALS_API_KEY", "valueFrom": {"secretKeyRef": reference}}));
+        }
+        let error =
+            validate_service_description(&payload.to_string(), &deployment, &image, service_url)
+                .unwrap_err();
+        assert!(error.contains("secret INTERVALS_API_KEY"));
+    }
+}
+
 #[test]
 fn typesafe_plan_names_configured_secret_without_accessing_it() {
     let runner = FakeRunner::default();
     let mut deployment = config(None, true);
     deployment.secret_versions.typesafe = Some("5".to_string());
+    deployment.secret_versions.intervals = Some("6".to_string());
     let mut output = Vec::new();
     execute(&runner, &mut output, &deployment).unwrap();
     assert!(runner.calls().is_empty());
     let rendered = String::from_utf8(output).unwrap();
     assert!(rendered.contains("TYPESAFE_API_KEY:5"));
+    assert!(rendered.contains("INTERVALS_API_KEY:6"));
     assert!(rendered.contains("jev-1.13.0"));
     assert!(!rendered.contains("[warn]"));
 }
@@ -665,6 +706,7 @@ fn deployment_plan_is_jev_only_without_remote_commands() {
             .env("BRAD_STRAVA_CLIENT_SECRET_VERSION", "3")
             .env("BRAD_STRAVA_VERIFY_TOKEN_SECRET_VERSION", "4")
             .env_remove("BRAD_TYPESAFE_SECRET_VERSION")
+            .env_remove("BRAD_INTERVALS_SECRET_VERSION")
             .env_remove("BRAD_CLOUD_RUN_SERVICE_URL")
             .env_remove("JEV_MODEL")
             .env_remove("MEALPLAN_CRITIQUE_PROVIDER");
@@ -678,7 +720,8 @@ fn deployment_plan_is_jev_only_without_remote_commands() {
         assert!(plan.contains("Jev model pin: jev-1.13.0"));
         assert!(!plan.contains("MEALPLAN_CRITIQUE_PROVIDER"));
         assert!(!plan.contains("meal-plan secret: OPENAI_API_KEY"));
-        assert_eq!(plan.contains("[warn]"), typesafe.is_none());
+        assert!(plan.contains("BRAD_INTERVALS_SECRET_VERSION"));
+        assert!(plan.contains("[warn]"));
         if typesafe.is_some() {
             assert!(plan.contains("meal-plan secret: TYPESAFE_API_KEY:5"));
         }

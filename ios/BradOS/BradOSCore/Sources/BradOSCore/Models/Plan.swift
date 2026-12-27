@@ -149,6 +149,22 @@ public struct PlanDayExercise: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
+/// Result of atomically reordering the exercises in one program day.
+public struct PlanDayExerciseOrderResult: Decodable, Sendable {
+    public let id: String
+    public let workoutIds: [String]
+
+    public enum CodingKeys: String, CodingKey {
+        case id
+        case workoutIds = "workout_ids"
+    }
+
+    public init(id: String, workoutIds: [String]) {
+        self.id = id
+        self.workoutIds = workoutIds
+    }
+}
+
 // MARK: - Mock Data
 public extension Plan {
     static let mockPlans: [Plan] = [

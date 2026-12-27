@@ -8,6 +8,12 @@ struct WeightGoalViewModelTests {
 
     private let tolerance = 0.001
 
+    @Test("weight presentation preserves one decimal and omits whole-number decimals")
+    func weightPresentationPreservesFractionsAndFormatsWholeValuesNaturally() {
+        #expect(WeightGoalView.formatWeightValue(229.8) == "229.8")
+        #expect(WeightGoalView.formatWeightValue(180) == "180")
+    }
+
     private func makeWeightEntries(
         startDate: Date,
         startWeight: Double,
@@ -279,6 +285,27 @@ struct WeightGoalViewModelTests {
         #expect(vm.currentWeight == 181)
         #expect(mock.getWeightGoalCallCount == 1)
         #expect(mock.lastWeightHistoryDays == 365)
+    }
+
+    @Test("loadData formats synced history when latest weight is unavailable")
+    @MainActor
+    func loadDataUsesSyncedHistoryWhenLatestWeightIsUnavailable() async {
+        let mock = MockWeightGoalAPIClient()
+        let recentDate = Calendar.current.date(byAdding: .day, value: -1, to: Date()) ?? Date()
+        mock.weightHistoryResult = .success([
+            WeightHistoryEntry(
+                id: "synced-history",
+                date: isoDateString(recentDate),
+                weightLbs: 229.8
+            )
+        ])
+
+        let vm = WeightGoalViewModel(apiClient: mock)
+        await vm.loadData()
+
+        #expect(vm.currentWeight == nil)
+        #expect(vm.weightHistory.last?.weight == 229.8)
+        #expect(WeightGoalView.formatWeightValue(vm.weightHistory.last?.weight ?? 0) == "229.8")
     }
 
     @Test("saveGoal sends formatted payload for new goal baseline")

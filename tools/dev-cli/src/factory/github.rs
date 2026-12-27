@@ -129,7 +129,7 @@ pub fn poll(
             )));
         }
     }
-    Ok(result)
+    repair::require_host_proof(state, effect, result, super::vm::proof::verified_required)
 }
 
 fn poll_with(
@@ -1146,16 +1146,31 @@ pub(super) fn reconciliation_refs(
         }
     }
     if let Some(a) = &r.recheck {
-        // Require a positive empty response, not an ambiguous failed lookup.
-        let branch = format!("factory/task-{}-{}", r.issue, a.run);
         if api.tip(&format!("factory/task-{}-{}", r.issue, a.published_run))? != a.published
-            || !api
-                .read(&format!("git/matching-refs/heads/{branch}"))?
-                .as_array()?
-                .is_empty()
             || api.parents(&a.published)? != [a.parent(r)]
         {
             return None;
+        }
+        if let Some(review) = &a.published_conflict {
+            let commit = api.read(&format!("git/commits/{}", a.published))?;
+            if commit["sha"] != a.published
+                || commit["tree"]["sha"] != review.published_tree
+                || (head != r.candidate && base != r.base)
+                || commit["message"].as_str().is_none()
+                || qa_record(&commit).is_some()
+            {
+                return None;
+            }
+        } else {
+            // Require a positive empty response, not an ambiguous failed lookup.
+            let branch = format!("factory/task-{}-{}", r.issue, a.run);
+            if !api
+                .read(&format!("git/matching-refs/heads/{branch}"))?
+                .as_array()?
+                .is_empty()
+            {
+                return None;
+            }
         }
         if let Some(c) = &a.correction {
             let commit = api.read(&format!("git/commits/{}", a.published))?;

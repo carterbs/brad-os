@@ -86,4 +86,14 @@ export const planDayDefinitionSchema = createPlanDaySchema.omit({ plan_id: true 
   ),
 }).strict();
 
+export const planDayExerciseOrderSchema = z.object({
+  exercise_ids: z.array(
+    z.string().min(1).regex(/^[a-zA-Z0-9_-]+$/)
+  ).refine(
+    (ids) => new Set(ids).size === ids.length,
+    'Each exercise must appear only once'
+  ),
+}).strict();
+
 export type PlanDayDefinition = z.infer<typeof planDayDefinitionSchema>;
+export type PlanDayExerciseOrder = z.infer<typeof planDayExerciseOrderSchema>;

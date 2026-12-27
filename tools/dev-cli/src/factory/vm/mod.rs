@@ -10,15 +10,26 @@ use std::{
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
+pub(in crate::factory) mod batch;
 mod broker;
+mod checkout;
+mod registration;
+pub(in crate::factory) mod relay;
+#[cfg(test)]
+use registration::worker_command;
 pub(in crate::factory) mod supervisor;
 pub use supervisor::serve as serve_broker;
 mod core_retry;
+mod explore;
+mod fixture;
 mod guest;
 mod host;
+mod native;
 mod preflight;
 pub(in crate::factory) mod proof;
 mod qualification;
+mod stages;
+mod usage;
 pub(crate) use broker::Lease;
 pub(crate) use qualification::qualified;
 const ENV: &str = "BRAD_VM_LEASE";
@@ -39,6 +50,8 @@ struct Evidence {
     images: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     core: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    native: Option<native::Mode>,
 }
 fn require(ok: bool, message: &'static str) -> io::Result<()> {
     if ok {
@@ -89,6 +102,9 @@ fn request(url: &str, body: &Path) -> io::Result<Vec<u8>> {
     send(url, body, &"a".repeat(40))
 }
 fn send(url: &str, body: &Path, tree: &str) -> io::Result<Vec<u8>> {
+    send_with_limit(url, body, tree, MAX_REPLY)
+}
+fn send_with_limit(url: &str, body: &Path, tree: &str, limit: usize) -> io::Result<Vec<u8>> {
     require(
         crate::factory::github::valid_sha(tree),
         "invalid source tree",
@@ -135,9 +151,9 @@ fn send(url: &str, body: &Path, tree: &str) -> io::Result<Vec<u8>> {
         .stdout
         .take()
         .unwrap()
-        .take(MAX_REPLY as u64 + 1)
+        .take(limit as u64 + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() > MAX_REPLY {
+    if bytes.len() > limit {
         let _ = child.kill();
     }
     let status = child.wait()?;
@@ -154,13 +170,13 @@ fn send(url: &str, body: &Path, tree: &str) -> io::Result<Vec<u8>> {
                 "vm_budget" | "vm_checkpoint" | "vm_expired" | "vm_revoked"
             ) {
                 return Err(Error::other(format!(
-                    "{} run={} remaining_s={}. Stop VM attempts now (30 min required). Preserve the exact staged tree and prior private evidence for checkpoint. Report blocked with tree ID and outstanding QA. No pass or retry without fresh assignment and verification.",
+                    "{} run={} remaining_s={}. Stop VM attempts now. The broker requires 30 minutes of unused VM time and a live lease outside checkpoint. Preserve the exact staged tree and prior private evidence for checkpoint. Report blocked with tree ID and outstanding QA. No pass or retry without fresh assignment and verification.",
                     stop.reason, stop.run, stop.remaining_s)));
             }
         }
     }
     require(
-        status.success() && bytes.len() <= MAX_REPLY,
+        status.success() && bytes.len() <= limit,
         "VM unavailable or reply exceeded limit",
     )?;
     Ok(bytes)
@@ -205,6 +221,7 @@ fn save(
     unverified: Option<&str>,
 ) -> io::Result<()> {
     let evidence: Evidence = serde_json::from_slice(reply)?;
+    require(evidence.native.is_none(), "native build is not UI evidence")?;
     fs::create_dir(dir)?;
     if let Some(reason) = unverified {
         fs::write(dir.join("unverified.txt"), reason)?;
@@ -271,12 +288,37 @@ fn archive_args(tree: &str, core: bool) -> Vec<&str> {
     args
 }
 pub fn client(args: Vec<String>) -> io::Result<()> {
-    if args == ["--guest"] {
-        return guest::main();
+    match args.as_slice() {
+        [flag, manifest, output] if flag == "--candidate-batch" => {
+            return batch::run(Path::new(manifest), Path::new(output))
+        }
+        [flag, path] if flag == "--mcp-relay" => return relay::connect(Path::new(path)),
+        [flag, issue, run, head, dev, ino] if flag == "--assigned-mcp" => {
+            return explore::assigned(issue, run, head, dev, ino, None)
+        }
+        [flag, issue, run, head, dev, ino, tree] if flag == "--assigned-candidate-mcp" => {
+            return explore::assigned(issue, run, head, dev, ino, Some(tree))
+        }
+        [flag] if flag == "--mcp" => return explore::serve(),
+        [flag, dir] if flag == "--explore" => return explore::start(Path::new(dir)),
+        [flag, dir, command] if flag == "--control" => {
+            return explore::control(Path::new(dir), command)
+        }
+        [flag, index] if flag == "--guest-step" => {
+            return explore::step(index.parse().map_err(Error::other)?)
+        }
+        _ => {}
     }
-    println!("{}", preflight::SERVICES);
+    match args.as_slice() {
+        [flag] if flag == "--guest" => return guest::main(),
+        [flag] if flag == "--guest-candidate" => return guest::candidate(),
+        [flag] if flag == "--guest-handoff" => return guest::handoff(),
+        [flag] if flag == "--guest-finish" => return guest::finish(),
+        _ => {}
+    }
     let (test, dest, core, prior) = match args.as_slice() {
         [flag, test] if flag == "--preflight" => {
+            println!("{}", preflight::SERVICES);
             preflight::check(&fs::read(test)?)?;
             println!("No known literal fixture mismatches. No VM or tests ran.");
             return Ok(());
@@ -288,18 +330,31 @@ pub fn client(args: Vec<String>) -> io::Result<()> {
         }
         _ => {
             return Err(Error::other(
-                "usage: factory-vm --preflight Journey.swift | factory-vm Journey.swift NEW_EVIDENCE_DIRECTORY [--brados-core [--reuse-core PRIOR_DIRECTORY]]",
+                "usage: factory-vm --preflight Journey.swift | factory-vm Journey.swift NEW_EVIDENCE_DIRECTORY [--brados-core [--reuse-core PRIOR_DIRECTORY]] | factory-vm {--build-for-testing|--brados-tests} NEW_EVIDENCE_DIRECTORY | factory-vm --candidate-batch Batch.json NEW_EVIDENCE_DIRECTORY",
             ))
         }
     };
     let lease = std::env::var(ENV).map_err(|_| Error::other("no active factory Code lease"))?;
-    let swift = fs::read(test)?;
+    let mode = native::Mode::flag(test);
+    let swift = if let Some(mode) = mode {
+        require(
+            !core,
+            "native build and hosted test modes take only an evidence directory",
+        )?;
+        mode.payload().to_vec()
+    } else {
+        println!("{}", preflight::SERVICES);
+        fs::read(test)?
+    };
     require(
         (1..=MAX_TEST).contains(&swift.len()) && !Path::new(dest).exists(),
         "empty/oversize journey or output already exists",
     )?;
-    if let Err(e) = preflight::check(&swift) {
-        eprintln!("Fixture warning (may be deliberate for adverse tests): {e}");
+    if mode.is_none() {
+        fixture::read(std::str::from_utf8(&swift).map_err(Error::other)?)?;
+        if let Err(e) = preflight::check(&swift) {
+            eprintln!("Fixture warning (may be deliberate for adverse tests): {e}");
+        }
     }
     let git = || {
         let mut c = Command::new("/usr/bin/git");
@@ -347,10 +402,14 @@ pub fn client(args: Vec<String>) -> io::Result<()> {
     );
     let reply = send(&lease, file.path(), tree)?;
     let checked_tree = git_output(git().arg("write-tree"), "post-request staged-tree read");
+    let source = format!("{tree}\n{}\n{}\n", hex(&swift), hex(&archive));
+    if let Some(mode) = mode {
+        return native::save(Path::new(dest), &reply, &source, mode, tree, checked_tree);
+    }
     let result = save_checked(
         Path::new(dest),
         &reply,
-        &format!("{tree}\n{}\n{}\n", hex(&swift), hex(&archive)),
+        &source,
         (core && retained.is_none()).then_some(lease.as_str()),
         retained.as_ref(),
         tree,
@@ -421,6 +480,11 @@ mod tests {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| root.clone()),
         );
+        let native = std::env::var("VM_NATIVE_MODE").ok();
+        if let Some(flag) = native.as_deref() {
+            assert!(super::native::Mode::flag(flag).is_some());
+            assert!(!qualify, "native compile/tests cannot qualify the pool");
+        }
         let status = Command::new(root.join("codex-aarch64-apple-darwin"))
             .current_dir(&work)
             .env_clear()
@@ -437,13 +501,25 @@ mod tests {
                 "code",
                 "--",
                 "./factory-vm",
-                "Journey.swift",
+                native.as_deref().unwrap_or("Journey.swift"),
                 "proof",
             ])
             .status()
             .unwrap();
         assert!(status.success());
-        assert!(work.join("proof/screen-1.png").is_file());
+        if native.is_some() {
+            assert!(!work.join("proof/source.txt").exists());
+            let source = fs::read_to_string(work.join("proof/native-source.txt")).unwrap();
+            assert_eq!(
+                source.lines().next().unwrap().as_bytes(),
+                output(Command::new("git").current_dir(&work).arg("write-tree"))
+                    .unwrap()
+                    .strip_suffix(b"\n")
+                    .unwrap()
+            );
+        } else {
+            assert!(work.join("proof/screen-1.png").is_file());
+        }
         if let Some(v) = before {
             qualification::record(&pool, &work, &v).unwrap();
         }
@@ -469,11 +545,46 @@ pub(in crate::factory) mod integration {
             &tart,
             r#"#!/bin/sh
 echo "$@" >> operations
+if test "$1" = exec && test "$2" = -i; then
+    if test "$5" = --guest-finish; then
+        cat > warm-plan.json
+        test -s warm-plan.json && test -e warm-handoff || exit 4
+        cat supervised.json
+        exit 0
+    fi
+    test "$5" = --guest-step || exit 2
+    case "$(cat)" in
+      '{"operation":"inspect"}')
+        echo '{"image":"iVBORw0KGgo=","hierarchy":"Profile"}' ;;
+      '{"operation":"reset"}')
+        test ! -e reset-fails || exit 3
+        echo '{"image":"iVBORw0KGgo=","hierarchy":"Today"}' ;;
+      *) exit 3 ;;
+    esac
+    exit 0
+fi
 case "$1:$3" in
 run:*) exec /bin/sleep 30 ;;
 exec:*/factory-vm)
+  if test "$4" = --guest-candidate; then
+    touch warm-candidate-running
+    attempts=0
+    until test -e warm-handoff; do
+      attempts=$((attempts + 1))
+      test "$attempts" -lt 300 || exit 4
+      /bin/sleep 0.1
+    done
+    exit 0
+  elif test "$4" = --guest-handoff; then
+    test -e warm-candidate-running || exit 4
+    touch warm-handoff
+    exit 0
+  fi
   archive=$(find . -name source.tar.gz -print -quit)
-  if test -e supervised.json; then
+  if test -e explore-run; then
+    touch interactive-running
+    exec /bin/sleep 30
+  elif test -e supervised.json; then
     touch guest-running
     cat supervised.json
   elif test -e failed-journey; then
@@ -597,6 +708,10 @@ esac
         assert!(call().success());
         assert!(worker.join("fourth/core.receipt").is_file());
         assert!(!worker.join("fourth/core-reused-from.txt").exists());
+        fs::write(root.join("supervised.json"), r#"{"passed":true,"log":"offline build passed","images":[],"native":"build_for_testing"}"#).unwrap();
+        assert!(call().success());
+        assert!(worker.join("native-proof/native-source.txt").is_file());
+        assert!(!worker.join("native-proof/source.txt").exists());
         fs::remove_file(tart).unwrap();
         let file = root.join("bad");
         fs::write(&file, b"\0\0\0\x01st").unwrap();
@@ -605,7 +720,9 @@ esac
     #[test]
     fn isolated_client() {
         if std::env::var_os("BRAD_TEST_VM_CLIENT").is_some() {
-            if Path::new("second").exists() {
+            if Path::new("fourth").exists() {
+                client(vec!["--build-for-testing".into(), "native-proof".into()]).unwrap();
+            } else if Path::new("second").exists() {
                 let changed = Path::new("third").exists();
                 let dest = if changed { "fourth" } else { "third" };
                 let result = client(vec![

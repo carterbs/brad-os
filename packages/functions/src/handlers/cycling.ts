@@ -17,11 +17,13 @@ import {
   type StravaSyncErrorCode,
 } from '../shared.js';
 import { validate } from '../middleware/validate.js';
-import { errorHandler, NotFoundError } from '../middleware/error-handler.js';
+import { errorHandler, NotFoundError, ValidationError } from '../middleware/error-handler.js';
 import { createBaseApp } from '../middleware/create-resource-router.js';
 import { asyncHandler } from '../middleware/async-handler.js';
 import * as cyclingService from '../services/firestore-cycling.service.js';
 import * as stravaService from '../services/strava.service.js';
+import { getIntervalsCalendarService } from '../services/index.js';
+import { confirmIntervalsRideSchema } from '../schemas/intervals-calendar.schema.js';
 import {
   calculateTrainingLoadMetrics,
   type DailyTSS,
@@ -201,6 +203,49 @@ app.post(
       success: true,
       data: { backfilled, skipped, failed },
     });
+  })
+);
+
+// Read-only Intervals.icu calendar snapshot. The provider key stays server-side.
+app.get(
+  '/planned-rides',
+  asyncHandler(async (req: Request, res: Response) => {
+    const startDate = req.query['startDate'];
+    const endDate = req.query['endDate'];
+    if (typeof startDate !== 'string' || typeof endDate !== 'string') {
+      throw new ValidationError('Planned ride date bounds are required.');
+    }
+    const forceRefresh = req.query['refresh'] === 'true';
+    const result = await getIntervalsCalendarService().getPlannedRides(
+      getUserId(req),
+      startDate,
+      endDate,
+      forceRefresh
+    );
+    res.json({ success: true, data: result });
+  })
+);
+
+// Explicitly link one fetched plan event to one existing canonical BradOS ride.
+app.post(
+  '/planned-rides/:eventId/confirm',
+  asyncHandler(async (req: Request, res: Response) => {
+    const parsed = confirmIntervalsRideSchema.safeParse(req.body);
+    const startDate = req.query['startDate'];
+    const endDate = req.query['endDate'];
+    if (!parsed.success || typeof startDate !== 'string' || typeof endDate !== 'string') {
+      throw new ValidationError('A canonical ride ID and planned ride date bounds are required.');
+    }
+    const providerId = req.params['eventId'];
+    if (providerId === undefined) throw new ValidationError('A provider event ID is required.');
+    const event = await getIntervalsCalendarService().confirmRide(
+      getUserId(req),
+      providerId,
+      parsed.data.activityId,
+      startDate,
+      endDate
+    );
+    res.json({ success: true, data: event });
   })
 );
 

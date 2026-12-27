@@ -12,6 +12,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "automatic.rs"]
+mod automatic;
+#[path = "certified.rs"]
+mod certified;
+pub(crate) use certified::persist_main_qa_clearance;
 #[cfg(test)]
 #[path = "tag_tests.rs"]
 mod tests;
@@ -24,6 +29,9 @@ struct Config {
     repository: String,
     checks: Vec<RequiredCheck>,
     build: qa::MacBuildConfig,
+    automatic: Option<automatic::Automatic>,
+    #[serde(default, deserialize_with = "certified::configured_path")]
+    certified_main: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,7 +146,7 @@ fn read(path: &Path) -> Result<Option<Receipt>, String> {
     }
 }
 
-fn save(dir: &Path, path: &Path, receipt: &Receipt) -> Result<(), String> {
+fn save(dir: &Path, path: &Path, receipt: &impl Serialize) -> Result<(), String> {
     let tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
     serde_json::to_writer_pretty(tmp.as_file(), receipt).map_err(|e| e.to_string())?;
     tmp.as_file().sync_all().map_err(|e| e.to_string())?;
@@ -150,6 +158,28 @@ fn save(dir: &Path, path: &Path, receipt: &Receipt) -> Result<(), String> {
 
 fn receipt_path(c: &Config, tag: &str) -> PathBuf {
     c.directory.join(format!("tag-{}.json", hash(&tag)))
+}
+
+fn audience(c: &Config) -> [&str; 6] {
+    let tf = &c.build.testflight;
+    [
+        &c.repository,
+        &tf.bundle_id,
+        &tf.app_id,
+        &tf.group_id,
+        &tf.internal_group,
+        &tf.tester_id,
+    ]
+}
+
+// Preserve the original seven-element receipt encoding across app upgrades.
+fn receipt_destination(c: &Config, version: &str) -> String {
+    let [repo, bundle, app, group, name, tester] = audience(c);
+    hash(&[repo, bundle, app, group, name, tester, version])
+}
+
+fn destination(c: &Config) -> String {
+    receipt_destination(c, &c.build.testflight.version)
 }
 
 fn deliver(
@@ -164,15 +194,9 @@ fn deliver(
     let source = resolve()?;
     let tf = &c.build.testflight;
     let group = &tf.internal_group;
-    let destination = hash(&(
-        &c.repository,
-        &tf.bundle_id,
-        &tf.app_id,
-        &tf.group_id,
-        group,
-        &tf.tester_id,
-        &tf.version,
-    ));
+    let destination = destination(c);
+    let acceptance_qa =
+        certified::digest(c, &source.commit, &source.tree)?.unwrap_or_else(|| "not_run".into());
     let dir = &c.directory;
     let path = receipt_path(c, tag);
     let checkpoint = |r: &Receipt| save(dir, &path, r);
@@ -180,6 +204,11 @@ fn deliver(
         ci(&source.commit)?;
         if resolve()? != source {
             return Err("tag changed during delivery".to_string());
+        }
+        if certified::digest(c, &source.commit, &source.tree)?.unwrap_or_else(|| "not_run".into())
+            != acceptance_qa
+        {
+            return Err("Main QA clearance changed during delivery".into());
         }
         Ok(())
     };
@@ -193,6 +222,9 @@ fn deliver(
         Some(r) if r.tag != tag || r.source != source || r.destination != destination => {
             return Err("tag or destination changed; choose a new tag".into())
         }
+        Some(r) if r.acceptance_qa != acceptance_qa => {
+            return Err("Main QA clearance changed since delivery began".into());
+        }
         Some(r) if r.receipt.is_some() => return Ok(r),
         Some(r) => r,
         None => {
@@ -204,7 +236,7 @@ fn deliver(
                 destination,
                 version: tf.version.clone(),
                 number,
-                acceptance_qa: "not_run".into(),
+                acceptance_qa: acceptance_qa.clone(),
                 upload: WriteState::NotStarted,
                 build_id: None,
                 assignment: WriteState::NotStarted,
@@ -312,7 +344,8 @@ fn load(path: &Path) -> Result<Config, String> {
         }
         Ok(())
     };
-    private(path.parent().ok_or("missing host directory")?, true)?;
+    let trusted = path.parent().ok_or("missing host directory")?;
+    private(trusted, true)?;
     private(path, false)?;
     let c: Config =
         serde_json::from_slice(&fs::read(path).map_err(|_| "missing host configuration")?)
@@ -328,7 +361,7 @@ fn load(path: &Path) -> Result<Config, String> {
         || c.directory
             .canonicalize()
             .map_err(|_| "missing storage")?
-            .starts_with(root)
+            .starts_with(&root)
         || c.repository.split('/').count() != 2
         || c.repository.split('/').any(|part| {
             part.is_empty()
@@ -343,7 +376,14 @@ fn load(path: &Path) -> Result<Config, String> {
     {
         return Err("invalid host repository, storage or CI policy".into());
     }
+    certified::validate_config(&c, &root, trusted)?;
     Ok(c)
+}
+
+/// Read-only check for the configured host release policy. Candidate service
+/// health and a qualified baseline are checked separately at cutover.
+pub(crate) fn certified_main_enabled(path: &Path, repository: &str) -> bool {
+    load(path).is_ok_and(|c| c.repository == repository && c.certified_main.is_some())
 }
 
 fn pause(deadline: Instant) -> Result<(), String> {
@@ -354,20 +394,28 @@ fn pause(deadline: Instant) -> Result<(), String> {
     Ok(())
 }
 
+fn check_once(
+    c: &Config,
+    sha: &str,
+    get: &impl Fn(&str, Instant) -> Option<Value>,
+) -> Result<bool, String> {
+    let url = format!(
+        "repos/{}/commits/{sha}/check-runs?filter=latest&per_page=100",
+        c.repository
+    );
+    let results = get(&url, Instant::now() + Duration::from_secs(40))
+        .ok_or("cannot read required GitHub checks")?;
+    checked(&c.checks, sha, &results)
+}
+
 fn wait_checks(
     c: &Config,
     sha: &str,
     get: impl Fn(&str, Instant) -> Option<Value>,
     wait: impl Fn() -> Result<(), String>,
 ) -> Result<(), String> {
-    let url = format!(
-        "repos/{}/commits/{sha}/check-runs?filter=latest&per_page=100",
-        c.repository
-    );
     loop {
-        let results = get(&url, Instant::now() + Duration::from_secs(40))
-            .ok_or("cannot read required GitHub checks")?;
-        if checked(&c.checks, sha, &results)? {
+        if check_once(c, sha, &get)? {
             return Ok(());
         }
         eprintln!("Waiting for required checks on {sha}");
@@ -375,7 +423,28 @@ fn wait_checks(
     }
 }
 
-fn execute(c: &Config, tag: &str) -> Result<Receipt, String> {
+fn authorized_source(
+    c: &Config,
+    remote: &str,
+    tag: &str,
+    expected: Option<(&Source, Option<&str>)>,
+) -> Result<Source, String> {
+    let current = resolve(&c.root, remote, tag)?;
+    let clearance = certified::verify(c, remote, &current)?;
+    if let Some((pinned, verified_clearance)) = expected {
+        automatic::matches_source(&current, pinned)?;
+        if clearance.as_deref() != verified_clearance {
+            return Err("Main QA clearance changed before delivery".into());
+        }
+    }
+    Ok(current)
+}
+
+fn execute(
+    c: &Config,
+    tag: &str,
+    expected: Option<(&Source, Option<&str>)>,
+) -> Result<Receipt, String> {
     let remote = format!("https://github.com/{}.git", c.repository);
     let mut apple = testflight::LiveTestFlight::new(c.build.testflight.clone())?;
     let deadline = Instant::now() + Duration::from_secs(3600);
@@ -383,7 +452,7 @@ fn execute(c: &Config, tag: &str) -> Result<Receipt, String> {
         c,
         tag,
         &mut apple,
-        || resolve(&c.root, &remote, tag),
+        || authorized_source(c, &remote, tag, expected),
         |sha| wait_checks(c, sha, crate::factory::github::get, || pause(deadline)),
         |sha, number| archive(c, sha, number),
         || pause(deadline),
@@ -409,14 +478,14 @@ fn archive(_: &Config, _: &str, _: &str) -> Result<PathBuf, String> {
     Err("Xcode build host required".into())
 }
 
-const HELP: &str = "factory-release TAG\nfactory-release --check\nfactory-release --status TAG\nDeliver one GitHub tag to the configured internal TestFlight group.";
+const HELP: &str = "factory-release TAG\nfactory-release --check\nfactory-release --preflight\nfactory-release --plan\nfactory-release --auto\nfactory-release --status TAG\nDeliver one GitHub tag to the configured internal TestFlight group.";
 
 pub fn run(args: &[String]) -> Result<(), String> {
     if args == ["--help"] || args == ["-h"] {
         println!("{HELP}");
         return Ok(());
     }
-    if !matches!(args,[tag] if !tag.starts_with('-') || tag=="--check")
+    if !matches!(args,[tag] if !tag.starts_with('-') || matches!(tag.as_str(),"--check"|"--preflight"|"--auto"|"--plan"))
         && !matches!(args,[opt,_] if opt=="--status")
     {
         return Err(HELP.into());
@@ -437,12 +506,32 @@ fn command(args: &[String], config: &Path) -> Result<(), String> {
     let r = match args {
         [_, tag] => read(&receipt_path(&c, tag))?.ok_or("no local receipt for this tag")?,
         [tag] => {
+            if let Some(path) = &c.build.testflight.host_keys {
+                if path
+                    .canonicalize()
+                    .map_err(|_| "missing signing settings")?
+                    .starts_with(c.root.canonicalize().map_err(|_| "missing repository")?)
+                {
+                    return Err("signing settings must be outside the checkout".into());
+                }
+            }
             c.build.validate()?;
             if tag == "--check" {
                 println!("Internal TestFlight configuration valid. {} required checks. No provider calls.",c.checks.len());
                 return Ok(());
             }
-            execute(&c, tag)?
+            if tag == "--preflight" {
+                let tf = &c.build.testflight;
+                let mut apple = testflight::LiveTestFlight::new(tf.clone())?;
+                apple.verify_internal_destination(&tf.internal_group)?;
+                println!("Verified internal destination and sole configured tester. No writes.");
+                return Ok(());
+            }
+            if matches!(tag.as_str(), "--auto" | "--plan") {
+                println!("{}", automatic::run(&c, tag == "--auto")?);
+                return Ok(());
+            }
+            execute(&c, tag, None)?
         }
         _ => unreachable!(),
     };

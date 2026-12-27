@@ -5,6 +5,10 @@ struct WeightGoalView: View {
     @State var viewModel = WeightGoalViewModel()
     @State var selectedDate: Date?
 
+    static func formatWeightValue(_ weight: Double) -> String {
+        weight.formatted(.number.precision(.fractionLength(0...1)))
+    }
+
     var body: some View {
         ScrollView {
             VStack(spacing: Theme.Spacing.space6) {
@@ -98,7 +102,7 @@ struct WeightGoalView: View {
 
             HStack {
                 if let weight = viewModel.currentWeight {
-                    Text("\(Int(weight))")
+                    Text(Self.formatWeightValue(weight))
                         .font(.system(size: 34, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(Theme.textPrimary)
@@ -106,7 +110,7 @@ struct WeightGoalView: View {
                         .font(.subheadline)
                         .foregroundStyle(Theme.textSecondary)
                 } else if !viewModel.weightHistory.isEmpty, let latest = viewModel.weightHistory.last {
-                    Text("\(Int(latest.weight))")
+                    Text(Self.formatWeightValue(latest.weight))
                         .font(.system(size: 34, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(Theme.textPrimary)
@@ -152,6 +156,7 @@ struct WeightGoalView: View {
                         .font(.body)
                         .monospacedDigit()
                         .foregroundStyle(Theme.textPrimary)
+                        .accessibilityIdentifier("bodyWeight.entryWeight")
                 }
                 .padding(Theme.Spacing.space4)
                 .frame(minHeight: Theme.Dimensions.listRowMinHeight)

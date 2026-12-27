@@ -11,8 +11,9 @@ extension WorkoutView {
         error = nil
 
         do {
-            workout = try await apiClient.getWorkout(id: workoutId)
+            let loadedWorkout = try await apiClient.getWorkout(id: workoutId)
             let storedState = stateManager.loadState(for: workoutId)
+            workout = loadedWorkout.applyingExerciseOrder(storedState?.exerciseOrder)
 
             // Handle state based on workout status
             if let workout = workout {
@@ -201,6 +202,28 @@ extension WorkoutView {
             updateSetInWorkout(setId: set.id, status: .pending, actualWeight: nil, actualReps: nil)
             DebugLogger.error("Failed to log set: \(error)", attributes: ["source": "WorkoutView"])
         }
+    }
+
+    func correctCompletedSet(
+        _ set: WorkoutSet,
+        actualReps: Int,
+        actualWeight: Double
+    ) async throws {
+        guard let correctionClient = apiClient as? CompletedWorkoutSetCorrectionClient else {
+            throw APIError.internalError("Completed set correction is unavailable")
+        }
+
+        let correctedSet = try await correctionClient.correctCompletedSet(
+            id: set.id,
+            actualReps: actualReps,
+            actualWeight: actualWeight
+        )
+        updateSetInWorkout(
+            setId: correctedSet.id,
+            status: correctedSet.status,
+            actualWeight: correctedSet.actualWeight,
+            actualReps: correctedSet.actualReps
+        )
     }
 
     func unlogSet(_ set: WorkoutSet) async {

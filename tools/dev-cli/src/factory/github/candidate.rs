@@ -219,7 +219,7 @@ impl<F: FnMut(&str) -> Option<Value>> Api<'_, F> {
             return fail("tested tree differs from published candidate");
         }
         if (self.repo == BRADOS || t.spec.rationale == WORKER_QA) && qa_record(&commit).is_none() {
-            return fail("missing worker QA evidence for published tree");
+            return fail(crate::factory::reconcile::MISSING_PUBLISHED_QA);
         }
         let origin = self.origin(s, run, parent, &sha, commit)?;
         let parents = origin.commit["parents"].as_array()?;

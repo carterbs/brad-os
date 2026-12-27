@@ -29,9 +29,11 @@ struct WorkoutView: View {
 
     // Local edit state (set ID -> edited values)
     @State var localSetEdits: [String: SetEditState] = [:]
+    @State var selectedCompletedSet: WorkoutSet?
 
     // Most recent completed set by exercise ID, loaded independently of logging
     @State private var lastSetByExerciseID: [String: HistorySet] = [:]
+    @State private var previousSessionStateByExerciseID: [String: PreviousSessionReferenceState] = [:]
 
     // Full-screen timer overlay
     @State var showingTimerOverlay = false
@@ -39,6 +41,7 @@ struct WorkoutView: View {
     // Barcode wallet
     @State var showingBarcodeSheet = false
     @State var walletBarcodes: [Barcode] = []
+    @State var showingExerciseOrderEditor = false
 
     // Managers for persistence and timer
     var body: some View {
@@ -58,6 +61,22 @@ struct WorkoutView: View {
                             }
                     } else {
                         emptyContent
+                    }
+                }
+                .sheet(isPresented: $showingExerciseOrderEditor) {
+                    if let workout, let exercises = workout.exercises {
+                        WorkoutExerciseOrderEditor(exercises: exercises) { exerciseIds in
+                            guard stateManager.updateExerciseOrder(
+                                exerciseIds,
+                                forWorkoutId: workoutId
+                            ) else {
+                                return false
+                            }
+                            self.workout = workout.applyingExerciseOrder(exerciseIds)
+                            return true
+                        }
+                        .presentationDetents([.large])
+                        .presentationDragIndicator(.visible)
                     }
                 }
             }
@@ -112,6 +131,18 @@ struct WorkoutView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
         .toolbar {
+            if workout?.status == .inProgress {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
+                        showingExerciseOrderEditor = true
+                    } label: {
+                        Image(systemName: "arrow.up.arrow.down")
+                            .foregroundColor(Theme.textPrimary)
+                    }
+                    .accessibilityLabel("Reorder Exercises")
+                    .accessibilityIdentifier("workout-reorder-exercises")
+                }
+            }
             if !walletBarcodes.isEmpty {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button(
@@ -126,6 +157,13 @@ struct WorkoutView: View {
         }
         .sheet(isPresented: $showingBarcodeSheet) {
             BarcodeDisplaySheet(barcodes: walletBarcodes)
+        }
+        .sheet(item: $selectedCompletedSet) { set in
+            CompletedSetCorrectionSheet(set: set) { reps, weight in
+                try await correctCompletedSet(set, actualReps: reps, actualWeight: weight)
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
         }
         .task {
             // Load barcodes silently for quick access
@@ -142,14 +180,20 @@ struct WorkoutView: View {
         .task(id: workout?.id) {
             guard let exercises = workout?.exercises else {
                 lastSetByExerciseID = [:]
+                previousSessionStateByExerciseID = [:]
                 return
             }
 
             lastSetByExerciseID = [:]
+            previousSessionStateByExerciseID = [:]
             await loadLastSetReferences(for: exercises)
+            await loadPreviousSessionReferences(for: exercises, currentWorkoutID: workoutId)
         }
         .refreshable {
             await loadWorkout()
+            if let exercises = workout?.exercises {
+                await loadPreviousSessionReferences(for: exercises, currentWorkoutID: workoutId)
+            }
         }
         .alert("Complete Workout?", isPresented: $showingCompleteAlert) {
             Button("Cancel", role: .cancel) {}
@@ -368,7 +412,10 @@ struct WorkoutView: View {
                 ExerciseCard(
                     exercise: exercise,
                     lastSet: lastSetByExerciseID[exercise.exerciseId],
+                    currentWorkoutID: workoutId,
+                    previousSessionState: previousSessionStateByExerciseID[exercise.exerciseId] ?? PreviousSessionReferenceState(),
                     isEditable: workoutStatus == .inProgress,
+                    isCompletedWorkout: workoutStatus == .completed,
                     localEdits: localSetEditsForExercise(exercise.exerciseId),
                     onSetEdited: { setId, weight, reps, editedField in
                         updateLocalEdit(setId: setId, weight: weight, reps: reps)
@@ -380,6 +427,9 @@ struct WorkoutView: View {
                     onUnlogSet: { set in
                         Task { await unlogSet(set) }
                     },
+                    onCorrectSet: { set in
+                        selectedCompletedSet = set
+                    },
                     onSkipSet: { set in
                         Task { await skipSet(set) }
                     },
@@ -388,11 +438,55 @@ struct WorkoutView: View {
                     },
                     onRemoveSet: {
                         Task { await removeSet(exerciseId: exercise.exerciseId) }
+                    },
+                    onRetryPreviousSession: {
+                        Task {
+                            await loadPreviousSessionReference(
+                                for: exercise.exerciseId,
+                                excludingWorkoutID: workoutId
+                            )
+                        }
                     }
                 )
                 .id(exercise.exerciseId)
             }
         }
+    }
+
+    private func loadPreviousSessionReferences(
+        for exercises: [WorkoutExercise],
+        currentWorkoutID: String
+    ) async {
+        for exerciseID in Set(exercises.map(\.exerciseId)) {
+            guard !Task.isCancelled else { return }
+            await loadPreviousSessionReference(
+                for: exerciseID,
+                excludingWorkoutID: currentWorkoutID
+            )
+        }
+    }
+
+    private func loadPreviousSessionReference(
+        for exerciseID: String,
+        excludingWorkoutID: String
+    ) async {
+        var state = previousSessionStateByExerciseID[exerciseID] ?? PreviousSessionReferenceState()
+        state.beginLoading()
+        previousSessionStateByExerciseID[exerciseID] = state
+
+        do {
+            let session = try await apiClient.getPreviousExerciseSession(
+                id: exerciseID,
+                excludingWorkoutId: excludingWorkoutID
+            )
+            guard !Task.isCancelled else { return }
+            state.receive(session, for: exerciseID, excluding: excludingWorkoutID)
+        } catch {
+            guard !Task.isCancelled else { return }
+            state.markUnavailable()
+        }
+
+        previousSessionStateByExerciseID[exerciseID] = state
     }
 
     private func loadLastSetReferences(for exercises: [WorkoutExercise]) async {

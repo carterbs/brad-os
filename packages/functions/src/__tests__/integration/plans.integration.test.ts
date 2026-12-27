@@ -526,6 +526,86 @@ describe('Plans API (Integration)', () => {
       await deleteTestExercise(exerciseId);
     });
 
+    it('reorders only the current plan-day entries and rejects a stale order atomically', async () => {
+      const firstExerciseId = await createTestExercise();
+      const secondExerciseId = await createTestExercise();
+      const planResponse = await fetch(PLANS_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Program Order Test', duration_weeks: 6 }),
+      });
+      const { data: plan } = await planResponse.json() as ApiResponse<Plan>;
+      const dayResponse = await fetch(`${PLANS_URL}/${plan.id}/days`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ day_of_week: 1, name: 'Monday', sort_order: 0 }),
+      });
+      const { data: day } = await dayResponse.json() as ApiResponse<PlanDay>;
+      const createExercise = (exerciseId: string, sortOrder: number): Promise<Response> => fetch(
+        `${PLANS_URL}/${plan.id}/days/${day.id}/exercises`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            exercise_id: exerciseId,
+            sets: 3,
+            reps: 8,
+            weight: 135,
+            rest_seconds: 90,
+            sort_order: sortOrder,
+          }),
+        }
+      );
+      await createExercise(firstExerciseId, 0);
+      await createExercise(secondExerciseId, 1);
+
+      const resource = `${PLANS_URL}/${plan.id}/days/${day.id}/exercises`;
+      const before = (await (await fetch(resource)).json() as ApiResponse<PlanDayExercise[]>).data;
+      expect(before.map((exercise) => exercise.exercise_id)).toEqual([
+        firstExerciseId,
+        secondExerciseId,
+      ]);
+
+      const reorder = (exerciseIds: string[]): Promise<Response> => fetch(
+        `${PLANS_URL}/${plan.id}/days/${day.id}/exercise-order`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', 'x-timezone-offset': '0' },
+          body: JSON.stringify({ exercise_ids: exerciseIds }),
+        }
+      );
+      const saved = await reorder([secondExerciseId, firstExerciseId]);
+      expect(saved.status).toBe(200);
+      expect((await saved.json() as ApiResponse<{ id: string; workout_ids: string[] }>).data)
+        .toMatchObject({ id: day.id, workout_ids: [] });
+      const after = (await (await fetch(resource)).json() as ApiResponse<PlanDayExercise[]>).data;
+      expect(after.map((exercise) => exercise.exercise_id)).toEqual([
+        secondExerciseId,
+        firstExerciseId,
+      ]);
+      expect(after.map((exercise) => exercise.id).sort()).toEqual(
+        before.map((exercise) => exercise.id).sort()
+      );
+      const exerciseData = (
+        items: PlanDayExercise[]
+      ): Record<string, Omit<PlanDayExercise, 'sort_order'>> => Object.fromEntries(
+        items.map(({ sort_order: _sortOrder, ...exercise }) => [
+          exercise.exercise_id,
+          exercise,
+        ] as const)
+      );
+      expect(exerciseData(after)).toEqual(exerciseData(before));
+
+      const rejected = await reorder([firstExerciseId, 'missing-exercise']);
+      expect(rejected.status).toBe(400);
+      expect((await (await fetch(resource)).json() as ApiResponse<PlanDayExercise[]>).data)
+        .toEqual(after);
+
+      await fetch(`${PLANS_URL}/${plan.id}`, { method: 'DELETE' });
+      await deleteTestExercise(firstExerciseId);
+      await deleteTestExercise(secondExerciseId);
+    });
+
     it('should return 404 for exercises of non-existent plan day', async () => {
       // Create plan
       const planResponse = await fetch(PLANS_URL, {

@@ -125,11 +125,12 @@ gcloud tasks queues describe brad-os-strava \
 ## Prerequisites
 
 Before deploying, confirm the Artifact Registry repository, both service accounts, Cloud
-Tasks queue, IAM grants, and the four existing OpenAI/Strava Secret Manager secrets exist.
+Tasks queue, IAM grants, and the existing OpenAI/Strava Secret Manager secrets exist.
 Meal-plan critique/revision use JEV and need the `TYPESAFE_API_KEY` secret and runtime
-service-account access to it. The OpenAI secret remains required for unrelated features
-including Today Coach. The deploy command binds exact numeric secret versions;
-it deliberately refuses `latest`.
+service-account access to it. Intervals.icu planned rides optionally use the
+`INTERVALS_API_KEY` secret and runtime service-account access to it. The OpenAI secret
+remains required for unrelated features including Today Coach. The deploy command binds
+exact numeric secret versions; it deliberately refuses `latest`.
 
 Set the active versions:
 
@@ -142,6 +143,40 @@ export BRAD_STRAVA_VERIFY_TOKEN_SECRET_VERSION=1
 
 Use the actual enabled version numbers from Secret Manager rather than copying these
 examples.
+
+### Intervals.icu planned cycling calendar
+
+The Today dashboard reads planned cycling events from the Intervals.icu calendar with
+personal API-key Basic authentication. It makes one bounded `GET` for `WORKOUT` events;
+BradOS never writes to the provider calendar and never sends the key to iOS.
+
+Create the `INTERVALS_API_KEY` Secret Manager secret through the approved secret
+provisioning workflow and grant the Cloud Run runtime service account access to that
+secret. Do not place the API key in source, shell history, deployment arguments, app
+settings, telemetry, or logs. Bind one enabled numeric version when deploying:
+
+```bash
+export BRAD_INTERVALS_SECRET_VERSION=1
+```
+
+Use the actual enabled version. When omitted, deployment continues and planned rides
+show as unavailable; the deploy command does not bind `INTERVALS_API_KEY`. For a local
+`dev` API, configure `INTERVALS_API_KEY_DEV` only in the server's secure local environment.
+The iOS app does not receive either key.
+
+The calendar request uses local date-only `oldest` and inclusive `newest` bounds, a
+`WORKOUT` category filter, and only event ID, type, local start date, title, and duration.
+A ride remains planned until the user explicitly links it to one existing canonical
+BradOS ride. A same-day ride, a delayed sync, or a matching title does not complete it.
+A successful refresh replaces the prior bounded snapshot, so moved and deleted events
+leave their old dates. The server caches successful snapshots for five minutes and may
+show a clearly stale last-confirmed snapshot for up to 24 hours when refresh fails.
+Unauthorized keys, forbidden access, and connection failures have separate status text.
+
+To rotate the API key, add a new numeric Secret Manager version, set
+`BRAD_INTERVALS_SECRET_VERSION` to that version, deploy and verify the candidate's
+read-back binding, then disable the prior version through the secret-management workflow.
+Never bind `latest`.
 
 ### Meal-plan critique configuration
 

@@ -23,7 +23,7 @@ struct TodayDashboardView: View {
                         ReadinessCard()
 
                         TodayActivitiesCard(
-                            activities: viewModel.todayActivities.filter { $0.type != .workout },
+                            activities: viewModel.todayActivities,
                             isLoading: viewModel.isLoadingActivities,
                             hasError: viewModel.activitiesError != nil
                         )
@@ -33,8 +33,7 @@ struct TodayDashboardView: View {
             .background(AuroraBackground().ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
             .refreshable {
-                // Pull-to-refresh always forces a reload
-                await viewModel.loadDashboard()
+                await viewModel.loadDashboard(forceRefreshIntervals: true)
                 await healthKitManager.refresh()
                 lastLoadTime = Date()
             }
@@ -55,12 +54,15 @@ struct TodayDashboardView: View {
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
                 Task {
+                    let now = Date()
+                    let crossedLocalDay = !viewModel.calendar.isDate(now, inSameDayAs: viewModel.todayDate)
                     // Skip reload if we loaded recently (API cache handles staleness)
-                    if let lastLoad = lastLoadTime,
+                    if !crossedLocalDay,
+                       let lastLoad = lastLoadTime,
                        Date().timeIntervalSince(lastLoad) < foregroundReloadInterval {
                         return
                     }
-                    await viewModel.loadDashboard()
+                    await viewModel.loadDashboard(date: now)
                     lastLoadTime = Date()
                 }
             }
@@ -97,25 +99,29 @@ struct TodayDashboardView: View {
 
     @ViewBuilder
     private var primaryDashboardCards: some View {
-        if TodayDashboardPrimaryCard.first(
-            workout: viewModel.workout,
-            isLoading: viewModel.isLoadingWorkout
-        ) == .workout {
-            workoutDashboardCard
-            mealPlanDashboardCard
-        } else {
-            mealPlanDashboardCard
-            workoutDashboardCard
-        }
+        nextActivitiesCard
+        mealPlanDashboardCard
     }
 
-    private var workoutDashboardCard: some View {
-        WorkoutDashboardCard(
-            workout: viewModel.workout,
-            isLoading: viewModel.isLoadingWorkout
-        ) {
-            navigateToWorkout()
-        }
+    private var nextActivitiesCard: some View {
+        TodayNextActivitiesCard(
+            dateLabel: viewModel.nextScheduleDate.map(viewModel.scheduleDateLabel),
+            workouts: viewModel.nextScheduleWorkouts,
+            rides: viewModel.nextScheduleRides,
+            isLoading: viewModel.isLoadingWorkout || viewModel.isLoadingSchedule || viewModel.isLoadingIntervalsPlan,
+            isRestToday: viewModel.showsRestToday,
+            calendarStatus: viewModel.intervalsPlan?.status,
+            isCalendarStale: viewModel.intervalsPlan?.isStale ?? false,
+            lastSuccessfulAt: viewModel.intervalsPlan?.lastSuccessfulAt,
+            statusMessage: viewModel.nextScheduleStatusMessage,
+            localRideActivities: viewModel.todayActivities.filter { $0.type == .cycling },
+            onWorkoutTap: { workoutId in
+                appState.navigateToWorkout(workoutId)
+            },
+            onConfirmRide: { providerId, activityId in
+                Task { try? await viewModel.confirmPlannedRide(providerId: providerId, activityId: activityId) }
+            }
+        )
     }
 
     private var mealPlanDashboardCard: some View {

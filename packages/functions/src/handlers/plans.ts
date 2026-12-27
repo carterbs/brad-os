@@ -1,7 +1,13 @@
 import { utcToLocalDate } from '../services/calendar.service.js';
 import { parseCalendarTimezoneOffset } from '../schemas/calendar.schema.js';
-import { planDayDefinitionSchema } from '../schemas/plan.schema.js';
-import { savePlanDay } from '../services/plan-day-definition.service.js';
+import {
+  planDayDefinitionSchema,
+  planDayExerciseOrderSchema,
+} from '../schemas/plan.schema.js';
+import {
+  reorderPlanDayExercises,
+  savePlanDay,
+} from '../services/plan-day-definition.service.js';
 import { type Request, type Response, type NextFunction } from 'express';
 import {
   createPlanSchema,
@@ -383,6 +389,28 @@ const writeDefinition = asyncHandler(async (req, res) => {
 app.post('/:planId/days/definition', validate(planDayDefinitionSchema), writeDefinition);
 app.put('/:planId/days/:dayId/definition', validate(planDayDefinitionSchema), writeDefinition);
 app.delete('/:planId/days/:dayId/definition', writeDefinition);
+
+app.put(
+  '/:planId/days/:dayId/exercise-order',
+  validate(planDayExerciseOrderSchema),
+  asyncHandler(async (req, res) => {
+    const { planId, dayId } = req.params;
+    if (!planId) throw new NotFoundError('Plan', '');
+    if (!dayId) throw new NotFoundError('PlanDay', '');
+    const { exercise_ids: exerciseIds } = planDayExerciseOrderSchema.parse(req.body);
+    const offset = parseCalendarTimezoneOffset(req.header('x-timezone-offset'));
+    if (offset === null) throw new ValidationError('Invalid timezone offset');
+    const today = utcToLocalDate(new Date().toISOString(), offset);
+    const result = await reorderPlanDayExercises(
+      getFirestoreDb(),
+      planId,
+      dayId,
+      exerciseIds,
+      today
+    );
+    res.json({ success: true, data: result });
+  })
+);
 
 // Error handler must be last
 app.use(errorHandler);

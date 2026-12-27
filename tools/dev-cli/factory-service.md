@@ -1,6 +1,6 @@
 # Local factory service
 
-For the private BradOS deployment follow [worker-owned QA and frozen release verification](../../docs/factory/worker-qa.md). The executor derives the Integration step from approved worker jobs at admission. Prior journal entries remain readable for replay. Current-base PR preparation runs in Rust and the exceptional clean refresh uses the read profile. The generic service instructions below also cover other deployments.
+For the private BradOS deployment follow [worker-owned QA and tag delivery](../../docs/factory/worker-qa.md). The executor derives the Integration step from approved worker jobs at admission. Prior journal entries remain readable for replay. Current-base PR preparation runs in Rust and the exceptional clean refresh uses the read profile. The generic service instructions below also cover other deployments.
 
 Use `factory-service` to run the scheduler against a **dedicated local Codex App Server** and read GitHub evidence. The [operator CLI](factory-cli.md) creates and inspects the SQLite database. The [offline smoke test](factory-smoke.md) exercises scheduling and recovery without a model.
 
@@ -37,7 +37,7 @@ cargo test --locked -p dev-cli --lib resolved_blocker_resumes_thread
 - Supply an isolated, clean Git workspace at the expected repository and verify its remote, base revision, hooks and dependencies. All assignments receive this workspace path. The [role prompts](../../factory/prompts) instruct agents to create dedicated worktrees. The service does not provision those worktrees or enforce path restrictions at the OS level. Enforce isolation, branch permissions and cleanup on the host. Keep secrets, personal data and signing material inaccessible to workers.
 - Review the [example policy](factory-policy.example.json). Replace its synthetic project, paths and check names before initialization. The planner must use only the `local` runner. Allow the configured tiers and efforts on that runner. Set limits conservatively.
 - Copy [agents.toml](../../factory/agents.toml) and its `prompts/` directory together into trusted configuration. Verify `repo`, `base`, the loopback endpoint, and each model's availability. Each prompt must resolve inside the manifest directory. The planner uses the Sol tier. Workers take Code and Check tasks, inspectors take Review, and integrators take Integration. The foreman remains an external conversation and approval role.
-- Install the [pinned Codex version](src/factory/codex/CODEX_VERSION). Configure OpenAI access under a dedicated local account. Only expose the WebSocket to trusted local processes. The transport requires `ws://127.0.0.1:PORT` and checks the server version. Worker settings require workspace-write, disabled sandbox network access, on-request approvals and a user reviewer. The service does not answer approval requests. Arrange separately controlled access for approved Git operations.
+- Install the [pinned Codex version](src/factory/codex/CODEX_VERSION). Configure OpenAI access under a dedicated local account. Only expose the WebSocket to trusted local processes. The transport requires `ws://127.0.0.1:PORT` and checks the server version. Worker settings require workspace-write, disabled sandbox network access, on-request approvals and a user reviewer. The factory configures its eleven named simulator tools to run without prompts on the assigned relay for fresh Code VM jobs and independent QA. Other approvals follow the existing worker policy. If a configured simulator start unexpectedly prompts, the factory returns `simulator_start_unavailable`. Arrange separately controlled access for approved Git operations.
 - Give the service's `gh` CLI read access to GitHub.com refs, commits, PRs, checks and branch protection. The base branch needs classic strict status checks, administrator enforcement and explicit GitHub App IDs for required checks. Policy check names must be included. Ruleset-only protection, ambiguous results or incomplete check pages can leave the gate pending.
 
 ## Start
@@ -218,7 +218,7 @@ The export requires an initialized mailbox and a nonempty journal. It checks the
 
 Install factory-vm alongside factory-service. Under the protected live/private/vm directory (0700), install signed Tart 2.43 as tart.app and provision vms/vms/factory-base as a stopped, credential-free macOS guest with the Tart agent, four CPUs, 8 GiB RAM, Xcode 26.5 and the iPhone runtime. Use APFS clones. Keep this root denied in all worker profiles. Never mount the host home, repository, agent socket or writable shares.
 
-The kit directory contains the same factory-vm executable, package-lock.json, Package.resolved and kit.tar. Assemble the tar from a clean offline installation with node (22), node_modules, jdk (21), firestore.jar (1.20.2), bin/xcodegen (2.44.1), share/xcodegen presets and the resolved SourcePackages tree relocated to /private/tmp/qa/SourcePackages. Check for credentials and external git alternates before sealing. Requalify on dependency changes. The guest checks both lockfiles and the SwiftLint plugin revision.
+The kit directory contains the same factory-vm executable, package-lock.json, Package.resolved and kit.tar. Assemble the tar from a clean offline installation with node (22), node_modules, jdk (21), firestore.jar (1.20.2), bin/xcodegen (2.44.1), share/xcodegen presets and the resolved SourcePackages tree relocated to /private/tmp/qa/SourcePackages. Include SwiftPM workspace-state.json, checkouts, repositories and binary artifacts at their guest locations. Check for credentials and external Git alternates before sealing. Requalify on dependency changes. The guest compares both lockfiles, checks the SwiftPM checkout revisions and artifact manifests before running Xcode, and verifies the SwiftLint plugin before trusting it. A missing or mismatched entry fails the guest input step. Repair the kit through the approved operator provisioning procedure.
 
 Factory app builds and hosted tests set `BRAD_OS_SYNTHETIC_QA=NO` inside the offline guest. This keeps them on the guest’s loopback API and Firestore emulator and exercises real simulator Keychain storage. The separate `npm run qa:synthetic` scenario uses fixture-only responses and skips saved Strava tokens.
 
@@ -230,7 +230,54 @@ Install the matching host and guest executables and qualify with the merged sour
 
 Before enabling, run the ignored sandbox_canary twice concurrently with unique VM_WORK checkouts containing factory-vm and Journey.swift, VM_ROOT pointing at the protected directory, VM_LAB containing the pinned codex-aarch64-apple-darwin binary and VM_PROFILE selecting distinct test homes with Code permissions and unique proxy ports. Verify both trees, taps, PNGs, guest teardown and denial of private paths. Use cargo test --locked -p dev-cli --lib factory::vm::tests::sandbox_canary -- --ignored --nocapture. Keep the five-worker policy and provider unchanged.
 
+To qualify the worker native commands in a disposable pool, set `VM_NATIVE_MODE=--build-for-testing` or `VM_NATIVE_MODE=--brados-tests` on this same test without setting `VM_QUALIFY`. Run the modes in two separate jobs concurrently, then repeat from a fresh checkout and guest. Read `proof/native.log` for the kit inventory and build or hosted result and compare `proof/native-source.txt` to the staged tree. Keep the standard Keychain journey qualification for the pool itself.
+
 Back up SQLite and prior executables privately, drain the executor, install binaries atomically and create private/vm/enabled to opt in for new Code turns. Restart only the executor and check live bindings and blocked work. Removing enabled prevents new leases. Let existing leases drain before reverting binaries. Preserve newer ledger writes and all outstanding claims. Never use the enable marker to release a candidate or authorize distribution.
+
+### Per-turn simulator MCP
+
+Only fresh Code launches with a registered checkpoint job and VM lease can
+receive the diagnostic tools. The App Server runs the installed stdio relay
+from `bin/factory-vm`. Its only argument after the mode is a one-use socket
+under the operator's private directory. Keep that directory mode 0700 and
+denied to every worker. A sandbox may connect to a known socket path despite
+that filesystem restriction. Before exposing stdio, the listener requires
+a separate random one-time value read by the trusted relay from a private
+file. Neither a lease nor this value belongs in the MCP configuration, tool
+inputs, command line or logs. Verify that an unregistered peer given the path
+cannot start a worker or consume the registration. The trusted operator account
+and App Server can read this file. Never enable it on a shared operator account.
+
+For a coordinated deployment, install matching client and kit binaries and
+the pinned Codex executable at `private/simulator/codex-aarch64-apple-darwin`.
+Provision five separate, credential-free Codex homes under that directory,
+`profile1` through `profile5`. Give each an audited code sandbox with distinct
+proxy ports, loopback only, no upstream proxy and all private host paths and
+credentials denied, including GitHub profiles. No network listener is added
+for MCP. Keep the guest pool limited to two. Verify worker denial of the
+operator directory before allowing any registration.
+
+In a disposable pool run the two-client `sandbox_mcp_pair` canary with independent
+linked jobs `VM_WORK_A` and `VM_WORK_B` on task branches 101-1 and 102-2,
+staging distinct Profile headings QA Alpha and QA Beta. Use separate profiles
+2 and 3 and deny both access to `VM_ROOT/interactive`. Check wrong-branch,
+replay, peer revocation, teardown and the separate final journey on the
+exact staged tree. Verify App Server discovery with a third unregistered
+thread. After qualification, the operator can install a private
+`private/simulator/qualified` receipt containing seven lowercase SHA-256
+digests, each followed by a newline, in order for the installed client, Codex
+and the five reviewed config.toml files. A missing receipt, mismatched kit,
+changed inputs or unavailable profile blocks VM-backed Code launch before
+work starts. App Server must start the registered MCP server. Read-only
+verification and final exact-tree evidence still use the scripted checks.
+
+The sandboxed client checks the assigned branch and base before interaction.
+Inspect the screenshot and accessibility rows together. Prefer a unique
+frame-bound ID. Stop a stale session before opening a new build. Diagnostic
+sessions do not issue passing evidence. A lost relay cannot be replayed after
+executor restart. Preserve the job and use the existing broker recovery and
+separate final journey. To roll back, drain these turns and remove the
+simulator receipt before restoring matching binaries and kit.
 
 ### Independent VM broker
 

@@ -16,6 +16,7 @@ mod transport;
 pub(super) use transport::{projection_preflight,published_preflight};
 pub use transport::{host, pre_push};
 pub(super) const DELIVERY_REF: &str = "refs/heads/integration";
+pub(super) const MISSING_PUBLISHED_QA: &str = "missing worker QA evidence for published tree";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -32,12 +33,22 @@ pub struct Adoption {
 pub struct Recheck {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub correction: Option<correction::Correction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_conflict: Option<PublishedConflict>,
     pub task: String,
     pub run: u64,
     pub published_run: u64,
     pub published: String,
     pub retained: String,
     pub retained_tree: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublishedConflict {
+    pub owner_decision: String,
+    pub published_tree: String,
+    pub conflicts: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -232,18 +243,18 @@ impl Request {
     }
 
     fn validate_recheck(&self, s: &Snapshot, a: &Recheck) -> Result<(), String> {
-        s.confirm_blocked(self.issue, &a.task, a.run)?;
         let issue = &s.issues[&self.issue];
+        let task = issue.tasks.get(&a.task).ok_or("unknown writer")?;
         require(
             self.adoption.is_none()
+                && self.resolution.is_none()
                 && issue.phase == Phase::Active
                 && issue.pr.is_none()
-                && issue.tasks[&a.task].spec.kind == Kind::Code
+                && task.spec.kind == Kind::Code
                 && issue
                     .tasks
                     .iter()
                     .all(|(k, t)| k == &a.task || matches!(t.status, Status::Waiting))
-                && a.published_run < a.run
                 && a.published != self.head
                 && a.published != self.base
                 && a.published != self.candidate
@@ -254,6 +265,11 @@ impl Request {
                 && !s.recheck_parent(Some(a.run)),
             "invalid retained Code recovery",
         )?;
+        if let Some(review) = &a.published_conflict {
+            return self.validate_published_conflict(s, a, review);
+        }
+        s.confirm_blocked(self.issue, &a.task, a.run)?;
+        require(a.published_run < a.run, "expected an earlier publication")?;
         if let Some(c) = &a.correction {
             return c.validate(self, a, s);
         }
@@ -279,6 +295,55 @@ impl Request {
                 .filter(|p| *p < n && *p >= a.published_run)
                 .ok_or("not an earlier attempt")?;
         }
+    }
+
+    fn validate_published_conflict(
+        &self,
+        s: &Snapshot,
+        a: &Recheck,
+        review: &PublishedConflict,
+    ) -> Result<(), String> {
+        let issue = &s.issues[&self.issue];
+        let task = &issue.tasks[&a.task];
+        let run = s.runs.get(&a.run).ok_or("unknown publisher")?;
+        let proof = s.proofs.get(&a.run).ok_or("missing published proof")?;
+        require(
+            a.correction.is_none()
+                && a.published_run == a.run
+                && s.proof_owner(a.run) == Some(task)
+                && matches!(&task.status, Status::Blocked(reason) if reason == MISSING_PUBLISHED_QA)
+                && run.issue == self.issue
+                && run.key == a.task
+                && run.revision == issue.revision
+                && run.started.is_some()
+                && run.stopped.is_some()
+                && matches!(&run.phase, RunPhase::Stopped(reason) if reason == "Submitted")
+                && run
+                    .session
+                    .as_deref()
+                    .and_then(|v| codex::Binding::restore(v).ok())
+                    .is_some_and(|binding| binding.run() == a.run)
+                && !s.attention.contains(&a.run)
+                && !s.recovering.contains(&a.run)
+                && s.assigned_sources.get(&a.run) == Some(&self.head)
+                && proof.tree.as_ref() == Some(&review.published_tree)
+                && valid_hex(&review.published_tree, 40)
+                && nonempty(&review.owner_decision)
+                && !s.reconciliations.values().any(|claim| {
+                    claim.request.id != self.id
+                        && claim.request.recheck.as_ref().is_some_and(|prior| {
+                            prior.published_conflict.as_ref().is_some_and(|decision| {
+                                decision.owner_decision == review.owner_decision
+                                    || (claim.request.issue == self.issue && prior.run == a.run)
+                            })
+                        })
+                })
+                && !review.conflicts.is_empty()
+                && a.retained != self.candidate
+                && a.retained_tree == self.tree,
+            "requires the exact stopped publication and approved conflict repair",
+        )?;
+        proof.validate(&task.spec, &self.head)
     }
 
     fn envelope(&self, observed_base: Option<String>, s: &Snapshot) -> Envelope {
@@ -437,6 +502,12 @@ pub(super) fn transition(
     )?;
     let confirmed = observed_base.is_some();
     if let Some(a) = &r.recheck {
+        if a.published_conflict.is_some() {
+            require(
+                s.issues[&r.issue].tasks[&a.task].repairs >= p.repair_limit,
+                "ordinary repair budget remains",
+            )?;
+        }
         if let Some(c) = &a.correction {
             let i = s.issues.get_mut(&r.issue).unwrap();
             let plan = c.plan(r, a, i, p)?;

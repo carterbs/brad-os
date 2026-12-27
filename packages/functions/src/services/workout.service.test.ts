@@ -183,50 +183,93 @@ describe('WorkoutService', () => {
   });
 
   describe('getTodaysWorkout', () => {
-    it('should return null if no pending or in_progress workouts exist', async () => {
-      mockWorkoutRepo.findNextPending.mockResolvedValue(null);
+    it('returns null when there is no in-progress or pending workout on the local date', async () => {
+      mockWorkoutRepo.findByStatus.mockResolvedValue([]);
+      mockWorkoutRepo.findByDate.mockResolvedValue([]);
 
-      const result = await service.getTodaysWorkout();
+      const result = await service.getTodaysWorkout('2026-12-24');
 
       expect(result).toBeNull();
+      expect(mockWorkoutRepo.findByDate).toHaveBeenCalledWith('2026-12-24');
     });
 
-    it('should return the next pending workout with exercises', async () => {
-      const workout = createWorkout(workoutDefaults);
+    it('returns the pending workout scheduled for the supplied local date with exercises', async () => {
+      const workout = createWorkout({ ...workoutDefaults, scheduled_date: '2026-12-24' });
       const sets = [createWorkoutSet(workoutSetDefaults)];
 
-      mockWorkoutRepo.findNextPending.mockResolvedValue(workout);
+      mockWorkoutRepo.findByStatus.mockResolvedValue([]);
+      mockWorkoutRepo.findByDate.mockResolvedValue([workout]);
       mockPlanDayRepo.findById.mockResolvedValue(mockPlanDay);
       mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([mockPlanDayExercise]);
       mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue(sets);
       mockExerciseRepo.findById.mockResolvedValue(mockExercise);
 
-      const result = await service.getTodaysWorkout();
+      const result = await service.getTodaysWorkout('2026-12-24');
 
-      expect(result).not.toBeNull();
       expect(result?.id).toBe('workout-1');
       expect(result?.exercises).toHaveLength(1);
     });
 
-    it('should prefer in_progress workout over pending', async () => {
+    it("does not return a future pending workout as today's workout", async () => {
+      mockWorkoutRepo.findByStatus.mockResolvedValue([]);
+      mockWorkoutRepo.findByDate.mockResolvedValue([]);
+
+      const result = await service.getTodaysWorkout('2026-12-24');
+
+      expect(result).toBeNull();
+      expect(mockWorkoutRepo.findByDate).toHaveBeenCalledWith('2026-12-24');
+    });
+
+    it('rejects impossible local dates before querying a workout identity', async () => {
+      await expect(service.getTodaysWorkout('2026-02-30')).rejects.toThrow('Workout date must use YYYY-MM-DD.');
+      expect(mockWorkoutRepo.findByDate).not.toHaveBeenCalled();
+      expect(mockWorkoutRepo.findByStatus).not.toHaveBeenCalled();
+    });
+
+    it('prioritizes the exact in-progress workout over a pending workout today', async () => {
       const inProgressWorkout = createWorkout({
         ...workoutDefaults,
         id: 'workout-in-progress',
+        scheduled_date: '2026-12-22',
         status: 'in_progress',
-        started_at: '2024-01-15T10:00:00Z',
+        started_at: '2026-12-22T10:00:00Z',
       });
       const sets = [createWorkoutSet({ ...workoutSetDefaults, workout_id: 'workout-in-progress' })];
 
-      mockWorkoutRepo.findNextPending.mockResolvedValue(inProgressWorkout);
+      mockWorkoutRepo.findByStatus.mockResolvedValue([inProgressWorkout]);
       mockPlanDayRepo.findById.mockResolvedValue(mockPlanDay);
       mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([mockPlanDayExercise]);
       mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue(sets);
       mockExerciseRepo.findById.mockResolvedValue(mockExercise);
 
-      const result = await service.getTodaysWorkout();
+      const result = await service.getTodaysWorkout('2026-12-24');
 
       expect(result?.id).toBe('workout-in-progress');
       expect(result?.status).toBe('in_progress');
+      expect(mockWorkoutRepo.findByDate).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('getScheduledWorkouts', () => {
+    it('returns exact pending and in-progress identities inside inclusive local date bounds', async () => {
+      const pendingToday = createWorkout({ ...workoutDefaults, id: 'today', scheduled_date: '2026-12-24' });
+      const pendingNext = createWorkout({ ...workoutDefaults, id: 'tomorrow', scheduled_date: '2026-12-25' });
+      const outside = createWorkout({ ...workoutDefaults, id: 'later', scheduled_date: '2027-01-10' });
+      const inProgress = createWorkout({ ...workoutDefaults, id: 'active', status: 'in_progress', scheduled_date: '2026-12-23' });
+      mockWorkoutRepo.findByStatus
+        .mockResolvedValueOnce([pendingNext, pendingToday, outside])
+        .mockResolvedValueOnce([inProgress]);
+
+      const result = await service.getScheduledWorkouts('2026-12-24', '2026-12-25');
+
+      expect(result.map(({ id }) => id)).toEqual(['today', 'tomorrow']);
+    });
+
+    it('rejects impossible schedule boundaries', async () => {
+      await expect(service.getScheduledWorkouts('2026-02-30', '2026-03-02')).rejects.toThrow(
+        'Workout schedule dates must use an ordered YYYY-MM-DD range.'
+      );
+      expect(mockWorkoutRepo.findByStatus).not.toHaveBeenCalled();
     });
   });
 

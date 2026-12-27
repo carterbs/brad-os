@@ -63,11 +63,17 @@ export const logWorkoutSetSchema = z.object({
   actual_weight: z.number().nonnegative(),
 });
 
+export const correctCompletedWorkoutSetSchema = z.object({
+  actual_reps: z.number().int().nonnegative(),
+  actual_weight: z.number().nonnegative().finite(),
+}).strict();
+
 export type CreateWorkoutInput = z.infer<typeof createWorkoutSchema>;
 export type UpdateWorkoutInput = z.infer<typeof updateWorkoutSchema>;
 export type CreateWorkoutSetInput = z.infer<typeof createWorkoutSetSchema>;
 export type UpdateWorkoutSetInput = z.infer<typeof updateWorkoutSetSchema>;
 export type LogWorkoutSetInput = z.infer<typeof logWorkoutSetSchema>;
+export type CorrectCompletedWorkoutSetInput = z.infer<typeof correctCompletedWorkoutSetSchema>;
 
 // DTO aliases (canonical — replaces manual interfaces in types/database.ts)
 export type CreateWorkoutDTO = CreateWorkoutInput;

@@ -10,6 +10,7 @@ public struct StoredWorkoutState: Codable, Sendable {
     public var lastUpdated: Date
     public var activeTimer: StoredTimerState?
     public var currentExerciseId: String?
+    public var exerciseOrder: [String]?
 
     public init(
         workoutId: String,
@@ -17,7 +18,8 @@ public struct StoredWorkoutState: Codable, Sendable {
         pendingEdits: [String: PendingEdit] = [:],
         lastUpdated: Date = Date(),
         activeTimer: StoredTimerState? = nil,
-        currentExerciseId: String? = nil
+        currentExerciseId: String? = nil,
+        exerciseOrder: [String]? = nil
     ) {
         self.workoutId = workoutId
         self.sets = sets
@@ -25,6 +27,7 @@ public struct StoredWorkoutState: Codable, Sendable {
         self.lastUpdated = lastUpdated
         self.activeTimer = activeTimer
         self.currentExerciseId = currentExerciseId
+        self.exerciseOrder = exerciseOrder
     }
 }
 
@@ -145,11 +148,13 @@ public final class WorkoutStateManager: ObservableObject {
     // MARK: - State Management
 
     /// Save the entire workout state
-    public func saveState(_ state: StoredWorkoutState) {
-        guard persistState(state) else { return }
+    @discardableResult
+    public func saveState(_ state: StoredWorkoutState) -> Bool {
+        guard persistState(state) else { return false }
         currentState = state
         userDefaults.set(state.workoutId, forKey: activeWorkoutIdKey)
         removeLegacyState(for: state.workoutId)
+        return true
     }
 
     /// Load the stored workout state (nil if none exists)
@@ -294,6 +299,20 @@ public final class WorkoutStateManager: ObservableObject {
         state.currentExerciseId = exerciseId
         state.lastUpdated = Date()
         saveState(state)
+    }
+
+    /// Persist the order chosen for one active workout without replacing its other recovery data.
+    @discardableResult
+    public func updateExerciseOrder(_ exerciseIds: [String], forWorkoutId workoutId: String) -> Bool {
+        guard var state = currentState,
+              state.workoutId == workoutId,
+              !exerciseIds.isEmpty,
+              Set(exerciseIds).count == exerciseIds.count else {
+            return false
+        }
+        state.exerciseOrder = exerciseIds
+        state.lastUpdated = Date()
+        return saveState(state)
     }
 
     // MARK: - Initialization for New Workout

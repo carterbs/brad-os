@@ -2,6 +2,7 @@
 //! Only trusted adapters may construct provider observations and Dot commands.
 //! All deadlines are seconds on the recorded logical clock.
 pub mod agents;
+pub mod async_qa;
 pub mod backlog_report;
 pub mod codex;
 pub mod github;
@@ -458,6 +459,26 @@ impl Task {
     }
 }
 impl Snapshot {
+    // Keep the historical batch ledger deterministic on journal replay.
+    // Automatic tags use the current dependency graph independently.
+    fn batch_idle(&self) -> bool {
+        self.claims().is_empty()
+            && self.issues.values().all(|i| {
+                matches!(
+                    i.phase,
+                    Phase::Merged(_) | Phase::Verified | Phase::Cancelled | Phase::Blocked(_)
+                ) || i.tasks.values().all(|t| {
+                    matches!(
+                        t.status,
+                        Status::Blocked(_) | Status::Satisfied(_) | Status::Waiting
+                    )
+                }) && i
+                    .tasks
+                    .values()
+                    .any(|t| matches!(t.status, Status::Blocked(_)))
+            })
+    }
+
     pub fn claims(&self) -> Vec<(String, u32)> {
         self.runs
             .values()
@@ -1027,21 +1048,7 @@ pub fn decide(state: &Snapshot, input: &Envelope, p: &Policy) -> Result<Transiti
         }
     }
     reconcile::fence(state, &s)?;
-    let idle = s.claims().is_empty()
-        && s.issues.values().all(|i| {
-            matches!(
-                i.phase,
-                Phase::Merged(_) | Phase::Verified | Phase::Cancelled | Phase::Blocked(_)
-            ) || i.tasks.values().all(|t| {
-                matches!(
-                    t.status,
-                    Status::Blocked(_) | Status::Satisfied(_) | Status::Waiting
-                )
-            }) && i
-                .tasks
-                .values()
-                .any(|t| matches!(t.status, Status::Blocked(_)))
-        });
+    let idle = s.batch_idle();
     let (effect, events) = s.ledger.step(s.now, idle, p, release)?;
     if effect.is_some() || !s.ledger.pending() {
         s.pending.retain(|_, e| !matches!(e, Effect::Release(_)));
