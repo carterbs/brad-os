@@ -242,7 +242,7 @@ impl Service {
             };
             // A just-launched turn can predate its readable transcript. Retry
             // only this correlated read, on the same socket and binding, before
-            // declaring ownership unknown (which irreversibly revokes the VM).
+            // declaring ownership unknown and suspending the broker lease.
             let mut read = client.read(binding.thread());
             if matches!(&read, Err(e) if e == codex::socket::RPC_REJECTED)
                 && attempt

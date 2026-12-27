@@ -392,3 +392,72 @@ fn reset_waits_for_the_fresh_xctest_process_before_inspecting() {
     });
     assert_eq!(checks, 2);
 }
+
+#[test]
+fn ownership_change_discards_requests_crossing_inspection() {
+    use std::{
+        net::{TcpListener, TcpStream},
+        sync::atomic::{AtomicU64, Ordering},
+    };
+
+    let owner_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let _owner_client = TcpStream::connect(owner_listener.local_addr().unwrap()).unwrap();
+    let (owner, _) = owner_listener.accept().unwrap();
+    owner.set_nonblocking(true).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let tree = "b".repeat(40);
+    let generation = AtomicU64::new(0);
+    std::thread::scope(|scope| {
+        let run = scope.spawn(|| {
+            let mut dispatched = 0;
+            let controller = Controller {
+                owner: &owner,
+                listener: &listener,
+                token: "token",
+                tree: &tree,
+                session: "session",
+                epoch: &|| Some(generation.load(Ordering::Acquire)),
+                check: &|| {
+                    // Lose and regain ownership after the first frame was received.
+                    let _ = generation.compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire);
+                    Ok(())
+                },
+            };
+            let start = Instant::now();
+            let result = controller.drive(
+                start,
+                || start.elapsed() < Duration::from_secs(10),
+                |_, _, _| {
+                    dispatched += 1;
+                    generation.store(4, Ordering::Release);
+                    Ok(b"frame crossing the ownership gap".to_vec())
+                },
+            );
+            (result, dispatched)
+        });
+        let inspect = || {
+            let mut conn = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            conn.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let payload = br#"{"session":"session","index":0,"command":{"operation":"inspect"}}"#;
+            let len = 4 + CONTROL.len() + payload.len();
+            write!(conn, "POST /qa HTTP/1.1\r\nAuthorization: Bearer token\r\nContent-Length: {len}\r\nX-Factory-Tree: {tree}\r\n\r\n").unwrap();
+            conn.write_all(&(CONTROL.len() as u32).to_be_bytes())
+                .unwrap();
+            conn.write_all(CONTROL).unwrap();
+            conn.write_all(payload).unwrap();
+            let mut reply = String::new();
+            conn.read_to_string(&mut reply).unwrap();
+            assert!(reply.starts_with("HTTP/1.1 503"));
+            assert!(!reply.contains("frame crossing"));
+        };
+        inspect();
+        inspect();
+        let (result, dispatched) = run.join().unwrap();
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "ownership changed during simulator action"
+        );
+        assert_eq!(dispatched, 1);
+    });
+}

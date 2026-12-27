@@ -417,6 +417,7 @@ pub(super) struct Controller<'a> {
     pub(super) token: &'a str,
     pub(super) tree: &'a str,
     pub(super) session: &'a str,
+    pub(super) epoch: &'a dyn Fn() -> Option<u64>,
     pub(super) check: &'a dyn Fn() -> io::Result<()>,
 }
 
@@ -472,8 +473,10 @@ impl Controller<'_> {
     ) -> io::Result<Vec<u8>> {
         let mut telemetry = telemetry::Telemetry::since(queued);
         let mut index = 0;
+        let mut frame_epoch = None;
         let start = Instant::now();
         while start.elapsed().as_secs() < 1200 && active() && self.connected() {
+            let accepted_epoch = (self.epoch)();
             let stream = match self.listener.accept() {
                 Ok((stream, _)) => stream,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -486,8 +489,16 @@ impl Controller<'_> {
                 let _ = broker::respond(stream, "403 Forbidden", b"");
                 continue;
             };
+            if accepted_epoch.is_none() || accepted_epoch != (self.epoch)() {
+                let _ = broker::respond(stream, "503 Unavailable", b"");
+                continue;
+            }
             (self.check)()?;
             require(active() && self.connected(), "exploration ended")?;
+            if accepted_epoch != (self.epoch)() {
+                let _ = broker::respond(stream, "503 Unavailable", b"");
+                continue;
+            }
             let step_started = Instant::now();
             if matches!(command, Action::Stop {}) {
                 broker::respond(stream, "200 OK", b"closed")?;
@@ -495,7 +506,7 @@ impl Controller<'_> {
                 telemetry.record(index, &command, step_started.elapsed(), &result);
                 return result;
             }
-            if index == 0 && !matches!(command, Action::Inspect {}) {
+            if frame_epoch != accepted_epoch && !matches!(command, Action::Inspect {}) {
                 broker::respond(stream, "409 Conflict", b"")?;
                 continue;
             }
@@ -509,10 +520,16 @@ impl Controller<'_> {
                 }),
             );
             (self.check)()?;
+            if accepted_epoch != (self.epoch)() {
+                let _ = broker::respond(stream, "503 Unavailable", b"");
+                // A command was already dispatched. Its effects are ambiguous.
+                return Err(Error::other("ownership changed during simulator action"));
+            }
             require(active() && self.connected(), "exploration ended")?;
             telemetry.record(index, &command, step_started.elapsed(), &result);
             match result {
                 Ok(bytes) => {
+                    frame_epoch = accepted_epoch;
                     broker::respond(stream, "200 OK", &bytes)?;
                     index += 1;
                 }

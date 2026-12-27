@@ -3,7 +3,7 @@ use std::{
     io::{BufRead, BufReader},
     net::{TcpListener, TcpStream},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
     },
     thread,
@@ -24,7 +24,7 @@ pub(crate) struct Lease {
     pub(in crate::factory) binding: String,
     pub(super) until: Instant,
     pub(super) durable: bool,
-    suspended: Arc<AtomicBool>,
+    epoch: Arc<AtomicU64>,
     pub(super) registration: Option<super::registration::Worker>,
 }
 impl Drop for Lease {
@@ -152,12 +152,18 @@ impl Lease {
             permit: Permit::new(),
             until: Instant::now() + LEASE_LIFETIME,
             durable: true,
-            suspended: Arc::new(AtomicBool::new(false)),
+            epoch: Arc::new(AtomicU64::new(0)),
             registration: None,
         }
     }
     pub(super) fn suspend(&self, value: bool) {
-        self.suspended.store(value, Ordering::Release);
+        // Odd epochs are suspended. Returning to confirmed ownership invalidates
+        // commands and interactive frames from the preceding confirmed epoch.
+        let _ = self
+            .epoch
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |epoch| {
+                ((epoch % 2 == 1) != value).then(|| epoch + 1)
+            });
     }
     pub(crate) fn reserve() -> io::Result<(Self, TcpListener)> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
@@ -170,7 +176,7 @@ impl Lease {
                 credential,
                 permit: Permit::new(),
                 binding: String::new(),
-                suspended: Arc::new(AtomicBool::new(false)),
+                epoch: Arc::new(AtomicU64::new(0)),
                 registration: None,
                 durable: false,
                 until: Instant::now() + LEASE_LIFETIME,
@@ -237,7 +243,7 @@ impl Lease {
         self.binding = binding;
         let token = self.credential.split_once('.').unwrap().1.to_owned();
         let durable = self.durable;
-        let suspended = self.suspended.clone();
+        let epoch = self.epoch.clone();
         let session = self.binding.clone();
         let permit = self.permit.clone();
         let until = self.until;
@@ -246,7 +252,13 @@ impl Lease {
             let mut handoff = host::Handoff::new(plan);
             let mut last_attempt: Option<Instant> = None;
             let mut attempt = 0u64;
+            let current_epoch = || {
+                let observed = epoch.load(Ordering::Acquire);
+                (observed % 2 == 0 && permit.active() && Instant::now() < until - CHECKPOINT)
+                    .then_some(observed)
+            };
             while permit.active() && Instant::now() < until && !handoff.expired() {
+                let accepted_epoch = current_epoch();
                 let (stream, _) = match listener.accept() {
                     Ok(pair) => pair,
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -268,19 +280,18 @@ impl Lease {
                     reject(stream, run, reason, until);
                     continue;
                 }
+                if accepted_epoch.is_none() || accepted_epoch != current_epoch() {
+                    let _ = respond(stream, "503 Unavailable", b"");
+                    continue;
+                }
                 let ready = || {
-                    while suspended.load(Ordering::Acquire)
+                    while current_epoch().is_none()
                         && permit.active()
                         && Instant::now() < until - CHECKPOINT
                     {
                         thread::sleep(Duration::from_millis(100));
                     }
-                    require(
-                        permit.active()
-                            && !suspended.load(Ordering::Acquire)
-                            && Instant::now() < until - CHECKPOINT,
-                        "lease unavailable",
-                    )
+                    require(current_epoch().is_some(), "lease unavailable")
                 };
                 let started = Instant::now();
                 attempt = attempt.saturating_add(1);
@@ -288,8 +299,7 @@ impl Lease {
                 eprintln!(
                     "VM QA attempt run={run} ordinal={attempt} retry_gap_ms={retry_gap_ms:?}"
                 );
-                let check = || {
-                    ready()?;
+                let validate = || {
                     require(!durable || tree.is_some(), "missing staged tree")?;
                     require(
                         expected_tree
@@ -324,11 +334,16 @@ impl Lease {
                     token: &token,
                     tree: tree.as_deref().unwrap_or_default(),
                     session: id,
-                    check: &check,
+                    epoch: &current_epoch,
+                    check: &validate,
                 });
 
-                let result = check()
+                let result = validate()
                     .and_then(|_| {
+                        require(
+                            accepted_epoch == current_epoch(),
+                            "lease changed during request",
+                        )?;
                         if durable {
                             proof::begin(&root, run)?;
                         }
@@ -350,7 +365,8 @@ impl Lease {
                         )
                     })
                     .and_then(|data| {
-                        check()?;
+                        ready()?;
+                        validate()?;
                         if durable && controller.is_none() {
                             let tree = tree.as_deref().ok_or(Error::other("missing QA tree"))?;
                             match &input {
@@ -364,7 +380,8 @@ impl Lease {
                                     )?;
                                 }
                             }
-                            check()?;
+                            ready()?;
+                            validate()?;
                         }
                         Ok(data)
                     });
@@ -449,7 +466,7 @@ mod tests {
         let mut run = s.runs[&1].clone();
         let mut lease = Lease {
             credential: "protected".into(),
-            suspended: Arc::new(AtomicBool::new(false)),
+            epoch: Arc::new(AtomicU64::new(0)),
             registration: None,
             durable: false,
             binding: "session".into(),

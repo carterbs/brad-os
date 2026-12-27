@@ -47,7 +47,9 @@ fn owner(s: &Snapshot, id: u64, prior: &str) -> Option<Option<String>> {
     }
     match (&r.phase, s.recovering.contains(&id)) {
         (RunPhase::Running, false) => Some(Some(session.clone())),
-        (RunPhase::Unknown, true) if !prior.is_empty() => Some(None),
+        // A provider read can be inconclusive even without executor recovery.
+        // Preserve only an already-bound lease whose exact identity still matches.
+        (RunPhase::Unknown, _) if !prior.is_empty() => Some(None),
         _ => None,
     }
 }
@@ -59,7 +61,7 @@ impl Slot {
     }
 
     fn observe(&mut self, s: &Snapshot, root: &Path, id: u64, now: Instant) -> bool {
-        if self.lease.until <= now {
+        if self.lease.until <= now || self.since.is_some_and(|since| now - since >= GRACE) {
             return false;
         }
         match owner(s, id, &self.lease.binding) {
@@ -298,7 +300,7 @@ fn serve_connections(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::factory::{decide, fixtures};
+    use crate::factory::{decide, fixtures, Actor, Command, Envelope, Report};
     use std::{
         net::TcpStream,
         os::unix::fs::PermissionsExt,
@@ -325,53 +327,102 @@ mod tests {
         );
         s.recovering.remove(&1);
     }
+    fn report(s: &mut Snapshot, report: Report) {
+        *s = decide(
+            s,
+            &Envelope {
+                source: "runtime".into(),
+                id: s.version.to_string(),
+                actor: Actor::Provider,
+                expected: Some(s.version),
+                schema: 1,
+                at: s.now + 1,
+                command: Command::Observe { run: 1, report },
+            },
+            &fixtures::policy(),
+        )
+        .unwrap()
+        .state;
+    }
+
     #[test]
-    fn only_restart_within_original_deadline_can_suspend_a_bound_turn() {
+    fn suspension_is_bounded_and_requires_the_exact_prior_owner() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let mut s = initial();
         assert!(reserve(root, 1).unwrap().1.is_some());
         fs::create_dir(root.join("receipts")).unwrap();
         assert!(reserve(root, 1).is_err());
-        let now = Instant::now();
         let mut slots = BTreeMap::new();
         control(&mut slots, root, &s, 1, true).unwrap();
         assert!(control(&mut slots, root, &s, 1, true).is_err());
         let mut slot = slots.remove(&1).unwrap();
-        assert!(slot.observe(&s, root, 1, Instant::now()));
+        let now = Instant::now();
+        assert!(slot.observe(&s, root, 1, now));
         start(&mut s, "turn");
-        assert!(slot.observe(&s, root, 1, Instant::now()));
+        assert!(slot.observe(&s, root, 1, now));
+        let deadline = slot.lease.until;
         let binding = slot.lease.binding.clone();
         assert_eq!(owner(&s, 1, &binding), Some(Some(binding.clone())));
-        s.paused.insert(1);
-        assert!(owner(&s, 1, &binding).is_none());
-        s.paused.clear();
-        s.runs.get_mut(&1).unwrap().phase = RunPhase::Unknown;
-        assert!(!slot.observe(&s, root, 1, now));
-        s.recovering.insert(1);
+
+        let claims = s.claims();
+        report(&mut s, Report::Unknown);
+        assert_eq!(s.claims(), claims);
+        assert!(s.recovering.is_empty());
+        assert!(owner(&s, 1, "").is_none());
         assert!(slot.observe(&s, root, 1, now));
+        assert!(slot.observe(&s, root, 1, now + GRACE - Duration::from_secs(1)));
         assert!(!slot.observe(&s, root, 1, now + GRACE));
-        start(&mut s, "changed");
-        assert!(!slot.observe(&s, root, 1, now));
+
+        let invalid: [fn(&mut Snapshot); 9] = [
+            |s| {
+                s.paused.insert(1);
+            },
+            |s| s.runs.get_mut(&1).unwrap().quarantine = Some("hold".into()),
+            |s| s.runs.get_mut(&1).unwrap().stopped = Some(s.now),
+            |s| s.runs.get_mut(&1).unwrap().phase = RunPhase::Draining,
+            |s| s.runs.get_mut(&1).unwrap().phase = RunPhase::Escalated,
+            |s| s.runs.get_mut(&1).unwrap().session = None,
+            |s| s.runs.get_mut(&1).unwrap().session = Some("invalid".into()),
+            |s| {
+                s.runs.remove(&1);
+            },
+            |s| start(s, "changed"),
+        ];
+        for change in invalid {
+            let mut rejected = s.clone();
+            change(&mut rejected);
+            assert!(!slot.observe(&rejected, root, 1, now));
+        }
+
         start(&mut s, "turn");
-        assert!(!slot.observe(&s, root, 1, slot.lease.until));
-        s.runs.get_mut(&1).unwrap().quarantine = Some("hold".into());
-        assert!(!slot.observe(&s, root, 1, now));
+        assert!(!slot.observe(&s, root, 1, now + GRACE));
+        assert!(slot.observe(&s, root, 1, now + GRACE - Duration::from_secs(1)));
+        assert_eq!(slot.lease.until, deadline);
+        assert!(!slot.observe(&s, root, 1, deadline));
         drop(slot);
         assert!(control(&mut slots, root, &initial(), 1, true).is_err());
     }
 
     #[test]
     fn executor_disconnect_and_recovery_keep_the_same_socket_without_reissuing_the_token() {
-        recovery_exercise(false);
+        recovery_exercise(false, true);
     }
 
     #[test]
     fn restart_uses_real_control_frames_when_the_worker_cannot_bind_socket_paths() {
-        recovery_exercise(true);
+        recovery_exercise(true, true);
     }
 
-    fn recovery_exercise(paired: bool) {
+    #[test]
+    fn ordinary_provider_unknown_preserves_in_flight_journey() {
+        recovery_exercise(false, false);
+    }
+
+    fn with_broker(
+        paired: bool,
+        exercise: impl FnOnce(&Path, &Mutex<Snapshot>, &dyn Fn(u64, bool) -> io::Result<String>, bool),
+    ) {
         let dir = tempfile::tempdir_in("/tmp").unwrap();
         let root = dir.path();
         fs::create_dir(root.join("receipts")).unwrap();
@@ -444,8 +495,21 @@ mod tests {
                 }
                 thread::sleep(Duration::from_millis(10));
             }
+            exercise(
+                root,
+                state,
+                &|id, create| exchange(root, id, create),
+                paired,
+            );
+            running.store(false, Ordering::Release);
+            server.join().unwrap().unwrap();
+        });
+    }
+
+    fn recovery_exercise(paired: bool, restarting: bool) {
+        with_broker(paired, |root, state, exchange, paired| {
             let (proxy, socket) = if paired {
-                proxy_lease(exchange(root, 1, true).unwrap()).unwrap()
+                proxy_lease(exchange(1, true).unwrap()).unwrap()
             } else {
                 reserve(root, 1).unwrap()
             };
@@ -458,7 +522,7 @@ mod tests {
                 .parse::<u16>()
                 .unwrap();
             start(&mut state.lock().unwrap(), "original");
-            let status = exchange(root, 1, false).unwrap();
+            let status = exchange(1, false).unwrap();
             assert_ne!(status, proxy.credential());
             let mut active = TcpStream::connect(("127.0.0.1", port)).unwrap();
             active
@@ -477,10 +541,14 @@ mod tests {
             drop(proxy);
             {
                 let mut s = state.lock().unwrap();
-                s.runs.get_mut(&1).unwrap().phase = RunPhase::Unknown;
-                s.recovering.insert(1);
+                let claims = s.claims();
+                report(&mut s, Report::Unknown);
+                assert_eq!(s.claims(), claims);
+                if restarting {
+                    s.recovering.insert(1);
+                }
             }
-            assert!(exchange(root, 1, false).is_err());
+            assert!(exchange(1, false).is_err());
             for _ in 0..1000 {
                 if root.join("guest-running").exists() {
                     break;
@@ -490,17 +558,22 @@ mod tests {
             assert!(root.join("guest-running").exists());
             let latest = root.join("receipts/1/latest");
             assert_eq!(fs::read_to_string(&latest).unwrap(), "pending");
-            start(&mut state.lock().unwrap(), "original");
+            {
+                let mut s = state.lock().unwrap();
+                let binding = Binding::restore(s.runs[&1].session.as_ref().unwrap()).unwrap();
+                let model = s.runs[&1].model;
+                report(&mut s, binding.started(model));
+            }
             let s = state.lock().unwrap().clone();
             let mut leases = BTreeMap::new();
             if paired {
-                restore_with(root, &s, &mut leases, |id| exchange(root, id, false));
+                restore_with(root, &s, &mut leases, |id| exchange(id, false));
             } else {
                 restore(root, &s, &mut leases);
             }
             assert!(leases[&1].current(&s.runs[&1]));
             assert!(leases[&1].credential().is_empty());
-            assert_eq!(exchange(root, 1, false).unwrap(), status);
+            assert_eq!(exchange(1, false).unwrap(), status);
 
             let mut response = String::new();
             active.read_to_string(&mut response).unwrap();
@@ -515,9 +588,130 @@ mod tests {
                 1
             );
             start(&mut state.lock().unwrap(), "new");
-            assert!(exchange(root, 1, false).is_err());
-            running.store(false, Ordering::Release);
-            server.join().unwrap().unwrap();
+            assert!(exchange(1, false).is_err());
+        });
+    }
+
+    #[test]
+    fn provider_unknown_fences_interactive_frames_and_fresh_journey_admission() {
+        with_broker(false, |root, state, exchange, _| {
+            fs::write(root.join("explore-run"), "").unwrap();
+            let lease = exchange(1, true).unwrap();
+            start(&mut state.lock().unwrap(), "original");
+            let status = exchange(1, false).unwrap();
+
+            let (port, key) = lease.split_once('.').unwrap();
+            let tree = "b".repeat(40);
+            let post = |kind: &[u8], payload: &[u8]| {
+                let mut conn =
+                    TcpStream::connect(("127.0.0.1", port.parse::<u16>().unwrap())).unwrap();
+                conn.set_read_timeout(Some(Duration::from_secs(15)))
+                    .unwrap();
+                let len = 4 + kind.len() + payload.len();
+                write!(conn, "POST /qa HTTP/1.1\r\nAuthorization: Bearer {key}\r\nContent-Length: {len}\r\nX-Factory-Tree: {tree}\r\n\r\n").unwrap();
+                conn.write_all(&(kind.len() as u32).to_be_bytes()).unwrap();
+                conn.write_all(kind).unwrap();
+                conn.write_all(payload).unwrap();
+                conn
+            };
+            let response = |mut conn: TcpStream| {
+                let mut data = String::new();
+                conn.read_to_string(&mut data).unwrap();
+                data
+            };
+            let session = "a".repeat(64);
+            let owner = post(format!("\0factory-explore-v1 {session}").as_bytes(), b"t");
+            for _ in 0..1000 {
+                if root.join("interactive-running").exists() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert!(root.join("interactive-running").exists());
+            let cmd = |index, command| {
+                let payload = serde_json::json!({
+                    "session": session,
+                    "index": index,
+                    "command": command,
+                });
+                response(post(explore::CONTROL, payload.to_string().as_bytes()))
+            };
+            let inspect = || serde_json::json!({"operation":"inspect"});
+            let reset = || serde_json::json!({"operation":"reset"});
+            assert!(cmd(0, inspect()).starts_with("HTTP/1.1 200"));
+
+            let claims = state.lock().unwrap().claims();
+            let unknown = || {
+                let mut s = state.lock().unwrap();
+                report(&mut s, Report::Unknown);
+                assert!(s.recovering.is_empty());
+                assert_eq!(s.claims(), claims);
+            };
+            let recover = || {
+                let mut s = state.lock().unwrap();
+                let binding = Binding::restore(s.runs[&1].session.as_ref().unwrap()).unwrap();
+                let model = s.runs[&1].model;
+                report(&mut s, binding.started(model));
+                assert_eq!(s.claims(), claims);
+            };
+            unknown();
+            assert!(exchange(1, false).is_err());
+            assert!(exchange(1, true).is_err());
+            let operations = || fs::read_to_string(root.join("operations")).unwrap();
+            let before = operations();
+            assert!(cmd(1, reset()).starts_with("HTTP/1.1 503"));
+            assert!(cmd(1, inspect()).starts_with("HTTP/1.1 503"));
+            assert_eq!(operations(), before);
+
+            recover();
+            assert_eq!(exchange(1, false).unwrap(), status);
+            let stale = serde_json::json!({"operation":"tap_at","frame":0,"x":0.5,"y":0.5});
+            assert!(cmd(1, stale).starts_with("HTTP/1.1 409"));
+            assert!(cmd(1, reset()).starts_with("HTTP/1.1 409"));
+            assert_eq!(operations(), before);
+            assert!(cmd(1, inspect()).starts_with("HTTP/1.1 200"));
+            assert!(cmd(2, reset()).starts_with("HTTP/1.1 200"));
+            assert!(cmd(3, serde_json::json!({"operation":"stop"})).starts_with("HTTP/1.1 200"));
+            assert!(response(owner).starts_with("HTTP/1.1 200"));
+            fs::remove_file(root.join("explore-run")).unwrap();
+            assert_eq!(
+                operations()
+                    .lines()
+                    .filter(|l| l.starts_with("delete "))
+                    .count(),
+                1
+            );
+
+            unknown();
+            assert!(exchange(1, false).is_err());
+            let before = operations();
+            assert!(response(post(b"s", b"t")).starts_with("HTTP/1.1 503"));
+            assert_eq!(operations(), before);
+            assert_eq!(
+                fs::read_to_string(root.join("receipts/1/latest")).unwrap(),
+                "pending"
+            );
+            recover();
+            assert_eq!(exchange(1, false).unwrap(), status);
+            assert!(response(post(b"s", b"t")).starts_with("HTTP/1.1 200"));
+            let ops = operations();
+            assert_eq!(ops.lines().filter(|l| l.starts_with("clone ")).count(), 2);
+            assert_eq!(ops.lines().filter(|l| l.starts_with("delete ")).count(), 2);
+            assert!(ops.find("delete ").unwrap() < ops.rfind("clone ").unwrap());
+            assert_eq!(
+                fs::read_to_string(root.join("receipts/1/latest"))
+                    .unwrap()
+                    .len(),
+                64
+            );
+
+            report(
+                &mut state.lock().unwrap(),
+                Report::Blocked("stopped".into()),
+            );
+            assert!(exchange(1, false).is_err());
+            assert!(state.lock().unwrap().claims().is_empty());
+            assert!(exchange(1, true).is_err());
         });
     }
 }
