@@ -9,9 +9,6 @@ struct ProfileView: View {
                     // Connections Section
                     connectionsSection
 
-                    // Health Section
-                    healthSection
-
                     // Settings Section
                     settingsSection
 
@@ -41,101 +38,6 @@ struct ProfileView: View {
                         subtitle: "Sync rides into Today Coach",
                         iconName: "figure.outdoor.cycle",
                         iconColor: Color.orange
-                    ) {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundColor(Theme.textTertiary)
-                    }
-                }
-                .contentShape(Rectangle())
-                .buttonStyle(.plain)
-            }
-            .daymarkListGroup()
-        }
-    }
-
-    // MARK: - Health Section
-
-    @ViewBuilder
-    private var healthSection: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
-            SectionHeader(title: "Health")
-
-            VStack(spacing: 0) {
-                NavigationLink(destination: WeightGoalView()) {
-                    SettingsRow(
-                        title: "Body Weight",
-                        subtitle: "Log entries and view trends",
-                        iconName: "scalemass.fill",
-                        iconColor: Theme.success
-                    ) {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundColor(Theme.textTertiary)
-                    }
-                }
-                .contentShape(Rectangle())
-                .buttonStyle(.plain)
-
-                Divider().background(Theme.divider)
-
-                NavigationLink(destination: HealthMetricHistoryView(.hrv)) {
-                    SettingsRow(
-                        title: "HRV History",
-                        subtitle: "Heart rate variability trends",
-                        iconName: "waveform.path.ecg",
-                        iconColor: Theme.interactivePrimary
-                    ) {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundColor(Theme.textTertiary)
-                    }
-                }
-                .contentShape(Rectangle())
-                .buttonStyle(.plain)
-
-                Divider().background(Theme.divider)
-
-                NavigationLink(destination: HealthMetricHistoryView(.rhr)) {
-                    SettingsRow(
-                        title: "RHR History",
-                        subtitle: "Resting heart rate trends",
-                        iconName: "heart.fill",
-                        iconColor: Theme.destructive
-                    ) {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundColor(Theme.textTertiary)
-                    }
-                }
-                .contentShape(Rectangle())
-                .buttonStyle(.plain)
-
-                Divider().background(Theme.divider)
-
-                NavigationLink(destination: SleepHistoryView()) {
-                    SettingsRow(
-                        title: "Sleep History",
-                        subtitle: "Sleep duration and stage trends",
-                        iconName: "bed.double.fill",
-                        iconColor: Theme.interactiveSecondary
-                    ) {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundColor(Theme.textTertiary)
-                    }
-                }
-                .contentShape(Rectangle())
-                .buttonStyle(.plain)
-
-                Divider().background(Theme.divider)
-
-                NavigationLink(destination: FoodScannerView()) {
-                    SettingsRow(
-                        title: "Food Scanner",
-                        subtitle: "Scan meals with AI + depth sensor",
-                        iconName: "camera.fill",
-                        iconColor: Theme.mealPlan
                     ) {
                         Image(systemName: "chevron.right")
                             .font(.system(size: 14, weight: .semibold))

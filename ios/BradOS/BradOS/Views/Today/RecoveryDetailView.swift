@@ -2,9 +2,25 @@ import SwiftUI
 import BradOSCore
 
 /// Detailed recovery view showing score breakdown, metrics, and training recommendation
+struct RecoveryDetailCloseAction {
+    let closePresentation: () -> Void
+    let dismissEnvironment: () -> Void
+
+    func perform() {
+        closePresentation()
+        dismissEnvironment()
+    }
+}
+
 struct RecoveryDetailView: View {
     let recovery: RecoveryData
+    private let onClose: () -> Void
     @Environment(\.dismiss) private var dismiss
+
+    init(recovery: RecoveryData, onClose: @escaping () -> Void = {}) {
+        self.recovery = recovery
+        self.onClose = onClose
+    }
 
     var body: some View {
         NavigationStack {
@@ -25,7 +41,10 @@ struct RecoveryDetailView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        dismiss()
+                        RecoveryDetailCloseAction(
+                            closePresentation: onClose,
+                            dismissEnvironment: { dismiss() }
+                        ).perform()
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 22))
@@ -167,8 +186,11 @@ struct RecoveryDetailView: View {
                     positiveIsGood: true,
                     showChevron: true
                 ))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("recovery.metrics.hrv")
 
             Divider()
                 .overlay(Theme.divider)
@@ -185,8 +207,11 @@ struct RecoveryDetailView: View {
                     positiveIsGood: false,
                     showChevron: true
                 ))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("recovery.metrics.rhr")
 
             Divider()
                 .overlay(Theme.divider)

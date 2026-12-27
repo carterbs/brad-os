@@ -72,7 +72,9 @@ struct ReadinessCard: View {
         .disabled(isLoading && recovery == nil)
         .sheet(isPresented: $isShowingDetail) {
             if let recovery = recovery {
-                RecoveryDetailView(recovery: recovery)
+                RecoveryDetailView(recovery: recovery) {
+                    isShowingDetail = false
+                }
             }
         }
         .onChange(of: healthKit.setupStatus) { _, newStatus in

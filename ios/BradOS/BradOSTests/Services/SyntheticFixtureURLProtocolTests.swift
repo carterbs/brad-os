@@ -139,7 +139,7 @@ struct SyntheticFixtureURLProtocolTests {
         #expect(recipes.flatMap(\.ingredients).allSatisfy { ingredientIDs.contains($0.ingredientId) })
     }
 
-    @Test("health fixtures preserve date gaps and an empty metric")
+    @Test("populated health fixtures include all four histories and a recovery snapshot")
     func sparseHealthHistoryDecodes() async throws {
         SyntheticFixtureStore.shared.reset()
         let client = makeClient()
@@ -147,6 +147,10 @@ struct SyntheticFixtureURLProtocolTests {
         let hrv = try await client.getHRVHistory(days: 30)
         let rhr = try await client.getRHRHistory(days: 30)
         let sleep = try await client.getSleepHistory(days: 30)
+        let weight = try await client.getWeightHistory(days: 30)
+        let latestWeight = try #require(try await client.getLatestWeight())
+        let goal = try await client.getWeightGoal()
+        let recovery = try #require(try await client.getLatestRecovery())
         let formatter = DateFormatter()
         formatter.calendar = Calendar.current
         formatter.timeZone = Calendar.current.timeZone
@@ -159,9 +163,36 @@ struct SyntheticFixtureURLProtocolTests {
 
         #expect(hrv.count == 2)
         #expect(missingDays == 3)
-        #expect(rhr.isEmpty)
+        #expect(rhr.count == 2)
         #expect(sleep.count == 1)
         #expect(sleep[0].totalSleepMinutes == 406)
+        #expect(weight.count == 2)
+        #expect(latestWeight.id == weight.last?.id)
+        #expect(goal.map(\.targetWeightLbs) == nil)
+        #expect(recovery.score == 82)
+    }
+
+    @Test("empty health fixtures successfully decode empty histories")
+    func emptyHealthHistoriesDecodeSuccessfully() async throws {
+        SyntheticFixtureStore.shared.reset()
+        SyntheticFixtureStore.shared.setHealthHistoryEmptyForTesting(true)
+        let client = makeClient()
+
+        let hrv = try await client.getHRVHistory(days: 30)
+        let rhr = try await client.getRHRHistory(days: 30)
+        let sleep = try await client.getSleepHistory(days: 30)
+        let weight = try await client.getWeightHistory(days: 30)
+        let latestWeight = try await client.getLatestWeight()
+        let goal = try await client.getWeightGoal()
+        let recovery = try await client.getLatestRecovery()
+
+        #expect(hrv.isEmpty)
+        #expect(rhr.isEmpty)
+        #expect(sleep.isEmpty)
+        #expect(weight.isEmpty)
+        #expect(latestWeight.map(\.id) == nil)
+        #expect(goal.map(\.targetWeightLbs) == nil)
+        #expect(recovery.map(\.score) == nil)
     }
 
     @Test("the test host honors the embedded simulator mode")

@@ -119,6 +119,21 @@ struct HealthView: View {
             SectionHeader(title: "Health Metrics")
 
             VStack(spacing: 0) {
+                NavigationLink(destination: WeightGoalView()) {
+                    HealthMetricHistoryRow(
+                        title: "Body Weight",
+                        subtitle: "Log entries and view trends",
+                        iconName: "scalemass.fill",
+                        iconColor: Theme.success
+                    )
+                }
+                .accessibilityIdentifier("healthMetrics.bodyWeight")
+                .accessibilityHint("Opens body weight history, logging, and goal controls")
+                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+
+                rowDivider
+
                 NavigationLink(destination: HealthMetricHistoryView(.hrv)) {
                     HealthMetricHistoryRow(
                         title: "HRV History",

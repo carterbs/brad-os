@@ -52,10 +52,12 @@ final class SyntheticFixtureStore: @unchecked Sendable {
     private let lock = NSLock()
     private var workout: Workout
     private var mealSession: MealPlanSession
+    private var healthHistoryIsEmpty: Bool
 
     private init() {
         workout = Self.makeWorkout()
         mealSession = Self.makeMealSession()
+        healthHistoryIsEmpty = Self.environmentUsesEmptyHealthHistory()
     }
 
     func response(for request: URLRequest) throws -> Data {
@@ -77,7 +79,7 @@ final class SyntheticFixtureStore: @unchecked Sendable {
             return try mealPlanResponse(method: method, path: path, request: request)
         }
         if path.hasPrefix("/health-sync/") {
-            return try healthResponse(method: method, path: path)
+            return try healthResponse(method: method, path: path, request: request)
         }
         return try auxiliaryResponse(method: method, path: path)
     }
@@ -118,21 +120,6 @@ final class SyntheticFixtureStore: @unchecked Sendable {
         }
     }
 
-    private func healthResponse(method: String, path: String) throws -> any Encodable {
-        switch (method, path) {
-        case ("GET", "/health-sync/hrv"):
-            return Self.hrvHistory()
-        case ("GET", "/health-sync/rhr"):
-            return [RHRHistoryEntry]()
-        case ("GET", "/health-sync/sleep"):
-            return Self.sleepHistory()
-        case ("GET", "/health-sync/recovery"):
-            return Optional<String>.none
-        default:
-            throw URLError(.unsupportedURL)
-        }
-    }
-
     private func auxiliaryResponse(method: String, path: String) throws -> any Encodable {
         switch (method, path) {
         case ("GET", "/stretch-sessions/latest"), ("GET", "/meditation-sessions/latest"):
@@ -143,6 +130,8 @@ final class SyntheticFixtureStore: @unchecked Sendable {
             return Self.recipes()
         case ("GET", "/barcodes"):
             return [String]()
+        case ("GET", "/cycling/weight-goal"):
+            return Optional<WeightGoalResponse>.none
         case ("GET", let route) where route.hasPrefix("/calendar/"):
             return Self.calendarData()
         case ("GET", let route) where route.hasPrefix("/exercises/") && route.hasSuffix("/history"):
@@ -157,6 +146,13 @@ final class SyntheticFixtureStore: @unchecked Sendable {
         defer { lock.unlock() }
         workout = Self.makeWorkout()
         mealSession = Self.makeMealSession()
+        healthHistoryIsEmpty = Self.environmentUsesEmptyHealthHistory()
+    }
+
+    func setHealthHistoryEmptyForTesting(_ isEmpty: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        healthHistoryIsEmpty = isEmpty
     }
 
     private func updateSet(request: URLRequest, path: String) throws -> WorkoutSet {
@@ -454,19 +450,6 @@ final class SyntheticFixtureStore: @unchecked Sendable {
         ]
     }
 
-    private static func sleepHistory() -> [SleepHistoryEntry] {
-        [SleepHistoryEntry(
-            id: "synthetic-sleep-1",
-            date: dateString(offset: -2),
-            totalSleepMinutes: 406,
-            coreMinutes: 230,
-            deepMinutes: 76,
-            remMinutes: 100,
-            awakeMinutes: 32,
-            sleepEfficiency: 92.7
-        )]
-    }
-
     private static func ingredients() -> [Ingredient] {
         let now = Date()
         return [
@@ -542,6 +525,82 @@ final class SyntheticFixtureStore: @unchecked Sendable {
     }
 }
 
+private extension SyntheticFixtureStore {
+    func healthResponse(method: String, path: String, request: URLRequest) throws -> any Encodable {
+        switch (method, path) {
+        case ("GET", "/health-sync/hrv"):
+            return healthHistoryIsEmpty ? [HRVHistoryEntry]() : Self.hrvHistory()
+        case ("GET", "/health-sync/rhr"):
+            return healthHistoryIsEmpty ? [RHRHistoryEntry]() : Self.rhrHistory()
+        case ("GET", "/health-sync/sleep"):
+            return healthHistoryIsEmpty ? [SleepHistoryEntry]() : Self.sleepHistory()
+        case ("GET", "/health-sync/weight"):
+            if Self.includesDaysQuery(in: request) {
+                return healthHistoryIsEmpty ? [WeightHistoryEntry]() : Self.weightHistory()
+            }
+            return healthHistoryIsEmpty ? Optional<WeightHistoryEntry>.none : Self.weightHistory().last
+        case ("GET", "/health-sync/recovery"):
+            return healthHistoryIsEmpty ? Optional<SyntheticRecoverySnapshot>.none : Self.recoverySnapshot()
+        default:
+            throw URLError(.unsupportedURL)
+        }
+    }
+
+    static func rhrHistory() -> [RHRHistoryEntry] {
+        [
+            RHRHistoryEntry(id: "synthetic-rhr-1", date: dateString(offset: -1), avgBpm: 58),
+            RHRHistoryEntry(id: "synthetic-rhr-2", date: dateString(offset: -4), avgBpm: 61),
+        ]
+    }
+
+    static func weightHistory() -> [WeightHistoryEntry] {
+        [
+            WeightHistoryEntry(id: "synthetic-weight-2", date: dateString(offset: -4), weightLbs: 177.2),
+            WeightHistoryEntry(id: "synthetic-weight-1", date: dateString(offset: -1), weightLbs: 176.4),
+        ]
+    }
+
+    static func sleepHistory() -> [SleepHistoryEntry] {
+        [SleepHistoryEntry(
+            id: "synthetic-sleep-1",
+            date: dateString(offset: -2),
+            totalSleepMinutes: 406,
+            coreMinutes: 230,
+            deepMinutes: 76,
+            remMinutes: 100,
+            awakeMinutes: 32,
+            sleepEfficiency: 92.7
+        )]
+    }
+
+    static func recoverySnapshot() -> SyntheticRecoverySnapshot {
+        SyntheticRecoverySnapshot(
+            date: dateString(offset: -1),
+            hrvMs: 42,
+            hrvVsBaseline: 5.0,
+            rhrBpm: 58,
+            rhrVsBaseline: -2.0,
+            sleepHours: 6.8,
+            sleepEfficiency: 92.7,
+            deepSleepPercent: 18.7,
+            score: 82,
+            state: "ready"
+        )
+    }
+
+    static func environmentUsesEmptyHealthHistory() -> Bool {
+        ProcessInfo.processInfo.environment["BRAD_OS_SYNTHETIC_HEALTH_MODE"] == "empty"
+    }
+
+    static func includesDaysQuery(in request: URLRequest) -> Bool {
+        guard let url = request.url,
+              let queryItems = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else {
+            return false
+        }
+        return queryItems.contains { $0.name == "days" }
+    }
+}
+
 private struct AnyEncodable: Encodable {
     private let value: any Encodable
 
@@ -552,4 +611,17 @@ private struct AnyEncodable: Encodable {
     func encode(to encoder: Encoder) throws {
         try value.encode(to: encoder)
     }
+}
+
+private struct SyntheticRecoverySnapshot: Encodable {
+    let date: String
+    let hrvMs: Double
+    let hrvVsBaseline: Double
+    let rhrBpm: Double
+    let rhrVsBaseline: Double
+    let sleepHours: Double
+    let sleepEfficiency: Double
+    let deepSleepPercent: Double
+    let score: Int
+    let state: String
 }
