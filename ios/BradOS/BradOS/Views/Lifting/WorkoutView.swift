@@ -29,6 +29,7 @@ struct WorkoutView: View {
 
     // Local edit state (set ID -> edited values)
     @State var localSetEdits: [String: SetEditState] = [:]
+    @State var selectedCompletedSet: WorkoutSet?
 
     // Most recent completed set by exercise ID, loaded independently of logging
     @State private var lastSetByExerciseID: [String: HistorySet] = [:]
@@ -40,6 +41,7 @@ struct WorkoutView: View {
     // Barcode wallet
     @State var showingBarcodeSheet = false
     @State var walletBarcodes: [Barcode] = []
+    @State var showingExerciseOrderEditor = false
 
     // Managers for persistence and timer
     var body: some View {
@@ -59,6 +61,22 @@ struct WorkoutView: View {
                             }
                     } else {
                         emptyContent
+                    }
+                }
+                .sheet(isPresented: $showingExerciseOrderEditor) {
+                    if let workout, let exercises = workout.exercises {
+                        WorkoutExerciseOrderEditor(exercises: exercises) { exerciseIds in
+                            guard stateManager.updateExerciseOrder(
+                                exerciseIds,
+                                forWorkoutId: workoutId
+                            ) else {
+                                return false
+                            }
+                            self.workout = workout.applyingExerciseOrder(exerciseIds)
+                            return true
+                        }
+                        .presentationDetents([.large])
+                        .presentationDragIndicator(.visible)
                     }
                 }
             }
@@ -113,6 +131,18 @@ struct WorkoutView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
         .toolbar {
+            if workout?.status == .inProgress {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
+                        showingExerciseOrderEditor = true
+                    } label: {
+                        Image(systemName: "arrow.up.arrow.down")
+                            .foregroundColor(Theme.textPrimary)
+                    }
+                    .accessibilityLabel("Reorder Exercises")
+                    .accessibilityIdentifier("workout-reorder-exercises")
+                }
+            }
             if !walletBarcodes.isEmpty {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button(
@@ -127,6 +157,13 @@ struct WorkoutView: View {
         }
         .sheet(isPresented: $showingBarcodeSheet) {
             BarcodeDisplaySheet(barcodes: walletBarcodes)
+        }
+        .sheet(item: $selectedCompletedSet) { set in
+            CompletedSetCorrectionSheet(set: set) { reps, weight in
+                try await correctCompletedSet(set, actualReps: reps, actualWeight: weight)
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
         }
         .task {
             // Load barcodes silently for quick access
@@ -378,6 +415,7 @@ struct WorkoutView: View {
                     currentWorkoutID: workoutId,
                     previousSessionState: previousSessionStateByExerciseID[exercise.exerciseId] ?? PreviousSessionReferenceState(),
                     isEditable: workoutStatus == .inProgress,
+                    isCompletedWorkout: workoutStatus == .completed,
                     localEdits: localSetEditsForExercise(exercise.exerciseId),
                     onSetEdited: { setId, weight, reps, editedField in
                         updateLocalEdit(setId: setId, weight: weight, reps: reps)
@@ -388,6 +426,9 @@ struct WorkoutView: View {
                     },
                     onUnlogSet: { set in
                         Task { await unlogSet(set) }
+                    },
+                    onCorrectSet: { set in
+                        selectedCompletedSet = set
                     },
                     onSkipSet: { set in
                         Task { await skipSet(set) }

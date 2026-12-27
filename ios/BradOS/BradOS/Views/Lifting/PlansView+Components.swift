@@ -4,6 +4,7 @@ import BradOSCore
 /// Card displaying a plan day
 struct PlanDayCard: View {
     let day: PlanDay
+    let onEditExerciseOrder: () -> Void
 
     @State private var isExpanded: Bool = false
 
@@ -40,6 +41,7 @@ struct PlanDayCard: View {
                 .padding(Theme.Spacing.space4)
             })
             .buttonStyle(PlainButtonStyle())
+            .accessibilityIdentifier("plan-day-card-\(day.id)")
 
             // Expanded content
             if isExpanded, let exercises = day.exercises {
@@ -67,6 +69,19 @@ struct PlanDayCard: View {
                         .padding(.vertical, Theme.Spacing.space2)
                     }
                 }
+            }
+
+            if let exercises = day.exercises, !exercises.isEmpty {
+                Button(action: onEditExerciseOrder) {
+                    Label("Reorder Exercises", systemImage: "arrow.up.arrow.down")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundColor(Theme.interactivePrimary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, Theme.Spacing.space4)
+                        .padding(.vertical, Theme.Spacing.space3)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("plan-day-order-button-\(day.id)")
             }
         }
         .daymarkListGroup()

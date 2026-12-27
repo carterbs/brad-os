@@ -14,6 +14,8 @@ use std::{
     thread,
 };
 
+pub(in crate::factory) mod candidate;
+
 pub(in crate::factory) fn pool() -> PathBuf {
     Path::new(ROOT).join("private/vm")
 }
@@ -24,6 +26,7 @@ struct Slot {
     lease: Lease,
     listener: Option<TcpListener>,
     since: Option<Instant>,
+    candidate: Option<candidate::Enrollment>,
 }
 
 fn owner(s: &Snapshot, id: u64, prior: &str) -> Option<Option<String>> {
@@ -50,16 +53,18 @@ fn owner(s: &Snapshot, id: u64, prior: &str) -> Option<Option<String>> {
 }
 
 impl Slot {
+    fn wait(&mut self, now: Instant) -> bool {
+        self.lease.suspend(true);
+        now.duration_since(*self.since.get_or_insert(now)) < GRACE
+    }
+
     fn observe(&mut self, s: &Snapshot, root: &Path, id: u64, now: Instant) -> bool {
         if self.lease.until <= now {
             return false;
         }
         match owner(s, id, &self.lease.binding) {
             None => false,
-            Some(None) => {
-                self.lease.suspend(true);
-                now.duration_since(*self.since.get_or_insert(now)) < GRACE
-            }
+            Some(None) => self.wait(now),
             Some(Some(session)) => {
                 self.since = None;
                 if let Some(socket) = self.listener.take() {
@@ -81,6 +86,10 @@ fn control(
     id: u64,
     create: bool,
 ) -> io::Result<String> {
+    require(
+        !candidate::is_id(id),
+        "candidate ID on ordinary control path",
+    )?;
     if create {
         require(
             !slots.contains_key(&id) && owner(s, id, "") == Some(None),
@@ -96,6 +105,7 @@ fn control(
                 lease,
                 listener: Some(listener),
                 since: Some(Instant::now()),
+                candidate: None,
             },
         );
         Ok(secret)
@@ -113,11 +123,23 @@ fn exchange(root: &Path, id: u64, create: bool) -> io::Result<String> {
     request(UnixStream::connect(root.join("qa.sock"))?, id, create)
 }
 
-fn request(mut conn: UnixStream, id: u64, create: bool) -> io::Result<String> {
+fn request(conn: UnixStream, id: u64, create: bool) -> io::Result<String> {
+    request_with(conn, id, create, None)
+}
+
+fn request_with(
+    mut conn: UnixStream,
+    id: u64,
+    create: bool,
+    activation: Option<&[u8; 32]>,
+) -> io::Result<String> {
     conn.set_read_timeout(Some(Duration::from_secs(4)))?;
     conn.set_write_timeout(Some(Duration::from_secs(2)))?;
     conn.write_all(&[u8::from(create)])?;
     conn.write_all(&id.to_be_bytes())?;
+    if let Some(activation) = activation {
+        conn.write_all(activation)?;
+    }
     let mut answer = String::new();
     conn.take(96).read_to_string(&mut answer)?;
     require(!answer.is_empty(), "VM broker refused")?;
@@ -128,6 +150,7 @@ pub(in crate::factory) fn reserve(
     root: &Path,
     id: u64,
 ) -> io::Result<(Lease, Option<TcpListener>)> {
+    require(!candidate::is_id(id), "candidate ID on ordinary lease path")?;
     if !root.join("receipts").try_exists()? {
         return Lease::reserve().map(|(l, s)| (l, Some(s)));
     }
@@ -157,7 +180,8 @@ fn restore_with(
     status: impl Fn(u64) -> io::Result<String>,
 ) {
     for (&id, r) in &s.runs {
-        if r.phase != RunPhase::Running
+        if candidate::is_id(id)
+            || r.phase != RunPhase::Running
             || leases.contains_key(&id)
             || !root.join("receipts").join(id.to_string()).is_dir()
         {
@@ -183,7 +207,17 @@ fn serve_one(
     conn.read_exact(&mut frame)?;
     require(frame[0] <= 1, "bad operation")?;
     let id = u64::from_be_bytes(frame[1..].try_into().unwrap());
-    conn.write_all(control(slots, root, s, id, frame[0] == 1)?.as_bytes())
+    let create = frame[0] == 1;
+    let answer = if candidate::is_id(id) {
+        let mut activation = [0; 32];
+        if create {
+            conn.read_exact(&mut activation)?;
+        }
+        candidate::control(slots, root, id, create, create.then_some(&activation))?
+    } else {
+        control(slots, root, s, id, create)?
+    };
+    conn.write_all(answer.as_bytes())
 }
 
 pub fn serve() -> io::Result<()> {
@@ -242,7 +276,13 @@ fn serve_connections(
         let pending = accept()?;
         if !slots.is_empty() || pending.is_some() {
             let s = snapshot()?;
-            slots.retain(|&id, slot| slot.observe(&s, root, id, Instant::now()));
+            slots.retain(|&id, slot| {
+                if candidate::is_id(id) {
+                    candidate::observe(slot, root, id, Instant::now())
+                } else {
+                    slot.observe(&s, root, id, Instant::now())
+                }
+            });
             if let Some(conn) = pending {
                 if let Err(e) = serve_one(conn, &mut slots, root, &s) {
                     eprintln!("QA broker refused control request: {:?}", e.kind());

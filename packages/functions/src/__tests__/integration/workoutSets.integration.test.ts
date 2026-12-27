@@ -31,7 +31,17 @@ interface WorkoutSet {
 interface Workout {
   id: string;
   mesocycle_id: string;
+  week_number: number;
   status: string;
+  started_at: string | null;
+  completed_at: string | null;
+}
+
+interface WorkoutDetails extends Workout {
+  exercises: Array<{
+    exercise_id: string;
+    sets: WorkoutSet[];
+  }>;
 }
 
 interface Mesocycle {
@@ -259,6 +269,148 @@ describe('Workout Sets API (Integration)', () => {
     expect(result.data.status).toBe('completed');
     expect(result.data.actual_reps).toBe(10);
     expect(result.data.actual_weight).toBe(50);
+  });
+
+  it('corrects a completed set idempotently and uses the corrected values in progression previews and starts', async () => {
+    const { workoutId: createdWorkoutId } = await createTestMesocycleWithWorkout();
+    const allWorkoutsResponse = await fetch(WORKOUTS_URL);
+    const allWorkouts = (await allWorkoutsResponse.json()) as ApiResponse<Workout[]>;
+    const createdWorkout = allWorkouts.data.find((item) => item.id === createdWorkoutId);
+    expect(createdWorkout).toBeDefined();
+    if (!createdWorkout) return;
+
+    const cycleWorkouts = allWorkouts.data
+      .filter((item) => item.mesocycle_id === createdWorkout.mesocycle_id)
+      .sort((left, right) => left.week_number - right.week_number);
+    const weekOne = cycleWorkouts.find((item) => item.week_number === 1);
+    const weekTwo = cycleWorkouts.find((item) => item.week_number === 2);
+    const weekThree = cycleWorkouts.find((item) => item.week_number === 3);
+    expect(weekOne).toBeDefined();
+    expect(weekTwo).toBeDefined();
+    expect(weekThree).toBeDefined();
+    if (!weekOne || !weekTwo || !weekThree) return;
+
+    const startResponse = await fetch(`${WORKOUTS_URL}/${weekOne.id}/start`, { method: 'PUT' });
+    expect(startResponse.status).toBe(200);
+    const initialInventoryResponse = await fetch(`${WORKOUTS_URL}/${weekOne.id}/sets`);
+    const initialInventory = (await initialInventoryResponse.json()) as ApiResponse<WorkoutSet[]>;
+    expect(initialInventory.data).toHaveLength(3);
+    const correctionSet = initialInventory.data.find((set) => set.set_number === 1);
+    expect(correctionSet).toBeDefined();
+    if (!correctionSet) return;
+    const setId = correctionSet.id;
+
+    for (const set of initialInventory.data) {
+      const logResponse = await fetch(`${WORKOUT_SETS_URL}/${set.id}/log`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ actual_reps: 9, actual_weight: 50 }),
+      });
+      expect(logResponse.status).toBe(200);
+    }
+
+    const completeResponse = await fetch(`${WORKOUTS_URL}/${weekOne.id}/complete`, { method: 'PUT' });
+    expect(completeResponse.status).toBe(200);
+    const beforeDetailResponse = await fetch(`${WORKOUTS_URL}/${weekOne.id}`);
+    const beforeDetail = (await beforeDetailResponse.json()) as ApiResponse<WorkoutDetails>;
+    const beforeInventoryResponse = await fetch(`${WORKOUTS_URL}/${weekOne.id}/sets`);
+    const beforeInventory = (await beforeInventoryResponse.json()) as ApiResponse<WorkoutSet[]>;
+    const beforeWeekTwoResponse = await fetch(`${WORKOUTS_URL}/${weekTwo.id}`);
+    const beforeWeekTwo = (await beforeWeekTwoResponse.json()) as ApiResponse<WorkoutDetails>;
+    const beforeWeekThreeResponse = await fetch(`${WORKOUTS_URL}/${weekThree.id}`);
+    const beforeWeekThree = (await beforeWeekThreeResponse.json()) as ApiResponse<WorkoutDetails>;
+    expect(beforeWeekTwo.data.exercises[0]?.sets[0]?.target_weight).toBe(50);
+    expect(beforeWeekTwo.data.exercises[0]?.sets[0]?.target_reps).toBe(10);
+
+    const correctionBody = { actual_reps: 12, actual_weight: 50.5 };
+    const correction = await fetch(`${WORKOUT_SETS_URL}/${setId}/correction`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(correctionBody),
+    });
+    expect(correction.status).toBe(200);
+    const correctionResult = (await correction.json()) as ApiResponse<WorkoutSet>;
+    expect(correctionResult.data.id).toBe(setId);
+    expect(correctionResult.data.status).toBe('completed');
+    expect(correctionResult.data.actual_reps).toBe(12);
+    expect(correctionResult.data.actual_weight).toBe(50.5);
+
+    const retry = await fetch(`${WORKOUT_SETS_URL}/${setId}/correction`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(correctionBody),
+    });
+    expect(retry.status).toBe(200);
+
+    const invalidReps = await fetch(`${WORKOUT_SETS_URL}/${setId}/correction`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ actual_reps: 12.5, actual_weight: 50.5 }),
+    });
+    const invalidWeight = await fetch(`${WORKOUT_SETS_URL}/${setId}/correction`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ actual_reps: 12, actual_weight: -1 }),
+    });
+    const missingSet = await fetch(`${WORKOUT_SETS_URL}/missing-set/correction`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(correctionBody),
+    });
+    const weekTwoInventoryResponse = await fetch(`${WORKOUTS_URL}/${weekTwo.id}/sets`);
+    const weekTwoInventory = (await weekTwoInventoryResponse.json()) as ApiResponse<WorkoutSet[]>;
+    const ineligibleSet = weekTwoInventory.data[0];
+    expect(ineligibleSet).toBeDefined();
+    if (!ineligibleSet) return;
+    const ineligibleCorrection = await fetch(`${WORKOUT_SETS_URL}/${ineligibleSet.id}/correction`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(correctionBody),
+    });
+    expect(invalidReps.status).toBe(400);
+    expect(invalidWeight.status).toBe(400);
+    expect(missingSet.status).toBe(404);
+    expect(ineligibleCorrection.status).toBe(400);
+
+    const afterDetailResponse = await fetch(`${WORKOUTS_URL}/${weekOne.id}`);
+    const afterDetail = (await afterDetailResponse.json()) as ApiResponse<WorkoutDetails>;
+    const afterInventoryResponse = await fetch(`${WORKOUTS_URL}/${weekOne.id}/sets`);
+    const afterInventory = (await afterInventoryResponse.json()) as ApiResponse<WorkoutSet[]>;
+    const afterWeekTwoInventoryResponse = await fetch(`${WORKOUTS_URL}/${weekTwo.id}/sets`);
+    const afterWeekTwoInventory = (await afterWeekTwoInventoryResponse.json()) as ApiResponse<WorkoutSet[]>;
+    const afterWeekTwoResponse = await fetch(`${WORKOUTS_URL}/${weekTwo.id}`);
+    const afterWeekTwo = (await afterWeekTwoResponse.json()) as ApiResponse<WorkoutDetails>;
+    const afterWeekThreeResponse = await fetch(`${WORKOUTS_URL}/${weekThree.id}`);
+    const afterWeekThree = (await afterWeekThreeResponse.json()) as ApiResponse<WorkoutDetails>;
+
+    expect(afterDetail.data.id).toBe(beforeDetail.data.id);
+    expect(afterDetail.data.status).toBe('completed');
+    expect(afterDetail.data.started_at).toBe(beforeDetail.data.started_at);
+    expect(afterDetail.data.completed_at).toBe(beforeDetail.data.completed_at);
+    expect(afterInventory.data).toHaveLength(beforeInventory.data.length);
+    expect(afterInventory.data.map((set) => set.id)).toEqual(beforeInventory.data.map((set) => set.id));
+    expect(afterInventory.data.map((set) => set.status)).toEqual(beforeInventory.data.map((set) => set.status));
+    expect(afterInventory.data.find((set) => set.id === setId)).toMatchObject(correctionBody);
+    expect(afterInventory.data.filter((set) => set.id !== setId)).toEqual(
+      beforeInventory.data.filter((set) => set.id !== setId)
+    );
+    expect(afterInventory.data.map((set) => [set.target_reps, set.target_weight])).toEqual(
+      beforeInventory.data.map((set) => [set.target_reps, set.target_weight])
+    );
+    expect(afterWeekTwoInventory.data).toEqual(weekTwoInventory.data);
+    expect(afterWeekTwo.data.exercises[0]?.sets[0]?.target_weight).toBe(55.5);
+    expect(afterWeekTwo.data.exercises[0]?.sets[0]?.target_reps).toBe(8);
+    expect(afterWeekThree.data.exercises[0]?.sets.map((set) => [set.target_weight, set.target_reps])).toEqual(
+      beforeWeekThree.data.exercises[0]?.sets.map((set) => [set.target_weight, set.target_reps])
+    );
+
+    const startWeekTwoResponse = await fetch(`${WORKOUTS_URL}/${weekTwo.id}/start`, { method: 'PUT' });
+    expect(startWeekTwoResponse.status).toBe(200);
+    const startedWeekTwoResponse = await fetch(`${WORKOUTS_URL}/${weekTwo.id}`);
+    const startedWeekTwo = (await startedWeekTwoResponse.json()) as ApiResponse<WorkoutDetails>;
+    expect(startedWeekTwo.data.exercises[0]?.sets.map((set) => [set.target_weight, set.target_reps])).toEqual(
+      weekTwoInventory.data.map(() => [55.5, 8])
+    );
   });
 
   it('should skip a set', async () => {

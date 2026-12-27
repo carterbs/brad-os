@@ -67,7 +67,7 @@ fn record(private: &Path, jobs: &Path, id: u64, old: &Run) -> Option<Locator> {
     Some(record)
 }
 
-fn read(private: &Path, jobs: &Path, id: u64, old: &Run) -> Option<PathBuf> {
+pub(super) fn read(private: &Path, jobs: &Path, id: u64, old: &Run) -> Option<PathBuf> {
     let record = record(private, jobs, id, old)?;
     let owner = private.metadata().ok()?.uid();
     let meta = record.job.symlink_metadata().ok()?;

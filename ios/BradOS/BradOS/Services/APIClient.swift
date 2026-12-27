@@ -170,9 +170,13 @@ final class APIClient: APIClientProtocol {
 
     /// Perform POST request with body
     func post<T: Decodable, B: Encodable>(
-        _ path: String, body: B, headers: [String: String]? = nil, encoder override: JSONEncoder? = nil
+        _ path: String,
+        body: B,
+        headers: [String: String]? = nil,
+        encoder override: JSONEncoder? = nil,
+        queryItems: [URLQueryItem]? = nil
     ) async throws -> T {
-        var request = try buildRequest(path: path, method: "POST")
+        var request = try buildRequest(path: path, method: "POST", queryItems: queryItems)
         request.httpBody = try (`override` ?? encoder).encode(body)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if let headers {

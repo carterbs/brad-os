@@ -87,6 +87,7 @@ export interface MockWorkoutSetRepository extends MockBaseRepository {
   findByStatus: MockFn;
   findCompletedByExerciseId: MockFn;
   findPreviousCompletedSessionByExerciseId: MockFn;
+  correctCompletedSet: MockFn;
 }
 
 export function createMockWorkoutSetRepository(): MockWorkoutSetRepository {
@@ -101,6 +102,7 @@ export function createMockWorkoutSetRepository(): MockWorkoutSetRepository {
     findByStatus: vi.fn(),
     findCompletedByExerciseId: vi.fn(),
     findPreviousCompletedSessionByExerciseId: vi.fn(),
+    correctCompletedSet: vi.fn(),
   };
 }
 

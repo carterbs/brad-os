@@ -1,5 +1,10 @@
 import type { Firestore } from 'firebase-admin/firestore';
-import type { WorkoutSet, LogWorkoutSetInput, ModifySetCountResult } from '../shared.js';
+import type {
+  WorkoutSet,
+  LogWorkoutSetInput,
+  CorrectCompletedWorkoutSetInput,
+  ModifySetCountResult,
+} from '../shared.js';
 import { NotFoundError, ValidationError } from '../types/errors.js';
 import {
   WorkoutSetRepository,
@@ -72,6 +77,37 @@ export class WorkoutSetService {
     }
 
     return updated;
+  }
+
+  async correctCompletedSet(
+    id: string,
+    data: CorrectCompletedWorkoutSetInput
+  ): Promise<WorkoutSet> {
+    if (!Number.isInteger(data.actual_reps) || data.actual_reps < 0) {
+      throw new ValidationError('Reps must be a non-negative whole number');
+    }
+
+    if (!Number.isFinite(data.actual_weight) || data.actual_weight < 0) {
+      throw new ValidationError('Weight must be a finite non-negative number');
+    }
+
+    const result = await this.workoutSetRepo.correctCompletedSet(
+      id,
+      data.actual_reps,
+      data.actual_weight
+    );
+    switch (result.kind) {
+      case 'updated':
+        return result.set;
+      case 'set_not_found':
+        throw new NotFoundError('WorkoutSet', id);
+      case 'workout_not_found':
+        throw new NotFoundError('Workout', result.workoutId);
+      case 'set_not_completed':
+        throw new ValidationError('Only a completed set can be corrected');
+      case 'workout_not_completed':
+        throw new ValidationError('Only sets in a completed workout can be corrected');
+    }
   }
 
   async skip(id: string): Promise<WorkoutSet> {

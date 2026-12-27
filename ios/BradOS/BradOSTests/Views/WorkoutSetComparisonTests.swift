@@ -5,6 +5,55 @@ import BradOSCore
 
 @Suite("Workout set comparison state")
 struct WorkoutSetComparisonTests {
+    @Test("places prior-only set positions between current rows by ordinal")
+    func alignsRowsInOrdinalOrderAndKeepsCurrentSetIDs() {
+        let currentSets = [
+            WorkoutSet(
+                id: "current-set-3",
+                workoutId: "current-workout",
+                exerciseId: "bench",
+                setNumber: 3,
+                targetReps: 8,
+                targetWeight: 100,
+                status: .pending
+            ),
+            WorkoutSet(
+                id: "current-set-1",
+                workoutId: "current-workout",
+                exerciseId: "bench",
+                setNumber: 1,
+                targetReps: 8,
+                targetWeight: 100,
+                status: .pending
+            ),
+        ]
+        let previousSession = PreviousExerciseSession(
+            exerciseId: "bench",
+            workoutId: "previous-workout",
+            completedAt: Date(timeIntervalSince1970: 1_800_000_000),
+            scheduledDate: Date(timeIntervalSince1970: 1_799_900_000),
+            sets: [
+                PreviousExerciseSet(setNumber: 4, status: .skipped, actualWeight: nil, actualReps: nil),
+                PreviousExerciseSet(setNumber: 2, status: .completed, actualWeight: 112.5, actualReps: 8),
+                PreviousExerciseSet(setNumber: 1, status: .completed, actualWeight: 110, actualReps: 8),
+            ]
+        )
+
+        let rows = alignedExerciseSetComparisonRows(
+            currentSets: currentSets,
+            previousSession: previousSession,
+            showsPreviousColumn: true
+        )
+
+        #expect(rows.map(\.setNumber) == [1, 2, 3, 4])
+        #expect(rows.map(\.id) == [
+            .currentSet("current-set-1"),
+            .previousOnlySet(2),
+            .currentSet("current-set-3"),
+            .previousOnlySet(4),
+        ])
+    }
+
     @Test("a sheet opened before the history read finishes remains in a loading state")
     func loadingStateIsNotEmptyHistory() {
         let state = PreviousSessionReferenceState()

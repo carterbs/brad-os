@@ -4,13 +4,13 @@ use std::cell::Cell;
 use std::process::Command;
 
 #[derive(Default)]
-struct Apple {
+pub(super) struct Apple {
     invalid: bool,
     uncertain: bool,
     absent: bool,
     no_send: bool,
-    uploads: usize,
-    assignments: usize,
+    pub(super) uploads: usize,
+    pub(super) assignments: usize,
     status: Option<BuildLookup>,
     pending: bool,
 }
@@ -74,7 +74,7 @@ impl TestFlightProvider for Apple {
     }
 }
 
-fn fixture() -> (tempfile::TempDir, Config, Source) {
+pub(super) fn fixture() -> (tempfile::TempDir, Config, Source) {
     let t = tempfile::tempdir().unwrap();
     let cfg=serde_json::from_value(json!({"root":t.path().join("repo"),"directory":t.path(),"repository":"org/project",
         "checks":[{"name":"test","app_id":12}],"build":{"export_options":"options.plist","testflight":{
@@ -337,8 +337,55 @@ fn host_only_one_argument_and_local_receipts() {
     {
         command(&["--check".into()], &path).unwrap();
         assert!(command(&["bad tag".into()], &path).is_err());
+        assert!(command(&["--plan".into()], &path).is_err());
+        assert!(command(&["--auto".into()], &path).is_err());
+        let mut managed = doc.clone();
+        let settings = managed["build"]["testflight"].as_object_mut().unwrap();
+        settings.remove("private_key_path");
+        settings.insert("host_keys".into(), json!(c.root.join("untrusted")));
+        fs::write(c.root.join("untrusted"), "{}").unwrap();
+        write(&managed);
+        assert!(command(&["--check".into()], &path)
+            .unwrap_err()
+            .contains("outside"));
+        write(&doc);
         assert!(archive(&cfg, "invalid", "1").is_err());
     }
+    let clearance = t.path().join("qa-clearance");
+    doc["certified_main"] = json!(null);
+    write(&doc);
+    assert!(!certified_main_enabled(&path, &c.repository));
+    doc["certified_main"] = json!("relative");
+    write(&doc);
+    assert!(load(&path).is_err());
+    doc["certified_main"] = json!(clearance);
+    write(&doc);
+    assert!(load(&path).is_err());
+    fs::create_dir(&clearance).unwrap();
+    fs::set_permissions(&clearance, fs::Permissions::from_mode(0o700)).unwrap();
+    doc["certified_main"] = json!(clearance.canonicalize().unwrap());
+    write(&doc);
+    assert!(certified_main_enabled(&path, &c.repository));
+    assert!(!certified_main_enabled(&path, "fixture/other"));
+    assert_eq!(load(&path).unwrap().release_branch(), "main");
+    let elsewhere = tempfile::tempdir().unwrap();
+    fs::set_permissions(elsewhere.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    doc["certified_main"] = json!(elsewhere.path().canonicalize().unwrap());
+    write(&doc);
+    assert!(load(&path)
+        .err()
+        .unwrap()
+        .contains("trusted host directory"));
+    let untrusted = c.root.join("qa-clearance");
+    fs::create_dir(&untrusted).unwrap();
+    fs::set_permissions(&untrusted, fs::Permissions::from_mode(0o700)).unwrap();
+    doc["certified_main"] = json!(untrusted.canonicalize().unwrap());
+    write(&doc);
+    assert!(load(&path).is_err());
+    doc.as_object_mut().unwrap().remove("certified_main");
+    write(&doc);
+    assert!(!certified_main_enabled(&path, &c.repository));
+    assert_eq!(load(&path).unwrap().release_branch(), "integration");
     doc["repository"] = json!("../wrong");
     write(&doc);
     assert!(load(&path).is_err());

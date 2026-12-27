@@ -192,6 +192,8 @@ fn copy_sources(from: &Path, to: &Path) -> Result<()> {
                 || entry.file_name() == "refresh.py"
                 || entry.file_name() == "synthetic.plist"
                 || entry.file_name() == "Journey.yml"
+                || entry.path().ends_with("factory/vm/JourneySupport.swift")
+                || entry.path().ends_with("factory/vm/explore/Explore.swift")
                 || entry
                     .path()
                     .ends_with("factory/vm/guest/fast/dependencies.json")
@@ -204,14 +206,19 @@ fn copy_sources(from: &Path, to: &Path) -> Result<()> {
 }
 
 #[test]
-fn stage_includes_the_guest_dependency_graph() -> Result<()> {
+fn stage_includes_embedded_guest_inputs() -> Result<()> {
     let temp = tempfile::tempdir()?;
     stage(temp.path())?;
-    let path = "tools/dev-cli/src/factory/vm/guest/fast/dependencies.json";
-    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join(path);
-    assert_eq!(fs::read(source)?, fs::read(temp.path().join(path))?);
+    for path in [
+        "tools/dev-cli/src/factory/vm/guest/fast/dependencies.json",
+        "tools/dev-cli/src/factory/vm/JourneySupport.swift",
+        "tools/dev-cli/src/factory/vm/explore/Explore.swift",
+    ] {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(path);
+        assert_eq!(fs::read(source)?, fs::read(temp.path().join(path))?);
+    }
     Ok(())
 }
 

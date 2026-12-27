@@ -19,6 +19,12 @@ import {
 } from '../repositories/index.js';
 import { DynamicProgressionService } from './dynamic-progression.service.js';
 
+function isValidLocalDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
 export class WorkoutService {
   private workoutRepo: WorkoutRepository;
   private workoutSetRepo: WorkoutSetRepository;
@@ -49,16 +55,49 @@ export class WorkoutService {
   }
 
   /**
-   * Get the next pending or in_progress workout.
+   * Continue the exact in-progress workout first, then return an outstanding
+   * workout scheduled for the supplied BradOS local date. Future pending lifts
+   * are exposed separately by getScheduledWorkouts so they cannot look due now.
    */
-  async getTodaysWorkout(): Promise<WorkoutWithExercises | null> {
-    const nextWorkout = await this.workoutRepo.findNextPending();
-
-    if (!nextWorkout) {
-      return null;
+  async getTodaysWorkout(localDate: string = new Date().toISOString().slice(0, 10)): Promise<WorkoutWithExercises | null> {
+    if (!isValidLocalDate(localDate)) {
+      throw new ValidationError('Workout date must use YYYY-MM-DD.');
     }
 
-    return this.buildWorkoutWithExercises(nextWorkout);
+    const inProgress = (await this.workoutRepo.findByStatus('in_progress'))
+      .sort((left, right) => {
+        const startedAt = (left.started_at ?? '').localeCompare(right.started_at ?? '');
+        return startedAt !== 0 ? startedAt : left.id.localeCompare(right.id);
+      });
+    const continuation = inProgress[0];
+    if (continuation !== undefined) {
+      return this.buildWorkoutWithExercises(continuation);
+    }
+
+    const todayWorkout = (await this.workoutRepo.findByDate(localDate))
+      .filter((workout) => workout.status === 'pending')
+      .sort((left, right) => left.id.localeCompare(right.id))[0];
+    return todayWorkout === undefined ? null : this.buildWorkoutWithExercises(todayWorkout);
+  }
+
+  /** Return exact outstanding workout identities scheduled inside local date bounds. */
+  async getScheduledWorkouts(startDate: string, endDate: string): Promise<Workout[]> {
+    if (!isValidLocalDate(startDate) || !isValidLocalDate(endDate) || startDate > endDate) {
+      throw new ValidationError('Workout schedule dates must use an ordered YYYY-MM-DD range.');
+    }
+    const [pending, inProgress] = await Promise.all([
+      this.workoutRepo.findByStatus('pending'),
+      this.workoutRepo.findByStatus('in_progress'),
+    ]);
+    const workouts = new Map<string, Workout>();
+    for (const workout of [...pending, ...inProgress]) {
+      if (workout.scheduled_date >= startDate && workout.scheduled_date <= endDate) {
+        workouts.set(workout.id, workout);
+      }
+    }
+    return [...workouts.values()].sort(
+      (left, right) => left.scheduled_date.localeCompare(right.scheduled_date) || left.id.localeCompare(right.id)
+    );
   }
 
   /**

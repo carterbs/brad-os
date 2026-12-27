@@ -133,6 +133,20 @@ const CASES: &[TlcCase] = &[
     tlc_case!("Queue1", 3744),
     tlc_case!("Queue2", 13728),
     tlc_case!("Delivery", 1888),
+    tlc_case!("CandidateQa", 31724),
+    tlc_case!("SkippedCandidateQa", 0),
+    tlc_case!("StaleCandidateQa", 0),
+    tlc_case!("UnverifiedCandidatePromotion", 0),
+    tlc_case!("LostCandidatePromotion", 0),
+    tlc_case!("CandidateDrift", 572),
+    tlc_case!("RetainedDriftQa", 0),
+    tlc_case!("DriftBeforeReconcile", 0),
+    tlc_case!("DriftAbandonsOwner", 0),
+    tlc_case!("CandidateBatchProof", 6537),
+    tlc_case!("PartialCandidateReceipt", 0),
+    tlc_case!("MixedGuestReceipt", 0),
+    tlc_case!("SharedCriterionArtifact", 0),
+    tlc_case!("DirtyCandidateScenario", 0),
     tlc_case!("Blind", 0),
 ];
 
@@ -253,6 +267,19 @@ fn spec_for(case: &str) -> &'static str {
         "FloorProgress" | "NoWatchdog" | "FalseGreen" => "FloorProgress.tla",
         "FailureJournal" | "LostFailure" | "ErasedFailure" => "FailureJournal.tla",
         "Delivery" => "Delivery.tla",
+        "CandidateQa"
+        | "SkippedCandidateQa"
+        | "StaleCandidateQa"
+        | "UnverifiedCandidatePromotion"
+        | "LostCandidatePromotion" => "CandidateQa.tla",
+        "CandidateDrift" | "RetainedDriftQa" | "DriftBeforeReconcile" | "DriftAbandonsOwner" => {
+            "CandidateDrift.tla"
+        }
+        "CandidateBatchProof"
+        | "PartialCandidateReceipt"
+        | "MixedGuestReceipt"
+        | "SharedCriterionArtifact"
+        | "DirtyCandidateScenario" => "CandidateBatchProof.tla",
         _ => "Queue.tla",
     }
 }
@@ -281,8 +308,29 @@ fn missed_dependency_wake(log: &str) -> bool {
         })
 }
 
+fn candidate_counterexample(case: &str) -> Option<(&'static str, &'static [&'static str])> {
+    Some(match case {
+        "SkippedCandidateQa" => ("Ordered", &["State 6: <Freeze "]),
+        "StaleCandidateQa" => ("ExactEvidence", &["State 9: <Repair "]),
+        "UnverifiedCandidatePromotion" => ("Protected", &["State 7: <Arm "]),
+        "LostCandidatePromotion" => ("Protected", &["State 11: <WriteMain ", "State 12: <Crash "]),
+        "RetainedDriftQa" => ("FreshAfterDrift", &["State 5: <ObserveDrift "]),
+        "DriftBeforeReconcile" => ("OutstandingWrite", &["State 8: <Requalify "]),
+        "DriftAbandonsOwner" => ("Ownership", &["State 5: <Requalify "]),
+        "PartialCandidateReceipt" => ("CompleteReceipt", &["State 4: <Close "]),
+        "MixedGuestReceipt" => ("BoundArtifacts", &["State 9: <Receive "]),
+        "SharedCriterionArtifact" => ("BoundArtifacts", &["State 7: <Receive "]),
+        "DirtyCandidateScenario" => ("CompleteReceipt", &["State 5: <Close "]),
+        _ => return None,
+    })
+}
+
 fn case_passes(case: TlcCase, status: &ExitStatus, log: &str) -> bool {
-    if matches!(case.name, "SilentRedo" | "UnsafeScope" | "StalePromotion") {
+    if let Some((invariant, trace)) = candidate_counterexample(case.name) {
+        status.code() == Some(12)
+            && log.contains(&format!("Invariant {invariant} is violated."))
+            && trace.iter().all(|action| log.contains(action))
+    } else if matches!(case.name, "SilentRedo" | "UnsafeScope" | "StalePromotion") {
         status.code() == Some(12) && worker_recovery::counterexample(case.name, log)
     } else if case.name == "StrandedMcpRecovery" {
         log.contains("Invariant Consistent is violated")
@@ -368,7 +416,8 @@ fn case_passes(case: TlcCase, status: &ExitStatus, log: &str) -> bool {
         status.code() == Some(12)
             && log.contains("Invariant Safety is violated.")
             && log.contains("State 2:")
-            && (log.contains("mode = \"Unverified\"") || log.contains("mode = \"UnverifiedProjection\"")
+            && (log.contains("mode = \"Unverified\"")
+                || log.contains("mode = \"UnverifiedProjection\"")
                 || log.contains("mode = \"UnverifiedCarry\"")
                 || log.contains("mode = \"UnverifiedQA\"")
                 || log.contains("mode = \"UnverifiedContinuation\""))
@@ -764,9 +813,37 @@ step |-> "Waiting", input |-> 0, writes |-> 1, merged |-> 2,"#;
 
     #[test]
     fn case_inventory_is_preserved() {
-        assert_eq!(CASES.len(), 70);
+        assert_eq!(CASES.len(), 84);
         let mut names = std::collections::HashSet::new();
         assert!(CASES.iter().all(|case| names.insert(case.name)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn candidate_mutations_require_expected_action_and_invariant() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let mutations = CASES.iter().filter_map(|case| {
+            candidate_counterexample(case.name).map(|expectations| (*case, expectations))
+        });
+        let mut count = 0;
+        for (case, (invariant, actions)) in mutations {
+            count += 1;
+            let expected_exit = ExitStatus::from_raw(12 << 8);
+            let invariant = format!("Invariant {invariant} is violated.");
+            let log = format!("{invariant}\n{}", actions.join("\n"));
+            assert!(case_passes(case, &expected_exit, &log));
+            assert!(!case_passes(case, &ExitStatus::from_raw(0), &log));
+            assert!(!case_passes(
+                case,
+                &expected_exit,
+                &log.replace(&invariant, "")
+            ));
+            for action in actions {
+                assert!(!case_passes(case, &expected_exit, &log.replace(action, "")));
+            }
+        }
+        assert_eq!(count, 11);
     }
 
     #[test]

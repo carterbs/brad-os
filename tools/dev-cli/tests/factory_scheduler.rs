@@ -162,7 +162,8 @@ fn offline_integration_cutover_uses_original_pin_and_only_fixture_refs() {
     .unwrap();
     let ci = include_str!("../../../.github/workflows/ci.yml");
     assert!(ci.contains("  pull_request:\n    branches: [main, integration]"));
-    assert!(ci.contains("  push:\n    branches: [main]\n"));
+    // The timer checks the merged integration SHA before publishing a tag.
+    assert!(ci.contains("  push:\n    branches: [main, integration]\n    tags: ['**']\n"));
     let checks = ci
         .lines()
         .filter_map(|l| l.strip_prefix("    name: "))

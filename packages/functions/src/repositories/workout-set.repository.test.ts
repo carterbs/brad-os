@@ -243,6 +243,71 @@ describe('WorkoutSetRepository', () => {
     });
   });
 
+  describe('correctCompletedSet', () => {
+    it('atomically updates only actual values on a completed set and workout', async () => {
+      const repository = new WorkoutSetRepository(mockDb as Firestore);
+      const transaction = {
+        get: vi.fn()
+          .mockResolvedValueOnce(createMockDoc('set-1', {
+            workout_id: 'w-1',
+            exercise_id: 'ex-1',
+            set_number: 1,
+            target_reps: 10,
+            target_weight: 50,
+            actual_reps: 9,
+            actual_weight: 50,
+            status: 'completed',
+          }))
+          .mockResolvedValueOnce(createMockDoc('w-1', { status: 'completed' })),
+        update: vi.fn(),
+      };
+      const runTransaction = vi.fn(async <T>(
+        callback: (value: typeof transaction) => Promise<T>
+      ): Promise<T> => callback(transaction));
+      mockDb.runTransaction = runTransaction as unknown as Firestore['runTransaction'];
+
+      const result = await repository.correctCompletedSet('set-1', 12, 50.5);
+
+      expect(result).toMatchObject({
+        kind: 'updated',
+        set: { id: 'set-1', workout_id: 'w-1', status: 'completed', actual_reps: 12, actual_weight: 50.5 },
+      });
+      expect(transaction.update).toHaveBeenCalledWith(mockDocRef, {
+        actual_reps: 12,
+        actual_weight: 50.5,
+      });
+      expect(transaction.update).toHaveBeenCalledTimes(1);
+      expect(runTransaction).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves a pending set unchanged', async () => {
+      const repository = new WorkoutSetRepository(mockDb as Firestore);
+      const transaction = {
+        get: vi.fn()
+          .mockResolvedValueOnce(createMockDoc('set-1', {
+            workout_id: 'w-1',
+            exercise_id: 'ex-1',
+            set_number: 1,
+            target_reps: 10,
+            target_weight: 50,
+            actual_reps: null,
+            actual_weight: null,
+            status: 'pending',
+          }))
+          .mockResolvedValueOnce(createMockDoc('w-1', { status: 'completed' })),
+        update: vi.fn(),
+      };
+      mockDb.runTransaction = vi.fn(async <T>(
+        callback: (value: typeof transaction) => Promise<T>
+      ): Promise<T> => callback(transaction)) as unknown as Firestore['runTransaction'];
+
+      const result = await repository.correctCompletedSet('set-1', 12, 50.5);
+
+      expect(result).toEqual({ kind: 'set_not_completed' });
+      expect(transaction.update).not.toHaveBeenCalled();
+    });
+  });
+
   describe('update', () => {
     it('should update actual_reps', async () => {
       const repository = new WorkoutSetRepository(mockDb as Firestore);

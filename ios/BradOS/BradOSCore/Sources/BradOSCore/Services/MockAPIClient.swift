@@ -16,6 +16,8 @@ public final class MockAPIClient: APIClientProtocol, @unchecked Sendable {
     // MARK: - Mock Data Storage
 
     public var mockWorkout: Workout?
+    public var mockWorkoutSchedule: [Workout] = []
+    public var mockIntervalsPlan = IntervalsPlannedRidesResponse(status: .connected, events: [], lastSuccessfulAt: Date(), isStale: false, message: "Intervals.icu calendar is up to date.")
     public var mockStretchSession: StretchSession?
     public var mockMeditationSession: MeditationSession?
     public var mockExercises: [Exercise] = []
@@ -27,6 +29,9 @@ public final class MockAPIClient: APIClientProtocol, @unchecked Sendable {
     public var mockPreviousExerciseSessions: [String: PreviousExerciseSession] = [:]
     public var calendarDataHandler: (@Sendable () async throws -> CalendarData)?
     public var mockCalendarData: CalendarData?
+    public internal(set) var capturedTodayWorkoutDates: [String] = []
+    public internal(set) var capturedWorkoutScheduleRequests: [(startDate: String, endDate: String)] = []
+    public internal(set) var capturedIntervalsPlanRequests: [(startDate: String, endDate: String, forceRefresh: Bool)] = []
     public var mockBarcodes: [Barcode] = []
     public var mockIngredients: [Ingredient] = []
     public var mockRecipes: [Recipe] = []
@@ -205,6 +210,40 @@ public final class MockAPIClient: APIClientProtocol, @unchecked Sendable {
             throw APIError.notFound("Plan \(planId) not found")
         }
         return plan.days ?? []
+    }
+
+    public func updatePlanDayExerciseOrder(
+        planId: String,
+        dayId: String,
+        exerciseIds: [String]
+    ) async throws -> PlanDayExerciseOrderResult {
+        await simulateDelay()
+        try checkForError()
+        guard let planIndex = mockPlans.firstIndex(where: { $0.id == planId }),
+              var days = mockPlans[planIndex].days,
+              let dayIndex = days.firstIndex(where: { $0.id == dayId }) else {
+            throw APIError.notFound("Plan day \(dayId) not found")
+        }
+
+        var exercises = days[dayIndex].exercises ?? []
+        let existingIds = exercises.map(\.exerciseId)
+        guard Set(exerciseIds).count == exerciseIds.count,
+              Set(existingIds).count == existingIds.count,
+              exerciseIds.count == existingIds.count,
+              Set(exerciseIds) == Set(existingIds) else {
+            throw APIError.validation("Exercise order must match the current plan day")
+        }
+
+        for (sortOrder, exerciseId) in exerciseIds.enumerated() {
+            guard let index = exercises.firstIndex(where: { $0.exerciseId == exerciseId }) else {
+                throw APIError.validation("Exercise order must match the current plan day")
+            }
+            exercises[index].sortOrder = sortOrder
+        }
+        exercises.sort { $0.sortOrder < $1.sortOrder }
+        days[dayIndex].exercises = exercises
+        mockPlans[planIndex].days = days
+        return PlanDayExerciseOrderResult(id: dayId, workoutIds: [])
     }
 
     // MARK: - Mesocycles
@@ -537,6 +576,23 @@ public final class MockAPIClient: APIClientProtocol, @unchecked Sendable {
 
     /// Captured calendar API requests for testing
     public private(set) var capturedCalendarRequests: [(year: Int, month: Int, timezoneOffset: Int?)] = []
+
+    public func getIntervalsPlannedRides(startDate: String, endDate: String, forceRefresh: Bool) async throws -> IntervalsPlannedRidesResponse {
+        await simulateDelay()
+        try checkForError()
+        capturedIntervalsPlanRequests.append((startDate: startDate, endDate: endDate, forceRefresh: forceRefresh))
+        return mockIntervalsPlan
+    }
+
+    public func confirmIntervalsPlannedRide(providerId: String, activityId: String, startDate: String, endDate: String) async throws -> IntervalsPlannedRide {
+        await simulateDelay()
+        try checkForError()
+        guard let index = mockIntervalsPlan.events.firstIndex(where: { $0.providerId == providerId }) else {
+            throw APIError.notFound("Planned ride not found")
+        }
+        mockIntervalsPlan.events[index].confirmedActivityId = activityId
+        return mockIntervalsPlan.events[index]
+    }
 
     public func getCalendarData(year: Int, month: Int, timezoneOffset: Int?) async throws -> CalendarData {
         if let calendarDataHandler { return try await calendarDataHandler() }

@@ -6,6 +6,10 @@ import Foundation
 public class DashboardViewModel: ObservableObject {
     private var activitiesDate: Date?
     private var activitiesRequestID = 0
+    private var workoutRequestID = 0
+    private var scheduleRequestID = 0
+    private var intervalsRequestID = 0
+    private var scheduleWindowStart: String?
     private static let mealPlanSessionIdKey = "mealPlanSessionId"
 
     // MARK: - Published State
@@ -14,6 +18,11 @@ public class DashboardViewModel: ObservableObject {
     @Published public private(set) var activitiesError: APIError?
     @Published public private(set) var isLoadingActivities = false
     @Published public var workout: Workout?
+    @Published public private(set) var scheduledWorkouts: [Workout] = []
+    @Published public private(set) var scheduleError: APIError?
+    @Published public private(set) var intervalsPlan: IntervalsPlannedRidesResponse?
+    @Published public private(set) var intervalsPlanError: APIError?
+    @Published public private(set) var rideConfirmationError: APIError?
     @Published public var latestStretchSession: StretchSession?
     @Published public var latestMeditationSession: MeditationSession?
     @Published public var todayMeals: [MealPlanEntry] = []
@@ -23,6 +32,8 @@ public class DashboardViewModel: ObservableObject {
 
     // Independent loading states for each card
     @Published public var isLoadingWorkout = false
+    @Published public private(set) var isLoadingSchedule = false
+    @Published public private(set) var isLoadingIntervalsPlan = false
     @Published public var isLoadingStretch = false
     @Published public var isLoadingMeditation = false
     @Published public var isLoadingMealPlan = false
@@ -69,26 +80,42 @@ public class DashboardViewModel: ObservableObject {
 
     // MARK: - Data Loading
 
-    /// Load all dashboard data in parallel using one captured local date.
-    /// Each card shows its own loading state independently
-    public func loadDashboard(date: Date = Date()) async {
+    /// Load dashboard data for one captured device-local date.
+    /// Each source keeps an independent loading and failure state.
+    public func loadDashboard(date: Date = Date(), forceRefreshIntervals: Bool = false) async {
         todayDate = date
+        let startDate = localDateString(for: date)
+        let endDate = scheduleWindowEnd(for: date)
+        if scheduleWindowStart != startDate {
+            scheduledWorkouts = []
+            intervalsPlan = nil
+            scheduleWindowStart = startDate
+        }
         isLoading = true
         error = nil
         workoutError = nil
+        scheduleError = nil
+        intervalsPlanError = nil
+        rideConfirmationError = nil
         stretchError = nil
         meditationError = nil
 
-        // Load all data concurrently - each method manages its own loading state
         async let loadActivities: Void = loadTodayActivities(date: date)
-        async let loadWorkout: Void = loadTodaysWorkout()
+        async let loadWorkout: Void = loadTodaysWorkout(localDate: startDate)
+        async let loadSchedule: Void = loadScheduledWorkouts(startDate: startDate, endDate: endDate)
+        async let loadIntervals: Void = loadIntervalsPlannedRides(
+            startDate: startDate,
+            endDate: endDate,
+            forceRefresh: forceRefreshIntervals
+        )
         async let loadStretch: Void = loadLatestStretch()
         async let loadMeditation: Void = loadLatestMeditation()
         async let loadMeals: Void = loadMealPlan(at: date)
 
-        // Await all tasks - errors are handled individually
         await loadActivities
         await loadWorkout
+        await loadSchedule
+        await loadIntervals
         await loadStretch
         await loadMeditation
         await loadMeals
@@ -96,9 +123,45 @@ public class DashboardViewModel: ObservableObject {
         isLoading = false
     }
 
+    public func refreshIntervalsPlan() async {
+        let startDate = localDateString(for: todayDate)
+        await loadIntervalsPlannedRides(
+            startDate: startDate,
+            endDate: scheduleWindowEnd(for: todayDate),
+            forceRefresh: true
+        )
+    }
+
+    public func confirmPlannedRide(providerId: String, activityId: String) async throws {
+        let startDate = localDateString(for: todayDate)
+        let endDate = scheduleWindowEnd(for: todayDate)
+        do {
+            let confirmed = try await apiClient.confirmIntervalsPlannedRide(
+                providerId: providerId,
+                activityId: activityId,
+                startDate: startDate,
+                endDate: endDate
+            )
+            if var response = intervalsPlan {
+                if let index = response.events.firstIndex(where: { $0.providerId == providerId }) {
+                    response.events[index] = confirmed
+                    intervalsPlan = response
+                }
+            }
+            rideConfirmationError = nil
+        } catch let apiError as APIError {
+            rideConfirmationError = apiError
+            throw apiError
+        } catch {
+            let apiError = APIError.network(error)
+            rideConfirmationError = apiError
+            throw apiError
+        }
+    }
+
     /// Refresh just the workout data
     public func refreshWorkout() async {
-        await loadTodaysWorkout()
+        await loadTodaysWorkout(localDate: localDateString(for: todayDate))
     }
 
     /// Refresh just the stretch data
@@ -161,20 +224,83 @@ public class DashboardViewModel: ObservableObject {
         }
     }
 
-    private func loadTodaysWorkout() async {
+    private func loadTodaysWorkout(localDate: String) async {
+        workoutRequestID += 1
+        let requestID = workoutRequestID
         isLoadingWorkout = true
-        defer { isLoadingWorkout = false }
+        defer {
+            if requestID == workoutRequestID { isLoadingWorkout = false }
+        }
 
         do {
-            workout = try await apiClient.getTodaysWorkout()
+            let loadedWorkout = try await apiClient.getTodaysWorkout(localDate: localDate)
+            guard requestID == workoutRequestID else { return }
+            workout = loadedWorkout
             workoutError = nil
         } catch let apiError as APIError {
+            guard requestID == workoutRequestID else { return }
             workoutError = apiError
             error = apiError
         } catch {
+            guard requestID == workoutRequestID else { return }
             let apiError = APIError.network(error)
             workoutError = apiError
             self.error = apiError
+        }
+    }
+
+    private func loadScheduledWorkouts(startDate: String, endDate: String) async {
+        scheduleRequestID += 1
+        let requestID = scheduleRequestID
+        isLoadingSchedule = true
+        defer {
+            if requestID == scheduleRequestID { isLoadingSchedule = false }
+        }
+        do {
+            let loaded = try await apiClient.getWorkoutSchedule(startDate: startDate, endDate: endDate)
+            guard requestID == scheduleRequestID else { return }
+            scheduledWorkouts = loaded
+                .filter { $0.status == .pending || $0.status == .inProgress }
+                .sorted { localDateString(for: $0.scheduledDate) == localDateString(for: $1.scheduledDate)
+                    ? $0.id < $1.id
+                    : localDateString(for: $0.scheduledDate) < localDateString(for: $1.scheduledDate) }
+            scheduleError = nil
+        } catch let apiError as APIError {
+            guard requestID == scheduleRequestID else { return }
+            scheduledWorkouts = []
+            scheduleError = apiError
+        } catch {
+            guard requestID == scheduleRequestID else { return }
+            scheduledWorkouts = []
+            scheduleError = APIError.network(error)
+        }
+    }
+
+    private func loadIntervalsPlannedRides(startDate: String, endDate: String, forceRefresh: Bool) async {
+        intervalsRequestID += 1
+        let requestID = intervalsRequestID
+        isLoadingIntervalsPlan = true
+        defer {
+            if requestID == intervalsRequestID { isLoadingIntervalsPlan = false }
+        }
+        do {
+            let loaded = try await apiClient.getIntervalsPlannedRides(
+                startDate: startDate,
+                endDate: endDate,
+                forceRefresh: forceRefresh
+            )
+            guard requestID == intervalsRequestID else { return }
+            intervalsPlan = loaded
+            intervalsPlanError = nil
+            rideConfirmationError = nil
+        } catch let apiError as APIError {
+            guard requestID == intervalsRequestID else { return }
+            intervalsPlan = nil
+            intervalsPlanError = apiError
+        } catch {
+            guard requestID == intervalsRequestID else { return }
+            intervalsPlan = nil
+            intervalsPlanError = APIError.network(error)
         }
     }
 
@@ -320,6 +446,125 @@ public class DashboardViewModel: ObservableObject {
 
     public var canContinueWorkout: Bool {
         workout?.status == .inProgress
+    }
+
+    /// The first date to show in Today: continuation first, then the earliest outstanding date.
+    public var nextScheduleDate: String? {
+        let today = localDateString(for: todayDate)
+        if workout?.status == .inProgress { return today }
+        let workoutDates = outstandingWorkouts
+            .map { localDateString(for: $0.scheduledDate) }
+            .filter { $0 >= today }
+        let rideDates = (intervalsPlan?.events ?? [])
+            .filter { $0.confirmedActivityId == nil && $0.date >= today }
+            .map(\.date)
+        return (workoutDates + rideDates).min()
+    }
+
+    public var nextScheduleWorkouts: [Workout] {
+        guard let nextDate = nextScheduleDate else { return [] }
+        var workouts = outstandingWorkouts.filter { localDateString(for: $0.scheduledDate) == nextDate }
+        if workout?.status == .inProgress, let current = workout {
+            workouts.append(current)
+        }
+        var seen = Set<String>()
+        return workouts
+            .filter { seen.insert($0.id).inserted }
+            .sorted { lhs, rhs in
+                if lhs.status != rhs.status { return lhs.status == .inProgress }
+                return lhs.id < rhs.id
+            }
+    }
+
+    public var nextScheduleRides: [IntervalsPlannedRide] {
+        guard let nextDate = nextScheduleDate else { return [] }
+        return (intervalsPlan?.events ?? [])
+            .filter { $0.date == nextDate && $0.confirmedActivityId == nil }
+            .sorted { $0.providerId < $1.providerId }
+    }
+
+    public var showsRestToday: Bool {
+        guard
+            !isLoadingWorkout,
+            !isLoadingSchedule,
+            !isLoadingIntervalsPlan,
+            !isLoadingActivities,
+            workoutError == nil,
+            scheduleError == nil,
+            activitiesError == nil,
+            let intervalsPlan,
+            intervalsPlan.status == .connected,
+            !intervalsPlan.isStale
+        else { return false }
+        let today = localDateString(for: todayDate)
+        let hasLift = outstandingWorkouts.contains { localDateString(for: $0.scheduledDate) == today }
+            || workout?.status == .inProgress
+        let hasRide = intervalsPlan.events.contains { $0.date == today && $0.confirmedActivityId == nil }
+        let hasCompletedLiftOrRide = todayActivities.contains { $0.type == .workout || $0.type == .cycling }
+        return !hasLift && !hasRide && !hasCompletedLiftOrRide
+    }
+
+    public func scheduleDateLabel(_ date: String) -> String {
+        let today = localDateString(for: todayDate)
+        if date == today { return "Today" }
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: todayDate))
+            .map { localDateString(for: $0) }
+        if date == tomorrow { return "Tomorrow" }
+        guard let localDate = dateFromLocalDateString(date) else { return date }
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.timeZone = calendar.timeZone
+        formatter.locale = locale
+        formatter.setLocalizedDateFormatFromTemplate("EEEE, MMM d")
+        return formatter.string(from: localDate)
+    }
+
+    public var nextScheduleStatusMessage: String? {
+        if scheduleError != nil || workoutError != nil {
+            return "Workout schedule is unavailable. Refresh to try again."
+        }
+        if rideConfirmationError != nil {
+            return "Could not link the recorded ride. Refresh the calendar and try again."
+        }
+        if let intervalsPlan {
+            return intervalsPlan.status == .connected && !intervalsPlan.isStale ? nil : intervalsPlan.message
+        }
+        if intervalsPlanError != nil {
+            return "Intervals.icu calendar is unavailable. Check the connection and refresh."
+        }
+        return nil
+    }
+
+    private var outstandingWorkouts: [Workout] {
+        var workouts = scheduledWorkouts.filter { $0.status == .pending || $0.status == .inProgress }
+        if let workout, workout.status == .pending || workout.status == .inProgress {
+            workouts.append(workout)
+        }
+        var seen = Set<String>()
+        return workouts.filter { seen.insert($0.id).inserted }
+    }
+
+    private func localDateString(for date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.timeZone = calendar.timeZone
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: date)
+    }
+
+    private func scheduleWindowEnd(for date: Date) -> String {
+        let endDate = calendar.date(byAdding: .day, value: 13, to: calendar.startOfDay(for: date)) ?? date
+        return localDateString(for: endDate)
+    }
+
+    private func dateFromLocalDateString(_ value: String) -> Date? {
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.timeZone = calendar.timeZone
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.date(from: value)
     }
 
     public var formattedLastStretchDate: String? {

@@ -74,6 +74,24 @@ public struct Workout: Identifiable, Codable, Hashable, Sendable {
         case .skipped: return "Skipped"
         }
     }
+
+    /// Apply an in-session order only when it describes the workout's current exercise set.
+    public func applyingExerciseOrder(_ exerciseIds: [String]?) -> Workout {
+        guard let exerciseIds,
+              let exercises,
+              exerciseIds.count == exercises.count,
+              Set(exerciseIds).count == exerciseIds.count,
+              Set(exercises.map(\.exerciseId)).count == exercises.count else {
+            return self
+        }
+
+        let exercisesById = Dictionary(uniqueKeysWithValues: exercises.map { ($0.exerciseId, $0) })
+        guard Set(exerciseIds) == Set(exercisesById.keys) else { return self }
+
+        var reordered = self
+        reordered.exercises = exerciseIds.compactMap { exercisesById[$0] }
+        return reordered
+    }
 }
 
 /// A computed warm-up set (not persisted, visual reminder only)

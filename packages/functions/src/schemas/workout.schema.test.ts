@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   createWorkoutSchema,
   createWorkoutSetSchema,
+  correctCompletedWorkoutSetSchema,
   logWorkoutSetSchema,
   updateWorkoutSchema,
   updateWorkoutSetSchema,
@@ -174,4 +175,42 @@ describe('workout schemas', () => {
       expect(negativeWeight.success).toBe(false);
     });
   });
+
+
+  describe('correctCompletedWorkoutSetSchema', () => {
+    it('accepts whole nonnegative reps and fractional nonnegative weight', () => {
+      const result = correctCompletedWorkoutSetSchema.safeParse({
+        actual_reps: 12,
+        actual_weight: 50.5,
+      });
+
+      expect(result.success).toBe(true);
+    });
+
+    it('rejects invalid measured values and fields that could alter set identity or targets', () => {
+      const fractionalReps = correctCompletedWorkoutSetSchema.safeParse({
+        actual_reps: 12.5,
+        actual_weight: 50.5,
+      });
+      const negativeWeight = correctCompletedWorkoutSetSchema.safeParse({
+        actual_reps: 12,
+        actual_weight: -0.5,
+      });
+      const infiniteWeight = correctCompletedWorkoutSetSchema.safeParse({
+        actual_reps: 12,
+        actual_weight: Number.POSITIVE_INFINITY,
+      });
+      const extraStatus = correctCompletedWorkoutSetSchema.safeParse({
+        actual_reps: 12,
+        actual_weight: 50.5,
+        status: 'pending',
+      });
+
+      expect(fractionalReps.success).toBe(false);
+      expect(negativeWeight.success).toBe(false);
+      expect(infiniteWeight.success).toBe(false);
+      expect(extraStatus.success).toBe(false);
+    });
+  });
+
 });

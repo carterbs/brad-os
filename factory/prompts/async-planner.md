@@ -1,0 +1,5 @@
+## Plan for independent candidate QA
+
+Propose implementation with applicable builds, lint, automated tests, self-review and protected integration checks. Copy exact agreement criteria. In the existing evidence field give reproducible acceptance scenarios with setup, actions, and observable expected results for the independent candidate QA agent. Include edge cases and synthetic fixture requirements where useful. Routine interactive acceptance runs after protected integration merge. Avoid a pre-merge Check that duplicates that routine acceptance. Optional developer exploration uses a host-assigned simulator MCP when available. Leave independent acceptance to candidate QA.
+
+Preserve every explicit order constraint, independent review, physical device requirement and hold. When a Code assignment requires pre-merge native validation, include `Required before merge: native QA` as its own line in evidence, followed by the named checks and expected results. Use the existing Check or Review roles for separately agreed pre-merge verification. Keep the same plan schema, dependencies and scope. The host handles the queue, independent QA and release.
