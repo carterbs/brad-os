@@ -143,7 +143,17 @@ impl Snapshot {
         self.recheck_receipt(parent).is_some()
     }
 
+    pub(super) fn recheck_launch_without_resume(&self, parent: Option<u64>) -> bool {
+        // Keep the persisted Launch effect identical when replaying older
+        // retries. The executor enforces a fresh turn for the extended lineage.
+        self.recheck_receipt_for(parent, false).is_some()
+    }
+
     pub(super) fn recheck_receipt(&self, parent: Option<u64>) -> Option<&Request> {
+        self.recheck_receipt_for(parent, true)
+    }
+
+    fn recheck_receipt_for(&self, parent: Option<u64>, follow_submitted: bool) -> Option<&Request> {
         // Blocked retries of the same reconciled tree must never resume a
         // dead broker or drop the worker evidence requirement. Walk only the
         // stopped, same-generation lineage back to a confirmed receipt.
@@ -178,7 +188,7 @@ impl Snapshot {
             }
             match &run.phase {
                 RunPhase::Stopped(reason) if reason == "blocked" => {}
-                RunPhase::Stopped(reason) if reason == "Submitted" => {
+                RunPhase::Stopped(reason) if follow_submitted && reason == "Submitted" => {
                     // A failed check can leave Submitted in history without
                     // advancing the issue. Follow only its unchanged proof.
                     let proof = self.proofs.get(&id)?;

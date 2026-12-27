@@ -2160,6 +2160,8 @@ fn rejected_publication_remains_blocked_until_fresh_qa_assignment() {
         },
     );
     assert_eq!(rejected.recheck_receipt(Some(3)), Some(&request));
+    assert!(rejected.recheck_launch_without_resume(Some(run)));
+    assert!(!rejected.recheck_launch_without_resume(Some(3)));
     assert_eq!(rejected.stopped_recovery(1, key, 3), Some("guidance"));
     let mut other_tree = rejected.clone();
     other_tree.proofs.get_mut(&3).unwrap().tree = Some("4".repeat(40));

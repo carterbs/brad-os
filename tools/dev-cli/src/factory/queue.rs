@@ -201,7 +201,7 @@ impl Snapshot {
         }
         ready.sort_unstable();
         for (_, _, id, key, since) in ready {
-            let fresh = self.recheck_parent(self.issues[&id].tasks[&key].last);
+            let fresh = self.recheck_launch_without_resume(self.issues[&id].tasks[&key].last);
             let issue = self.issues.get_mut(&id).ok_or("missing issue")?;
             let task = &issue.tasks[&key];
             let Ok((slot, runner)) = live.fit(id, &task.spec, p, p.limit) else {
