@@ -68,6 +68,16 @@ pub(super) fn conflicts(
     snapshot: Option<&str>,
     paths: &BTreeSet<String>,
 ) -> Result<String, String> {
+    conflict_tree(dir, head, base, snapshot, paths).map(|(tree, _)| tree)
+}
+
+pub(super) fn conflict_tree(
+    dir: &Path,
+    head: &str,
+    base: &str,
+    snapshot: Option<&str>,
+    paths: &BTreeSet<String>,
+) -> Result<(String, BTreeSet<String>), String> {
     let mut cmd = git(dir);
     cmd.args([
         "merge-tree",
@@ -92,7 +102,10 @@ pub(super) fn conflicts(
             }),
         "expected in-scope conflicts",
     )?;
-    Ok(tree.into())
+    Ok((
+        tree.into(),
+        names.split_terminator('\0').map(str::to_owned).collect(),
+    ))
 }
 
 #[test]
