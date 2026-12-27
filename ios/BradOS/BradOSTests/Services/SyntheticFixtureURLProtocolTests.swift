@@ -200,6 +200,31 @@ struct SyntheticFixtureURLProtocolTests {
         #expect(sleep[0].totalSleepMinutes == 406)
     }
 
+    @Test("Strava sync fixtures return and retain synthetic import status")
+    func cyclingSyncUpdatesSyntheticStatus() async throws {
+        SyntheticFixtureStore.shared.reset()
+        let client = makeClient()
+
+        let initial = try await client.getCyclingSyncStatus()
+        #expect(initial.lastAttemptAt == nil)
+        #expect(initial.lastOutcome == nil)
+        #expect(initial.lastError == nil)
+        #expect(initial.lastSuccessfulImportAt == nil)
+        #expect(initial.historyState == "unknown")
+
+        let response = try await client.syncCyclingActivities()
+        let refreshed = try await client.getCyclingSyncStatus()
+
+        #expect(response.imported == 2)
+        #expect(response.skipped == 1)
+        #expect(response.message == "Imported 2 activities, skipped 1 (synthetic fixture).")
+        #expect(refreshed.lastAttemptAt != nil)
+        #expect(refreshed.lastOutcome == "success")
+        #expect(refreshed.lastError == nil)
+        #expect(refreshed.lastSuccessfulImportAt == refreshed.lastAttemptAt)
+        #expect(refreshed.historyState == "available")
+    }
+
     @Test("the test host honors the embedded simulator mode")
     func embeddedSimulatorMode() throws {
         let mode = try #require(Bundle.main.object(forInfoDictionaryKey: "SyntheticQAMode") as? String)

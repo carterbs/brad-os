@@ -38,7 +38,7 @@ struct ProfileView: View {
                 NavigationLink(destination: StravaConnectionView()) {
                     SettingsRow(
                         title: "Strava",
-                        subtitle: "Sync rides into Today Coach",
+                        subtitle: "Sync cycling activities.",
                         iconName: "figure.outdoor.cycle",
                         iconColor: Color.orange
                     ) {

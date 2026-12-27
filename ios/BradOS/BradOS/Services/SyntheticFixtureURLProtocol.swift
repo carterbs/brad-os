@@ -52,11 +52,13 @@ final class SyntheticFixtureStore: @unchecked Sendable {
     private let lock = NSLock()
     private var workout: Workout
     private var mealSession: MealPlanSession
+    private var cyclingSyncStatus: CyclingSyncStatus
     private var previousSessionFailuresRemaining = 0
 
     private init() {
         workout = Self.makeWorkout()
         mealSession = Self.makeMealSession()
+        cyclingSyncStatus = Self.makeCyclingSyncStatus()
     }
 
     func response(for request: URLRequest) throws -> Data {
@@ -79,6 +81,9 @@ final class SyntheticFixtureStore: @unchecked Sendable {
         }
         if path.hasPrefix("/health-sync/") {
             return try healthResponse(method: method, path: path)
+        }
+        if path.hasPrefix("/cycling/") {
+            return try cyclingResponse(method: method, path: path)
         }
         return try auxiliaryResponse(method: method, path: path)
     }
@@ -134,6 +139,29 @@ final class SyntheticFixtureStore: @unchecked Sendable {
         }
     }
 
+    private func cyclingResponse(method: String, path: String) throws -> any Encodable {
+        switch (method, path) {
+        case ("GET", "/cycling/sync"):
+            return cyclingSyncStatus
+        case ("POST", "/cycling/sync"):
+            let timestamp = ISO8601DateFormatter().string(from: Date())
+            cyclingSyncStatus = CyclingSyncStatus(
+                lastAttemptAt: timestamp,
+                lastOutcome: "success",
+                lastError: nil,
+                lastSuccessfulImportAt: timestamp,
+                historyState: "available"
+            )
+            return CyclingSyncResponse(
+                imported: 2,
+                skipped: 1,
+                message: "Imported 2 activities, skipped 1 (synthetic fixture)."
+            )
+        default:
+            throw URLError(.unsupportedURL)
+        }
+    }
+
     private func auxiliaryResponse(method: String, path: String) throws -> any Encodable {
         switch (method, path) {
         case ("GET", "/stretch-sessions/latest"), ("GET", "/meditation-sessions/latest"):
@@ -164,6 +192,7 @@ final class SyntheticFixtureStore: @unchecked Sendable {
         defer { lock.unlock() }
         workout = Self.makeWorkout()
         mealSession = Self.makeMealSession()
+        cyclingSyncStatus = Self.makeCyclingSyncStatus()
         previousSessionFailuresRemaining = 0
     }
 
@@ -327,6 +356,18 @@ final class SyntheticFixtureStore: @unchecked Sendable {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         return try encoder.encode(Envelope(data: AnyEncodable(data)))
+    }
+}
+
+extension SyntheticFixtureStore {
+    private static func makeCyclingSyncStatus() -> CyclingSyncStatus {
+        CyclingSyncStatus(
+            lastAttemptAt: nil,
+            lastOutcome: nil,
+            lastError: nil,
+            lastSuccessfulImportAt: nil,
+            historyState: "unknown"
+        )
     }
 
     private static func makeWorkout() -> Workout {
