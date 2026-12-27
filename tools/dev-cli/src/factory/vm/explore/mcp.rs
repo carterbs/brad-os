@@ -72,6 +72,7 @@ fn checkpoint(error: &io::Error) -> Option<&'static str> {
 }
 
 struct Session {
+    started: Instant,
     reason: Arc<OnceLock<&'static str>>,
     _root: tempfile::TempDir,
     dir: PathBuf,
@@ -105,6 +106,7 @@ impl Session {
         let stop = reason.clone();
         let pinned_tree = candidate.map(|c| c.tree().to_owned());
         let tree = pinned_tree.clone();
+        let started = Instant::now();
         let worker = thread::Builder::new().spawn(move || {
             let result = start_for(&lease, &folder, &repo, tree.as_deref());
             if let Some(code) = result.as_ref().err().and_then(checkpoint) {
@@ -113,6 +115,7 @@ impl Session {
             result
         })?;
         Ok(Self {
+            started,
             reason,
             _root: root,
             dir,
@@ -123,19 +126,45 @@ impl Session {
         })
     }
 
+    // Assigned workers can wait in the slot queue and then spend minutes
+    // building. Bound each poll, keep one outstanding read, and never replay
+    // an input. Candidate and standalone transports keep immediate polling.
+    fn wait_for_startup(&self, until: Option<Instant>, ready: impl Fn() -> bool) -> Option<Value> {
+        while !ready() {
+            let Some(deadline) = until else {
+                return Some(text("starting", false));
+            };
+            if self.worker.is_finished() {
+                return Some(text(
+                    "Session ended. Check simulator_status before continuing.",
+                    true,
+                ));
+            }
+            if Instant::now() >= deadline {
+                return Some(text(&format!(
+                    "Starting ({}s elapsed). Queueing and building can take several minutes. Keep this session and call simulator_inspect again for the first frame.",
+                    self.started.elapsed().as_secs()
+                ), false));
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        None
+    }
+
     fn observe(
         &mut self,
         lease: &str,
         repo: &Path,
         command: &str,
         inspect: bool,
+        until: Option<Instant>,
     ) -> io::Result<Value> {
         if self.index == 0 {
             require(inspect, "inspect first")?;
             // Initial observation can wait behind guest admission. Keep the
             // transport responsive and never retry an input automatically.
-            if !self.dir.join("next").exists() {
-                return Ok(text("starting", false));
+            if let Some(state) = self.wait_for_startup(until, || self.dir.join("next").exists()) {
+                return Ok(state);
             }
             if self.probe.is_none() {
                 let (lease, repo, dir, command) = (
@@ -150,8 +179,10 @@ impl Session {
                         control_for(&lease, &dir, &command, &repo, tree.as_deref())
                     })?);
             }
-            if self.probe.as_ref().is_some_and(|p| !p.is_finished()) {
-                return Ok(text("starting", false));
+            if let Some(state) =
+                self.wait_for_startup(until, || self.probe.as_ref().unwrap().is_finished())
+            {
+                return Ok(state);
             }
             let result = self
                 .probe
@@ -162,6 +193,12 @@ impl Session {
             if let Err(e) = result {
                 if e.get_ref().is_some_and(|v| v.is::<StaleTree>()) {
                     return Err(e);
+                }
+                if until.is_some() && !self.worker.is_finished() {
+                    return Ok(text(&format!(
+                        "First frame unavailable ({}s elapsed). Check simulator_status. While starting, keep this session and poll simulator_inspect every 15 seconds. Startup can take several minutes.",
+                        self.started.elapsed().as_secs()
+                    ), true));
                 }
                 return Ok(text(
                     "Initial screen unavailable. Check status and inspect again while starting.",
@@ -317,8 +354,10 @@ impl Client {
         let Some(s) = self.active.as_mut().filter(|s| !s.worker.is_finished()) else {
             return Some(text("No running simulator.", true));
         };
+        let until = (self.assignment.is_some() && self.candidate.is_none())
+            .then(|| Instant::now() + Duration::from_secs(20));
         Some(
-            s.observe(&self.lease, &self.repo, &command, op == "inspect")
+            s.observe(&self.lease, &self.repo, &command, op == "inspect", until)
                 .unwrap_or_else(|e| {
                     if e.get_ref().is_some_and(|v| v.is::<StaleTree>()) {
                         return text(&StaleTree.to_string(), true);

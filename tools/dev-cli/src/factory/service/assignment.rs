@@ -102,7 +102,12 @@ pub(super) fn simulator(
     if !registered {
         return false;
     }
-    instructions.push_str("\nUse the assigned simulator MCP for interactive iPhone QA. For required or chosen iPhone UI testing, stage synthetic-only changes in checkpoint.job/worktree linked to checkpoint.job/source on your assigned branch. Call simulator_start and simulator_inspect. Match the screenshot to the current accessibility rows, prefer simulator_tap_id on a unique match and inspect again after each action. Call simulator_stop before editing or running final QA. If simulator_start returns an approval rejection, report simulator_start_unavailable as an infrastructure blocker. If MCP is otherwise unavailable, report the blocker. Never substitute CLI exploration. The factory-vm journey is for separate final verification. MCP observations cannot replace required screenshots, Core, hosted, Watch or other exact-tree checks.");
+    instructions.push_str(concat!(
+        "\nUse the assigned simulator MCP for interactive iPhone QA. For required or chosen iPhone UI testing, stage synthetic-only changes in checkpoint.job/worktree linked to checkpoint.job/source on your assigned branch. ",
+        "Call simulator_start. Queueing and building can take several minutes. Keep polling simulator_inspect on that session while simulator_status says starting, even if the first frame is unavailable. Respect checkpoint, revocation, expiry and budget stops immediately. ",
+        "Explore on the same guest. Match the screenshot to the current accessibility rows, prefer simulator_tap_id on a unique match and use simulator_tap_at on the latest frame for a visual fallback. Inspect after each action. Use simulator_reset for another clean scenario on that build. ",
+        "Call simulator_stop before editing or running final QA. If simulator_start returns an approval rejection, report simulator_start_unavailable as an infrastructure blocker. If MCP is otherwise unavailable, report the blocker. Never substitute CLI exploration. Run any standalone native checks before the final factory-vm journey because each new guest request invalidates prior journey proof. MCP observations cannot replace required screenshots, Core, hosted, Watch or other exact-tree checks."
+    ));
     if let Some(vm) = prompt["local_vm"].as_str() {
         prompt["local_vm"] = json!(vm.replace("For this Code turn use the factory-vm command below for simulator verification.", "Use the factory-vm command below only for final verification.").replace("If required or chosen, follow the factory-vm instructions below.", "Use simulator MCP for interactive testing and the factory-vm instructions below only for final verification."));
     }
@@ -140,6 +145,10 @@ mod tests {
             &mut instructions
         ));
         assert!(instructions.contains("simulator_inspect"));
+        assert!(instructions.contains("while simulator_status says starting"));
+        assert!(instructions.contains("simulator_reset"));
+        assert!(instructions.contains("simulator_tap_at"));
+        assert!(instructions.contains("checkpoint"));
         assert!(instructions.contains("Never substitute CLI exploration"));
         assert!(instructions.contains("exact-tree checks"));
         let vm = packet["local_vm"].as_str().unwrap();

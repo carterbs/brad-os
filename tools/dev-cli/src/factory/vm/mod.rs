@@ -473,18 +473,15 @@ mod tests {
         let qualify = std::env::var("VM_QUALIFY").as_deref() == Ok("1");
         let before = qualify.then(|| qualification::version(&pool).unwrap());
         let (mut lease, socket) = Lease::reserve().unwrap();
-        lease.lab(
-            socket,
-            "lab".into(),
-            std::env::var_os("VM_ROOT")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| root.clone()),
-        );
         let native = std::env::var("VM_NATIVE_MODE").ok();
         if let Some(flag) = native.as_deref() {
             assert!(super::native::Mode::flag(flag).is_some());
             assert!(!qualify, "native compile/tests cannot qualify the pool");
+            // Match worker receipt handling. Run zero exists only in this private lab.
+            fs::create_dir_all(pool.join("receipts/0")).unwrap();
+            lease.durable = true;
         }
+        lease.lab(socket, "lab".into(), pool.clone());
         let status = Command::new(root.join("codex-aarch64-apple-darwin"))
             .current_dir(&work)
             .env_clear()
@@ -508,6 +505,10 @@ mod tests {
             .unwrap();
         assert!(status.success());
         if native.is_some() {
+            assert_eq!(
+                fs::read(pool.join("receipts/0/latest")).unwrap(),
+                b"pending"
+            );
             assert!(!work.join("proof/source.txt").exists());
             let source = fs::read_to_string(work.join("proof/native-source.txt")).unwrap();
             assert_eq!(
@@ -604,6 +605,54 @@ esac
         .unwrap();
         fs::set_permissions(&tart, fs::Permissions::from_mode(0o700)).unwrap();
         tart
+    }
+
+    #[test]
+    fn durable_native_modes_return_logs_without_superseding_a_journey_with_a_pass() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pool = tmp.path();
+        synthetic_guest(pool);
+        let receipts = pool.join("receipts/0");
+        fs::create_dir_all(&receipts).unwrap();
+        let (mut lease, socket) = Lease::reserve().unwrap();
+        lease.durable = true;
+        lease.lab(socket, "worker".into(), pool.into());
+        let submit = |mode: native::Mode, reply: serde_json::Value| {
+            let payload = mode.payload();
+            let file = pool.join("request");
+            fs::write(
+                &file,
+                [
+                    &(payload.len() as u32).to_be_bytes()[..],
+                    payload,
+                    b"archive",
+                ]
+                .concat(),
+            )
+            .unwrap();
+            fs::write(pool.join("supervised.json"), reply.to_string()).unwrap();
+            fs::write(receipts.join("latest"), "previous").unwrap();
+            let result = request(lease.credential(), &file);
+            assert_eq!(fs::read(receipts.join("latest")).unwrap(), b"pending");
+            assert_eq!(fs::read_dir(&receipts).unwrap().count(), 1);
+            result
+        };
+        for mode in [native::Mode::BuildForTesting, native::Mode::BradOSTests] {
+            for passed in [true, false] {
+                let log = if passed {
+                    "native result Ok(())"
+                } else {
+                    "native result Err(build)"
+                };
+                let reply =
+                    serde_json::json!({"native":mode,"log":log,"images":[],"passed":passed});
+                assert_eq!(
+                    submit(mode, reply.clone()).unwrap(),
+                    reply.to_string().as_bytes()
+                );
+            }
+            assert!(submit(mode, proof::tests::reply()).is_err());
+        }
     }
 
     #[test]

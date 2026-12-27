@@ -203,6 +203,21 @@ pub(super) fn record(
 ) -> io::Result<()> {
     let (swift, archive) = unpack(body)?;
     let evidence: Evidence = serde_json::from_slice(reply)?;
+    // Standalone worker checks return native.log to the caller. Leave begin's
+    // pending marker in place: neither outcome can supply journey proof.
+    if let Some(mode) = native::Mode::requested(swift) {
+        return require(
+            !supervisor::candidate::is_id(id)
+                && mode.matches(&evidence)
+                && (!evidence.passed
+                    || evidence.log.lines().next() == Some("native result Ok(())")),
+            "unexpected standalone native result",
+        );
+    }
+    require(
+        evidence.native.is_none(),
+        "unexpected native mode for journey",
+    )?;
     let journey = std::str::from_utf8(swift).map_err(Error::other)?;
     if evidence.passed {
         validate(journey, reply)?;
@@ -706,6 +721,47 @@ pub(in crate::factory) mod tests {
         let mut broken = STANDARD.decode(v["images"][0].as_str().unwrap()).unwrap();
         broken.truncate(broken.len() / 2);
         assert!(screenshot(&STANDARD.encode(broken)).is_err());
+    }
+
+    #[test]
+    fn native_results_cannot_cross_modes_or_supply_candidate_evidence() {
+        let root = tempfile::tempdir().unwrap();
+        let check = |run, input: &[u8], result: Value| {
+            let body = [&(input.len() as u32).to_be_bytes()[..], input, b"archive"].concat();
+            record(
+                root.path(),
+                run,
+                "worker",
+                "tree",
+                &body,
+                &serde_json::to_vec(&result).unwrap(),
+            )
+        };
+        let native = native::Mode::BradOSTests;
+        let result =
+            json!({"native":native,"log":"native result Ok(())","images":[],"passed":true});
+        assert!(check(1, native.payload(), result.clone()).is_ok());
+        assert!(check(
+            supervisor::candidate::broker_id(1).unwrap(),
+            native.payload(),
+            result.clone()
+        )
+        .is_err());
+        assert!(check(1, native::Mode::BuildForTesting.payload(), result.clone()).is_err());
+        for (field, value) in [
+            ("log", json!("journey result Ok(())")),
+            ("captures", json!([1, 0])),
+            ("bundles", json!([suite("journey.xcresult", "phone")])),
+            ("images", json!(["image"])),
+            ("core", json!("passed")),
+        ] {
+            let mut invalid = result.clone();
+            invalid[field] = value;
+            assert!(check(1, native.payload(), invalid).is_err());
+        }
+        let mut mixed = reply();
+        mixed["native"] = json!(native);
+        assert!(check(1, b"test", mixed).is_err());
     }
 
     #[test]

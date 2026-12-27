@@ -30,6 +30,14 @@ impl Mode {
             .into_iter()
             .find(|mode| data == mode.payload())
     }
+
+    pub(super) fn matches(self, evidence: &Evidence) -> bool {
+        evidence.native == Some(self)
+            && evidence.images.is_empty()
+            && evidence.captures == [0, 0]
+            && evidence.bundles.is_empty()
+            && evidence.core.is_none()
+    }
 }
 
 pub(super) fn save(
@@ -49,10 +57,7 @@ pub(super) fn save(
         "staged tree changed or could not be verified; native.log is diagnostic only",
     )?;
     require(
-        evidence.native == Some(mode)
-            && evidence.images.is_empty()
-            && evidence.bundles.is_empty()
-            && evidence.core.is_none(),
+        mode.matches(&evidence),
         "native check needs a matching qualified guest; see native.log",
     )?;
     require(

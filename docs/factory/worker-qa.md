@@ -32,6 +32,10 @@ When SwiftPM tests are assigned, append `--brados-core` after the evidence direc
 
 Use the leased guest for native app compilation and hosted tests. For a build without an interaction scenario, run `factory-vm --build-for-testing NEW_EVIDENCE_DIR` from the staged checkout. To build and run the BradOSTests suite, use `factory-vm --brados-tests NEW_EVIDENCE_DIR`. Both use the same staged archive and preloaded kit as the journey command. Read `native.log` and require the first line of `native-source.txt` to match `git write-tree`. Only a successful operation with an unchanged index writes that receipt. Complete any approved UI checks through the assigned journey. Never run Xcode on the worker host, download dependencies or copy its caches.
 
+Run standalone checks before final UI verification. Starting either standalone
+check invalidates the previous journey selection. The broker returns the native
+result to the worker and leaves the journey receipt pending, including on success.
+
 For assignments enrolled in post-merge QA, the release-candidate guest compiles the app and runs the hosted tests specified by its reviewed recipe. An explicit native development requirement stays on the ordinary leased route under the existing migration policy. If a required lease or pinned dependency is unavailable, keep the staged tree, checkpoint and earlier evidence. Report the missing capability or the exact `native.log` diagnostic through the existing recovery flow.
 
 A correlated rejection on the first reads of a freshly bound VM turn can race transcript creation. The executor retries only the read once on the same connection within the startup window. An unresolved read follows the normal ownership and revocation rules. Explicit recovery of a blocked recheck on the same confirmed issue head and revision requires another fresh turn and new evidence.
@@ -66,6 +70,12 @@ Use it for interactive iPhone QA. Reserve scripted journeys for final evidence. 
 persistent MCP configuration.
 
 Call `simulator_start`, then poll `simulator_inspect` for the first image.
+An assigned worker inspection can wait up to 20 seconds for startup. Queueing,
+booting and compiling can take several minutes. While `simulator_status` says
+`starting`, keep that session and inspect again even if the initial screen is
+unavailable. Honor broker stop messages immediately. A missing frame provides
+no evidence. Keep the guest for visual exploration and reset scenarios on the
+same build before running separate final verification.
 Check `simulator_status` for termination. Every frame includes the PNG and
 its accessibility map. The header gives the frame number and PNG size. Each
 subsequent JSON line gives a control ID, role, state, label and a rectangle
