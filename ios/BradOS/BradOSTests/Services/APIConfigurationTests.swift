@@ -37,6 +37,35 @@ struct APIConfigurationTests {
 
         #expect(configuration.baseURL == URL(string: "https://brad-os.web.app/api/prod"))
     }
+
+    @Test
+    func barcodeWalletScopeTracksEffectiveEnvironmentWithoutPersistingURL() {
+        guard let devURL = URL(string: "https://brad-os.web.app/api/dev/"),
+              let normalizedDevURL = URL(string: "https://BRAD-OS.web.app:443/api/dev"),
+              let productionURL = URL(string: "https://brad-os.web.app/api/prod") else {
+            Issue.record("Could not create API scope fixture URLs")
+            return
+        }
+
+        let devScope = APIConfiguration(baseURL: devURL).barcodeWalletEnvironmentScope
+        let normalizedScope = APIConfiguration(baseURL: normalizedDevURL).barcodeWalletEnvironmentScope
+        let productionScope = APIConfiguration(baseURL: productionURL).barcodeWalletEnvironmentScope
+
+        #expect(devScope?.count == 64)
+        #expect(devScope == normalizedScope)
+        #expect(devScope != productionScope)
+        #expect(devScope?.contains("dev") == false)
+    }
+
+    @Test
+    func barcodeWalletScopeRejectsURLsThatCouldContainCredentials() {
+        guard let url = URL(string: "https://synthetic-user:synthetic-secret@example.test/api/dev?token=synthetic") else {
+            Issue.record("Could not create credential-bearing API fixture URL")
+            return
+        }
+
+        #expect(APIConfiguration(baseURL: url).barcodeWalletEnvironmentScope == nil)
+    }
 }
 
 @Suite("Barcode renderer")

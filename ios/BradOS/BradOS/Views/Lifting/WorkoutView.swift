@@ -11,6 +11,7 @@ struct WorkoutView: View {
     @EnvironmentObject var watchWorkoutController: WatchWorkoutService
     @EnvironmentObject var stateManager: WorkoutStateManager
     @EnvironmentObject var restTimer: RestTimerService
+    @ObservedObject private var barcodeWalletViewModel = ViewModelFactory.makeBarcodeWalletViewModel()
 
     // Workout state
     @State var workout: Workout?
@@ -38,7 +39,6 @@ struct WorkoutView: View {
 
     // Barcode wallet
     @State var showingBarcodeSheet = false
-    @State var walletBarcodes: [Barcode] = []
 
     // Managers for persistence and timer
     var body: some View {
@@ -112,7 +112,7 @@ struct WorkoutView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
         .toolbar {
-            if !walletBarcodes.isEmpty {
+            if !barcodeWalletViewModel.barcodes.isEmpty {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button(
                         action: { showingBarcodeSheet = true },
@@ -121,19 +121,16 @@ struct WorkoutView: View {
                                 .foregroundColor(Theme.textPrimary)
                         }
                     )
+                    .accessibilityLabel("Show saved barcodes")
+                    .accessibilityIdentifier("workout-barcode-wallet")
                 }
             }
         }
         .sheet(isPresented: $showingBarcodeSheet) {
-            BarcodeDisplaySheet(barcodes: walletBarcodes)
+            BarcodeDisplaySheet(barcodes: barcodeWalletViewModel.barcodes)
         }
         .task {
-            // Load barcodes silently for quick access
-            do {
-                walletBarcodes = try await apiClient.getBarcodes()
-            } catch {
-                // Non-critical — barcode access is secondary to the workout
-            }
+            await barcodeWalletViewModel.loadBarcodes()
         }
         .task {
             restTimer.reconcile(forWorkoutId: workoutId)

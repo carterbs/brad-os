@@ -25,6 +25,7 @@ public final class MockAPIClient: APIClientProtocol, @unchecked Sendable {
     public var mockMeditationStats: MeditationStats?
     public var mockExerciseHistory: ExerciseHistory?
     public var calendarDataHandler: (@Sendable () async throws -> CalendarData)?
+    public var barcodesHandler: (@Sendable () async throws -> [Barcode])?
     public var mockCalendarData: CalendarData?
     public var mockBarcodes: [Barcode] = []
     public var mockIngredients: [Ingredient] = []
@@ -498,6 +499,9 @@ public final class MockAPIClient: APIClientProtocol, @unchecked Sendable {
     // MARK: - Barcodes
 
     public func getBarcodes() async throws -> [Barcode] {
+        if let barcodesHandler {
+            return try await barcodesHandler()
+        }
         await simulateDelay()
         try checkForError()
         return mockBarcodes

@@ -1,8 +1,30 @@
 import Foundation
+import CryptoKit
 
 /// API configuration for different environments
 struct APIConfiguration {
     let baseURL: URL
+
+    /// Stable, non-secret identifier for the effective API environment.
+    /// The raw URL is never persisted with the wallet snapshot.
+    var barcodeWalletEnvironmentScope: String? {
+        guard let components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false),
+              let scheme = components.scheme?.lowercased(),
+              ["http", "https"].contains(scheme),
+              let host = components.host?.lowercased(),
+              !host.isEmpty,
+              components.user == nil,
+              components.password == nil,
+              components.query == nil,
+              components.fragment == nil else { return nil }
+
+        let port = components.port ?? (scheme == "https" ? 443 : 80)
+        let pathParts = components.percentEncodedPath.split(separator: "/", omittingEmptySubsequences: true)
+        let normalizedPath = pathParts.isEmpty ? "/" : "/" + pathParts.joined(separator: "/")
+        let canonicalEnvironment = "\(scheme)://\(host):\(port)\(normalizedPath)"
+        let digest = SHA256.hash(data: Data(canonicalEnvironment.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
 
     // MARK: - Debug Flag
     // Set to true to use dev API on physical device for testing
@@ -57,9 +79,9 @@ struct APIConfiguration {
         }
 
         if let envURL = environment["BRAD_OS_API_URL"] {
-            DebugLogger.info("Using CUSTOM: \(envURL)", attributes: ["source": "APIConfiguration"])
+            DebugLogger.info("Using custom API environment", attributes: ["source": "APIConfiguration"])
             guard let url = URL(string: envURL) else {
-                fatalError("Invalid custom API URL: \(envURL)")
+                fatalError("Invalid custom API URL")
             }
             return APIConfiguration(baseURL: url)
         }

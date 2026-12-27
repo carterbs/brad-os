@@ -19,6 +19,10 @@ enum DefaultAPIClient {
 @MainActor
 enum ViewModelFactory {
     private static let mealPlanRecipeCache = RecipeCacheService(apiClient: APIClient.shared)
+    private static let barcodeWalletViewModel = BarcodeWalletViewModel(
+        apiClient: APIClient.shared,
+        snapshotStore: ServiceFactory.barcodeWalletSnapshotStore
+    )
     private static let syntheticMealPlanCache = SyntheticMealPlanCacheService()
     private static let syntheticUserDefaults = SyntheticQAUserDefaults()
 
@@ -51,7 +55,7 @@ enum ViewModelFactory {
     }
 
     static func makeBarcodeWalletViewModel() -> BarcodeWalletViewModel {
-        BarcodeWalletViewModel(apiClient: APIClient.shared)
+        barcodeWalletViewModel
     }
 
     static func makeExercisesViewModel() -> ExercisesViewModel {
@@ -92,6 +96,14 @@ private final class SyntheticQAUserDefaults: UserDefaultsProtocol {
 /// Views use these factory methods so that the type names (from Services/) don't appear in View files.
 @MainActor
 enum ServiceFactory {
+    private static let barcodeWalletCache = ProtectedBarcodeWalletSnapshotStore(
+        environmentScope: APIClient.shared.configuration.barcodeWalletEnvironmentScope
+    )
+
+    static var barcodeWalletSnapshotStore: BarcodeWalletSnapshotStore {
+        barcodeWalletCache
+    }
+
     static func makeGuidedMeditationService() -> GuidedMeditationService {
         GuidedMeditationService.shared
     }

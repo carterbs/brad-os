@@ -14,16 +14,21 @@ struct BarcodeWalletView: View {
 
             ScrollView {
                 VStack(spacing: Theme.Spacing.space4) {
-                    if viewModel.isLoading {
+                    if !viewModel.hasSnapshot && viewModel.isLoading {
                         loadingState
-                    } else if let error = viewModel.error, viewModel.barcodes.isEmpty {
+                    } else if !viewModel.hasSnapshot, let error = viewModel.error {
                         errorState(error)
-                    } else if viewModel.barcodes.isEmpty {
+                    } else if viewModel.hasSnapshot && viewModel.barcodes.isEmpty {
+                        statusNotice
                         emptyState
-                    } else if viewModel.filteredBarcodes.isEmpty {
+                    } else if viewModel.hasSnapshot && viewModel.filteredBarcodes.isEmpty {
+                        statusNotice
                         noResultsState
-                    } else {
+                    } else if viewModel.hasSnapshot {
+                        statusNotice
                         barcodeList
+                    } else {
+                        loadingState
                     }
                 }
                 .padding(Theme.Spacing.space4)
@@ -39,6 +44,8 @@ struct BarcodeWalletView: View {
                     Image(systemName: "plus")
                         .foregroundColor(Theme.interactivePrimary)
                 })
+                .accessibilityLabel("Add barcode")
+                .accessibilityIdentifier("barcode-wallet-add")
             }
         }
         .sheet(isPresented: $showingAddSheet) {
@@ -56,6 +63,22 @@ struct BarcodeWalletView: View {
     }
 
     // MARK: - Barcode List
+
+    @ViewBuilder
+    private var statusNotice: some View {
+        if let message = viewModel.error ?? viewModel.cacheWarning ?? viewModel.statusMessage {
+            Label(
+                message,
+                systemImage: viewModel.error != nil
+                    ? "exclamationmark.circle"
+                    : viewModel.isOffline ? "wifi.slash" : "externaldrive"
+            )
+            .font(.footnote)
+            .foregroundColor(viewModel.error == nil ? Theme.textSecondary : Theme.destructive)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("barcode-wallet-status")
+        }
+    }
 
     @ViewBuilder
     private var barcodeList: some View {
@@ -138,6 +161,10 @@ struct BarcodeWalletView: View {
                 .font(.largeTitle)
                 .foregroundColor(Theme.destructive)
 
+            Text("Barcodes Unavailable")
+                .font(.headline)
+                .foregroundColor(Theme.textPrimary)
+
             Text(error)
                 .font(.subheadline)
                 .foregroundColor(Theme.textSecondary)
@@ -187,6 +214,8 @@ struct BarcodeCardRow: View {
             .padding(Theme.Spacing.space4)
         }
         .daymarkListGroup()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("barcode-card-\(barcode.id)")
         .contextMenu {
             Button(action: onEdit) {
                 Label("Edit", systemImage: "pencil")

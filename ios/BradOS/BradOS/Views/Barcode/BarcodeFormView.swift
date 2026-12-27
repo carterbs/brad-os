@@ -153,6 +153,7 @@ struct BarcodeFormView: View {
                     .foregroundColor(Theme.textPrimary)
                 TextField("e.g. Gym, Library", text: $label)
                     .textFieldStyle(BarcodeTextFieldStyle())
+                    .accessibilityIdentifier("barcode-label-field")
             }
 
             // Value field
@@ -165,6 +166,7 @@ struct BarcodeFormView: View {
                     .textFieldStyle(BarcodeTextFieldStyle())
                     .textInputAutocapitalization(.never)
                     .disableAutocorrection(true)
+                    .accessibilityIdentifier("barcode-value-field")
                 Button(action: requestCameraScan) {
                     Label("Scan with Camera", systemImage: "barcode.viewfinder")
                         .font(.subheadline.weight(.medium))

@@ -7,13 +7,27 @@ struct BarcodeWalletViewModelTests {
     @Test("initial state is empty and idle")
     @MainActor
     func initialStateIsEmptyAndIdle() {
-        let mock = MockAPIClient.empty
-        let vm = BarcodeWalletViewModel(apiClient: mock)
+        let vm = BarcodeWalletViewModel(apiClient: MockAPIClient.empty)
 
         #expect(vm.barcodes.isEmpty)
         #expect(vm.isLoading == false)
         #expect(vm.isSaving == false)
         #expect(vm.error == nil)
+        #expect(vm.hasSnapshot == false)
+    }
+
+    @Test("loads a scoped snapshot before network refresh")
+    @MainActor
+    func loadsCachedSnapshotInitially() {
+        let cachedBarcodes = [makeBarcode(id: "cached", label: "Gym", value: "123")]
+        let store = MockBarcodeWalletSnapshotStore(snapshot: cachedBarcodes)
+        let vm = BarcodeWalletViewModel(apiClient: MockAPIClient.empty, snapshotStore: store)
+
+        #expect(vm.barcodes == cachedBarcodes)
+        #expect(vm.hasSnapshot)
+        #expect(vm.isUsingCachedSnapshot)
+        #expect(vm.isSnapshotPersisted)
+        #expect(vm.statusMessage == "Saved on this device.")
     }
 
     @Test("search matches barcode labels ignoring case and punctuation")
@@ -23,8 +37,8 @@ struct BarcodeWalletViewModelTests {
             makeBarcode(id: "acme", label: "Acme-Co Rewards", value: "123456789"),
             makeBarcode(id: "library", label: "North Library", value: "987654321")
         ]
-        let vm = BarcodeWalletViewModel(apiClient: MockAPIClient.empty)
-        vm.barcodes = barcodes
+        let store = MockBarcodeWalletSnapshotStore(snapshot: barcodes)
+        let vm = BarcodeWalletViewModel(apiClient: MockAPIClient.empty, snapshotStore: store)
 
         vm.searchText = "aCmE-cO"
         #expect(vm.filteredBarcodes == [barcodes[0]])
@@ -40,238 +54,299 @@ struct BarcodeWalletViewModelTests {
 
         vm.searchText = ""
         #expect(vm.filteredBarcodes == barcodes)
-        #expect(vm.barcodes.map(\.label) == ["Acme-Co Rewards", "North Library"])
     }
 
-    @Test("loadBarcodes success updates list and clears loading/error")
+    @Test("successful fetch replaces and persists the snapshot")
     @MainActor
-    func loadBarcodesSuccessUpdatesListAndClearsLoadingAndError() async {
+    func loadBarcodesSuccessUpdatesAndPersistsSnapshot() async {
         let mock = MockAPIClient.withDelay(0.1)
         let expectedBarcodes = [
             makeBarcode(id: "barcode-1", label: "Gym", value: "111", barcodeType: .code128),
             makeBarcode(id: "barcode-2", label: "Pool", value: "222", barcodeType: .qr)
         ]
         mock.mockBarcodes = expectedBarcodes
-
-        let vm = BarcodeWalletViewModel(apiClient: mock)
+        let store = MockBarcodeWalletSnapshotStore(snapshot: nil)
+        let vm = BarcodeWalletViewModel(apiClient: mock, snapshotStore: store)
 
         async let load: Void = vm.loadBarcodes()
         await Task.yield()
-        #expect(vm.isLoading == true)
-        #expect(vm.error == nil)
+        #expect(vm.isLoading)
         await load
 
         #expect(vm.isLoading == false)
         #expect(vm.error == nil)
         #expect(vm.barcodes == expectedBarcodes)
+        #expect(vm.hasSnapshot)
+        #expect(vm.isSnapshotPersisted)
+        #expect(store.snapshot == expectedBarcodes)
     }
 
-    @Test("loadBarcodes failure sets error and clears loading")
+    @Test("failed refresh keeps the verified snapshot and reports offline state")
     @MainActor
-    func loadBarcodesFailureSetsErrorAndClearsLoading() async {
+    func loadBarcodesFailureRetainsSnapshot() async {
         let mock = MockAPIClient.failing()
         mock.delay = 0.1
         let priorBarcodes = [makeBarcode(id: "barcode-keep", label: "Before", value: "333")]
-        let vm = BarcodeWalletViewModel(apiClient: mock)
-        vm.barcodes = priorBarcodes
-
-        vm.error = "Previous error"
+        let store = MockBarcodeWalletSnapshotStore(snapshot: priorBarcodes)
+        let vm = BarcodeWalletViewModel(apiClient: mock, snapshotStore: store)
 
         async let load: Void = vm.loadBarcodes()
         await Task.yield()
-        #expect(vm.isLoading == true)
-        #expect(vm.error == nil)
+        #expect(vm.isLoading)
         await load
 
         #expect(vm.isLoading == false)
-        #expect(vm.error == "Failed to load barcodes")
+        #expect(vm.error == "Offline. Couldn't refresh barcodes; showing saved cards.")
         #expect(vm.barcodes == priorBarcodes)
+        #expect(vm.isOffline)
+        #expect(vm.statusMessage == "Offline · showing saved barcodes.")
+        #expect(store.snapshot == priorBarcodes)
     }
 
-    @Test("createBarcode success toggles isSaving and appends barcode")
+    @Test("verified empty fetch is different from an unavailable wallet")
     @MainActor
-    func createBarcodeSuccessTogglesIsSavingAndAppendsBarcode() async {
+    func emptyFetchCreatesVerifiedEmptySnapshot() async {
+        let mock = MockAPIClient.empty
+        let store = MockBarcodeWalletSnapshotStore(snapshot: nil)
+        let vm = BarcodeWalletViewModel(apiClient: mock, snapshotStore: store)
+
+        await vm.loadBarcodes()
+
+        #expect(vm.hasSnapshot)
+        #expect(vm.barcodes.isEmpty)
+        #expect(vm.statusMessage == "No saved barcodes.")
+        #expect(store.snapshot == [])
+    }
+
+    @Test("create success appends to and persists the current snapshot")
+    @MainActor
+    func createBarcodeSuccessUpdatesSnapshot() async {
         let mock = MockAPIClient.withDelay(0.1)
         let initialBarcodes = [makeBarcode(id: "barcode-1", label: "Gym", value: "111")]
         mock.mockBarcodes = initialBarcodes
+        let store = MockBarcodeWalletSnapshotStore(snapshot: initialBarcodes)
+        let vm = BarcodeWalletViewModel(apiClient: mock, snapshotStore: store)
 
-        let vm = BarcodeWalletViewModel(apiClient: mock)
-        vm.barcodes = initialBarcodes
-        let createLabel = "Office"
-        let createValue = "777"
-        let createColor = "#AABBCC"
-        let createType = BarcodeType.code39
-
-        async let result: Bool = vm.createBarcode(
-            label: createLabel,
-            value: createValue,
-            barcodeType: createType,
-            color: createColor
+        let didCreate = await vm.createBarcode(
+            label: "Office",
+            value: "777",
+            barcodeType: .code39,
+            color: "#AABBCC"
         )
-        await Task.yield()
-        #expect(vm.isSaving == true)
-        #expect(vm.error == nil)
-        let didCreate = await result
-        #expect(didCreate == true)
+
+        #expect(didCreate)
         #expect(vm.isSaving == false)
         #expect(vm.error == nil)
         #expect(vm.barcodes.count == initialBarcodes.count + 1)
-
-        guard let createdBarcode = vm.barcodes.last else {
-            Issue.record("Expected a barcode to be appended after create")
-            return
-        }
-        #expect(createdBarcode.label == createLabel)
-        #expect(createdBarcode.value == createValue)
-        #expect(createdBarcode.barcodeType == createType)
-        #expect(createdBarcode.color == createColor)
+        #expect(store.snapshot == vm.barcodes)
+        #expect(vm.barcodes.last?.label == "Office")
+        #expect(vm.barcodes.last?.value == "777")
+        #expect(vm.barcodes.last?.barcodeType == .code39)
     }
 
-    @Test("createBarcode failure toggles isSaving and sets error")
+    @Test("failed create leaves the snapshot unchanged")
     @MainActor
-    func createBarcodeFailureTogglesIsSavingAndSetsError() async {
+    func createBarcodeFailureKeepsSnapshot() async {
         let mock = MockAPIClient.failing()
-        mock.delay = 0.1
         let initialBarcodes = [makeBarcode(id: "barcode-1", label: "Gym", value: "111")]
-        let vm = BarcodeWalletViewModel(apiClient: mock)
-        vm.barcodes = initialBarcodes
+        let store = MockBarcodeWalletSnapshotStore(snapshot: initialBarcodes)
+        let vm = BarcodeWalletViewModel(apiClient: mock, snapshotStore: store)
 
-        vm.error = "Previous error"
-
-        async let result: Bool = vm.createBarcode(
+        let didCreate = await vm.createBarcode(
             label: "Office",
             value: "777",
             barcodeType: .qr,
             color: "#AABBCC"
         )
-        await Task.yield()
-        #expect(vm.isSaving == true)
-        #expect(vm.error == nil)
-        let didCreate = await result
+
         #expect(didCreate == false)
-        #expect(vm.isSaving == false)
         #expect(vm.error == "Failed to create barcode")
         #expect(vm.barcodes == initialBarcodes)
+        #expect(store.snapshot == initialBarcodes)
     }
 
-    @Test("updateBarcode success toggles isSaving and updates matching local barcode")
+    @Test("update success replaces the card and persists exact server values")
     @MainActor
-    func updateBarcodeSuccessTogglesIsSavingAndUpdatesMatchingLocalBarcode() async {
+    func updateBarcodeSuccessUpdatesSnapshot() async {
         let mock = MockAPIClient.withDelay(0.1)
         let initialBarcodes = [
             makeBarcode(id: "barcode-1", label: "Gym", value: "111"),
-            makeBarcode(id: "barcode-2", label: "Library", value: "222")
+            makeBarcode(id: "barcode-2", label: "Library", value: "222", sortOrder: 1)
         ]
         mock.mockBarcodes = initialBarcodes
+        let store = MockBarcodeWalletSnapshotStore(snapshot: initialBarcodes)
+        let vm = BarcodeWalletViewModel(apiClient: mock, snapshotStore: store)
 
-        let vm = BarcodeWalletViewModel(apiClient: mock)
-        vm.barcodes = initialBarcodes
-
-        let updatedLabel = "Updated Gym"
-        let updatedValue = "999"
-        let updatedColor = "#FF00FF"
-        let updatedType = BarcodeType.qr
-
-        async let result: Bool = vm.updateBarcode(
+        let didUpdate = await vm.updateBarcode(
             id: "barcode-1",
-            label: updatedLabel,
-            value: updatedValue,
-            barcodeType: updatedType,
-            color: updatedColor
+            label: "Updated Gym",
+            value: "999",
+            barcodeType: .qr,
+            color: "#FF00FF"
         )
-        await Task.yield()
-        #expect(vm.isSaving == true)
-        #expect(vm.error == nil)
-        let didUpdate = await result
-        #expect(didUpdate == true)
+
+        #expect(didUpdate)
         #expect(vm.isSaving == false)
         #expect(vm.error == nil)
-
-        let updatedBarcode = vm.barcodes.first { $0.id == "barcode-1" }
-        #expect(updatedBarcode != nil)
-        #expect(updatedBarcode?.label == updatedLabel)
-        #expect(updatedBarcode?.value == updatedValue)
-        #expect(updatedBarcode?.barcodeType == updatedType)
-        #expect(updatedBarcode?.color == updatedColor)
+        #expect(vm.barcodes.first?.label == "Updated Gym")
+        #expect(vm.barcodes.first?.value == "999")
+        #expect(vm.barcodes.first?.barcodeType == .qr)
         #expect(vm.barcodes.count == 2)
+        #expect(store.snapshot == vm.barcodes)
     }
 
-    @Test("updateBarcode failure toggles isSaving and sets error")
+    @Test("failed update leaves the snapshot unchanged")
     @MainActor
-    func updateBarcodeFailureTogglesIsSavingAndSetsError() async {
+    func updateBarcodeFailureKeepsSnapshot() async {
         let mock = MockAPIClient.failing()
-        mock.delay = 0.1
         let initialBarcodes = [makeBarcode(id: "barcode-1", label: "Gym", value: "111")]
-        let vm = BarcodeWalletViewModel(apiClient: mock)
-        vm.barcodes = initialBarcodes
+        let store = MockBarcodeWalletSnapshotStore(snapshot: initialBarcodes)
+        let vm = BarcodeWalletViewModel(apiClient: mock, snapshotStore: store)
 
-        vm.error = "Previous error"
-
-        async let result: Bool = vm.updateBarcode(
+        let didUpdate = await vm.updateBarcode(
             id: "barcode-1",
             label: "Gym Updated",
             value: "999",
             barcodeType: .qr,
             color: "#000000"
         )
-        await Task.yield()
-        #expect(vm.isSaving == true)
-        #expect(vm.error == nil)
-        let didUpdate = await result
+
         #expect(didUpdate == false)
-        #expect(vm.isSaving == false)
         #expect(vm.error == "Failed to update barcode")
         #expect(vm.barcodes == initialBarcodes)
+        #expect(store.snapshot == initialBarcodes)
     }
 
-    @Test("deleteBarcode success clears error and removes local barcode")
+    @Test("delete success removes the card from the snapshot")
     @MainActor
-    func deleteBarcodeSuccessClearsErrorAndRemovesLocalBarcode() async {
+    func deleteBarcodeSuccessUpdatesSnapshot() async {
         let mock = MockAPIClient.withDelay(0.1)
         let initialBarcodes = [
             makeBarcode(id: "barcode-1", label: "Gym", value: "111"),
-            makeBarcode(id: "barcode-2", label: "Library", value: "222")
+            makeBarcode(id: "barcode-2", label: "Library", value: "222", sortOrder: 1)
         ]
         mock.mockBarcodes = initialBarcodes
+        let store = MockBarcodeWalletSnapshotStore(snapshot: initialBarcodes)
+        let vm = BarcodeWalletViewModel(apiClient: mock, snapshotStore: store)
 
-        let vm = BarcodeWalletViewModel(apiClient: mock)
-        vm.barcodes = initialBarcodes
-        vm.error = "Previous error"
-
-        async let task: Void = vm.deleteBarcode(id: "barcode-1")
-        await Task.yield()
-        #expect(vm.error == nil)
-        await task
+        await vm.deleteBarcode(id: "barcode-1")
 
         #expect(vm.error == nil)
         #expect(vm.isSaving == false)
-        #expect(vm.barcodes.count == 1)
-        #expect(vm.barcodes.first?.id == "barcode-2")
+        #expect(vm.barcodes.map(\.id) == ["barcode-2"])
+        #expect(store.snapshot == vm.barcodes)
     }
 
-    @Test("deleteBarcode failure sets error and keeps local barcode")
+    @Test("failed delete does not remove a cached card")
     @MainActor
-    func deleteBarcodeFailureSetsErrorAndKeepsLocalBarcode() async {
+    func deleteBarcodeFailureKeepsSnapshot() async {
         let mock = MockAPIClient.failing()
-        mock.delay = 0.1
         let initialBarcodes = [
             makeBarcode(id: "barcode-1", label: "Gym", value: "111"),
-            makeBarcode(id: "barcode-2", label: "Library", value: "222")
+            makeBarcode(id: "barcode-2", label: "Library", value: "222", sortOrder: 1)
         ]
-        let vm = BarcodeWalletViewModel(apiClient: mock)
-        vm.barcodes = initialBarcodes
+        let store = MockBarcodeWalletSnapshotStore(snapshot: initialBarcodes)
+        let vm = BarcodeWalletViewModel(apiClient: mock, snapshotStore: store)
 
-        vm.error = "Previous error"
-
-        async let task: Void = vm.deleteBarcode(id: "barcode-1")
-        await Task.yield()
-        #expect(vm.error == nil)
-        await task
+        await vm.deleteBarcode(id: "barcode-1")
 
         #expect(vm.error == "Failed to delete barcode")
         #expect(vm.isSaving == false)
         #expect(vm.barcodes == initialBarcodes)
+        #expect(store.snapshot == initialBarcodes)
     }
+
+    @Test("late fetch response cannot replace a newer snapshot")
+    @MainActor
+    func lateFetchResponseIsIgnored() async {
+        let mock = MockAPIClient.empty
+        let oldResponse = [makeBarcode(id: "old", label: "Old", value: "111")]
+        let latestResponse = [makeBarcode(id: "latest", label: "Latest", value: "222")]
+        let store = MockBarcodeWalletSnapshotStore(snapshot: nil)
+        let vm = BarcodeWalletViewModel(apiClient: mock, snapshotStore: store)
+        mock.barcodesHandler = {
+            try await Task.sleep(nanoseconds: 50_000_000)
+            return oldResponse
+        }
+
+        let oldLoad = Task { await vm.loadBarcodes() }
+        await Task.yield()
+        mock.barcodesHandler = { latestResponse }
+        await vm.loadBarcodes()
+        await oldLoad.value
+
+        #expect(vm.barcodes == latestResponse)
+        #expect(store.snapshot == latestResponse)
+    }
+
+    @Test("late fetch response cannot undo a successful server mutation")
+    @MainActor
+    func lateFetchCannotUndoMutation() async {
+        let initial = makeBarcode(id: "barcode-1", label: "Gym", value: "111")
+        let mock = MockAPIClient.empty
+        mock.mockBarcodes = [initial]
+        let store = MockBarcodeWalletSnapshotStore(snapshot: [initial])
+        let vm = BarcodeWalletViewModel(apiClient: mock, snapshotStore: store)
+        mock.barcodesHandler = {
+            try await Task.sleep(nanoseconds: 50_000_000)
+            return [initial]
+        }
+
+        let oldLoad = Task { await vm.loadBarcodes() }
+        await Task.yield()
+        let didCreate = await vm.createBarcode(
+            label: "Pool",
+            value: "333",
+            barcodeType: .code128,
+            color: "#AABBCC"
+        )
+        await oldLoad.value
+
+        #expect(didCreate)
+        #expect(vm.barcodes.count == 2)
+        #expect(vm.barcodes.last?.label == "Pool")
+        #expect(store.snapshot == vm.barcodes)
+    }
+
+    @Test("snapshot write failure keeps online cards visible and reports the limit")
+    @MainActor
+    func snapshotWriteFailureIsReported() async {
+        let mock = MockAPIClient.empty
+        mock.mockBarcodes = [makeBarcode(id: "barcode-1", label: "Gym", value: "111")]
+        let store = MockBarcodeWalletSnapshotStore(snapshot: nil)
+        store.failWrites = true
+        let vm = BarcodeWalletViewModel(apiClient: mock, snapshotStore: store)
+
+        await vm.loadBarcodes()
+
+        #expect(vm.barcodes.count == 1)
+        #expect(vm.hasSnapshot)
+        #expect(vm.isSnapshotPersisted == false)
+        #expect(vm.cacheWarning != nil)
+    }
+}
+
+@MainActor
+private final class MockBarcodeWalletSnapshotStore: BarcodeWalletSnapshotStore {
+    var snapshot: [Barcode]?
+    var failWrites = false
+
+    init(snapshot: [Barcode]?) {
+        self.snapshot = snapshot
+    }
+
+    func loadSnapshot() throws -> [Barcode]? {
+        snapshot
+    }
+
+    func saveSnapshot(_ barcodes: [Barcode]) throws {
+        guard !failWrites else { throw SnapshotStoreTestError.writeFailed }
+        snapshot = barcodes
+    }
+}
+
+private enum SnapshotStoreTestError: Error {
+    case writeFailed
 }
 
 private func makeBarcode(

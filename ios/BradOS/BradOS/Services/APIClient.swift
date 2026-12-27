@@ -89,7 +89,7 @@ final class APIClient: APIClientProtocol {
             self.session = URLSession(configuration: config)
         }
 
-        DebugLogger.info("Initialized with baseURL: \(configuration.baseURL.absoluteString)", attributes: ["source": "APIClient"])
+        DebugLogger.info("Initialized API client", attributes: ["source": "APIClient"])
 
         self.decoder = JSONDecoder()
         self.decoder.dateDecodingStrategy = .custom { decoder in
@@ -229,6 +229,10 @@ final class APIClient: APIClientProtocol {
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if Self.isBarcodeWalletPath(path) {
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        }
         return request
     }
 
@@ -238,11 +242,10 @@ final class APIClient: APIClientProtocol {
         var request = request
         let requestStart = CFAbsoluteTimeGetCurrent()
         let method = request.httpMethod ?? "?"
-        let urlString = request.url?.absoluteString ?? "?"
         let path = request.url?.path ?? "?"
         let span = DebugTracing.startSpan("\(method) \(path)", kind: .client, attributes: [
             "http.method": method,
-            "http.url": urlString
+            "http.target": path
         ])
         let appCheckStart = CFAbsoluteTimeGetCurrent()
 
@@ -265,13 +268,13 @@ final class APIClient: APIClientProtocol {
                 request.setValue(token.token, forHTTPHeaderField: "X-Firebase-AppCheck")
             } catch {
                 // Log warning but continue - server will reject if enforcement is on
-                DebugLogger.error("Failed to get App Check token: \(error.localizedDescription)", attributes: ["source": "APIClient"])
+                DebugLogger.error("Failed to get App Check token", attributes: ["source": "APIClient"])
             }
         }
         let appCheckMs = Int((CFAbsoluteTimeGetCurrent() - appCheckStart) * 1000)
         span.setAttribute(key: "app_check.elapsed_ms", value: "\(appCheckMs)")
 
-        DebugLogger.info("\(method) \(urlString)", attributes: ["source": "APIClient"])
+        DebugLogger.info("\(method) \(path)", attributes: ["source": "APIClient"])
         do {
             let (data, response) = try await session.data(for: request)
             let totalMs = Int((CFAbsoluteTimeGetCurrent() - requestStart) * 1000)
@@ -284,9 +287,14 @@ final class APIClient: APIClientProtocol {
             span.end()
             return (data, response)
         } catch {
-            span.setError(error)
+            if Self.isBarcodeWalletRequest(request, baseURL: configuration.baseURL) {
+                span.setAttribute(key: "error.type", value: "network")
+                DebugLogger.error("Barcode wallet request failed", attributes: ["source": "APIClient"])
+            } else {
+                span.setError(error)
+                DebugLogger.error("Network request failed", attributes: ["source": "APIClient"])
+            }
             span.end()
-            DebugLogger.error("Network error: \(error.localizedDescription)", attributes: ["source": "APIClient"])
             throw APIError.network(error)
         }
     }
@@ -295,7 +303,8 @@ final class APIClient: APIClientProtocol {
         let cacheKey = request.url?.absoluteString ?? ""
 
         // Check cache for GET requests
-        if cacheTTL != nil, !cacheKey.isEmpty, let cached = responseCache.get(cacheKey) {
+        let isBarcodeWalletRequest = Self.isBarcodeWalletRequest(request, baseURL: configuration.baseURL)
+        if !isBarcodeWalletRequest, cacheTTL != nil, !cacheKey.isEmpty, let cached = responseCache.get(cacheKey) {
             do {
                 let apiResponse = try decoder.decode(APIResponse<T>.self, from: cached)
                 DebugLogger.info("CACHE HIT \(request.url?.path ?? "")", attributes: ["source": "APIClient"])
@@ -309,7 +318,7 @@ final class APIClient: APIClientProtocol {
         try validateResponse(data: data, response: response)
 
         // Cache successful GET response
-        if let ttl = cacheTTL, !cacheKey.isEmpty {
+        if !isBarcodeWalletRequest, let ttl = cacheTTL, !cacheKey.isEmpty {
             responseCache.set(cacheKey, data: data, ttl: ttl)
         }
 
@@ -317,6 +326,10 @@ final class APIClient: APIClientProtocol {
             let apiResponse = try decoder.decode(APIResponse<T>.self, from: data)
             return apiResponse.data
         } catch let decodingError {
+            if isBarcodeWalletRequest {
+                DebugLogger.error("Failed to decode barcode wallet response", attributes: ["source": "APIClient"])
+                throw APIError(code: .decodingError, message: "Failed to decode barcode response")
+            }
             // Log the raw response for debugging
             if let jsonString = String(data: data, encoding: .utf8) {
                 DebugLogger.error("Failed to decode response: \(jsonString)", attributes: ["source": "APIClient"])
@@ -330,7 +343,8 @@ final class APIClient: APIClientProtocol {
         let cacheKey = request.url?.absoluteString ?? ""
 
         // Check cache for GET requests
-        if cacheTTL != nil, !cacheKey.isEmpty, let cached = responseCache.get(cacheKey) {
+        let isBarcodeWalletRequest = Self.isBarcodeWalletRequest(request, baseURL: configuration.baseURL)
+        if !isBarcodeWalletRequest, cacheTTL != nil, !cacheKey.isEmpty, let cached = responseCache.get(cacheKey) {
             do {
                 let apiResponse = try decoder.decode(APIResponse<T?>.self, from: cached)
                 DebugLogger.info("CACHE HIT \(request.url?.path ?? "")", attributes: ["source": "APIClient"])
@@ -344,7 +358,7 @@ final class APIClient: APIClientProtocol {
         try validateResponse(data: data, response: response)
 
         // Cache successful GET response
-        if let ttl = cacheTTL, !cacheKey.isEmpty {
+        if !isBarcodeWalletRequest, let ttl = cacheTTL, !cacheKey.isEmpty {
             responseCache.set(cacheKey, data: data, ttl: ttl)
         }
 
@@ -353,8 +367,22 @@ final class APIClient: APIClientProtocol {
             let apiResponse = try decoder.decode(APIResponse<T?>.self, from: data)
             return apiResponse.data
         } catch {
+            if isBarcodeWalletRequest {
+                throw APIError(code: .decodingError, message: "Failed to decode barcode response")
+            }
             throw APIError.decoding(error)
         }
+    }
+
+    private static func isBarcodeWalletPath(_ path: String) -> Bool {
+        path == "/barcodes" || path.hasPrefix("/barcodes/")
+    }
+
+    private static func isBarcodeWalletRequest(_ request: URLRequest, baseURL: URL) -> Bool {
+        guard let requestPath = request.url?.path else { return false }
+        let basePath = baseURL.path.hasSuffix("/") ? String(baseURL.path.dropLast()) : baseURL.path
+        let walletPath = basePath.isEmpty ? "/barcodes" : "\(basePath)/barcodes"
+        return requestPath == walletPath || requestPath.hasPrefix("\(walletPath)/")
     }
 
     func validateResponse(data: Data, response: URLResponse) throws {
