@@ -527,20 +527,21 @@ final class SyntheticFixtureStore: @unchecked Sendable {
 
 private extension SyntheticFixtureStore {
     func healthResponse(method: String, path: String, request: URLRequest) throws -> any Encodable {
+        let isEmpty = healthHistoryIsEmpty
         switch (method, path) {
         case ("GET", "/health-sync/hrv"):
-            return healthHistoryIsEmpty ? [HRVHistoryEntry]() : Self.hrvHistory()
+            return isEmpty ? [HRVHistoryEntry]() : Self.hrvHistory()
         case ("GET", "/health-sync/rhr"):
-            return healthHistoryIsEmpty ? [RHRHistoryEntry]() : Self.rhrHistory()
+            return isEmpty ? [RHRHistoryEntry]() : Self.rhrHistory()
         case ("GET", "/health-sync/sleep"):
-            return healthHistoryIsEmpty ? [SleepHistoryEntry]() : Self.sleepHistory()
+            return isEmpty ? [SleepHistoryEntry]() : Self.sleepHistory()
         case ("GET", "/health-sync/weight"):
             if Self.includesDaysQuery(in: request) {
-                return healthHistoryIsEmpty ? [WeightHistoryEntry]() : Self.weightHistory()
+                return isEmpty ? [WeightHistoryEntry]() : Self.weightHistory()
             }
-            return healthHistoryIsEmpty ? Optional<WeightHistoryEntry>.none : Self.weightHistory().last
+            return isEmpty ? Optional<WeightHistoryEntry>.none : Self.weightHistory().last
         case ("GET", "/health-sync/recovery"):
-            return healthHistoryIsEmpty ? Optional<SyntheticRecoverySnapshot>.none : Self.recoverySnapshot()
+            return isEmpty ? Optional<SyntheticRecoverySnapshot>.none : Self.recoverySnapshot()
         default:
             throw URLError(.unsupportedURL)
         }
