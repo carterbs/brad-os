@@ -107,15 +107,18 @@ fn stdio_negotiates_and_denies_unbound_or_arbitrary_input() {
 }
 
 fn init_repo(repo: &Path) {
-    let git = |args: &[&str]| {
-        assert!(Command::new("/usr/bin/git")
+    git_output(
+        Command::new("/usr/bin/git")
             .current_dir(repo)
-            .args(args)
-            .status()
-            .unwrap()
-            .success())
-    };
-    git(&["init", "-q"]);
+            .args(["init", "-q"]),
+        "init",
+    )
+    .unwrap();
+    stage_inputs(repo);
+    fs::write(repo.join("explore-run"), "").unwrap();
+}
+
+fn stage_inputs(repo: &Path) {
     for file in [
         "ios/BradOS/a",
         "packages/functions/b",
@@ -128,8 +131,13 @@ fn init_repo(repo: &Path) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, "{}").unwrap();
     }
-    git(&["add", "."]);
-    fs::write(repo.join("explore-run"), "").unwrap();
+    git_output(
+        Command::new("/usr/bin/git")
+            .current_dir(repo)
+            .args(["add", "."]),
+        "stage",
+    )
+    .unwrap();
 }
 
 #[test]
@@ -222,8 +230,13 @@ fn sandbox_mcp() {
     let work = var("VM_WORK");
     let artifacts = work.join("diagnostics");
     fs::create_dir(&artifacts).unwrap();
-    let mut command = if let Ok(tree) = std::env::var("VM_CANDIDATE_TREE") {
-        let head = std::env::var("VM_CANDIDATE_HEAD").unwrap();
+    let tree = std::env::var("VM_CANDIDATE_TREE").ok();
+    let head = if tree.is_some() {
+        Some(std::env::var("VM_CANDIDATE_HEAD").unwrap())
+    } else {
+        std::env::var("VM_WORKER_HEAD").ok()
+    };
+    let mut command = if let Some(head) = head {
         crate::factory::vm::registration::worker_command(
             &lab,
             "profile1",
@@ -233,7 +246,7 @@ fn sandbox_mcp() {
             1,
             &head,
             lease.credential(),
-            Some(&tree),
+            tree.as_deref(),
         )
         .unwrap()
     } else {
@@ -464,6 +477,45 @@ fn run_mcp_canary(mut send: impl FnMut(Value) -> Value, artifacts: &Path) {
 }
 
 #[test]
+fn assigned_startup_keeps_polling_one_guest_until_the_first_frame() {
+    let (_dir, assignment) = checkout::tests::job();
+    let root = assignment.root.clone();
+    stage_inputs(&root.join("worktree"));
+    fs::write(root.join("explore-run"), "").unwrap();
+    let lease = integration::synthetic_lease(&root, "assigned".into());
+    let mut client = Client::new(lease.credential().into(), root.clone());
+    client.assignment = Some((assignment, File::open(&root).unwrap()));
+    assert_eq!(
+        client.call("simulator_start", json!({})).unwrap()["content"][0]["text"],
+        "starting"
+    );
+    let s = client.active.as_mut().unwrap();
+    let pending = s.wait_for_startup(Some(Instant::now()), || false).unwrap();
+    assert_eq!(pending["isError"], false);
+    assert!(pending["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("simulator_inspect"));
+    // A startup probe can fail while the guest is still building.
+    s.probe = Some(thread::spawn(|| Err(Error::other("private diagnostic"))));
+    let mut call = |op| client.call(op, json!({})).unwrap();
+    let retry = call("simulator_inspect");
+    assert!(retry["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("simulator_status"));
+    assert!(!retry.to_string().contains("private diagnostic"));
+    assert_eq!(call("simulator_status")["content"][0]["text"], "starting");
+    let inspect = call("simulator_inspect");
+    assert_eq!(inspect["content"][1]["type"], "image", "{inspect}");
+    assert_eq!(call("simulator_status")["content"][0]["text"], "active");
+    assert_eq!(call("simulator_stop")["content"][0]["text"], "closed");
+    let ops = fs::read_to_string(root.join("operations")).unwrap();
+    assert_eq!(ops.matches("clone ").count(), 1);
+    assert_eq!(ops.matches("--guest-step 0").count(), 1);
+}
+
+#[test]
 fn separate_connections_cannot_retarget_or_close_a_peer() {
     let root = tempfile::tempdir().unwrap();
     let repo = root.path();
@@ -528,6 +580,17 @@ fn inactive_worker_reports_end_without_revealing_local_errors() {
     }
     let reply = client.call("simulator_status", json!({})).unwrap();
     assert_eq!(reply["content"][0]["text"], "ended");
+    let ended = client
+        .active
+        .as_ref()
+        .unwrap()
+        .wait_for_startup(Some(Instant::now()), || false)
+        .unwrap();
+    assert_eq!(ended["isError"], true);
+    assert!(ended["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("ended"));
     assert_eq!(
         client.call("simulator_stop", json!({})).unwrap()["isError"],
         false
