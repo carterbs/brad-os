@@ -114,10 +114,14 @@ struct WorkoutView: View {
                 )
             }
         }
-        .onChange(of: workout) { _, currentWorkout in
+        .onChange(of: watchWorkoutController.isWritingSets(for: workoutId) ? nil : workout) { _, currentWorkout in
             if let currentWorkout, currentWorkout.status == .inProgress {
                 watchWorkoutController.sendWorkoutContext(from: currentWorkout)
             }
+        }
+        .onChange(of: watchWorkoutController.completedWorkout) { _, completedWorkout in
+            guard let completedWorkout else { return }
+            showCompletedWorkout(completedWorkout)
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
             restTimer.handleForeground()

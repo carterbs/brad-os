@@ -100,31 +100,30 @@ extension WorkoutView {
     }
 
     func completeWorkout() async {
-        guard !isCompleting, !isSkipping,
+        guard !isCompleting, !isSkipping, !watchWorkoutController.isWritingSets(for: workoutId),
               let currentWorkout = workout,
               currentWorkout.id == workoutId,
               currentWorkout.status == .inProgress else { return }
 
         isCompleting = true
+        defer { isCompleting = false }
 
         do {
-            // Preserve planDayName since the complete API doesn't return it
-            let existingPlanDayName = currentWorkout.planDayName
-            var completedWorkout = try await apiClient.completeWorkout(id: workoutId)
-            completedWorkout.planDayName = existingPlanDayName
-            workout = completedWorkout
-            watchWorkoutController.sendWorkoutElapsedState(from: completedWorkout)
-
+            let completed = try await watchWorkoutController.completeWorkout(id: workoutId, apiClient: apiClient)
+            showCompletedWorkout(completed)
             try? await watchWorkoutController.endWorkout()
-
-            dismissRestTimer()
-            stateManager.clearState(for: workoutId)
-            showingStretchPrompt = true
         } catch {
             DebugLogger.error("Failed to complete workout: \(error)", attributes: ["source": "WorkoutView"])
         }
+    }
 
-        isCompleting = false
+    func showCompletedWorkout(_ completed: Workout) {
+        guard completed.id == workoutId, workout?.status == .inProgress else { return }
+        var completedWorkout = completed
+        completedWorkout.planDayName = completed.planDayName ?? workout?.planDayName
+        workout = completedWorkout
+        showingTimerOverlay = false
+        showingStretchPrompt = true
     }
 
     func skipWorkout() async {
@@ -134,7 +133,7 @@ extension WorkoutView {
         do {
             // Preserve planDayName since the skip API doesn't return it
             let existingPlanDayName = workout?.planDayName
-            var skippedWorkout = try await apiClient.skipWorkout(id: workoutId)
+            var skippedWorkout = try await watchWorkoutController.skipWorkout(id: workoutId, apiClient: apiClient)
             skippedWorkout.planDayName = existingPlanDayName
             workout = skippedWorkout
             watchWorkoutController.sendWorkoutElapsedState(from: skippedWorkout)
@@ -154,6 +153,10 @@ extension WorkoutView {
     // MARK: - Set Actions
 
     func logSet(_ set: WorkoutSet, exercise: WorkoutExercise) async {
+        guard !isCompleting, !isSkipping, workout?.status == .inProgress,
+              watchWorkoutController.beginSetWrite(workoutId: workoutId, itemId: set.id) else { return }
+        defer { watchWorkoutController.endSetWrite(workoutId: workoutId, itemId: set.id) }
+
         let editState = localSetEdits[set.id]
         let weight = editState?.weight ?? set.targetWeight
         let reps = Int(editState?.reps ?? Double(set.targetReps))
@@ -165,11 +168,13 @@ extension WorkoutView {
         stateManager.updateCurrentExercise(exerciseId: exercise.exerciseId)
         stateManager.updateSet(setId: set.id, reps: reps, weight: weight, status: .completed)
 
-        // Start rest timer
-        startRestTimer(targetSeconds: exercise.restSeconds, exerciseId: set.exerciseId, setNumber: set.setNumber)
-
         do {
             _ = try await apiClient.logSet(id: set.id, actualReps: reps, actualWeight: weight)
+            if workout?.hasFinishedSets == true {
+                dismissRestTimer()
+            } else {
+                startRestTimer(targetSeconds: exercise.restSeconds, exerciseId: set.exerciseId, setNumber: set.setNumber)
+            }
             // Remove from local edits after successful log
             localSetEdits.removeValue(forKey: set.id)
             stateManager.removePendingEdit(setId: set.id)
@@ -203,6 +208,9 @@ extension WorkoutView {
     }
 
     func unlogSet(_ set: WorkoutSet) async {
+        guard !isCompleting, !isSkipping, watchWorkoutController.beginSetWrite(workoutId: workoutId, itemId: set.id) else { return }
+        defer { watchWorkoutController.endSetWrite(workoutId: workoutId, itemId: set.id) }
+
         // Optimistic update
         updateSetInWorkout(setId: set.id, status: .pending, actualWeight: nil, actualReps: nil)
 
@@ -221,12 +229,18 @@ extension WorkoutView {
     }
 
     func skipSet(_ set: WorkoutSet) async {
+        guard !isCompleting, !isSkipping, watchWorkoutController.beginSetWrite(workoutId: workoutId, itemId: set.id) else { return }
+        defer { watchWorkoutController.endSetWrite(workoutId: workoutId, itemId: set.id) }
+
         stateManager.updateCurrentExercise(exerciseId: set.exerciseId)
         // Optimistic update
         updateSetInWorkout(setId: set.id, status: .skipped, actualWeight: nil, actualReps: nil)
 
         do {
             _ = try await apiClient.skipSet(id: set.id)
+            if workout?.hasFinishedSets == true {
+                dismissRestTimer()
+            }
         } catch {
             // Rollback
             updateSetInWorkout(setId: set.id, status: .pending, actualWeight: nil, actualReps: nil)
@@ -235,6 +249,9 @@ extension WorkoutView {
     }
 
     func addSet(exerciseId: String) async {
+        guard watchWorkoutController.beginSetWrite(workoutId: workoutId, itemId: exerciseId) else { return }
+        defer { watchWorkoutController.endSetWrite(workoutId: workoutId, itemId: exerciseId) }
+
         do {
             let result = try await apiClient.addSet(workoutId: workoutId, exerciseId: exerciseId)
             if let newSet = result.currentWorkoutSet {
@@ -246,6 +263,9 @@ extension WorkoutView {
     }
 
     func removeSet(exerciseId: String) async {
+        guard watchWorkoutController.beginSetWrite(workoutId: workoutId, itemId: exerciseId) else { return }
+        defer { watchWorkoutController.endSetWrite(workoutId: workoutId, itemId: exerciseId) }
+
         do {
             _ = try await apiClient.removeSet(workoutId: workoutId, exerciseId: exerciseId)
             removeLastPendingSetFromExercise(exerciseId: exerciseId)

@@ -32,6 +32,8 @@ class WorkoutManager: NSObject, ObservableObject {
     @Published var restTimerNow = Date()
     @Published var workoutElapsedState: WorkoutElapsedState?
     @Published var workoutElapsedNow = Date()
+    @Published var isCompletingWorkout = false
+    @Published var workoutCompletionError: String?
 
     // MARK: - Private Properties
 
