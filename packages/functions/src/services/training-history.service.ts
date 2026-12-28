@@ -1,0 +1,218 @@
+import { getFirestoreDb, type Firestore } from '../firebase.js';
+import {
+  MesocycleRepository,
+  WorkoutRepository,
+  StretchSessionRepository,
+  PlanDayRepository,
+  MeditationSessionRepository,
+  CyclingActivityRepository,
+} from '../repositories/index.js';
+import { IntervalsCalendarRepository } from '../repositories/intervals-calendar.repository.js';
+import { TrainingRepository } from '../repositories/training.repository.js';
+import type {
+  IntervalsPlannedRide,
+  IntervalsCalendarCache,
+} from '../types/intervals-calendar.js';
+import type {
+  TrainingPlan,
+  Session,
+  TrainingHistory,
+} from '../types/training.js';
+import {
+  calculateTraining,
+  dayAt,
+  deadline,
+  offsetDay,
+  matchRides,
+} from './training.service.js';
+
+const owner = 'default-user';
+async function rideData(
+  db: Firestore,
+  user: string
+): Promise<{ plans: TrainingPlan[]; sessions: Session[] }> {
+  const [history, stored, rides] = await Promise.all([
+    new TrainingRepository(db).history(user),
+    new IntervalsCalendarRepository(db).read(user),
+    new CyclingActivityRepository(db).findAllByUser(user),
+  ]);
+  const byId = new Map(
+    [...(stored.cache?.events ?? []), ...history].map((event) => [
+      event.providerId,
+      event,
+    ])
+  );
+  const external = new Map<string, string>();
+  // Legacy imports can have several document IDs for one Strava activity.
+  // Prefer the same representative even if Firestore returns ties in another order.
+  const aliases = new Map<string, string>();
+  const byStravaId = new Map<number, string>();
+  const sessions: Session[] = [];
+  for (const r of rides.sort((a, b) => a.id.localeCompare(b.id))) {
+    if (r.durationMinutes <= 0) continue;
+    const previous =
+      r.stravaId === undefined ? undefined : byStravaId.get(r.stravaId);
+    const id = previous ?? 'ride-' + r.id;
+    aliases.set(r.id, id);
+    if (r.stravaId !== undefined) {
+      byStravaId.set(r.stravaId, id);
+      external.set(String(r.stravaId), id);
+    }
+    const intervals = r.sourceIdentities?.['intervals'];
+    if (intervals !== undefined) external.set(intervals, id);
+    if (previous !== undefined) continue;
+    sessions.push({
+      id,
+      kind: 'ride',
+      name: r.name ?? 'Ride',
+      date: dayAt(new Date(r.date)),
+      time: r.date,
+      minutes: r.durationMinutes,
+    });
+  }
+  const plans = Array.from(byId.values(), (p): TrainingPlan => {
+    const confirmation = stored.confirmations[p.providerId];
+    const confirmedId =
+      confirmation?.eventDate === p.date
+        ? aliases.get(confirmation.activityId)
+        : external.get(p.pairedActivityId ?? '');
+    return {
+      id: p.providerId,
+      kind: 'ride',
+      name: p.title,
+      date: p.date,
+      minutes: p.durationMinutes,
+      confirmedId,
+    };
+  });
+  return { plans, sessions };
+}
+
+export async function archiveCalendar(
+  user: string,
+  cache: IntervalsCalendarCache
+): Promise<void> {
+  await new TrainingRepository(getFirestoreDb()).archive(
+    user,
+    cache,
+    dayAt(new Date(cache.fetchedAt))
+  );
+}
+
+export async function autoLink(
+  user: string,
+  events: IntervalsPlannedRide[]
+): Promise<IntervalsPlannedRide[]> {
+  if (!events.some((e) => e.date <= dayAt(new Date()))) return events;
+  const { plans, sessions } = await rideData(getFirestoreDb(), user);
+  const matches = matchRides(plans, sessions);
+  return events.map((event) => {
+    const activity = matches.get(event.providerId);
+    return activity === undefined
+      ? event
+      : { ...event, confirmedActivityId: activity.id.slice(5) };
+  });
+}
+
+async function recovery(
+  db: Firestore,
+  range: { from: string; to: string }
+): Promise<Session[]> {
+  const bounds = [offsetDay(range.from, -1), offsetDay(range.to, 1)] as const;
+  const [stretches, meditations] = await Promise.all([
+    new StretchSessionRepository(db).findInDateRange(...bounds),
+    new MeditationSessionRepository(db).findInDateRange(...bounds),
+  ]);
+  return [
+    ...stretches.map(
+      (x): Session => ({
+        id: 'stretch-' + x.id,
+        kind: 'stretch',
+        name: 'Stretching',
+        time: x.completedAt,
+        date: dayAt(new Date(x.completedAt)),
+        minutes: Math.round(x.totalDurationSeconds / 60),
+      })
+    ),
+    ...meditations.map(
+      (x): Session => ({
+        id: 'meditation-' + x.id,
+        kind: 'meditation',
+        name: 'Meditation',
+        time: x.completedAt,
+        date: dayAt(new Date(x.completedAt)),
+        minutes: Math.round(x.actualDurationSeconds / 60),
+      })
+    ),
+  ];
+}
+
+export async function readTraining(range?: {
+  from: string;
+  to: string;
+}): Promise<TrainingHistory> {
+  const db = getFirestoreDb();
+  const now = new Date();
+  const [workouts, cycles, days, { plans, sessions }, verifiedThrough, other] =
+    await Promise.all([
+      new WorkoutRepository(db).findAll(),
+      new MesocycleRepository(db).findAll(),
+      new PlanDayRepository(db).findAll(),
+      rideData(db, owner),
+      new TrainingRepository(db).verifiedThrough(),
+      range ? recovery(db, range) : [],
+    ]);
+  const names = new Map(days.map((d) => [d.id, d.name]));
+  const cancelled = new Map(
+    cycles
+      .filter((c) => c.status === 'cancelled')
+      .map((c) => [c.id, dayAt(new Date(c.updated_at))])
+  );
+  for (const w of workouts) {
+    const stop = cancelled.get(w.mesocycle_id);
+    if (stop && stop <= w.scheduled_date && w.status !== 'completed') continue;
+    const plan: TrainingPlan = {
+      id: 'lift-' + w.id,
+      kind: 'lift',
+      name: w.plan_day_snapshot?.name ?? names.get(w.plan_day_id) ?? 'Lift',
+      date: w.scheduled_date.slice(0, 10),
+      skipped: w.status === 'skipped',
+    };
+    plans.push(plan);
+    if (w.status !== 'completed') continue;
+    const time = w.completed_at;
+    const minutes =
+      time && w.started_at
+        ? Math.round((Date.parse(time) - Date.parse(w.started_at)) / 60000)
+        : undefined;
+    sessions.push({
+      id: plan.id,
+      kind: 'lift',
+      name: plan.name,
+      time: time ?? undefined,
+      minutes,
+      date: time ? dayAt(new Date(time)) : plan.date,
+    });
+  }
+  const history = calculateTraining({
+    plans,
+    sessions,
+    today: dayAt(now),
+    closedThrough: deadline(now),
+    verifiedThrough,
+  });
+  for (const item of other)
+    history.entries.push({
+      ...item,
+      status: 'completed',
+      adherence: 'excluded',
+      credit: 0,
+      reason: 'Calendar only',
+    });
+  history.entries.sort(
+    (a, b) =>
+      a.date.localeCompare(b.date) ||
+      (a.time ?? 'Z').localeCompare(b.time ?? 'Z')
+  );
+  return history;
+}

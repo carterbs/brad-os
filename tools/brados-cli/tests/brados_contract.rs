@@ -748,3 +748,35 @@ fn plan_day_file_round_trip_and_validation() {
             .success());
     }
 }
+
+#[test]
+fn training_reads_return_server_values() {
+    for (args, path) in [
+        (vec!["training", "consistency"], "/training/consistency"),
+        (
+            vec![
+                "training",
+                "calendar",
+                "--from",
+                "2026-06-18",
+                "--to",
+                "2026-06-18",
+            ],
+            "/training/calendar?from=2026-06-18&to=2026-06-18",
+        ),
+    ] {
+        let (url, server) = spawn_json_server(vec![
+            r#"{"success":true,"data":{"current":9,"revision":"late"}}"#.to_string(),
+        ]);
+        let output = brados_bin()
+            .args(args)
+            .env("BRADOS_API_URL", url)
+            .env("BRADOS_APPCHECK_TOKEN", "test")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output.stderr);
+        assert!(String::from_utf8(output.stdout).unwrap().contains("late"));
+        let requests = server.join().unwrap();
+        assert_eq!(requests[0].path, path);
+    }
+}

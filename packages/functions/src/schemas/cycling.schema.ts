@@ -146,6 +146,7 @@ export const cyclingActivityIdentityEvidenceSchema = z.object({
 });
 
 const cyclingActivityBaseSchema = z.object({
+  name: z.string().max(256).optional(),
   stravaId: z.number().int().positive().optional(),
   sourceRecordId: z.string().min(1).optional(),
   userId: z.string().min(1).optional(),

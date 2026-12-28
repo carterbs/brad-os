@@ -77,6 +77,7 @@ final class SyntheticFixtureStore: @unchecked Sendable {
     }
 
     private func responseData(method: String, path: String, request: URLRequest) throws -> any Encodable {
+        if method == "GET", let fixture = Self.trainingResponse(path) { return fixture }
         if path.hasPrefix("/workouts/") || path.hasPrefix("/workout-sets/") {
             return try workoutResponse(method: method, path: path, request: request)
         }
@@ -86,9 +87,7 @@ final class SyntheticFixtureStore: @unchecked Sendable {
         if path.hasPrefix("/health-sync/") {
             return try healthResponse(method: method, path: path, request: request)
         }
-        if path.hasPrefix("/cycling/") {
-            return try cyclingResponse(method: method, path: path)
-        }
+        if path.hasPrefix("/cycling/") { return try cyclingResponse(method: method, path: path) }
         return try auxiliaryResponse(method: method, path: path)
     }
 
@@ -600,8 +599,9 @@ extension SyntheticFixtureStore {
         return PreviousExerciseSession(
             exerciseId: exerciseId,
             workoutId: "synthetic-previous-workout",
-            completedAt: previousDate,
-            scheduledDate: previousDate,
+            completedAt: nil,
+            startedAt: previousDate,
+            scheduledDate: Calendar.current.startOfDay(for: previousDate),
             sets: [
                 PreviousExerciseSet(setNumber: 1, status: .completed, actualWeight: 130.5, actualReps: 10),
                 PreviousExerciseSet(setNumber: 2, status: .skipped, actualWeight: nil, actualReps: nil),

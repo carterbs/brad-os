@@ -132,7 +132,7 @@ struct PreviousExerciseSessionSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
                     if let session {
-                        Text("Completed \(session.sessionDate.formatted(date: .long, time: .omitted))")
+                        Text(session.sessionDate.formatted(date: .long, time: .omitted))
                             .font(.subheadline)
                             .foregroundColor(Theme.textSecondary)
                             .accessibilityIdentifier("previous-session-date")
@@ -147,22 +147,22 @@ struct PreviousExerciseSessionSheet: View {
                             comparisonRow(number: number, session: session)
                         }
                     } else if state.isLoading {
-                        ProgressView("Loading previous session…")
+                        ProgressView("Loading last logged sets…")
                             .frame(maxWidth: .infinity, minHeight: 120)
                     } else if state.isUnavailable {
                         ContentUnavailableView(
                             "Comparison unavailable",
                             systemImage: "arrow.clockwise.circle",
-                            description: Text("Previous-session history could not be loaded.")
+                            description: Text("Previous sets could not be loaded.")
                         )
                         Button("Try again", action: onRetry)
                             .buttonStyle(SecondaryButtonStyle())
                             .frame(minHeight: 44)
                     } else {
                         ContentUnavailableView(
-                            "No previous session",
+                            "No previous logged sets",
                             systemImage: "figure.strengthtraining.traditional",
-                            description: Text("There is no completed session for this exercise yet.")
+                            description: Text("No working sets have been logged for this exercise in a prior workout.")
                         )
                     }
                 }
@@ -170,7 +170,7 @@ struct PreviousExerciseSessionSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .background(Theme.Background.base)
-            .navigationTitle("Previous session")
+            .navigationTitle("Last logged sets")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -272,8 +272,8 @@ extension ExerciseCard {
         .accessibilityValue(isComparisonExpanded ? "Expanded" : "Collapsed")
         .accessibilityHint(
             dynamicTypeSize.isAccessibilitySize
-                ? "Opens the previous-session comparison in a sheet."
-                : "Shows the previous completed session beside today's sets."
+                ? "Opens the comparison in a sheet."
+                : "Shows the last logged sets beside today's sets."
         )
     }
 
@@ -348,22 +348,22 @@ extension ExerciseCard {
             guard let previousSet = session.latestRecordedSet,
                   let weight = previousSet.actualWeight,
                   let reps = previousSet.actualReps else {
-                return "Last completed: no sets recorded"
+                return "Last logged: no sets recorded"
             }
-            return "Last completed: \(formatWeight(weight)) lbs × \(reps) reps"
+            return "Last logged: \(formatWeight(weight)) lbs × \(reps) reps"
         }
         if previousSessionState.isUnavailable {
             if let lastSet {
-                return "Last completed: comparison unavailable; last recorded \(formatWeight(lastSet.weight)) lbs × \(lastSet.reps) reps"
+                return "Last logged: comparison unavailable; last recorded \(formatWeight(lastSet.weight)) lbs × \(lastSet.reps) reps"
             }
-            return "Last completed: comparison unavailable"
+            return "Last logged: comparison unavailable"
         }
         if previousSessionState.isLoading {
             return lastSet.map {
-                "Last completed: loading; last recorded \(formatWeight($0.weight)) lbs × \($0.reps) reps"
-            } ?? "Last completed: loading"
+                "Last logged: loading; last recorded \(formatWeight($0.weight)) lbs × \($0.reps) reps"
+            } ?? "Last logged: loading"
         }
-        return "Last completed: no previous session"
+        return "Last logged: no prior logged sets"
     }
 
     private var validPreviousSession: PreviousExerciseSession? {
@@ -393,13 +393,13 @@ extension ExerciseCard {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         } else if previousSessionState.isLoading {
-            Text("Loading previous session…")
+            Text("Loading last logged sets…")
                 .font(.caption)
                 .foregroundColor(Theme.textSecondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
         } else if previousSessionState.isUnavailable {
             VStack(alignment: .leading, spacing: Theme.Spacing.space1) {
-                Text("Previous-session comparison is unavailable.")
+                Text("Comparison unavailable.")
                     .font(.caption)
                     .foregroundColor(Theme.textSecondary)
                 Button("Try again", action: onRetryPreviousSession)
@@ -409,7 +409,7 @@ extension ExerciseCard {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         } else {
-            Text("No previous completed session for this exercise.")
+            Text("No prior logged sets for this exercise.")
                 .font(.caption)
                 .foregroundColor(Theme.textSecondary)
                 .frame(maxWidth: .infinity, alignment: .leading)

@@ -8,6 +8,9 @@ const mockTaskService = vi.hoisted(() => ({
   getStravaTaskStore: vi.fn(),
 }));
 
+const reconcile = vi.hoisted(() => vi.fn());
+vi.mock('../services/training-reconcile.service.js', () => ({ reconcileTraining: reconcile }));
+
 const mockProcessStravaActivityEvent = vi.hoisted(() => vi.fn());
 
 vi.mock('../services/strava-task.service.js', async (importOriginal) => {
@@ -59,6 +62,22 @@ describe('internal task handler', () => {
     store.complete.mockResolvedValue(undefined);
     store.fail.mockResolvedValue(undefined);
     mockProcessStravaActivityEvent.mockResolvedValue(undefined);
+  });
+
+  it('only verifies training in the authenticated task environment', async () => {
+    mockTaskService.verifyStravaTaskAuthorization.mockRejectedValueOnce(
+      new StravaTaskAuthenticationError('Missing task identity token', 'TASK_AUTH_MISSING', 401)
+    );
+    await request(internalTasksApp).post('/prod/training-reconcile').expect(401);
+    await request(internalTasksApp).post('/staging/training-reconcile').expect(404);
+    expect(reconcile).not.toHaveBeenCalled();
+    reconcile.mockImplementationOnce(async () => {
+      expect(getRequestEnvironment()).toBe('dev');
+      return '2026-06-19';
+    });
+    await request(internalTasksApp).post('/dev/training-reconcile').expect(200, {
+      success: true, data: { verifiedThrough: '2026-06-19' },
+    });
   });
 
   it('rejects requests without the exact authenticated task identity', async () => {

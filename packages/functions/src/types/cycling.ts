@@ -31,6 +31,7 @@ export interface CyclingActivityIdentityEvidence {
  * A cycling activity synced from Strava.
  */
 export interface CyclingActivity {
+  name?: string;
   id: string;
   /** Legacy Strava identifier. Non-Strava activities do not have one. */
   stravaId?: number;
@@ -70,7 +71,7 @@ export type CyclingActivityImport = Omit<CyclingActivity, 'id' | 'sourceIdentiti
 export type CyclingActivityUpdate = Partial<
   Pick<
     CyclingActivity,
-    'ef' | 'peak5MinPower' | 'peak20MinPower' | 'hrCompleteness'
+    'name' | 'ef' | 'peak5MinPower' | 'peak20MinPower' | 'hrCompleteness'
   >
 >;
 

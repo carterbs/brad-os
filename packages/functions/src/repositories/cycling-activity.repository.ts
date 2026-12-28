@@ -108,6 +108,7 @@ function activityDataFromImport(
   const data: Record<string, unknown> = {
     userId,
     date: activity.date,
+    ...(activity.name ? { name: activity.name } : {}),
     durationMinutes: activity.durationMinutes,
     avgPower: activity.avgPower,
     normalizedPower: activity.normalizedPower,
@@ -162,6 +163,7 @@ export class CyclingActivityRepository {
     return {
       id,
       stravaId: parsed.data.stravaId,
+      ...(parsed.data.name ? { name: parsed.data.name } : {}),
       userId: parsed.data.userId,
       date: parsed.data.date,
       durationMinutes: parsed.data.durationMinutes,
@@ -624,6 +626,7 @@ export class CyclingActivityRepository {
                 ? {
                     source: 'strava',
                     date: activity.date,
+                    ...(activity.name ? { name: activity.name } : {}),
                     durationMinutes: activity.durationMinutes,
                     type: activity.type,
                     ...(activity.distanceMeters === undefined ||

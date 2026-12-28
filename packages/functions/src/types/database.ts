@@ -183,7 +183,7 @@ export interface WorkoutExerciseWithSets extends WorkoutExercise {
 /**
  * A completed set row with workout context for exercise history.
  */
-/** One working-set position from the latest completed exercise session. */
+/** One working-set position from the latest logged exercise session. */
 export interface PreviousExerciseSet {
   set_number: number;
   status: WorkoutSetStatus;
@@ -191,11 +191,13 @@ export interface PreviousExerciseSet {
   actual_reps: number | null;
 }
 
-/** Read-only comparison data for the latest completed workout containing an exercise. */
+/** Read-only comparison data for the latest workout with logged sets for an exercise. */
 export interface PreviousExerciseSession {
   exercise_id: string;
   workout_id: string;
   completed_at: string | null;
+  /** Session date fallback when the workout has not been completed. */
+  started_at?: string | null;
   scheduled_date: string;
   sets: PreviousExerciseSet[];
 }
