@@ -12,6 +12,28 @@ enum WorkoutCommand: String, Codable {
 
 struct WatchWorkoutSummary: Codable {}
 
+@MainActor
+protocol WatchWorkoutSession: AnyObject {
+    var activationState: WCSessionActivationState { get }
+    var isReachable: Bool { get }
+    var isPaired: Bool { get }
+    var isWatchAppInstalled: Bool { get }
+
+    func sendMessage(
+        _ message: [String: Any],
+        replyHandler: (([String: Any]) -> Void)?,
+        errorHandler: ((Error) -> Void)?
+    )
+    func updateApplicationContext(_ applicationContext: [String: Any]) throws
+    func queueWorkoutCommand(_ message: [String: Any])
+}
+
+extension WCSession: WatchWorkoutSession {
+    func queueWorkoutCommand(_ message: [String: Any]) {
+        transferUserInfo(message)
+    }
+}
+
 // MARK: - WatchWorkoutController
 
 /// Controls workout session mirroring between iPhone and Apple Watch
@@ -29,20 +51,29 @@ class WatchWorkoutController: NSObject, ObservableObject {
 
     // MARK: - Private Properties
 
-    private var wcSession: WCSession?
+    private var wcSession: (any WatchWorkoutSession)?
+    private let defaults: UserDefaults
+    private var activeWorkoutContext: WatchWorkoutContext?
+    private var startingWatchWorkoutId: String?
     private var restTimerSnapshotProvider: (() -> RestTimerSnapshot)?
     private var applicationContextState = WorkoutApplicationContext.empty
     private let applicationContextStorageKey = "brad_os_phone_watch_application_context"
 
     // MARK: - Initialization
 
-    override init() {
+    override convenience init() {
+        self.init(defaults: .standard, session: nil)
+        setupWatchConnectivity()
+    }
+
+    init(defaults: UserDefaults, session: (any WatchWorkoutSession)?) {
+        self.defaults = defaults
+        wcSession = session
         super.init()
-        if let data = UserDefaults.standard.data(forKey: applicationContextStorageKey),
+        if let data = defaults.data(forKey: applicationContextStorageKey),
            let storedState = try? JSONDecoder().decode(WorkoutApplicationContext.self, from: data) {
             applicationContextState = storedState
         }
-        setupWatchConnectivity()
     }
 
     // MARK: - WatchConnectivity Setup
@@ -54,91 +85,77 @@ class WatchWorkoutController: NSObject, ObservableObject {
             return
         }
 
-        wcSession = WCSession.default
-        wcSession?.delegate = self
-        wcSession?.activate()
+        let session = WCSession.default
+        wcSession = session
+        session.delegate = self
+        session.activate()
 
         DebugLogger.info("WatchConnectivity session activating...", attributes: ["source": "WatchWorkoutController"])
     }
 
     // MARK: - Public Methods
 
-    /// Check if we can send messages to Watch right now
-    var canSendToWatch: Bool {
-        guard let session = wcSession else { return false }
-        return session.isReachable
+    private func startMirroredWorkout(session: any WatchWorkoutSession, workoutId: String) {
+        guard startingWatchWorkoutId == nil else { return }
+        startingWatchWorkoutId = workoutId
+        session.sendMessage(
+            ["command": WorkoutCommand.start.rawValue, "workoutId": workoutId],
+            replyHandler: { [weak self] reply in
+                let started = reply["success"] as? Bool == true
+                Task { @MainActor in
+                    self?.finishWatchStart(workoutId: workoutId, started: started)
+                }
+            },
+            errorHandler: { [weak self] error in
+                DebugLogger.error(
+                    "Failed to start Watch workout: \(error)",
+                    attributes: ["source": "WatchWorkoutController"]
+                )
+                Task { @MainActor in
+                    self?.finishWatchStart(workoutId: workoutId, started: false)
+                }
+            }
+        )
     }
 
-    /// Send start workout command to Apple Watch
-    /// The Watch will receive this and start tracking heart rate, calories, etc.
-    func startMirroredWorkout() async throws {
-        let session = try validatedSession()
-
-        let message = try buildCommandMessage(.start)
-
-        // If Watch is reachable, send interactive message
-        if session.isReachable {
-            do {
-                let reply = try await sendMessageAsync(
-                    session: session, message: message
-                )
-                if let success = reply["success"] as? Bool, success {
-                    isWorkoutActive = true
-                } else {
-                    let msg = reply["error"] as? String ?? "Unknown error"
-                    throw WatchWorkoutError.watchRejectedCommand(msg)
-                }
-            } catch {
-                throw WatchWorkoutError.messageFailed(error)
-            }
-        } else {
-            session.transferUserInfo(message)
-            isWorkoutActive = true
+    private func finishWatchStart(workoutId: String, started: Bool) {
+        startingWatchWorkoutId = nil
+        if applicationContextState.workoutElapsedState?.workoutId == workoutId,
+           applicationContextState.workoutElapsedState?.isActive == true {
+            isWorkoutActive = started
         }
     }
 
     /// Send end workout command to Apple Watch
     /// Watch will finish tracking and send back summary
     func endWorkout() async throws {
-        guard let session = wcSession else {
-            throw WatchWorkoutError.watchConnectivityNotAvailable
-        }
+        guard let session = wcSession, session.activationState == .activated,
+              session.isPaired, session.isWatchAppInstalled else { return }
+        guard isWorkoutActive || startingWatchWorkoutId != nil else { return }
 
-        let message = try buildCommandMessage(.end)
+        let message = ["command": WorkoutCommand.end.rawValue]
 
         if session.isReachable {
-            do {
-                _ = try await sendMessageAsync(
-                    session: session, message: message
-                )
-                isWorkoutActive = false
-            } catch {
-                throw WatchWorkoutError.messageFailed(error)
-            }
+            _ = try await sendMessageAsync(session: session, message: message)
+            isWorkoutActive = false
         } else {
-            session.transferUserInfo(message)
+            session.queueWorkoutCommand(message)
             isWorkoutActive = false
         }
     }
 
     /// Cancel the workout without waiting for summary
     func cancelWorkout() {
-        isWorkoutActive = false
-
-        // Try to notify watch, but don't wait for response
-        if let session = wcSession, session.isReachable {
-            let message: [String: Any] = ["command": WorkoutCommand.end.rawValue]
-            session.sendMessage(message, replyHandler: nil, errorHandler: nil)
-        }
+        Task { try? await endWorkout() }
 
         DebugLogger.info("Workout cancelled", attributes: ["source": "WatchWorkoutController"])
     }
 
     // MARK: - Workout Context Methods
 
-    /// Send full workout context to Watch for exercise display
+    /// Keep the current workout available when the Watch app opens or reconnects.
     func sendWorkoutContext(from workout: Workout) {
-        guard let session = wcSession else { return }
+        guard workout.status == .inProgress else { return }
         let currentState = applicationContextState.workoutElapsedState
         let elapsedState = currentState?.workoutId == workout.id
                 && currentState?.startedAt == workout.startedAt
@@ -147,10 +164,9 @@ class WatchWorkoutController: NSObject, ObservableObject {
             : sendWorkoutElapsedState(from: workout)
         guard let elapsedState,
               elapsedState.isActive,
-              elapsedState.workoutId == workout.id,
-              session.isReachable else { return }
+              elapsedState.workoutId == workout.id else { return }
 
-        let context = WatchWorkoutContext(
+        activeWorkoutContext = WatchWorkoutContext(
             workoutId: workout.id,
             dayName: workout.planDayName ?? "Workout",
             exercises: (workout.exercises ?? []).map { exercise in
@@ -172,6 +188,16 @@ class WatchWorkoutController: NSObject, ObservableObject {
             elapsedState: elapsedState
         )
 
+        syncActiveWorkout(startIfNeeded: !isWorkoutActive)
+    }
+
+    private func syncActiveWorkout(startIfNeeded: Bool) {
+        guard let session = wcSession, session.activationState == .activated,
+              session.isPaired, session.isWatchAppInstalled, session.isReachable,
+              let context = activeWorkoutContext,
+              let elapsed = applicationContextState.workoutElapsedState,
+              elapsed.isActive, elapsed.workoutId == context.workoutId else { return }
+
         do {
             let data = try JSONEncoder().encode(context)
             let message: [String: Any] = [WCMessageKey.workoutContext: data]
@@ -180,6 +206,10 @@ class WatchWorkoutController: NSObject, ObservableObject {
             })
         } catch {
             DebugLogger.error("Failed to encode workout context: \(error)", attributes: ["source": "WatchWorkoutController"])
+        }
+
+        if startIfNeeded {
+            startMirroredWorkout(session: session, workoutId: context.workoutId)
         }
     }
 
@@ -206,23 +236,12 @@ class WatchWorkoutController: NSObject, ObservableObject {
         let updated = applicationContextState.applying(workoutElapsedState: incoming)
         guard updated != applicationContextState else { return applicationContextState.workoutElapsedState }
         applicationContextState = updated
+        if let elapsedState = updated.workoutElapsedState,
+           !elapsedState.isActive || elapsedState.workoutId != activeWorkoutContext?.workoutId {
+            activeWorkoutContext = nil
+        }
         publishApplicationContext()
         return applicationContextState.workoutElapsedState
-    }
-
-    /// Send exercise update when a set is logged/skipped
-    func sendExerciseUpdate(_ update: WatchExerciseUpdate) {
-        guard let session = wcSession, session.isReachable else { return }
-
-        do {
-            let data = try JSONEncoder().encode(update)
-            let message: [String: Any] = [WCMessageKey.exerciseUpdate: data]
-            session.sendMessage(message, replyHandler: nil, errorHandler: { error in
-                DebugLogger.error("Failed to send exercise update: \(error)", attributes: ["source": "WatchWorkoutController"])
-            })
-        } catch {
-            DebugLogger.error("Failed to encode exercise update: \(error)", attributes: ["source": "WatchWorkoutController"])
-        }
     }
 
     func setRestTimerSnapshotProvider(_ provider: @escaping () -> RestTimerSnapshot) {
@@ -249,21 +268,8 @@ class WatchWorkoutController: NSObject, ObservableObject {
 
     // MARK: - Private Helpers
 
-    private func validatedSession() throws -> WCSession {
-        guard let session = wcSession else {
-            throw WatchWorkoutError.watchConnectivityNotAvailable
-        }
-        guard session.isPaired else {
-            throw WatchWorkoutError.watchNotPaired
-        }
-        guard session.isWatchAppInstalled else {
-            throw WatchWorkoutError.watchAppNotInstalled
-        }
-        return session
-    }
-
     private func sendMessageAsync(
-        session: WCSession,
+        session: any WatchWorkoutSession,
         message: [String: Any]
     ) async throws -> [String: Any] {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[String: Any], Error>) in
@@ -275,19 +281,21 @@ class WatchWorkoutController: NSObject, ObservableObject {
         }
     }
 
-    private func buildCommandMessage(
-        _ command: WorkoutCommand
-    ) throws -> [String: Any] {
-        let data = try JSONEncoder().encode(command)
-        return [
-            "command": command.rawValue,
-            "data": data
-        ]
-    }
-
     private func syncRestTimerSnapshot() {
         guard let snapshot = restTimerSnapshotProvider?() else { return }
         sendRestTimerSnapshot(snapshot)
+    }
+
+    func watchConnectionDidChange() {
+        guard let session = wcSession, session.activationState == .activated else { return }
+        let wasReachable = isWatchReachable
+        isWatchReachable = session.isPaired && session.isWatchAppInstalled && session.isReachable
+        isWatchPairedButUnreachable = session.isPaired && !isWatchReachable
+        syncRestTimerSnapshot()
+        publishApplicationContext()
+        if isWatchReachable, !wasReachable {
+            syncActiveWorkout(startIfNeeded: true)
+        }
     }
 
     private func publishApplicationContext() {
@@ -298,9 +306,10 @@ class WatchWorkoutController: NSObject, ObservableObject {
             )
             return
         }
-        UserDefaults.standard.set(data, forKey: applicationContextStorageKey)
+        defaults.set(data, forKey: applicationContextStorageKey)
 
-        guard let session = wcSession else { return }
+        guard let session = wcSession, session.activationState == .activated,
+              session.isPaired, session.isWatchAppInstalled else { return }
         let message: [String: Any] = [WCMessageKey.applicationState: data]
         do {
             try session.updateApplicationContext(message)
@@ -336,9 +345,7 @@ extension WatchWorkoutController: WCSessionDelegate {
                 return
             }
 
-            self.isWatchReachable = session.isReachable
-            self.isWatchPairedButUnreachable = session.isPaired && !session.isReachable
-            self.syncRestTimerSnapshot()
+            self.watchConnectionDidChange()
 
             DebugLogger.info("WCSession activated:", attributes: ["source": "WatchWorkoutController"])
             DebugLogger.info("  - Paired: \(session.isPaired)")
@@ -348,7 +355,10 @@ extension WatchWorkoutController: WCSessionDelegate {
     }
 
     nonisolated func sessionDidBecomeInactive(_ session: WCSession) {
-        DebugLogger.info("WCSession became inactive", attributes: ["source": "WatchWorkoutController"])
+        Task { @MainActor in
+            self.isWatchReachable = false
+            self.isWorkoutActive = false
+        }
     }
 
     nonisolated func sessionDidDeactivate(_ session: WCSession) {
@@ -357,11 +367,15 @@ extension WatchWorkoutController: WCSessionDelegate {
         session.activate()
     }
 
+    nonisolated func sessionWatchStateDidChange(_ session: WCSession) {
+        Task { @MainActor in
+            self.watchConnectionDidChange()
+        }
+    }
+
     nonisolated func sessionReachabilityDidChange(_ session: WCSession) {
         Task { @MainActor in
-            self.isWatchReachable = session.isReachable
-            self.isWatchPairedButUnreachable = session.isPaired && !session.isReachable
-            self.syncRestTimerSnapshot()
+            self.watchConnectionDidChange()
             #if DEBUG
             let reachable = session.isReachable
             DebugLogger.info("Watch reachability changed: \(reachable)", attributes: ["source": "WatchWorkoutController"])
@@ -392,9 +406,10 @@ extension WatchWorkoutController: WCSessionDelegate {
                     replyHandler(["received": false])
                     return
                 }
-                UserDefaults.standard.set(data, forKey: self.applicationContextStorageKey)
+                self.defaults.set(data, forKey: self.applicationContextStorageKey)
                 try? session.updateApplicationContext([WCMessageKey.applicationState: data])
                 replyHandler([WCMessageKey.applicationState: data])
+                self.syncActiveWorkout(startIfNeeded: !self.isWorkoutActive)
                 return
             }
             handleIncomingMessage(message)
@@ -422,7 +437,7 @@ extension WatchWorkoutController: WCSessionDelegate {
 
         // Handle workout state changes
         if let isActive = message["isWorkoutActive"] as? Bool {
-            isWorkoutActive = isActive
+            isWorkoutActive = isActive && applicationContextState.workoutElapsedState?.isActive == true
         }
 
         // Handle set log request from Watch
@@ -435,34 +450,6 @@ extension WatchWorkoutController: WCSessionDelegate {
             )
 
             DebugLogger.info("Watch requested set log: \(request.setId)", attributes: ["source": "WatchWorkoutController"])
-        }
-    }
-}
-
-// MARK: - Errors
-
-enum WatchWorkoutError: Error, LocalizedError {
-    case watchConnectivityNotAvailable
-    case watchNotPaired
-    case watchAppNotInstalled
-    case watchNotReachable
-    case messageFailed(Error)
-    case watchRejectedCommand(String)
-
-    var errorDescription: String? {
-        switch self {
-        case .watchConnectivityNotAvailable:
-            return "Watch Connectivity is not available on this device"
-        case .watchNotPaired:
-            return "No Apple Watch is paired with this iPhone"
-        case .watchAppNotInstalled:
-            return "The Brad OS Watch app is not installed on your Apple Watch"
-        case .watchNotReachable:
-            return "Apple Watch is not reachable. Make sure it's nearby and unlocked."
-        case .messageFailed(let error):
-            return "Failed to communicate with Watch: \(error.localizedDescription)"
-        case .watchRejectedCommand(let reason):
-            return "Watch rejected command: \(reason)"
         }
     }
 }

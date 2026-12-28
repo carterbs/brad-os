@@ -114,6 +114,11 @@ struct WorkoutView: View {
                 )
             }
         }
+        .onChange(of: workout) { _, currentWorkout in
+            if let currentWorkout, currentWorkout.status == .inProgress {
+                watchWorkoutController.sendWorkoutContext(from: currentWorkout)
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
             restTimer.handleForeground()
         }

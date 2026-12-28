@@ -7,7 +7,7 @@ struct WorkoutView: View {
 
     var body: some View {
         ZStack {
-            if workoutManager.isWorkoutActive {
+            if workoutManager.workoutElapsedState?.isActive ?? workoutManager.isWorkoutActive {
                 ActiveWorkoutView()
                     .environmentObject(workoutManager)
             } else {

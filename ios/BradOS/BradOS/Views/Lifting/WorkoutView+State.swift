@@ -129,16 +129,4 @@ extension WorkoutView {
         restTimer.dismiss(forWorkoutId: workoutId)
         showingTimerOverlay = false
     }
-
-    func sendWatchExerciseUpdate(_ set: WorkoutSet, status: SetStatus) {
-        guard let exercise = workout?.exercises?.first(where: { $0.exerciseId == set.exerciseId }) else { return }
-        watchWorkoutController.sendExerciseUpdate(
-            WatchExerciseUpdate(
-                exerciseId: exercise.exerciseId,
-                setId: set.id,
-                newStatus: status.rawValue,
-                completedSets: exercise.completedSets
-            )
-        )
-    }
 }
