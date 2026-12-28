@@ -4,6 +4,30 @@ Apple Health history is an opt-in extension of Health Sync. It imports daily ste
 
 Apple Health remains the source of truth. Turning off uploads or removing imported data only changes BradOS copies. Routes, location, raw sensor streams, arbitrary HealthKit metadata, and HealthKit UUIDs in product logs/telemetry are never captured. The app's new persisted sync state is stored under Application Support with complete file protection and excluded from device backup.
 
+## CLI access
+
+The dataset is populated by enabling Apple Health import in the iPhone app and granting its preview and cloud-sync consent. The CLI only reads the imported server copy; it does not query HealthKit or trigger an import. Use the existing App Check setup (`BRADOS_APPCHECK_TOKEN`, optional `BRADOS_API_URL`, and the global `--dev` flag).
+
+```bash
+# Enrollment, last successful sync, and per-group coverage metadata.
+brados health-sync status
+
+# Daily steps and logged walking minutes, plus overnight vitals by wake date.
+brados health-sync daily-movement --start 2026-03-01 --end 2026-03-08 --limit 60
+brados health-sync overnight-vitals --start 2026-03-01 --end 2026-03-08
+
+# Imported HealthKit workouts and body measurements.
+brados health-sync workouts --start '2026-03-01T00:00:00+02:00' --end '2026-03-08T23:59:59Z'
+brados health-sync measurements --record-type body-fat-percentage --limit 100
+
+# Follow every continuation cursor under the same filters.
+brados health-sync daily-movement --start 2026-03-01 --end 2026-03-08 --all
+```
+
+Omitting `--all` returns one API page: an `items` array and its `nextCursor` (or `null` when complete). Pass that value back with `--cursor` to resume, including when using `--all`, or use `--all` to follow the complete history under the same filters. `--limit` accepts 1-200. Measurement CLI names are `body-fat-percentage`, `lean-body-mass-kg`, `vo2-max`, and `heart-rate-recovery-one-minute`; the CLI maps them to the API's camel-case values. Request failures, malformed pages, and repeated cursors exit non-zero without printing a partial aggregate.
+
+The workout command returns the records imported from HealthKit. A session may also appear in BradOS lifting or Strava data.
+
 ## Access model and server configuration
 
 The new endpoints live under `/health-sync/history/v1` and inherit the existing

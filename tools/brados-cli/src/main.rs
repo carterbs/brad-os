@@ -135,6 +135,30 @@ fn run() -> Result<(), error::CliError> {
             MealsAction::Delete { id } => commands::meals::delete(&client, &id)?,
         },
         Commands::HealthSync(cmd) => match cmd.action {
+            HealthSyncAction::Status => commands::health_sync_history::status(&client)?,
+            HealthSyncAction::DailyMovement { page, start, end } => {
+                commands::health_sync_history::daily_movement(&client, page, start, end)?;
+            }
+            HealthSyncAction::Workouts { page, start, end } => {
+                commands::health_sync_history::workouts(&client, page, start, end)?;
+            }
+            HealthSyncAction::Measurements {
+                page,
+                start,
+                end,
+                record_type,
+            } => {
+                commands::health_sync_history::measurements(
+                    &client,
+                    page,
+                    start,
+                    end,
+                    record_type,
+                )?;
+            }
+            HealthSyncAction::OvernightVitals { page, start, end } => {
+                commands::health_sync_history::overnight_vitals(&client, page, start, end)?;
+            }
             HealthSyncAction::Recovery { date } => {
                 commands::health_sync::recovery(&client, date.as_deref())?;
             }

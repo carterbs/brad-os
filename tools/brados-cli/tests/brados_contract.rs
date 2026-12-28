@@ -1,5 +1,6 @@
 use std::process::Command;
 use std::{
+    collections::HashMap,
     io::{Read, Write},
     net::{TcpListener, TcpStream},
     thread::{self, JoinHandle},
@@ -14,19 +15,36 @@ fn brados_bin() -> Command {
 struct RecordedRequest {
     method: String,
     path: String,
+    headers: HashMap<String, String>,
     body: serde_json::Value,
 }
 
 fn spawn_json_server(response_bodies: Vec<String>) -> (String, JoinHandle<Vec<RecordedRequest>>) {
+    spawn_http_server(
+        response_bodies
+            .into_iter()
+            .map(|body| (200, body))
+            .collect(),
+    )
+}
+
+fn spawn_http_server(responses: Vec<(u16, String)>) -> (String, JoinHandle<Vec<RecordedRequest>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = thread::spawn(move || {
         let mut requests = Vec::new();
-        for response_body in response_bodies {
+        for (status, response_body) in responses {
             let (mut stream, _) = listener.accept().unwrap();
             requests.push(read_request(&mut stream));
+            let reason = match status {
+                200 => "OK",
+                400 => "Bad Request",
+                500 => "Internal Server Error",
+                503 => "Service Unavailable",
+                _ => "Status",
+            };
             let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 response_body.len(),
                 response_body
             );
@@ -53,13 +71,21 @@ fn read_request(stream: &mut TcpStream) -> RecordedRequest {
         }
     };
 
-    let headers = String::from_utf8_lossy(&bytes[..header_end]);
-    let mut lines = headers.lines();
+    let header_text = String::from_utf8_lossy(&bytes[..header_end]);
+    let mut lines = header_text.lines();
     let request_line = lines.next().unwrap();
     let mut request_parts = request_line.split_whitespace();
     let method = request_parts.next().unwrap().to_string();
     let path = request_parts.next().unwrap().to_string();
-    let content_length = headers
+    let headers: HashMap<String, String> = header_text
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            Some((name.to_ascii_lowercase(), value.trim().to_string()))
+        })
+        .collect();
+    let content_length = header_text
         .lines()
         .find_map(|line| {
             let (name, value) = line.split_once(':')?;
@@ -77,7 +103,12 @@ fn read_request(stream: &mut TcpStream) -> RecordedRequest {
     let body_bytes = &bytes[header_end..header_end + content_length];
     let body = serde_json::from_slice(body_bytes).unwrap_or(serde_json::Value::Null);
 
-    RecordedRequest { method, path, body }
+    RecordedRequest {
+        method,
+        path,
+        headers,
+        body,
+    }
 }
 
 fn meal_response(id: &str) -> String {
@@ -778,5 +809,541 @@ fn training_reads_return_server_values() {
         assert!(String::from_utf8(output.stdout).unwrap().contains("late"));
         let requests = server.join().unwrap();
         assert_eq!(requests[0].path, path);
+    }
+}
+
+#[test]
+fn health_sync_history_help_exposes_all_read_commands_and_common_options() {
+    let top = brados_bin()
+        .args(["health-sync", "--help"])
+        .output()
+        .unwrap();
+    assert!(top.status.success());
+    let top_help = String::from_utf8_lossy(&top.stdout);
+    for command in [
+        "status",
+        "daily-movement",
+        "workouts",
+        "measurements",
+        "overnight-vitals",
+        "recovery",
+        "baseline",
+    ] {
+        assert!(
+            top_help.contains(command),
+            "missing {command} in help:\n{top_help}"
+        );
+    }
+
+    let measurements = brados_bin()
+        .args(["health-sync", "measurements", "--help"])
+        .output()
+        .unwrap();
+    assert!(measurements.status.success());
+    let measurements_help = String::from_utf8_lossy(&measurements.stdout);
+    for text in [
+        "--record-type",
+        "body-fat-percentage",
+        "lean-body-mass-kg",
+        "vo2-max",
+        "heart-rate-recovery-one-minute",
+        "--limit",
+        "--cursor",
+        "--all",
+        "--start",
+        "--end",
+    ] {
+        assert!(
+            measurements_help.contains(text),
+            "missing {text} in measurements help:\n{measurements_help}"
+        );
+    }
+}
+
+#[test]
+fn health_sync_history_status_preserves_metadata_and_uses_app_check() {
+    let status_data = serde_json::json!({
+        "schemaVersion": 1,
+        "configured": true,
+        "enrolled": true,
+        "enabled": true,
+        "generation": 7,
+        "reportingTimeZone": "America/New_York",
+        "lastSuccessfulCommitAt": "2026-03-08T12:34:56.789Z",
+        "deletionPending": false,
+        "disconnectedAt": null,
+        "groups": {
+            "dailyMovement": {
+                "group": "dailyMovement",
+                "availability": "full",
+                "coverageStart": "2026-03-01",
+                "coverageEnd": "2026-03-08",
+                "lastSuccessfulCommitAt": "2026-03-08T12:34:56.789Z",
+                "reducerVersion": "v3",
+                "progress": null
+            }
+        },
+        "syntheticExtra": {"nullable": null}
+    });
+    let (url, server) = spawn_json_server(vec![
+        serde_json::json!({"success": true, "data": status_data}).to_string(),
+    ]);
+    let output = brados_bin()
+        .args(["health-sync", "status"])
+        .env("BRADOS_API_URL", url)
+        .env("BRADOS_APPCHECK_TOKEN", "test-token")
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stderr was {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(stdout, status_data);
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].method, "GET");
+    assert_eq!(requests[0].path, "/health-sync/history/v1/status");
+    assert_eq!(
+        requests[0]
+            .headers
+            .get("x-firebase-appcheck")
+            .map(String::as_str),
+        Some("test-token")
+    );
+}
+
+#[test]
+fn health_sync_history_read_routes_preserve_pages_and_encode_filters() {
+    let cases = [
+        (
+            vec![
+                "health-sync",
+                "daily-movement",
+                "--start",
+                "2026-03-01",
+                "--end",
+                "2026-03-08",
+                "--limit",
+                "50",
+            ],
+            "/api/dev/health-sync/history/v1/daily-movement?start=2026-03-01&end=2026-03-08&limit=50",
+            serde_json::json!({
+                "items": [{
+                    "date": "2026-03-08",
+                    "steps": 8123,
+                    "walkingMinutes": null,
+                    "coverage": "partial",
+                    "sourceExtra": null,
+                    "extra": {"nested": [1, null, "kept"]}
+                }],
+                "nextCursor": "daily-next"
+            }),
+        ),
+        (
+            vec![
+                "health-sync",
+                "workouts",
+                "--start",
+                "2026-03-01T00:00:00+05:30",
+                "--end",
+                "2026-03-08T23:59:59-04:00",
+                "--limit",
+                "25",
+            ],
+            "/api/dev/health-sync/history/v1/workouts?start=2026-03-01T00%3A00%3A00%2B05%3A30&end=2026-03-08T23%3A59%3A59-04%3A00&limit=25",
+            serde_json::json!({
+                "items": [{
+                    "sampleId": "workout-sample",
+                    "activityType": "hiking",
+                    "startAt": "2026-03-08T10:15:30.123Z",
+                    "endAt": "2026-03-08T11:45:30.123Z",
+                    "durationSeconds": 5400,
+                    "distanceMeters": null,
+                    "sourceName": null,
+                    "sourceBundle": "com.example.synthetic",
+                    "canonicalMatch": null,
+                    "extra": "preserved"
+                }],
+                "nextCursor": null
+            }),
+        ),
+        (
+            vec![
+                "health-sync",
+                "overnight-vitals",
+                "--start",
+                "2026-03-01",
+                "--end",
+                "2026-03-08",
+                "--limit",
+                "15",
+                "--cursor",
+                "page/one?branch=+2",
+            ],
+            "/api/dev/health-sync/history/v1/overnight-vitals?start=2026-03-01&end=2026-03-08&limit=15&cursor=page%2Fone%3Fbranch%3D%2B2",
+            serde_json::json!({
+                "items": [{
+                    "wakeDate": "2026-03-08",
+                    "sleepStartAt": null,
+                    "sleepEndAt": "2026-03-08T11:45:00Z",
+                    "respiratoryRateMedianBreathsPerMin": 14.5,
+                    "wristTemperatureCelsius": null,
+                    "wristTemperatureDeviceRevision": null
+                }],
+                "nextCursor": null
+            }),
+        ),
+    ];
+
+    for (args, expected_path, page_data) in cases {
+        let (url, server) = spawn_json_server(vec![
+            serde_json::json!({"success": true, "data": page_data}).to_string(),
+        ]);
+        let output = brados_bin()
+            .args(args)
+            .env("BRADOS_API_URL", format!("{url}/api/dev"))
+            .env("BRADOS_APPCHECK_TOKEN", "test")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "stderr was {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(stdout, page_data);
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].path, expected_path);
+        assert_eq!(
+            requests[0]
+                .headers
+                .get("x-firebase-appcheck")
+                .map(String::as_str),
+            Some("test")
+        );
+    }
+}
+
+#[test]
+fn health_sync_history_measurements_map_cli_record_types_to_api_values() {
+    for (cli_type, api_type) in [
+        ("body-fat-percentage", "bodyFatPercentage"),
+        ("lean-body-mass-kg", "leanBodyMassKg"),
+        ("vo2-max", "vo2Max"),
+        (
+            "heart-rate-recovery-one-minute",
+            "heartRateRecoveryOneMinute",
+        ),
+    ] {
+        let page = serde_json::json!({"items": [], "nextCursor": null});
+        let (url, server) = spawn_json_server(vec![
+            serde_json::json!({"success": true, "data": page}).to_string(),
+        ]);
+        let output = brados_bin()
+            .args([
+                "health-sync",
+                "measurements",
+                "--record-type",
+                cli_type,
+                "--start",
+                "2026-03-01T00:00:00+02:00",
+                "--end",
+                "2026-03-08T23:59:59Z",
+                "--limit",
+                "10",
+            ])
+            .env("BRADOS_API_URL", url)
+            .env("BRADOS_APPCHECK_TOKEN", "test")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{cli_type}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(stdout, page);
+        let requests = server.join().unwrap();
+        assert_eq!(
+            requests[0].path,
+            format!(
+                "/health-sync/history/v1/measurements?start=2026-03-01T00%3A00%3A00%2B02%3A00&end=2026-03-08T23%3A59%3A59Z&recordType={api_type}&limit=10"
+            )
+        );
+    }
+}
+
+#[test]
+fn health_sync_history_without_all_returns_one_page_and_preserves_empty_data() {
+    let page = serde_json::json!({
+        "items": [{"id": "only-page", "nullable": null}],
+        "nextCursor": "opaque/cursor?x=+1"
+    });
+    let (url, server) = spawn_json_server(vec![
+        serde_json::json!({"success": true, "data": page}).to_string()
+    ]);
+    let output = brados_bin()
+        .args(["health-sync", "daily-movement", "--limit", "1"])
+        .env("BRADOS_API_URL", url)
+        .env("BRADOS_APPCHECK_TOKEN", "test")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(stdout, page);
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].path,
+        "/health-sync/history/v1/daily-movement?limit=1"
+    );
+
+    let empty = serde_json::json!({"items": [], "nextCursor": null});
+    let (url, server) = spawn_json_server(vec![
+        serde_json::json!({"success": true, "data": empty}).to_string(),
+    ]);
+    let output = brados_bin()
+        .args(["health-sync", "overnight-vitals"])
+        .env("BRADOS_API_URL", url)
+        .env("BRADOS_APPCHECK_TOKEN", "test")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        r#"{"items":[],"nextCursor":null}"#
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn health_sync_history_all_follows_encoded_cursors_and_aggregates_in_order() {
+    let first = serde_json::json!({
+        "items": [{"order": 1}, {"order": 2, "nullable": null}],
+        "nextCursor": "next/one?x=1&plus=+100%",
+        "pageExtra": "kept"
+    });
+    let second = serde_json::json!({
+        "items": [{"order": 3}],
+        "nextCursor": null
+    });
+    let (url, server) = spawn_json_server(vec![
+        serde_json::json!({"success": true, "data": first}).to_string(),
+        serde_json::json!({"success": true, "data": second}).to_string(),
+    ]);
+    let output = brados_bin()
+        .args([
+            "health-sync",
+            "daily-movement",
+            "--start",
+            "2026-03-01",
+            "--end",
+            "2026-03-08",
+            "--limit",
+            "2",
+            "--cursor",
+            "seed/cursor?x=+1",
+            "--all",
+        ])
+        .env("BRADOS_API_URL", url)
+        .env("BRADOS_APPCHECK_TOKEN", "test")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr was {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        stdout,
+        serde_json::json!({
+            "items": [{"order": 1}, {"order": 2, "nullable": null}, {"order": 3}],
+            "nextCursor": null,
+            "pageExtra": "kept"
+        })
+    );
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[0].path,
+        "/health-sync/history/v1/daily-movement?start=2026-03-01&end=2026-03-08&limit=2&cursor=seed%2Fcursor%3Fx%3D%2B1"
+    );
+    assert_eq!(
+        requests[1].path,
+        "/health-sync/history/v1/daily-movement?start=2026-03-01&end=2026-03-08&limit=2&cursor=next%2Fone%3Fx%3D1%26plus%3D%2B100%25"
+    );
+}
+
+#[test]
+fn health_sync_history_all_rejects_repeated_cursors_without_partial_output() {
+    let repeated = serde_json::json!({
+        "items": [{"order": 1}],
+        "nextCursor": "same-cursor"
+    });
+    let (url, server) = spawn_json_server(vec![
+        serde_json::json!({"success": true, "data": repeated}).to_string(),
+        serde_json::json!({"success": true, "data": {
+            "items": [{"order": 2}],
+            "nextCursor": "same-cursor"
+        }})
+        .to_string(),
+    ]);
+    let output = brados_bin()
+        .args(["health-sync", "daily-movement", "--all"])
+        .env("BRADOS_API_URL", url)
+        .env("BRADOS_APPCHECK_TOKEN", "test")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let parsed: serde_json::Value = serde_json::from_str(stderr.trim()).unwrap();
+    assert!(parsed["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("repeated cursor"));
+    assert_eq!(server.join().unwrap().len(), 2);
+}
+
+#[test]
+fn health_sync_history_rejects_malformed_pages() {
+    let malformed_pages = [
+        serde_json::json!({"success": true, "data": {"nextCursor": null}}),
+        serde_json::json!({"success": true, "data": {"items": [], "nextCursor": false}}),
+        serde_json::json!({"success": true, "data": {"items": [null], "nextCursor": null}}),
+        serde_json::json!({"success": true, "data": null}),
+    ];
+    for body in malformed_pages {
+        let (url, server) = spawn_json_server(vec![body.to_string()]);
+        let output = brados_bin()
+            .args(["health-sync", "workouts"])
+            .env("BRADOS_API_URL", url)
+            .env("BRADOS_APPCHECK_TOKEN", "test")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "body: {body}");
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let parsed: serde_json::Value = serde_json::from_str(stderr.trim()).unwrap();
+        assert_eq!(parsed["error"]["code"], "DESERIALIZE_ERROR");
+        assert!(parsed["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("history page"));
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn health_sync_history_all_surfaces_later_request_failure_without_partial_output() {
+    let first = serde_json::json!({"items": [{"order": 1}], "nextCursor": "page-2"});
+    let (url, server) = spawn_http_server(vec![
+        (
+            200,
+            serde_json::json!({"success": true, "data": first}).to_string(),
+        ),
+        (
+            503,
+            r#"{"success":false,"error":{"code":"UNAVAILABLE","message":"retry later"}}"#
+                .to_string(),
+        ),
+    ]);
+    let output = brados_bin()
+        .args(["health-sync", "workouts", "--all"])
+        .env("BRADOS_API_URL", url)
+        .env("BRADOS_APPCHECK_TOKEN", "test")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let parsed: serde_json::Value = serde_json::from_str(stderr.trim()).unwrap();
+    assert_eq!(parsed["error"]["code"], "UNAVAILABLE");
+    assert_eq!(server.join().unwrap().len(), 2);
+}
+
+#[test]
+fn health_sync_history_rejects_out_of_range_limits_before_requesting() {
+    for limit in ["0", "201"] {
+        let output = brados_bin()
+            .args(["health-sync", "measurements", "--limit", limit])
+            .env("BRADOS_APPCHECK_TOKEN", "test")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("1"), "stderr was {stderr}");
+        assert!(stderr.contains("200"), "stderr was {stderr}");
+    }
+}
+
+#[test]
+fn existing_health_sync_commands_keep_their_paths_and_output_shapes() {
+    let cases = [
+        (
+            vec!["health-sync", "recovery", "--date", "2026-03-22"],
+            "/health-sync/recovery?date=2026-03-22",
+            serde_json::json!({"date": "2026-03-22", "score": 81}),
+        ),
+        (
+            vec!["health-sync", "recovery-history", "--days", "7"],
+            "/health-sync/recovery/history?days=7",
+            serde_json::json!([{"date": "2026-03-22"}]),
+        ),
+        (
+            vec!["health-sync", "baseline"],
+            "/health-sync/baseline",
+            serde_json::json!({"hrvMedian": 42, "rhrMedian": 55}),
+        ),
+        (
+            vec!["health-sync", "weight", "--days", "30"],
+            "/health-sync/weight?days=30",
+            serde_json::json!([{"weight": 180.5}]),
+        ),
+        (
+            vec!["health-sync", "hrv", "--days", "30"],
+            "/health-sync/hrv?days=30",
+            serde_json::json!([{"hrv": 44}]),
+        ),
+        (
+            vec!["health-sync", "rhr", "--days", "30"],
+            "/health-sync/rhr?days=30",
+            serde_json::json!([{"rhr": 54}]),
+        ),
+        (
+            vec!["health-sync", "sleep", "--days", "30"],
+            "/health-sync/sleep?days=30",
+            serde_json::json!([{"hours": 7.5}]),
+        ),
+    ];
+    let responses = cases
+        .iter()
+        .map(|(_, _, data)| serde_json::json!({"success": true, "data": data}).to_string())
+        .collect();
+    let (url, server) = spawn_json_server(responses);
+    for (args, _, data) in &cases {
+        let output = brados_bin()
+            .args(args)
+            .env("BRADOS_API_URL", &url)
+            .env("BRADOS_APPCHECK_TOKEN", "test")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "stderr was {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(&stdout, data);
+    }
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), cases.len());
+    for (request, (_, expected_path, _)) in requests.iter().zip(cases.iter()) {
+        assert_eq!(&request.path, expected_path);
     }
 }

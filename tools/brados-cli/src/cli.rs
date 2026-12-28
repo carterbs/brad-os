@@ -1,4 +1,4 @@
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -211,6 +211,55 @@ pub struct HealthSyncCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum HealthSyncAction {
+    /// Get Apple Health history enrollment, last sync, and coverage metadata
+    Status,
+    /// Get daily steps and logged walking minutes
+    DailyMovement {
+        #[command(flatten)]
+        page: HealthHistoryPageOptions,
+        /// Inclusive start date (YYYY-MM-DD)
+        #[arg(long)]
+        start: Option<String>,
+        /// Inclusive end date (YYYY-MM-DD)
+        #[arg(long)]
+        end: Option<String>,
+    },
+    /// Get imported Apple Health workout records
+    Workouts {
+        #[command(flatten)]
+        page: HealthHistoryPageOptions,
+        /// Inclusive start timestamp (RFC3339)
+        #[arg(long)]
+        start: Option<String>,
+        /// Inclusive end timestamp (RFC3339)
+        #[arg(long)]
+        end: Option<String>,
+    },
+    /// Get imported body composition, VO2 max, and heart-rate recovery readings
+    Measurements {
+        #[command(flatten)]
+        page: HealthHistoryPageOptions,
+        /// Inclusive start timestamp (RFC3339)
+        #[arg(long)]
+        start: Option<String>,
+        /// Inclusive end timestamp (RFC3339)
+        #[arg(long)]
+        end: Option<String>,
+        /// Restrict results to one measurement type
+        #[arg(long)]
+        record_type: Option<MeasurementRecordType>,
+    },
+    /// Get overnight respiratory rate and wrist temperature by wake date
+    OvernightVitals {
+        #[command(flatten)]
+        page: HealthHistoryPageOptions,
+        /// Inclusive start wake date (YYYY-MM-DD)
+        #[arg(long)]
+        start: Option<String>,
+        /// Inclusive end wake date (YYYY-MM-DD)
+        #[arg(long)]
+        end: Option<String>,
+    },
     /// Get latest recovery or recovery for a specific date
     Recovery {
         /// Recovery date in YYYY-MM-DD format
@@ -249,6 +298,53 @@ pub enum HealthSyncAction {
         #[arg(long)]
         days: Option<u16>,
     },
+}
+
+#[derive(Args, Debug, Clone, PartialEq, Eq)]
+pub struct HealthHistoryPageOptions {
+    /// Maximum number of items in each API page (1-200)
+    #[arg(long, value_parser = parse_history_limit)]
+    pub limit: Option<u16>,
+    /// Continue reading from a previous page's nextCursor
+    #[arg(long)]
+    pub cursor: Option<String>,
+    /// Follow nextCursor and return all pages with nextCursor set to null
+    #[arg(long)]
+    pub all: bool,
+}
+
+fn parse_history_limit(raw: &str) -> Result<u16, String> {
+    let limit = raw
+        .parse::<u16>()
+        .map_err(|_| "limit must be an integer from 1 to 200".to_string())?;
+    if (1..=200).contains(&limit) {
+        Ok(limit)
+    } else {
+        Err("limit must be from 1 to 200".to_string())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum MeasurementRecordType {
+    #[value(name = "body-fat-percentage")]
+    BodyFatPercentage,
+    #[value(name = "lean-body-mass-kg")]
+    LeanBodyMassKg,
+    #[value(name = "vo2-max")]
+    Vo2Max,
+    #[value(name = "heart-rate-recovery-one-minute")]
+    HeartRateRecoveryOneMinute,
+}
+
+impl MeasurementRecordType {
+    pub const fn api_value(self) -> &'static str {
+        match self {
+            Self::BodyFatPercentage => "bodyFatPercentage",
+            Self::LeanBodyMassKg => "leanBodyMassKg",
+            Self::Vo2Max => "vo2Max",
+            Self::HeartRateRecoveryOneMinute => "heartRateRecoveryOneMinute",
+        }
+    }
 }
 
 #[derive(Parser, Debug)]
@@ -510,6 +606,81 @@ mod tests {
                 _ => panic!("expected Weight"),
             },
             _ => panic!("expected HealthSync"),
+        }
+    }
+
+    #[test]
+    fn parse_health_sync_history_read_with_shared_page_options() {
+        let cli = parse(&[
+            "--dev",
+            "health-sync",
+            "daily-movement",
+            "--start",
+            "2026-03-01",
+            "--end",
+            "2026-03-08",
+            "--limit",
+            "200",
+            "--cursor",
+            "next/page",
+            "--all",
+        ]);
+        assert!(cli.dev);
+        match &cli.command {
+            Commands::HealthSync(cmd) => match &cmd.action {
+                HealthSyncAction::DailyMovement { page, start, end } => {
+                    assert_eq!(page.limit, Some(200));
+                    assert_eq!(page.cursor.as_deref(), Some("next/page"));
+                    assert!(page.all);
+                    assert_eq!(start.as_deref(), Some("2026-03-01"));
+                    assert_eq!(end.as_deref(), Some("2026-03-08"));
+                }
+                _ => panic!("expected DailyMovement"),
+            },
+            _ => panic!("expected HealthSync"),
+        }
+    }
+
+    #[test]
+    fn parse_health_sync_history_measurement_record_types() {
+        for (cli_name, expected, api_value) in [
+            (
+                "body-fat-percentage",
+                MeasurementRecordType::BodyFatPercentage,
+                "bodyFatPercentage",
+            ),
+            (
+                "lean-body-mass-kg",
+                MeasurementRecordType::LeanBodyMassKg,
+                "leanBodyMassKg",
+            ),
+            ("vo2-max", MeasurementRecordType::Vo2Max, "vo2Max"),
+            (
+                "heart-rate-recovery-one-minute",
+                MeasurementRecordType::HeartRateRecoveryOneMinute,
+                "heartRateRecoveryOneMinute",
+            ),
+        ] {
+            let cli = parse(&["health-sync", "measurements", "--record-type", cli_name]);
+            match &cli.command {
+                Commands::HealthSync(cmd) => match &cmd.action {
+                    HealthSyncAction::Measurements { record_type, .. } => {
+                        assert_eq!(*record_type, Some(expected));
+                        assert_eq!(expected.api_value(), api_value);
+                    }
+                    _ => panic!("expected Measurements"),
+                },
+                _ => panic!("expected HealthSync"),
+            }
+        }
+    }
+
+    #[test]
+    fn history_limit_accepts_one_through_two_hundred_only() {
+        assert_eq!(parse_history_limit("1"), Ok(1));
+        assert_eq!(parse_history_limit("200"), Ok(200));
+        for invalid in ["0", "201", "-1", "not-a-number"] {
+            assert!(parse_history_limit(invalid).is_err(), "{invalid}");
         }
     }
 
