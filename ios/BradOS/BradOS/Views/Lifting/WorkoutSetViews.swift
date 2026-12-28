@@ -313,6 +313,8 @@ struct SetRow: View {
                 }
             )
             .frame(width: 44)
+            .accessibilityLabel("Actions for set \(workoutSet.setNumber)")
+            .accessibilityIdentifier("workout.set.actions.\(workoutSet.id)")
         } else if workoutSet.status == .skipped {
             Image(systemName: "forward.fill")
                 .font(.caption)

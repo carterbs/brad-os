@@ -68,6 +68,7 @@ struct WatchExerciseUpdate: Codable {
 
 /// Sent when user taps "Log Set" on Watch
 struct WatchSetLogRequest: Codable {
+    let workoutId: String?
     let setId: String
     let exerciseId: String
 }

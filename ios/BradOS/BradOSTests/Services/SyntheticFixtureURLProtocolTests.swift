@@ -26,11 +26,14 @@ struct SyntheticFixtureURLProtocolTests {
         let detail = try await client.getWorkout(id: today.id)
         let todaySets = try #require(today.exercises?.first?.sets)
         let detailSets = try #require(detail.exercises?.first?.sets)
+        let exercises = try #require(today.exercises)
 
         #expect(today.id == SyntheticFixtureStore.workoutID)
         #expect(detail.id == today.id)
         #expect(today.status == .inProgress)
         #expect(todaySets.map(\.status) == [.completed, .completed, .pending, .pending, .pending])
+        #expect(exercises.map(\.exerciseName) == ["Bench Press", "Overhead Press"])
+        #expect(exercises[1].sets.map(\.status) == [.pending, .pending])
         #expect(detailSets.map(\.id) == todaySets.map(\.id))
         #expect(detailSets.map(\.status) == todaySets.map(\.status))
     }

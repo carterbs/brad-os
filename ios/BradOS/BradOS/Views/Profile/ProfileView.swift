@@ -2,6 +2,8 @@ import SwiftUI
 
 /// User profile and settings view
 struct ProfileView: View {
+    @EnvironmentObject private var liftingLiveActivityCoordinator: LiftingLiveActivityCoordinator
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -140,6 +142,29 @@ struct ProfileView: View {
             SectionHeader(title: "Settings")
 
             VStack(spacing: 0) {
+                SettingsRow(
+                    title: "Show workout details on Lock Screen",
+                    subtitle: "Exercise and target details in Live Activities",
+                    iconName: "lock.display",
+                    iconColor: Theme.interactivePrimary
+                ) {
+                    Toggle(
+                        "Show workout details on Lock Screen",
+                        isOn: Binding(
+                            get: { liftingLiveActivityCoordinator.showsPrivateWorkoutDetails },
+                            set: { showsDetails in
+                                Task {
+                                    await liftingLiveActivityCoordinator.setShowsPrivateWorkoutDetails(showsDetails)
+                                }
+                            }
+                        )
+                    )
+                    .labelsHidden()
+                    .accessibilityIdentifier("profile.liveActivityDetailsToggle")
+                }
+
+                Divider().background(Theme.strokeSubtle)
+
                 NavigationLink(destination: BarcodeWalletView()) {
                     SettingsRow(
                         title: "Barcode Wallet",
@@ -258,5 +283,6 @@ struct SettingsRow<Accessory: View>: View {
 
 #Preview {
     ProfileView()
+        .environmentObject(LiftingLiveActivityCoordinator(reconcileOnLaunch: false))
         .preferredColorScheme(.dark)
 }

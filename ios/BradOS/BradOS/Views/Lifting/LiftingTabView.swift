@@ -11,18 +11,17 @@ enum LiftingTab: Hashable {
 struct LiftingTabView: View {
     @EnvironmentObject var appState: AppState
     @State private var selectedTab: LiftingTab = .meso
-    @State private var navigationPath = NavigationPath()
 
     var body: some View {
-        NavigationStack(path: $navigationPath) {
+        NavigationStack(path: $appState.liftingNavigationPath) {
             TabView(selection: $selectedTab) {
-                MesoView(navigationPath: $navigationPath)
+                MesoView(navigationPath: $appState.liftingNavigationPath)
                     .tabItem {
                         Label("Meso", systemImage: "calendar.badge.clock")
                     }
                     .tag(LiftingTab.meso)
 
-                PlansView(navigationPath: $navigationPath)
+                PlansView(navigationPath: $appState.liftingNavigationPath)
                     .tabItem {
                         Label("Plans", systemImage: "list.bullet.clipboard")
                     }
@@ -50,7 +49,7 @@ struct LiftingTabView: View {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button(
                         action: {
-                            appState.isShowingLiftingContext = false
+                            appState.closeLiftingContext()
                         },
                         label: {
                             HStack(spacing: 4) {
@@ -62,12 +61,6 @@ struct LiftingTabView: View {
                     )
                 }
             }
-            .onAppear {
-                if let workoutId = appState.selectedWorkoutId {
-                    navigationPath.append(WorkoutDestination(workoutId: workoutId))
-                    appState.selectedWorkoutId = nil
-                }
-            }
         }
     }
 }
@@ -76,6 +69,12 @@ struct LiftingTabView: View {
 
 struct WorkoutDestination: Hashable {
     let workoutId: String
+    let routeRevision: UInt64
+
+    init(workoutId: String, routeRevision: UInt64 = 0) {
+        self.workoutId = workoutId
+        self.routeRevision = routeRevision
+    }
 }
 
 struct PlanDestination: Hashable {

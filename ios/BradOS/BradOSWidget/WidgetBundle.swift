@@ -5,5 +5,6 @@ import SwiftUI
 struct BradOSWidgetBundle: WidgetBundle {
     var body: some Widget {
         MealPlanWidget()
+        LiftingLiveActivityWidget()
     }
 }

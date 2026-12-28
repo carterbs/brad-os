@@ -11,6 +11,7 @@ struct WorkoutView: View {
     @EnvironmentObject var watchWorkoutController: WatchWorkoutService
     @EnvironmentObject var stateManager: WorkoutStateManager
     @EnvironmentObject var restTimer: RestTimerService
+    @EnvironmentObject var liftingLiveActivityCoordinator: LiftingLiveActivityCoordinator
 
     // Workout state
     @State var workout: Workout?
@@ -21,6 +22,7 @@ struct WorkoutView: View {
     @State var isStarting = false
     @State var isCompleting = false
     @State var isSkipping = false
+    @State var isWorkoutMutationInProgress = false
 
     // Alerts
     @State var showingCompleteAlert = false
@@ -73,6 +75,7 @@ struct WorkoutView: View {
                                 return false
                             }
                             self.workout = workout.applyingExerciseOrder(exerciseIds)
+                            Task { await refreshVerifiedWorkoutState() }
                             return true
                         }
                         .presentationDetents([.large])
@@ -114,22 +117,32 @@ struct WorkoutView: View {
                 )
             }
         }
-        .onChange(of: workout) { _, currentWorkout in
-            if let currentWorkout, currentWorkout.status == .inProgress {
-                watchWorkoutController.sendWorkoutContext(from: currentWorkout)
-            }
-        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
             restTimer.handleForeground()
+            guard workout?.status == .inProgress else { return }
+            Task { await refreshVerifiedWorkoutState() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .watchSetLogRequested)) { notification in
-            guard let setId = notification.userInfo?["setId"] as? String,
+            guard let requestedWorkoutId = notification.userInfo?["workoutId"] as? String,
+                  requestedWorkoutId == workoutId,
+                  let currentWorkout = workout,
+                  currentWorkout.id == workoutId,
+                  currentWorkout.status == .inProgress,
+                  let setId = notification.userInfo?["setId"] as? String,
                   let exerciseId = notification.userInfo?["exerciseId"] as? String,
-                  let exercises = workout?.exercises,
+                  let exercises = currentWorkout.exercises,
                   let exercise = exercises.first(where: { $0.exerciseId == exerciseId }),
                   let set = exercise.sets.first(where: { $0.id == setId }),
+                  set.workoutId == requestedWorkoutId,
+                  set.exerciseId == exerciseId,
                   set.status == .pending else { return }
             Task { await logSet(set, exercise: exercise) }
+        }
+        .onChange(of: watchWorkoutController.isWatchPairedButUnreachable) { wasUnreachable, isUnreachable in
+            guard wasUnreachable, !isUnreachable,
+                  workout?.id == workoutId,
+                  workout?.status == .inProgress else { return }
+            Task { await refreshVerifiedWorkoutState() }
         }
         .background(AuroraBackground().ignoresSafeArea())
         .navigationTitle(workout?.planDayName ?? "Workout")
@@ -226,8 +239,7 @@ struct WorkoutView: View {
         .alert("Time to Stretch?", isPresented: $showingStretchPrompt) {
             Button("Not Now", role: .cancel) {}
             Button("Start Stretch") {
-                appState.isShowingLiftingContext = false
-                appState.isShowingStretch = true
+                appState.openStretch()
             }
         } message: {
             Text("Stretching after a workout helps with recovery. Start a stretch session?")
