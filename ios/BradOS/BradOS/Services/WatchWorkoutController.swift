@@ -48,12 +48,16 @@ class WatchWorkoutController: NSObject, ObservableObject {
     @Published var currentHeartRate: Double = 0
     @Published var isWatchReachable = false
     @Published var isWatchPairedButUnreachable = false
+    @Published private(set) var completedWorkout: Workout?
+    @Published private var pendingSetWrites: [String: Set<String>] = [:]
 
     // MARK: - Private Properties
 
     private var wcSession: (any WatchWorkoutSession)?
     private let defaults: UserDefaults
     private var activeWorkoutContext: WatchWorkoutContext?
+    private var finishingWorkoutIds: Set<String> = []
+    private var onWorkoutCompleted: ((Workout) -> Void)?
     private var startingWatchWorkoutId: String?
     private var restTimerSnapshotProvider: (() -> RestTimerSnapshot)?
     private var applicationContextState = WorkoutApplicationContext.empty
@@ -62,7 +66,12 @@ class WatchWorkoutController: NSObject, ObservableObject {
     // MARK: - Initialization
 
     override convenience init() {
+        self.init(onWorkoutCompleted: { _ in })
+    }
+
+    convenience init(onWorkoutCompleted: @escaping (Workout) -> Void) {
         self.init(defaults: .standard, session: nil)
+        self.onWorkoutCompleted = onWorkoutCompleted
         setupWatchConnectivity()
     }
 
@@ -124,6 +133,95 @@ class WatchWorkoutController: NSObject, ObservableObject {
         if applicationContextState.workoutElapsedState?.workoutId == workoutId,
            applicationContextState.workoutElapsedState?.isActive == true {
             isWorkoutActive = started
+        }
+    }
+
+    func isWritingSets(for workoutId: String) -> Bool {
+        pendingSetWrites[workoutId]?.isEmpty == false
+    }
+
+    func beginSetWrite(workoutId: String, itemId: String) -> Bool {
+        guard !finishingWorkoutIds.contains(workoutId) else { return false }
+        return pendingSetWrites[workoutId, default: []].insert(itemId).inserted
+    }
+
+    func endSetWrite(workoutId: String, itemId: String) {
+        guard var writes = pendingSetWrites[workoutId] else { return }
+        writes.remove(itemId)
+        pendingSetWrites[workoutId] = writes.isEmpty ? nil : writes
+    }
+
+    private func beginWorkoutTransition(id: String) throws {
+        guard !isWritingSets(for: id), finishingWorkoutIds.insert(id).inserted else {
+            throw WorkoutCompletionError.inProgress
+        }
+    }
+
+    func skipWorkout(id: String, apiClient: any APIClientProtocol) async throws -> Workout {
+        try beginWorkoutTransition(id: id)
+        defer { finishingWorkoutIds.remove(id) }
+        return try await apiClient.skipWorkout(id: id)
+    }
+
+    func completeWorkout(
+        id: String,
+        apiClient: any APIClientProtocol,
+        requiresFinishedSets: Bool = false
+    ) async throws -> Workout {
+        try beginWorkoutTransition(id: id)
+        defer { finishingWorkoutIds.remove(id) }
+
+        let completed: Workout
+        if requiresFinishedSets {
+            let current = try await apiClient.getWorkout(id: id)
+            guard current.id == id else { throw WorkoutCompletionError.unavailable }
+            if current.status == .completed {
+                completed = current
+            } else {
+                guard current.status == .inProgress else { throw WorkoutCompletionError.unavailable }
+                guard current.hasFinishedSets else {
+                    sendWorkoutContext(from: current)
+                    throw WorkoutCompletionError.unfinishedSets
+                }
+                completed = try await apiClient.completeWorkout(id: id)
+            }
+        } else {
+            completed = try await apiClient.completeWorkout(id: id)
+        }
+
+        guard completed.id == id, completed.status == .completed else { throw WorkoutCompletionError.unavailable }
+        onWorkoutCompleted?(completed)
+        completedWorkout = completed
+        if let current = applicationContextState.workoutElapsedState,
+           current.isActive, current.workoutId != completed.id {
+            return completed
+        }
+        sendWorkoutElapsedState(from: completed)
+        return completed
+    }
+
+    func workoutCompletionReply(for workoutId: String, apiClient: any APIClientProtocol) async -> [String: Any] {
+        if let current = applicationContextState.workoutElapsedState,
+           current.isActive, current.workoutId != workoutId {
+            return ["success": false, "error": WorkoutCompletionError.unavailable.localizedDescription]
+        }
+
+        do {
+            _ = try await completeWorkout(id: workoutId, apiClient: apiClient, requiresFinishedSets: true)
+            var reply: [String: Any] = ["success": true]
+            if applicationContextState.workoutElapsedState?.workoutId == workoutId,
+               let data = try? JSONEncoder().encode(applicationContextState) {
+                reply[WCMessageKey.applicationState] = data
+            }
+            return reply
+        } catch let error as WorkoutCompletionError {
+            return ["success": false, "error": error.localizedDescription]
+        } catch {
+            DebugLogger.error(
+                "Failed to complete workout from Watch: \(error)",
+                attributes: ["source": "WatchWorkoutController"]
+            )
+            return ["success": false, "error": "Brad OS couldn't save the workout. Try again."]
         }
     }
 
@@ -397,6 +495,11 @@ extension WatchWorkoutController: WCSessionDelegate {
         replyHandler: @escaping ([String: Any]) -> Void
     ) {
         Task { @MainActor in
+            if let workoutId = message[WCMessageKey.completeWorkoutRequest] as? String {
+                let reply = await self.workoutCompletionReply(for: workoutId, apiClient: APIClient.shared)
+                replyHandler(reply)
+                return
+            }
             if message["restTimerSyncRequest"] as? Bool == true {
                 if let snapshot = self.restTimerSnapshotProvider?() {
                     self.applicationContextState = self.applicationContextState.applying(
@@ -458,6 +561,20 @@ extension WatchWorkoutController: WCSessionDelegate {
             )
 
             DebugLogger.info("Watch requested set log: \(request.setId)", attributes: ["source": "WatchWorkoutController"])
+        }
+    }
+}
+
+private enum WorkoutCompletionError: LocalizedError {
+    case inProgress
+    case unavailable
+    case unfinishedSets
+
+    var errorDescription: String? {
+        switch self {
+        case .inProgress: return "Brad OS is still saving changes. Try again in a moment."
+        case .unavailable: return "This workout is no longer active on your iPhone."
+        case .unfinishedSets: return "Log or skip the remaining sets before completing this workout."
         }
     }
 }

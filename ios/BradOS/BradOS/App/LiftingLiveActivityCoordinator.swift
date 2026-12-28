@@ -239,7 +239,7 @@ final class LiftingLiveActivityCoordinator: ObservableObject {
     private func activityContent(
         _ state: LiftingLiveActivityContent
     ) -> ActivityContent<LiftingLiveActivityContent> {
-        let staleDate = LiftingLiveActivityStateReducer.staleDate(for: state)
+        let staleDate = LiftingLiveActivityStateReducer.refreshDate(for: state)
         return ActivityContent(state: state, staleDate: staleDate)
     }
 

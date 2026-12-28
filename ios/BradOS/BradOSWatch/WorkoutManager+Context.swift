@@ -51,6 +51,7 @@ extension WorkoutManager {
         workoutElapsedNow = Date()
         guard latest != workoutElapsedState else { return }
 
+        let finishedCurrentWorkout = !latest.isActive && workoutElapsedState?.workoutId == latest.workoutId
         workoutElapsedState = latest
         if !latest.isActive || (workoutContext?.workoutId != nil && workoutContext?.workoutId != latest.workoutId) {
             workoutContext = nil
@@ -61,6 +62,9 @@ extension WorkoutManager {
             startWorkoutElapsedTicker()
         } else {
             stopWorkoutElapsedTicker()
+        }
+        if finishedCurrentWorkout, isWorkoutActive {
+            Task { _ = try? await endWorkout() }
         }
     }
 
@@ -78,6 +82,51 @@ extension WorkoutManager {
 
     var formattedWorkoutElapsedTime: String? {
         workoutElapsedState?.formattedElapsedTime(at: workoutElapsedNow)
+    }
+
+    private var finishableWorkoutId: String? {
+        guard let context = workoutContext, let workoutId = context.workoutId else { return nil }
+        let sets = context.exercises.flatMap(\.sets)
+        return !sets.isEmpty && sets.allSatisfy { $0.status == "completed" || $0.status == "skipped" }
+            ? workoutId
+            : nil
+    }
+
+    var canCompleteWorkout: Bool { finishableWorkoutId != nil }
+
+    func requestWorkoutCompletion() {
+        guard !isCompletingWorkout, let workoutId = finishableWorkoutId else { return }
+        guard let session = wcSession, session.activationState == .activated, session.isReachable else {
+            workoutCompletionError = "Bring your iPhone nearby and try again."
+            return
+        }
+
+        isCompletingWorkout = true
+        session.sendMessage(
+            [WCMessageKey.completeWorkoutRequest: workoutId],
+            replyHandler: { [weak self] reply in
+                let success = reply["success"] as? Bool == true
+                let data = reply[WCMessageKey.applicationState] as? Data
+                let error = reply["error"] as? String
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.isCompletingWorkout = false
+                    if !success {
+                        self.workoutCompletionError = error ?? "Open Brad OS on your iPhone and try again."
+                    } else if let data {
+                        self.handleApplicationStateMessage([WCMessageKey.applicationState: data])
+                    } else {
+                        self.requestRestTimerSnapshot()
+                    }
+                }
+            },
+            errorHandler: { [weak self] _ in
+                Task { @MainActor in
+                    self?.isCompletingWorkout = false
+                    self?.workoutCompletionError = "Couldn't reach Brad OS on your iPhone. Try again."
+                }
+            }
+        )
     }
 
     /// Send a set log request to iPhone

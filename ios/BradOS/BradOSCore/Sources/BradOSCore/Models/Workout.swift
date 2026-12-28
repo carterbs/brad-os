@@ -75,6 +75,12 @@ public struct Workout: Identifiable, Codable, Hashable, Sendable {
         }
     }
 
+    /// A skipped set is resolved. A workout without loaded sets cannot be finished from the Watch.
+    public var hasFinishedSets: Bool {
+        let workoutSets = (exercises ?? []).flatMap(\.sets)
+        return !workoutSets.isEmpty && workoutSets.allSatisfy { $0.status != .pending }
+    }
+
     /// Apply an in-session order only when it describes the workout's current exercise set.
     public func applyingExerciseOrder(_ exerciseIds: [String]?) -> Workout {
         guard let exerciseIds,

@@ -187,51 +187,43 @@ extension WorkoutView {
     }
 
     func completeWorkout() async {
-        guard !isCompleting, !isSkipping, !isWorkoutMutationInProgress,
+        guard !isWorkoutMutationInProgress,
               let currentWorkout = workout,
               currentWorkout.id == workoutId,
               currentWorkout.status == .inProgress else { return }
 
         isCompleting = true
-        isWorkoutMutationInProgress = true
+        defer { isCompleting = false }
 
         do {
-            // Preserve planDayName since the complete API doesn't return it
-            let existingPlanDayName = currentWorkout.planDayName
-            let requestStartedAt = Date()
-            var completedWorkout = try await apiClient.completeWorkout(id: workoutId)
-            completedWorkout.planDayName = existingPlanDayName
-            workout = completedWorkout
-            scheduleLiveActivityReconciliation(
-                for: completedWorkout,
-                restTimerSnapshot: restTimer.latestSnapshot,
-                verifiedAt: requestStartedAt
-            )
-            watchWorkoutController.sendWorkoutElapsedState(from: completedWorkout)
+            let completed = try await watchWorkoutController.completeWorkout(id: workoutId, apiClient: apiClient)
+            showCompletedWorkout(completed)
             watchWorkoutController.cancelWorkout()
-
-            dismissRestTimer()
-            stateManager.clearState(for: workoutId)
-            showingStretchPrompt = true
         } catch {
             await refreshVerifiedWorkoutState(allowDuringMutation: true)
             DebugLogger.error("Failed to complete workout: \(error)", attributes: ["source": "WorkoutView"])
         }
+    }
 
-        isCompleting = false
-        isWorkoutMutationInProgress = false
+    func showCompletedWorkout(_ completed: Workout) {
+        guard completed.id == workoutId, workout?.status == .inProgress else { return }
+        var completedWorkout = completed
+        completedWorkout.planDayName = completed.planDayName ?? workout?.planDayName
+        workout = completedWorkout
+        showingTimerOverlay = false
+        showingStretchPrompt = true
     }
 
     func skipWorkout() async {
-        guard !isSkipping, !isCompleting, !isWorkoutMutationInProgress else { return }
+        guard !isWorkoutMutationInProgress else { return }
         isSkipping = true
-        isWorkoutMutationInProgress = true
+        defer { isSkipping = false }
 
         do {
             // Preserve planDayName since the skip API doesn't return it
             let existingPlanDayName = workout?.planDayName
             let requestStartedAt = Date()
-            var skippedWorkout = try await apiClient.skipWorkout(id: workoutId)
+            var skippedWorkout = try await watchWorkoutController.skipWorkout(id: workoutId, apiClient: apiClient)
             skippedWorkout.planDayName = existingPlanDayName
             workout = skippedWorkout
             scheduleLiveActivityReconciliation(
@@ -250,24 +242,19 @@ extension WorkoutView {
             await refreshVerifiedWorkoutState(allowDuringMutation: true)
             DebugLogger.error("Failed to skip workout: \(error)", attributes: ["source": "WorkoutView"])
         }
-
-        isSkipping = false
-        isWorkoutMutationInProgress = false
     }
 
     // MARK: - Set Actions
 
     func logSet(_ set: WorkoutSet, exercise: WorkoutExercise) async {
         guard !isWorkoutMutationInProgress,
-              !isCompleting,
-              !isSkipping,
               workout?.id == workoutId,
               workout?.status == .inProgress,
               workout?.exercises?.contains(where: { exercise in
                   exercise.sets.contains(where: { $0.id == set.id && $0.status == .pending })
-              }) == true else { return }
-        isWorkoutMutationInProgress = true
-        defer { isWorkoutMutationInProgress = false }
+              }) == true,
+              watchWorkoutController.beginSetWrite(workoutId: workoutId, itemId: set.id) else { return }
+        defer { watchWorkoutController.endSetWrite(workoutId: workoutId, itemId: set.id) }
 
         let editState = localSetEdits[set.id]
         let weight = editState?.weight ?? set.targetWeight
@@ -304,11 +291,15 @@ extension WorkoutView {
             return
         }
 
-        startRestTimer(
-            targetSeconds: exercise.restSeconds,
-            exerciseId: loggedSet.exerciseId,
-            setNumber: loggedSet.setNumber
-        )
+        if workout?.hasFinishedSets == true {
+            dismissRestTimer()
+        } else {
+            startRestTimer(
+                targetSeconds: exercise.restSeconds,
+                exerciseId: loggedSet.exerciseId,
+                setNumber: loggedSet.setNumber
+            )
+        }
         guard let confirmedWorkout = await refreshVerifiedWorkoutState(
             allowDuringMutation: true,
             reconcileLiveActivity: false
@@ -354,11 +345,15 @@ extension WorkoutView {
             weight: confirmedSet.actualWeight ?? confirmedSet.targetWeight,
             status: .completed
         )
-        startRestTimer(
-            targetSeconds: confirmedExercise.restSeconds,
-            exerciseId: confirmedSet.exerciseId,
-            setNumber: confirmedSet.setNumber
-        )
+        if confirmedWorkout.hasFinishedSets {
+            dismissRestTimer()
+        } else {
+            startRestTimer(
+                targetSeconds: confirmedExercise.restSeconds,
+                exerciseId: confirmedSet.exerciseId,
+                setNumber: confirmedSet.setNumber
+            )
+        }
         scheduleLiveActivityReconciliation(
             for: confirmedWorkout,
             restTimerSnapshot: restTimer.latestSnapshot,
@@ -390,15 +385,13 @@ extension WorkoutView {
 
     func unlogSet(_ set: WorkoutSet) async {
         guard !isWorkoutMutationInProgress,
-              !isCompleting,
-              !isSkipping,
               workout?.id == workoutId,
               workout?.status == .inProgress,
               workout?.exercises?.contains(where: { exercise in
                   exercise.sets.contains(where: { $0.id == set.id && $0.status == .completed })
-              }) == true else { return }
-        isWorkoutMutationInProgress = true
-        defer { isWorkoutMutationInProgress = false }
+              }) == true,
+              watchWorkoutController.beginSetWrite(workoutId: workoutId, itemId: set.id) else { return }
+        defer { watchWorkoutController.endSetWrite(workoutId: workoutId, itemId: set.id) }
 
         // Optimistic update
         updateSetInWorkout(setId: set.id, status: .pending, actualWeight: nil, actualReps: nil)
@@ -426,15 +419,13 @@ extension WorkoutView {
 
     func skipSet(_ set: WorkoutSet) async {
         guard !isWorkoutMutationInProgress,
-              !isCompleting,
-              !isSkipping,
               workout?.id == workoutId,
               workout?.status == .inProgress,
               workout?.exercises?.contains(where: { exercise in
                   exercise.sets.contains(where: { $0.id == set.id && $0.status == .pending })
-              }) == true else { return }
-        isWorkoutMutationInProgress = true
-        defer { isWorkoutMutationInProgress = false }
+              }) == true,
+              watchWorkoutController.beginSetWrite(workoutId: workoutId, itemId: set.id) else { return }
+        defer { watchWorkoutController.endSetWrite(workoutId: workoutId, itemId: set.id) }
 
         stateManager.updateCurrentExercise(exerciseId: set.exerciseId)
         // Optimistic update
@@ -442,6 +433,9 @@ extension WorkoutView {
 
         do {
             _ = try await apiClient.skipSet(id: set.id)
+            if workout?.hasFinishedSets == true {
+                dismissRestTimer()
+            }
             await refreshVerifiedWorkoutState(allowDuringMutation: true)
         } catch {
             // Rollback
@@ -452,9 +446,9 @@ extension WorkoutView {
     }
 
     func addSet(exerciseId: String) async {
-        guard !isWorkoutMutationInProgress, !isCompleting, !isSkipping else { return }
-        isWorkoutMutationInProgress = true
-        defer { isWorkoutMutationInProgress = false }
+        guard !isWorkoutMutationInProgress,
+              watchWorkoutController.beginSetWrite(workoutId: workoutId, itemId: exerciseId) else { return }
+        defer { watchWorkoutController.endSetWrite(workoutId: workoutId, itemId: exerciseId) }
 
         do {
             let result = try await apiClient.addSet(workoutId: workoutId, exerciseId: exerciseId)
@@ -469,9 +463,9 @@ extension WorkoutView {
     }
 
     func removeSet(exerciseId: String) async {
-        guard !isWorkoutMutationInProgress, !isCompleting, !isSkipping else { return }
-        isWorkoutMutationInProgress = true
-        defer { isWorkoutMutationInProgress = false }
+        guard !isWorkoutMutationInProgress,
+              watchWorkoutController.beginSetWrite(workoutId: workoutId, itemId: exerciseId) else { return }
+        defer { watchWorkoutController.endSetWrite(workoutId: workoutId, itemId: exerciseId) }
 
         do {
             _ = try await apiClient.removeSet(workoutId: workoutId, exerciseId: exerciseId)

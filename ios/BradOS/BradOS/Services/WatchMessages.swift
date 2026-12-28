@@ -10,6 +10,7 @@ enum WCMessageKey {
     static let restTimerEvent = "restTimerEvent"
     static let applicationState = "workoutApplicationState"
     static let setLogRequest = "setLogRequest"
+    static let completeWorkoutRequest = "completeWorkoutRequest"
 }
 
 // MARK: - iPhone → Watch: Full Workout Context

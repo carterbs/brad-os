@@ -37,19 +37,18 @@ struct LiftingLiveActivityWidget: Widget {
                     elapsedTime(context.attributes.startedAt, colors: .island)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    presentationTimeline(for: context) { date in
-                        VStack(alignment: .leading, spacing: 5) {
-                            if LiftingLiveActivityStateReducer.displayedStatus(
-                                for: context.state,
-                                at: date,
-                                isStale: context.isStale
-                            ) != nil {
-                                exerciseAndTarget(context.state, colors: .island)
-                            }
-                            restCountdown(context, at: date, colors: .island)
+                    let date = presentationDate(for: context)
+                    VStack(alignment: .leading, spacing: 5) {
+                        if LiftingLiveActivityStateReducer.displayedStatus(
+                            for: context.state,
+                            at: date,
+                            isStale: context.isStale
+                        ) != nil {
+                            exerciseAndTarget(context.state, colors: .island)
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        restCountdown(context, at: date, colors: .island)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             } compactLeading: {
                 compactSetStatus(context)
@@ -68,40 +67,39 @@ private struct LiftingLiveActivityLockScreen: View {
     let context: ActivityViewContext<LiftingWorkoutActivityAttributes>
 
     var body: some View {
-        presentationTimeline(for: context) { date in
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 7) {
-                    Image(systemName: "dumbbell.fill")
-                        .foregroundStyle(ThemeColors.lifting)
-                    Text("LIFTING")
-                        .font(.caption.weight(.bold))
-                        .tracking(1)
-                        .foregroundStyle(ThemeColors.textSecondary)
-                    Spacer(minLength: 8)
-                    elapsedTime(context.attributes.startedAt, colors: .lockScreen)
-                }
-
-                if context.state.freshness == .unavailable {
-                    Text("Workout status unavailable")
-                        .font(.headline)
-                        .foregroundStyle(ThemeColors.textPrimary)
-                } else if LiftingLiveActivityStateReducer.displayedStatus(
-                    for: context.state,
-                    at: date,
-                    isStale: context.isStale
-                ) == nil {
-                    Text("Workout status needs refresh")
-                        .font(.headline)
-                        .foregroundStyle(ThemeColors.textPrimary)
-                } else {
-                    exerciseAndTarget(context.state, colors: .lockScreen)
-                    restCountdown(context, at: date, colors: .lockScreen)
-                }
+        let date = presentationDate(for: context)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 7) {
+                Image(systemName: "dumbbell.fill")
+                    .foregroundStyle(ThemeColors.lifting)
+                Text("LIFTING")
+                    .font(.caption.weight(.bold))
+                    .tracking(1)
+                    .foregroundStyle(ThemeColors.textSecondary)
+                Spacer(minLength: 8)
+                elapsedTime(context.attributes.startedAt, colors: .lockScreen)
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 14)
-            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if context.state.freshness == .unavailable {
+                Text("Workout status unavailable")
+                    .font(.headline)
+                    .foregroundStyle(ThemeColors.textPrimary)
+            } else if LiftingLiveActivityStateReducer.displayedStatus(
+                for: context.state,
+                at: date,
+                isStale: context.isStale
+            ) == nil {
+                Text("Workout status needs refresh")
+                    .font(.headline)
+                    .foregroundStyle(ThemeColors.textPrimary)
+            } else {
+                exerciseAndTarget(context.state, colors: .lockScreen)
+                restCountdown(context, at: date, colors: .lockScreen)
+            }
         }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -151,6 +149,11 @@ private func restCountdown(
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(colors.primary)
         Spacer(minLength: 0)
+        if status == .ready && context.isStale {
+            Text("Last confirmed")
+                .font(.caption)
+                .foregroundStyle(colors.secondary)
+        }
         if status == .resting, let deadline = context.state.restDeadline {
             Text(timerInterval: date...deadline, countsDown: true)
                 .font(.title3.monospacedDigit().weight(.bold))
@@ -162,77 +165,74 @@ private func restCountdown(
 private func compactSetStatus(
     _ context: ActivityViewContext<LiftingWorkoutActivityAttributes>
 ) -> some View {
-    presentationTimeline(for: context) { date in
-        let state = context.state
-        Group {
-            if LiftingLiveActivityStateReducer.displayedStatus(
-                for: state,
-                at: date,
-                isStale: context.isStale
-            ) != nil,
-               state.hasNextSet,
-               let setNumber = state.setNumber,
-               let totalSets = state.totalSets {
-                Text("\(setNumber)/\(totalSets)")
-                    .font(.caption2.weight(.bold))
-                    .monospacedDigit()
-            } else {
-                Image(systemName: "dumbbell.fill")
-            }
+    let date = presentationDate(for: context)
+    let state = context.state
+    return Group {
+        if LiftingLiveActivityStateReducer.displayedStatus(
+            for: state,
+            at: date,
+            isStale: context.isStale
+        ) != nil,
+           state.hasNextSet,
+           let setNumber = state.setNumber,
+           let totalSets = state.totalSets {
+            Text("\(setNumber)/\(totalSets)")
+                .font(.caption2.weight(.bold))
+                .monospacedDigit()
+        } else {
+            Image(systemName: "dumbbell.fill")
         }
-        .foregroundStyle(LiveActivityColors.island.primary)
     }
+    .foregroundStyle(LiveActivityColors.island.primary)
 }
 
 private func compactRestStatus(
     _ context: ActivityViewContext<LiftingWorkoutActivityAttributes>
 ) -> some View {
-    presentationTimeline(for: context) { date in
-        let status = LiftingLiveActivityStateReducer.displayedStatus(
-            for: context.state,
-            at: date,
-            isStale: context.isStale
-        )
-        Group {
-            if status == .resting, let deadline = context.state.restDeadline {
-                Text(timerInterval: date...deadline, countsDown: true)
-                    .font(.caption.monospacedDigit().weight(.semibold))
-                    .multilineTextAlignment(.trailing)
-                    .frame(width: 43, alignment: .trailing)
-            } else {
-                Text(status == .ready ? "RDY" : "—")
-                    .font(.caption2.weight(.bold))
-            }
+    let date = presentationDate(for: context)
+    let status = LiftingLiveActivityStateReducer.displayedStatus(
+        for: context.state,
+        at: date,
+        isStale: context.isStale
+    )
+    return Group {
+        if status == .resting, let deadline = context.state.restDeadline {
+            Text(timerInterval: date...deadline, countsDown: true)
+                .font(.caption.monospacedDigit().weight(.semibold))
+                .multilineTextAlignment(.trailing)
+                .frame(width: 43, alignment: .trailing)
+        } else {
+            Text(status == .ready ? "RDY" : "—")
+                .font(.caption2.weight(.bold))
         }
-        .foregroundStyle(LiveActivityColors.island.accent)
-        .accessibilityLabel(minimalStatusLabel(status, freshness: context.state.freshness))
     }
+    .foregroundStyle(LiveActivityColors.island.accent)
+    .accessibilityLabel(minimalStatusLabel(status, freshness: context.state.freshness))
 }
 
 private func minimalRestStatus(
     _ context: ActivityViewContext<LiftingWorkoutActivityAttributes>
 ) -> some View {
-    presentationTimeline(for: context) { date in
-        let status = LiftingLiveActivityStateReducer.displayedStatus(
-            for: context.state,
-            at: date,
-            isStale: context.isStale
-        )
-        Group {
-            if status == .resting, let deadline = context.state.restDeadline {
-                Text(timerInterval: date...deadline, countsDown: true)
-                    .font(.caption2.monospacedDigit().weight(.bold))
-                    .multilineTextAlignment(.center)
-                    .frame(width: 38)
-            } else if status == .ready || status == .allSetsComplete {
-                Image(systemName: "checkmark")
-            } else {
-                Image(systemName: context.state.freshness == .unavailable ? "questionmark" : "exclamationmark")
-            }
+    let date = presentationDate(for: context)
+    let status = LiftingLiveActivityStateReducer.displayedStatus(
+        for: context.state,
+        at: date,
+        isStale: context.isStale
+    )
+    return Group {
+        if status == .resting, let deadline = context.state.restDeadline {
+            Text(timerInterval: date...deadline, countsDown: true)
+                .font(.caption2.monospacedDigit().weight(.bold))
+                .multilineTextAlignment(.center)
+                .frame(width: 38)
+        } else if status == .ready || status == .allSetsComplete {
+            Image(systemName: "checkmark")
+        } else {
+            Image(systemName: context.state.freshness == .unavailable ? "questionmark" : "exclamationmark")
         }
-        .accessibilityLabel(minimalStatusLabel(status, freshness: context.state.freshness))
-        .foregroundStyle(LiveActivityColors.island.accent)
     }
+    .accessibilityLabel(minimalStatusLabel(status, freshness: context.state.freshness))
+    .foregroundStyle(LiveActivityColors.island.accent)
 }
 
 private func minimalStatusLabel(
@@ -275,30 +275,11 @@ private func restLabel(
     }
 }
 
-@ViewBuilder
-private func presentationTimeline<Content: View>(
-    for context: ActivityViewContext<LiftingWorkoutActivityAttributes>,
-    @ViewBuilder content: @escaping (Date) -> Content
-) -> some View {
-    if context.state.restDeadline == nil {
-        TimelineView(.explicit(presentationDates(for: context))) { timeline in
-            content(timeline.date)
-        }
-    } else {
-        // Recompute deadline-derived state locally while a verified rest is active,
-        // including after the app backgrounds and the countdown reaches zero.
-        TimelineView(.periodic(from: .now, by: 1)) { timeline in
-            content(timeline.date)
-        }
-    }
-}
-
-private func presentationDates(
+private func presentationDate(
     for context: ActivityViewContext<LiftingWorkoutActivityAttributes>
-) -> [Date] {
-    var dates: [Date] = [.now]
-    if let staleDate = LiftingLiveActivityStateReducer.staleDate(for: context.state) {
-        dates.append(staleDate)
-    }
-    return Array(Set(dates)).sorted()
+) -> Date {
+    let now = Date.now
+    guard context.isStale,
+          let refreshDate = LiftingLiveActivityStateReducer.refreshDate(for: context.state) else { return now }
+    return max(now, refreshDate)
 }

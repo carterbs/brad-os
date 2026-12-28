@@ -82,6 +82,10 @@ struct LiftingLiveActivityStateTests {
         #expect(LiftingLiveActivityStateReducer.staleDate(for: resting) == timer.deadline.addingTimeInterval(300))
         #expect(LiftingLiveActivityStateReducer.staleDate(for: readyAfterExpiry) == timer.deadline.addingTimeInterval(300))
         #expect(LiftingLiveActivityStateReducer.staleDate(for: unavailable) == nil)
+        #expect(LiftingLiveActivityStateReducer.refreshDate(for: resting) == timer.deadline)
+        #expect(LiftingLiveActivityStateReducer.refreshDate(for: readyAfterExpiry)
+            == LiftingLiveActivityStateReducer.staleDate(for: readyAfterExpiry))
+        #expect(LiftingLiveActivityStateReducer.refreshDate(for: unavailable) == nil)
     }
 
     @Test("rest presentation changes to the confirmed next set at its deadline")
@@ -118,6 +122,16 @@ struct LiftingLiveActivityStateTests {
             at: timer.deadline,
             isStale: false
         ) == .ready)
+        #expect(LiftingLiveActivityStateReducer.displayedStatus(
+            for: content,
+            at: timer.deadline,
+            isStale: true
+        ) == .ready)
+        #expect(LiftingLiveActivityStateReducer.displayedStatus(
+            for: content,
+            at: timer.deadline.addingTimeInterval(-1),
+            isStale: true
+        ) == nil)
         #expect(LiftingLiveActivityStateReducer.displayedStatus(
             for: content,
             at: timer.deadline.addingTimeInterval(301),

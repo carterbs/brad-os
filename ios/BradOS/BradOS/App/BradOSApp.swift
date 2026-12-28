@@ -11,7 +11,7 @@ struct BradOSApp: App {
     @StateObject private var stravaAuthManager = StravaAuthManager()
     @StateObject private var healthKitManager = HealthKitManager()
     @StateObject private var healthKitSyncService: HealthKitSyncService
-    @StateObject private var watchWorkoutController = WatchWorkoutController()
+    @StateObject private var watchWorkoutController: WatchWorkoutController
     @StateObject private var workoutStateManager: WorkoutStateManager
     @StateObject private var restTimerManager: RestTimerManager
     @StateObject private var liftingLiveActivityCoordinator: LiftingLiveActivityCoordinator
@@ -28,12 +28,23 @@ struct BradOSApp: App {
 
         let workoutState = WorkoutStateManager()
         _workoutStateManager = StateObject(wrappedValue: workoutState)
-        _restTimerManager = StateObject(
-            wrappedValue: ServiceFactory.makeRestTimerManager(stateManager: workoutState)
-        )
-        _liftingLiveActivityCoordinator = StateObject(
-            wrappedValue: LiftingLiveActivityCoordinator()
-        )
+        let restTimer = ServiceFactory.makeRestTimerManager(stateManager: workoutState)
+        let activityCoordinator = LiftingLiveActivityCoordinator()
+        _restTimerManager = StateObject(wrappedValue: restTimer)
+        _liftingLiveActivityCoordinator = StateObject(wrappedValue: activityCoordinator)
+        _watchWorkoutController = StateObject(wrappedValue: WatchWorkoutController { completed in
+            restTimer.dismiss(forWorkoutId: completed.id)
+            workoutState.clearState(for: completed.id)
+            let verifiedAt = Date()
+            let snapshot = restTimer.latestSnapshot
+            Task {
+                await activityCoordinator.reconcile(
+                    workout: completed,
+                    restTimerSnapshot: snapshot,
+                    verifiedAt: verifiedAt
+                )
+            }
+        })
 
         let isTestHost = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
         let isSyntheticQA = SyntheticQAConfiguration.isEnabled

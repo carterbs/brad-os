@@ -182,6 +182,17 @@ public enum LiftingLiveActivityStateReducer {
         )
     }
 
+    /// ActivityKit re-renders the widget when the content reaches its refresh date.
+    /// During a confirmed rest this is the rest deadline, which precedes the data's freshness limit.
+    public static func refreshDate(for content: LiftingLiveActivityContent) -> Date? {
+        if let deadline = content.restDeadline,
+           let verifiedAt = content.verifiedAt,
+           verifiedAt < deadline {
+            return deadline
+        }
+        return staleDate(for: content)
+    }
+
     /// Computes the time-based presentation from the persisted deadline without changing workout state.
     public static func displayedStatus(
         for content: LiftingLiveActivityContent,
@@ -189,11 +200,18 @@ public enum LiftingLiveActivityStateReducer {
         isStale: Bool
     ) -> LiftingLiveActivityStatus? {
         guard content.freshness == .verified,
-              !isStale,
-              staleDate(for: content).map({ date < $0 }) ?? false else { return nil }
-        if let restDeadline = content.restDeadline, date < restDeadline {
-            return .resting
+              let freshnessLimit = staleDate(for: content),
+              date < freshnessLimit else { return nil }
+
+        if let restDeadline = content.restDeadline {
+            if date < restDeadline {
+                return isStale ? nil : .resting
+            }
+            if refreshDate(for: content) == restDeadline {
+                return content.hasNextSet ? .ready : .allSetsComplete
+            }
         }
+        guard !isStale else { return nil }
         return content.hasNextSet ? .ready : .allSetsComplete
     }
 

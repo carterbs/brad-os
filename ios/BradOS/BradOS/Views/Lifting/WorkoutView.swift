@@ -22,7 +22,9 @@ struct WorkoutView: View {
     @State var isStarting = false
     @State var isCompleting = false
     @State var isSkipping = false
-    @State var isWorkoutMutationInProgress = false
+    var isWorkoutMutationInProgress: Bool {
+        isCompleting || isSkipping || watchWorkoutController.isWritingSets(for: workoutId)
+    }
 
     // Alerts
     @State var showingCompleteAlert = false
@@ -116,6 +118,10 @@ struct WorkoutView: View {
                     onDismiss: { dismissRestTimer() }
                 )
             }
+        }
+        .onChange(of: watchWorkoutController.completedWorkout) { _, completedWorkout in
+            guard let completedWorkout else { return }
+            showCompletedWorkout(completedWorkout)
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
             restTimer.handleForeground()
