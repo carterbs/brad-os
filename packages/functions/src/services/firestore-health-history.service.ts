@@ -9,10 +9,12 @@
  * - users/{uid}/healthHistorySyncState/state
  */
 
+import { randomUUID } from 'node:crypto';
 import type {
   DocumentReference,
   Firestore,
   Query,
+  Transaction,
 } from 'firebase-admin/firestore';
 import { info } from 'firebase-functions/logger';
 import { getCollectionName, getFirestoreDb } from '../firebase.js';
@@ -118,6 +120,12 @@ function readState(data: unknown): HealthHistorySyncStateDoc | null {
       typeof groups === 'object' && groups !== null
         ? (groups as Partial<Record<HealthHistoryGroup, SyncGroupState>>)
         : {},
+    lastAppliedSequence:
+      typeof record['lastAppliedSequence'] === 'number'
+        ? record['lastAppliedSequence']
+        : 0,
+    deletionToken:
+      typeof record['deletionToken'] === 'string' ? record['deletionToken'] : null,
   };
 }
 
@@ -179,6 +187,8 @@ export async function enrollHealthHistory(
       deletionCompletedAt: existing?.deletionCompletedAt ?? null,
       receipts: [],
       groups: existing?.groups ?? {},
+      lastAppliedSequence: 0,
+      deletionToken: null,
     };
     transaction.set(stateRef, state);
     return state;
@@ -370,6 +380,24 @@ export async function commitHealthHistoryBatch(
         group,
       };
     }
+    // Receipts are bounded. A request whose sequence is at or below the
+    // highest applied sequence is a stale replay and must not overwrite newer
+    // records or resurrect deleted observations after compaction.
+    if (input.sequence <= state.lastAppliedSequence) {
+      const group = input.progress?.group
+        ? state.groups[input.progress.group] ?? null
+        : null;
+      return {
+        committed: true,
+        replayed: true,
+        requestId: input.requestId,
+        generation: state.generation,
+        committedAt: state.updatedAt,
+        written: 0,
+        deleted: 0,
+        group,
+      };
+    }
 
     for (const item of effectiveDeletes) {
       transaction.delete(item.ref);
@@ -381,6 +409,7 @@ export async function commitHealthHistoryBatch(
     const committedAt = new Date().toISOString();
     const receipt = {
       requestId: input.requestId,
+      sequence: input.sequence,
       committedAt,
       written: writes.length,
       deleted: effectiveDeletes.length,
@@ -388,6 +417,7 @@ export async function commitHealthHistoryBatch(
     const nextState: HealthHistorySyncStateDoc = {
       ...state,
       updatedAt: committedAt,
+      lastAppliedSequence: input.sequence,
       receipts: [...state.receipts, receipt].slice(-RECEIPT_LIMIT),
       groups: { ...state.groups },
     };
@@ -576,30 +606,30 @@ export async function listMeasurements(
   const limit = query.limit ?? 100;
   const recordType = query.recordType;
   const field = recordType !== undefined ? 'recordSortKey' : 'sortKey';
-  const startKey = instantLowerKey(query.start, '');
-  const prefixedStart =
-    recordType !== undefined && startKey !== null
-      ? `${recordType}|${startKey}`
-      : startKey;
-  const endKey = instantUpperKey(query.end);
-  const prefixedEnd =
-    recordType !== undefined && endKey !== null
-      ? `${recordType}|${endKey}`
-      : endKey;
+  const baseStart = instantLowerKey(query.start, '');
+  const baseEnd = instantUpperKey(query.end);
+  const rangeStart =
+    recordType !== undefined
+      ? `${recordType}|${baseStart ?? ''}`
+      : baseStart;
+  const rangeEnd =
+    recordType !== undefined
+      ? (baseEnd !== null ? `${recordType}|${baseEnd}` : `${recordType}|\uffff`)
+      : baseEnd;
 
   let lower: { value: string; inclusive: boolean } | null = null;
   if (query.cursor !== undefined) {
     lower = { value: query.cursor, inclusive: false };
-    if (prefixedStart !== null && prefixedStart > query.cursor) {
-      lower = { value: prefixedStart, inclusive: true };
+    if (rangeStart !== null && rangeStart > query.cursor) {
+      lower = { value: rangeStart, inclusive: true };
     }
-  } else if (prefixedStart !== null) {
-    lower = { value: prefixedStart, inclusive: true };
+  } else if (rangeStart !== null) {
+    lower = { value: rangeStart, inclusive: true };
   }
   const base = getUserDoc(uid)
     .collection(MEASUREMENTS_COLLECTION)
     .orderBy(field, 'asc');
-  const snapshot = await applyRange(base, field, lower, prefixedEnd)
+  const snapshot = await applyRange(base, field, lower, rangeEnd)
     .limit(limit + 1)
     .get();
   const docs = snapshot.docs.slice(0, limit);
@@ -628,6 +658,13 @@ export async function disconnectHealthHistory(
     if (state === null) {
       throw new AppError(409, 'NOT_ENROLLED', 'This account is not enrolled');
     }
+    if (state.deletionPending) {
+      throw new AppError(
+        409,
+        'DELETION_PENDING',
+        'Finish deleting imported Apple Health data first'
+      );
+    }
     if (state.generation !== generation) {
       throw new AppError(
         409,
@@ -643,6 +680,8 @@ export async function disconnectHealthHistory(
       updatedAt: now,
       receipts: [],
       groups: {},
+      lastAppliedSequence: 0,
+      deletionToken: null,
     };
     transaction.set(stateRef, nextState);
   });
@@ -650,36 +689,40 @@ export async function disconnectHealthHistory(
   return getHealthHistoryStatus(uid);
 }
 
-async function deleteCollectionDocuments(
-  db: Firestore,
-  collectionRef: FirebaseFirestore.CollectionReference,
-  onDeleted: (count: number) => void
-): Promise<void> {
-  const pageSize = 400;
-  for (;;) {
-    const snapshot = await collectionRef.limit(pageSize).get();
-    if (snapshot.empty) return;
-    const batch = db.batch();
-    for (const doc of snapshot.docs) {
-      batch.delete(doc.ref);
-    }
-    await batch.commit();
-    onDeleted(snapshot.docs.length);
-  }
+interface DeletionLease {
+  token: string;
+  generation: number;
 }
 
-export async function deleteHealthHistoryData(
-  uid: string,
+async function beginDeletion(
+  stateRef: DocumentReference,
   generation: number
-): Promise<DeleteHealthHistoryResult> {
+): Promise<DeletionLease> {
   const db = getDb();
-  const stateRef = getStateDoc(uid);
   const now = new Date().toISOString();
-  await db.runTransaction(async (transaction) => {
+  return db.runTransaction(async (transaction) => {
     const snapshot = await transaction.get(stateRef);
     const state = snapshot.exists ? readState(snapshot.data()) : null;
     if (state === null) {
       throw new AppError(409, 'NOT_ENROLLED', 'This account is not enrolled');
+    }
+    if (state.deletionPending) {
+      if (state.generation !== generation) {
+        throw new AppError(
+          409,
+          'STALE_GENERATION',
+          'This device is no longer the active writer'
+        );
+      }
+      const token = randomUUID();
+      transaction.set(stateRef, {
+        ...state,
+        enabled: false,
+        deletionToken: token,
+        receipts: [],
+        updatedAt: now,
+      } satisfies HealthHistorySyncStateDoc);
+      return { token, generation: state.generation };
     }
     if (state.generation !== generation) {
       throw new AppError(
@@ -688,53 +731,127 @@ export async function deleteHealthHistoryData(
         'This device is no longer the active writer'
       );
     }
+    const nextGeneration = state.generation + 1;
+    const token = randomUUID();
     transaction.set(stateRef, {
       ...state,
-      generation: state.generation + 1,
+      generation: nextGeneration,
       enabled: false,
       disconnectedAt: state.disconnectedAt ?? now,
       deletionPending: true,
       deletionStartedAt: now,
       deletionCompletedAt: null,
+      deletionToken: token,
+      lastAppliedSequence: 0,
       receipts: [],
+      groups: {},
       updatedAt: now,
     } satisfies HealthHistorySyncStateDoc);
+    return { token, generation: nextGeneration };
   });
+}
 
-  let deleted = 0;
+async function readDeletionState(
+  transaction: Transaction,
+  stateRef: DocumentReference
+): Promise<HealthHistorySyncStateDoc | null> {
+  const snapshot = await transaction.get(stateRef);
+  return snapshot.exists ? readState(snapshot.data()) : null;
+}
+
+async function deleteCollectionPage(
+  collectionRef: FirebaseFirestore.CollectionReference,
+  stateRef: DocumentReference,
+  lease: DeletionLease
+): Promise<{ deleted: number; empty: boolean; fenced: boolean }> {
+  const db = getDb();
+  const pageSize = 400;
+  return db.runTransaction(async (transaction) => {
+    const state = await readDeletionState(transaction, stateRef);
+    if (
+      state === null ||
+      !state.deletionPending ||
+      state.deletionToken !== lease.token ||
+      state.generation !== lease.generation
+    ) {
+      return { deleted: 0, empty: false, fenced: false };
+    }
+    const snapshot = await transaction.get(collectionRef.limit(pageSize));
+    if (snapshot.empty) {
+      return { deleted: 0, empty: true, fenced: true };
+    }
+    for (const doc of snapshot.docs) {
+      transaction.delete(doc.ref);
+    }
+    return { deleted: snapshot.docs.length, empty: false, fenced: true };
+  });
+}
+
+async function finalizeDeletion(
+  stateRef: DocumentReference,
+  lease: DeletionLease
+): Promise<boolean> {
+  const db = getDb();
+  const completedAt = new Date().toISOString();
+  return db.runTransaction(async (transaction) => {
+    const state = await readDeletionState(transaction, stateRef);
+    if (
+      state === null ||
+      !state.deletionPending ||
+      state.deletionToken !== lease.token ||
+      state.generation !== lease.generation
+    ) {
+      return false;
+    }
+    transaction.set(stateRef, {
+      ...state,
+      generation: state.generation + 1,
+      deletionPending: false,
+      deletionCompletedAt: completedAt,
+      deletionToken: null,
+      updatedAt: completedAt,
+      receipts: [],
+      groups: {},
+      lastAppliedSequence: 0,
+    } satisfies HealthHistorySyncStateDoc);
+    return true;
+  });
+}
+
+export async function deleteHealthHistoryData(
+  uid: string,
+  generation: number
+): Promise<DeleteHealthHistoryResult> {
+  const stateRef = getStateDoc(uid);
+  const lease = await beginDeletion(stateRef, generation);
   const userDoc = getUserDoc(uid);
-  let complete = false;
+  let deleted = 0;
+  let complete = true;
   try {
-    for (const collection of [
+    outer: for (const collection of [
       DAILY_MOVEMENT_COLLECTION,
       WORKOUTS_COLLECTION,
       MEASUREMENTS_COLLECTION,
       OVERNIGHT_VITALS_COLLECTION,
     ]) {
-      await deleteCollectionDocuments(db, userDoc.collection(collection), (count) => {
-        deleted += count;
-      });
+      const collectionRef = userDoc.collection(collection);
+      for (;;) {
+        const page = await deleteCollectionPage(collectionRef, stateRef, lease);
+        if (!page.fenced) {
+          complete = false;
+          info(`${TAG} deletion fence lost`, { deleted });
+          break outer;
+        }
+        deleted += page.deleted;
+        if (page.empty) break;
+      }
     }
-    complete = true;
   } catch {
-    info(`${TAG} deletion interrupted`, { deleted });
+    complete = false;
   }
 
   if (complete) {
-    const completedAt = new Date().toISOString();
-    await db.runTransaction(async (transaction) => {
-      const snapshot = await transaction.get(stateRef);
-      const state = snapshot.exists ? readState(snapshot.data()) : null;
-      if (state === null) return;
-      transaction.set(stateRef, {
-        ...state,
-        deletionPending: false,
-        deletionCompletedAt: completedAt,
-        updatedAt: completedAt,
-        receipts: [],
-        groups: {},
-      } satisfies HealthHistorySyncStateDoc);
-    });
+    complete = await finalizeDeletion(stateRef, lease);
   }
 
   info(`${TAG} deletion pass finished`, { deleted, complete });

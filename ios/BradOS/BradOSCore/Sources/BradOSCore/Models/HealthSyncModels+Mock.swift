@@ -126,7 +126,19 @@ public extension ImportedWorkoutRecord {
         return [
             make(id: "123e4567-e89b-42d3-a456-426614174010", type: .walking, startOffset: -86400, duration: 1800, distance: 2400),
             make(id: "123e4567-e89b-42d3-a456-426614174011", type: .hiking, startOffset: -172800, duration: 5400, distance: 6200),
-            make(id: "123e4567-e89b-42d3-a456-426614174012", type: .cycling, startOffset: -259200, duration: 3600, distance: 30000, canonical: CanonicalMatch(provider: "strava", canonicalId: "cycling-synthetic", canonicalType: "ride", confidence: "high")),
+            make(
+                id: "123e4567-e89b-42d3-a456-426614174012",
+                type: .cycling,
+                startOffset: -259200,
+                duration: 3600,
+                distance: 30000,
+                canonical: CanonicalMatch(
+                    provider: "strava",
+                    canonicalId: "cycling-synthetic",
+                    canonicalType: "ride",
+                    confidence: "high"
+                )
+            ),
             make(id: "123e4567-e89b-42d3-a456-426614174013", type: .strength, startOffset: -345600, duration: 2700, distance: nil),
         ]
     }()

@@ -653,4 +653,86 @@ struct HealthHistoryReducersTests {
         #expect(reconciled[0].healthSampleId == "health-external")
         #expect(reconciled[0].matchConfidence == "high")
     }
+    @Test("DST fall-back 25-hour day and pause crossing midnight allocate once")
+    func dstFallBackAndPauseAcrossMidnight() {
+        // 2026-11-01 00:00 EDT through 2026-11-02 00:00 EST is 25 wall hours.
+        let fallBack = MovementWorkoutInput(
+            start: instant("2026-11-01T04:00:00.000Z"),
+            end: instant("2026-11-02T05:00:00.000Z"),
+            activeDurationSeconds: 25 * 3600
+        )
+        let fallBackAllocation = HealthHistoryMovementReducer.walkingMinutesByDay(
+            workout: fallBack,
+            timeZone: newYork
+        )
+        #expect(abs((fallBackAllocation["2026-11-01"] ?? 0) - 25 * 60) < 0.01)
+        #expect(fallBackAllocation["2026-11-02"] == nil)
+
+        // Pause spans midnight: 30 min before midnight, 30 min after, paused 00:00-00:15.
+        let paused = MovementWorkoutInput(
+            start: instant("2026-03-08T04:30:00.000Z"),
+            end: instant("2026-03-08T05:30:00.000Z"),
+            activeDurationSeconds: 2700,
+            pausedIntervals: [
+                MovementInterval(
+                    start: instant("2026-03-08T05:00:00.000Z"),
+                    end: instant("2026-03-08T05:15:00.000Z")
+                )
+            ]
+        )
+        let pauseAllocation = HealthHistoryMovementReducer.walkingMinutesByDay(
+            workout: paused,
+            timeZone: newYork
+        )
+        #expect(abs((pauseAllocation["2026-03-07"] ?? 0) - 30) < 0.001)
+        #expect(abs((pauseAllocation["2026-03-08"] ?? 0) - 15) < 0.001)
+
+        // Reported active duration is capped to active wall time.
+        let capped = MovementWorkoutInput(
+            start: instant("2026-03-08T04:30:00.000Z"),
+            end: instant("2026-03-08T05:30:00.000Z"),
+            activeDurationSeconds: 7200
+        )
+        let cappedTotal = HealthHistoryMovementReducer.walkingMinutesByDay(
+            workout: capped,
+            timeZone: newYork
+        ).values.reduce(0, +)
+        #expect(abs(cappedTotal - 60) < 0.001)
+    }
+
+    @Test("HR recovery matching rejects far or reversed-invalid intervals and keeps unmatched observations")
+    func cardioWorkoutMatchingValidity() {
+        let base = instant("2026-03-08T12:00:00.000Z")
+        let records = HealthHistoryCardioReducer.reduce(
+            samples: [
+                CardioSampleInput(
+                    sampleId: "hrr-nearest",
+                    recordType: .heartRateRecoveryOneMinute,
+                    date: base.addingTimeInterval(1810),
+                    value: 22,
+                    sourceName: "Apple Watch"
+                ),
+                CardioSampleInput(
+                    sampleId: "hrr-far",
+                    recordType: .heartRateRecoveryOneMinute,
+                    date: base.addingTimeInterval(6000),
+                    value: 16,
+                    sourceName: "Apple Watch"
+                ),
+            ],
+            workouts: [
+                // Reversed timestamps are normalized to a valid interval.
+                WorkoutAssociationInput(
+                    sampleId: "workout-reversed",
+                    start: base.addingTimeInterval(1800),
+                    end: base
+                )
+            ],
+            computedAt: base
+        )
+        #expect(records.first { $0.sampleId == "hrr-nearest" }?.context?.workoutSampleId
+            == "workout-reversed")
+        #expect(records.first { $0.sampleId == "hrr-far" }?.context?.workoutSampleId == nil)
+        #expect(records.first { $0.sampleId == "hrr-far" }?.heartRateRecoveryBpm == 16)
+    }
 }

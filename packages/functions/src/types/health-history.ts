@@ -150,6 +150,7 @@ export interface SyncGroupState {
 
 export interface BatchReceipt {
   requestId: string;
+  sequence: number;
   committedAt: string;
   written: number;
   deleted: number;
@@ -167,6 +168,10 @@ export interface HealthHistorySyncStateDoc {
   deletionCompletedAt: string | null;
   receipts: BatchReceipt[];
   groups: Partial<Record<HealthHistoryGroup, SyncGroupState>>;
+  /** Highest applied per-generation write sequence; prevents compacted replays. */
+  lastAppliedSequence: number;
+  /** Fencing token for an active deletion attempt. */
+  deletionToken: string | null;
 }
 
 export interface HealthSyncStatusResponse {
@@ -200,6 +205,7 @@ export interface HealthHistoryBatchRequest {
   schemaVersion: number;
   generation: number;
   requestId: string;
+  sequence: number;
   reportingTimeZone: string;
   progress?: BatchProgressInput;
   writes?: {

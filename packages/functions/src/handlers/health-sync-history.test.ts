@@ -63,6 +63,7 @@ function batchBody(overrides: Record<string, unknown> = {}): Record<string, unkn
     schemaVersion: 1,
     generation: 1,
     requestId: 'request-0001',
+    sequence: 1,
     reportingTimeZone: 'America/New_York',
     writes: {
       dailyMovement: [
@@ -86,7 +87,6 @@ describe('Health Sync history routes', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    delete process.env['HEALTH_SYNC_TEST_AUTH_TOKEN'];
     delete process.env['HEALTH_SYNC_LEGACY_OWNER_UID'];
     delete process.env['HEALTH_SYNC_LEGACY_OWNER_ID'];
     process.env['HEALTH_SYNC_ALLOWED_UID'] = ALLOWED_UID;
@@ -298,6 +298,149 @@ describe('Health Sync history routes', () => {
         })
       );
     expect(tooMany.status).toBe(400);
+    expect(mockHistoryService.commitHealthHistoryBatch).not.toHaveBeenCalled();
+  });
+
+  it('accepts Unicode, apostrophes, and typographic punctuation in source labels', async () => {
+    mockHistoryService.commitHealthHistoryBatch.mockResolvedValue({
+      committed: true,
+      replayed: false,
+      requestId: 'request-0001',
+      generation: 1,
+      committedAt: '2026-03-09T04:00:00.000Z',
+      written: 1,
+      deleted: 0,
+      group: null,
+    });
+    const response = await request(healthSyncApp)
+      .post('/history/v1/batches')
+      .set('Authorization', 'Bearer token')
+      .send(
+        batchBody({
+          writes: {
+            workouts: [
+              {
+                sampleId: VALID_SAMPLE_ID.toUpperCase(),
+                activityType: 'walking',
+                startAt: '2026-03-08T12:00:00.000Z',
+                endAt: '2026-03-08T12:30:00.000Z',
+                durationSeconds: 1800,
+                distanceMeters: 2500,
+                environment: 'outdoor',
+                sourceBundle: 'com.apple.health',
+                sourceName: "José’s Apple Watch — Oura Ring’s ⌚️",
+                externalId: null,
+                canonicalMatch: null,
+                reducerVersion: 'v1',
+                computedAt: '2026-03-09T04:00:00.000Z',
+              },
+            ],
+          },
+        })
+      );
+    expect(response.status).toBe(200);
+    expect(mockHistoryService.commitHealthHistoryBatch).toHaveBeenCalledWith(
+      ALLOWED_UID,
+      expect.objectContaining({
+        writes: expect.objectContaining({
+          workouts: [
+            expect.objectContaining({ sampleId: VALID_SAMPLE_ID }),
+          ],
+        }),
+      })
+    );
+  });
+
+  it('rejects impossible ISO timestamps, invalid intervals, and missing sequence', async () => {
+    const badInstants = [
+      '2026-02-30T12:00:00.000Z',
+      '2026-03-08T24:00:00.000Z',
+      '2026-03-08T12:60:00.000Z',
+      '2026-03-08T12:00:00+25:00',
+      '2026-03-08T12:00:00+14:01',
+      '2025-02-29T12:00:00.000Z',
+    ];
+    for (const instant of badInstants) {
+      const response = await request(healthSyncApp)
+        .post('/history/v1/batches')
+        .set('Authorization', 'Bearer token')
+        .send(
+          batchBody({
+            writes: {
+              dailyMovement: [
+                {
+                  date: '2026-03-08',
+                  reportingTimeZone: 'America/New_York',
+                  steps: 1,
+                  walkingMinutes: 0,
+                  coverage: 'full',
+                  reducerVersion: 'v1',
+                  computedAt: instant,
+                },
+              ],
+            },
+          })
+        );
+      expect(response.status).toBe(400);
+    }
+
+    const missingSequence = batchBody();
+    delete missingSequence['sequence'];
+    const seqResponse = await request(healthSyncApp)
+      .post('/history/v1/batches')
+      .set('Authorization', 'Bearer token')
+      .send(missingSequence);
+    expect(seqResponse.status).toBe(400);
+
+    const longWorkout = await request(healthSyncApp)
+      .post('/history/v1/batches')
+      .set('Authorization', 'Bearer token')
+      .send(
+        batchBody({
+          writes: {
+            workouts: [
+              {
+                sampleId: VALID_SAMPLE_ID,
+                activityType: 'walking',
+                startAt: '2026-03-01T12:00:00.000Z',
+                endAt: '2026-03-09T13:00:00.000Z',
+                durationSeconds: 600,
+                distanceMeters: null,
+                environment: 'outdoor',
+                sourceBundle: null,
+                sourceName: null,
+                externalId: null,
+                canonicalMatch: null,
+                reducerVersion: 'v1',
+                computedAt: '2026-03-09T04:00:00.000Z',
+              },
+            ],
+          },
+        })
+      );
+    expect(longWorkout.status).toBe(400);
+
+    const impossibleDay = await request(healthSyncApp)
+      .post('/history/v1/batches')
+      .set('Authorization', 'Bearer token')
+      .send(
+        batchBody({
+          writes: {
+            dailyMovement: [
+              {
+                date: '2025-02-29',
+                reportingTimeZone: 'America/New_York',
+                steps: 1,
+                walkingMinutes: 0,
+                coverage: 'full',
+                reducerVersion: 'v1',
+                computedAt: '2026-03-09T04:00:00.000Z',
+              },
+            ],
+          },
+        })
+      );
+    expect(impossibleDay.status).toBe(400);
     expect(mockHistoryService.commitHealthHistoryBatch).not.toHaveBeenCalled();
   });
 

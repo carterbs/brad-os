@@ -105,7 +105,7 @@ public enum HealthHistoryMovementReducer {
         guard activeWallSeconds > 0 else { return [:] }
 
         let reportedActive = workout.activeDurationSeconds > 0
-            ? workout.activeDurationSeconds
+            ? min(workout.activeDurationSeconds, activeWallSeconds)
             : activeWallSeconds
         let scale = reportedActive / activeWallSeconds
 

@@ -79,6 +79,7 @@ public struct HealthHistoryIncrementalSnapshot: Codable, Equatable, Sendable {
     public let affectedBucketRefs: [HealthHistoryBucketRef]
     public let uncertaintyGroups: [HealthHistoryGroup]
     public let permissionLost: Bool
+    public let hasMoreChanges: Bool?
 
     public init(
         anchors: [String: String],
@@ -90,7 +91,8 @@ public struct HealthHistoryIncrementalSnapshot: Codable, Equatable, Sendable {
         explicitMeasurementDeletions: [HealthHistoryMeasurementDelete] = [],
         affectedBucketRefs: [HealthHistoryBucketRef] = [],
         uncertaintyGroups: [HealthHistoryGroup] = [],
-        permissionLost: Bool = false
+        permissionLost: Bool = false,
+        hasMoreChanges: Bool = false
     ) {
         self.anchors = anchors
         self.additions = additions
@@ -102,6 +104,7 @@ public struct HealthHistoryIncrementalSnapshot: Codable, Equatable, Sendable {
         self.affectedBucketRefs = affectedBucketRefs
         self.uncertaintyGroups = uncertaintyGroups
         self.permissionLost = permissionLost
+        self.hasMoreChanges = hasMoreChanges
     }
 }
 
@@ -141,6 +144,20 @@ public protocol HealthHistoryLocalDataSource: Sendable {
         timeZone: TimeZone,
         now: Date
     ) async throws -> HealthHistoryRebuiltBuckets
+    /// Capture an initial opaque anchor snapshot before any historical scan.
+    func establishInitialAnchors(
+        timeZone: TimeZone,
+        now: Date
+    ) async throws -> [String: String]
+}
+
+public extension HealthHistoryLocalDataSource {
+    func establishInitialAnchors(
+        timeZone: TimeZone,
+        now: Date
+    ) async throws -> [String: String] {
+        [:]
+    }
 }
 
 public enum HealthHistoryTransportError: Error, Equatable, LocalizedError, Sendable {
@@ -286,6 +303,8 @@ public struct HealthHistorySyncState: Codable, Equatable, Sendable {
     public var requiresReenrollment: Bool
     public var deletionPending: Bool
     public var lastPreview: HealthHistoryPreview?
+    public var nextSequence: Int?
+    public var pendingIncrementalSequences: [Int]?
 
     public init(accountUid: String? = nil) {
         self.accountUid = accountUid
@@ -308,6 +327,8 @@ public struct HealthHistorySyncState: Codable, Equatable, Sendable {
         self.requiresReenrollment = false
         self.deletionPending = false
         self.lastPreview = nil
+        self.nextSequence = nil
+        self.pendingIncrementalSequences = nil
     }
 }
 
@@ -315,6 +336,7 @@ public enum HealthHistoryCoordinatorError: Error, Equatable, LocalizedError, Sen
     case accountRequired
     case previewRequired
     case notEnabled
+    case persistenceFailed
 
     public var errorDescription: String? {
         switch self {
@@ -324,6 +346,8 @@ public enum HealthHistoryCoordinatorError: Error, Equatable, LocalizedError, Sen
             return "Review the 30-day preview and confirm import first"
         case .notEnabled:
             return "Apple Health history sync is not enabled"
+        case .persistenceFailed:
+            return "Local Apple Health sync state could not be saved. Unlock the device and try again."
         }
     }
 }
@@ -387,8 +411,38 @@ public actor HealthHistorySyncCoordinator {
         return state
     }
 
-    private func save() {
-        try? store.save(state)
+    @discardableResult
+    private func save() -> Bool {
+        let candidate = state
+        do {
+            try store.save(candidate)
+            return true
+        } catch {
+            state.lastError = "Local sync state could not be saved: \(error.localizedDescription)"
+            state.pendingWork = true
+            return false
+        }
+    }
+
+    /// Persist a candidate state atomically from the coordinator's point of
+    /// view: memory advances only after the durable write succeeds.
+    @discardableResult
+    private func persistCandidate(_ candidate: HealthHistorySyncState) -> Bool {
+        do {
+            try store.save(candidate)
+            state = candidate
+            return true
+        } catch {
+            state.lastError = "Local sync state could not be saved: \(error.localizedDescription)"
+            state.pendingWork = true
+            return false
+        }
+    }
+
+    private func allocateSequence(in candidate: inout HealthHistorySyncState) -> Int {
+        let sequence = candidate.nextSequence ?? 1
+        candidate.nextSequence = sequence + 1
+        return sequence
     }
 
     private func currentTimeZone() -> TimeZone {
@@ -493,6 +547,7 @@ public actor HealthHistorySyncCoordinator {
         if !state.enrolled || !state.enabled || state.generation <= 0 || state.requiresReenrollment {
             try await enrollAsActiveWriter(reportingTimeZone: pinnedZone)
         }
+        guard await establishInitialAnchorsIfNeeded() else { return serverLikeStatus() }
         await runBackfillInternal()
         await runIncrementalInternal(background: false)
         await reconcileRecentWindowInternal()
@@ -514,6 +569,7 @@ public actor HealthHistorySyncCoordinator {
             )
         }
         try await enrollAsActiveWriter(reportingTimeZone: pinnedZone)
+        guard await establishInitialAnchorsIfNeeded() else { return serverLikeStatus() }
         await runBackfillInternal()
         await runIncrementalInternal(background: false)
         await reconcileRecentWindowInternal()
@@ -531,13 +587,35 @@ public actor HealthHistorySyncCoordinator {
         state.pendingBatches = [:]
         state.pendingIncremental = nil
         state.pendingIncrementalRebuilt = nil
+        state.pendingIncrementalSequences = nil
+        state.nextSequence = 1
         state.anchors = [:]
         state.sampleBuckets = [:]
         state.checkpoints = [:]
         state.pendingWork = false
         state.uncertainGroups = []
         state.lastError = nil
-        save()
+        guard save() else { throw HealthHistoryCoordinatorError.persistenceFailed }
+    }
+
+    private func establishInitialAnchorsIfNeeded() async -> Bool {
+        guard canWrite() else { return false }
+        if !state.anchors.isEmpty { return true }
+        do {
+            let anchors = try await dataSource.establishInitialAnchors(
+                timeZone: currentTimeZone(),
+                now: nowProvider()
+            )
+            guard !anchors.isEmpty else { return true }
+            var candidate = state
+            candidate.anchors = anchors
+            return persistCandidate(candidate)
+        } catch {
+            state.pendingWork = true
+            state.lastError = error.localizedDescription
+            _ = save()
+            return false
+        }
     }
 
     private func serverLikeStatus() -> HealthHistorySyncStatus {
@@ -690,8 +768,9 @@ public actor HealthHistorySyncCoordinator {
                 checkpoint.earliestReadableDay = earliest
             }
         }
-        state.checkpoints[group.rawValue] = checkpoint
-        save()
+        var checkpointCandidate = state
+        checkpointCandidate.checkpoints[group.rawValue] = checkpoint
+        guard persistCandidate(checkpointCandidate) else { return }
 
         guard let earliestDay = checkpoint.earliestReadableDay else {
             let previewAvailability = state.lastPreview?.groups
@@ -700,8 +779,9 @@ public actor HealthHistorySyncCoordinator {
             if previewAvailability == .unsupported || previewAvailability == .none {
                 checkpoint.availability = previewAvailability
                 checkpoint.reopenedWindowKeys = []
-                state.checkpoints[group.rawValue] = checkpoint
-                save()
+                var next = state
+                next.checkpoints[group.rawValue] = checkpoint
+                guard persistCandidate(next) else { return }
                 await commitProgressOnly(
                     group: group,
                     availability: previewAvailability,
@@ -762,7 +842,7 @@ public actor HealthHistorySyncCoordinator {
         let availability = data.availability
         let sampleBuckets = data.sampleBuckets
 
-        let batches = makeWindowRequests(
+        let baseBatches = makeWindowRequests(
             group: group,
             data: data,
             window: window,
@@ -771,7 +851,11 @@ public actor HealthHistorySyncCoordinator {
             coverageStart: coverageStart,
             coverageEnd: coverageEnd
         )
-        guard !batches.isEmpty else { return }
+        guard !baseBatches.isEmpty else { return }
+        var candidate = state
+        let batches = baseBatches.map { batch in
+            batch.withSequence(allocateSequence(in: &candidate))
+        }
         let pending = batches.map { request in
             HealthHistoryPendingBatch(
                 request: request,
@@ -786,22 +870,12 @@ public actor HealthHistorySyncCoordinator {
                 )
             )
         }
-        state.pendingBatches[group.rawValue, default: []].append(contentsOf: pending)
-        save()
+        candidate.pendingBatches[group.rawValue, default: []].append(contentsOf: pending)
+        guard persistCandidate(candidate) else { return }
 
         let drained = await drainPendingBatches(group: group)
-        if !drained { return }
-        // drainPendingBatches updates checkpoint completion only for the final batch.
-        if state.lastError == nil {
+        if drained {
             checkpoint = state.checkpoints[group.rawValue] ?? checkpoint
-            checkpoint.completedWindowKeys.removeAll { $0 == window.key }
-            checkpoint.completedWindowKeys.append(window.key)
-            checkpoint.reopenedWindowKeys.removeAll { $0 == window.key }
-            checkpoint.coverageStart = coverageStart
-            checkpoint.coverageEnd = coverageEnd
-            checkpoint.availability = availability
-            state.checkpoints[group.rawValue] = checkpoint
-            save()
         }
     }
 
@@ -844,6 +918,7 @@ public actor HealthHistorySyncCoordinator {
             return HealthHistoryBatchRequest(
                 generation: state.generation,
                 requestId: requestId,
+                sequence: 0,
                 reportingTimeZone: tzName,
                 progress: progress,
                 writes: writesForGroup(group, data: chunk),
@@ -863,11 +938,13 @@ public actor HealthHistorySyncCoordinator {
     ) async {
         guard canWrite() else { return }
         let tzName = state.reportingTimeZone ?? timeZone.identifier
-        let request = HealthHistoryBatchRequest(
+        var candidate = state
+        let baseRequest = HealthHistoryBatchRequest(
             generation: state.generation,
             requestId: healthHistoryStableUUID(
                 "progress|\(accountUid ?? "")|\(state.generation)|\(group.rawValue)|\(windowKey)"
             ),
+            sequence: 0,
             reportingTimeZone: tzName,
             progress: HealthHistoryProgress(
                 group: group,
@@ -880,6 +957,7 @@ public actor HealthHistorySyncCoordinator {
             writes: nil,
             deletes: nil
         )
+        let request = baseRequest.withSequence(allocateSequence(in: &candidate))
         let kind: HealthHistoryPendingBatchKind = .window(
             group: group,
             windowKey: windowKey,
@@ -889,10 +967,10 @@ public actor HealthHistorySyncCoordinator {
             coverageEnd: coverageEnd ?? "",
             sampleBuckets: sampleBuckets
         )
-        state.pendingBatches[group.rawValue, default: []].append(
+        candidate.pendingBatches[group.rawValue, default: []].append(
             HealthHistoryPendingBatch(request: request, kind: kind)
         )
-        save()
+        guard persistCandidate(candidate) else { return }
         _ = await drainPendingBatches(group: group)
     }
 
@@ -908,15 +986,18 @@ public actor HealthHistorySyncCoordinator {
         guard canWrite() else { return false }
         while let pending = state.pendingBatches[group.rawValue]?.first {
             guard canWrite(), !Task.isCancelled else { return false }
+            // The pending page must be durable before any upload starts.
+            guard save() else { return false }
             do {
                 _ = try await transport.commit(pending.request)
             } catch {
                 await handleTransportError(error)
                 return false
             }
-            state.pendingBatches[group.rawValue]?.removeFirst()
-            if state.pendingBatches[group.rawValue]?.isEmpty == true {
-                state.pendingBatches.removeValue(forKey: group.rawValue)
+            var next = state
+            next.pendingBatches[group.rawValue]?.removeFirst()
+            if next.pendingBatches[group.rawValue]?.isEmpty == true {
+                next.pendingBatches.removeValue(forKey: group.rawValue)
             }
             if case .window(
                 let group,
@@ -928,7 +1009,7 @@ public actor HealthHistorySyncCoordinator {
                 let sampleBuckets
             ) = pending.kind,
                pending.request.progress != nil {
-                var checkpoint = state.checkpoints[group.rawValue] ?? HealthHistoryGroupCheckpoint()
+                var checkpoint = next.checkpoints[group.rawValue] ?? HealthHistoryGroupCheckpoint()
                 if !windowKey.hasPrefix("no-readable-samples") {
                     if !checkpoint.completedWindowKeys.contains(windowKey) {
                         checkpoint.completedWindowKeys.append(windowKey)
@@ -947,13 +1028,13 @@ public actor HealthHistorySyncCoordinator {
                         min($0, earliestReadableDay)
                     } ?? earliestReadableDay
                 }
-                state.checkpoints[group.rawValue] = checkpoint
+                next.checkpoints[group.rawValue] = checkpoint
                 for (sampleId, refs) in sampleBuckets {
-                    state.sampleBuckets[sampleId] = refs
+                    next.sampleBuckets[sampleId] = refs
                 }
             }
-            state.lastError = nil
-            save()
+            next.lastError = nil
+            guard persistCandidate(next) else { return false }
         }
         return true
     }
@@ -966,9 +1047,10 @@ public actor HealthHistorySyncCoordinator {
                 state.pendingBatches = [:]
                 state.pendingIncremental = nil
                 state.pendingIncrementalRebuilt = nil
+                state.pendingIncrementalSequences = nil
                 state.pendingWork = false
                 state.lastError = transportError.localizedDescription
-                save()
+                _ = save()
                 return
             case .deletionPending:
                 state.deletionPending = true
@@ -976,8 +1058,9 @@ public actor HealthHistorySyncCoordinator {
                 state.pendingBatches = [:]
                 state.pendingIncremental = nil
                 state.pendingIncrementalRebuilt = nil
+                state.pendingIncrementalSequences = nil
                 state.lastError = transportError.localizedDescription
-                save()
+                _ = save()
                 return
             default:
                 break
@@ -989,6 +1072,10 @@ public actor HealthHistorySyncCoordinator {
     }
 
     // MARK: Incremental catch-up & bucket rebuilds
+
+    private func resolvedGroups(in snapshot: HealthHistoryIncrementalSnapshot) -> Set<HealthHistoryGroup> {
+        Set(snapshot.anchors.keys.compactMap { HealthHistoryGroup(rawValue: $0) })
+    }
 
     private func runIncrementalInternal(background: Bool) async {
         guard canWrite(), !Task.isCancelled else { return }
@@ -1006,32 +1093,41 @@ public actor HealthHistorySyncCoordinator {
             } catch {
                 state.pendingWork = true
                 state.lastError = error.localizedDescription
-                save()
+                _ = save()
                 return
             }
             if snapshot.permissionLost {
                 let groups = Set(snapshot.uncertaintyGroups).union(HealthHistoryGroup.allCases)
-                state.uncertainGroups = Array(Set(state.uncertainGroups).union(groups))
-                state.pendingWork = true
-                state.lastError = "Health access is limited or unavailable; saved history was preserved."
-                save()
+                var candidate = state
+                candidate.uncertainGroups = Array(Set(candidate.uncertainGroups).union(groups))
+                candidate.pendingWork = true
+                candidate.lastError = "Health access is limited or unavailable; saved history was preserved."
+                _ = persistCandidate(candidate)
                 return
             }
-            state.pendingIncremental = snapshot
-            state.pendingIncrementalRebuilt = nil
-            state.pendingWork = true
-            save()
+            var candidate = state
+            candidate.pendingIncremental = snapshot
+            candidate.pendingIncrementalRebuilt = nil
+            candidate.pendingIncrementalSequences = nil
+            candidate.pendingWork = true
+            guard persistCandidate(candidate) else { return }
         }
 
         guard let snapshot = state.pendingIncremental else { return }
         if snapshot.permissionLost {
-            state.uncertainGroups = Array(Set(state.uncertainGroups).union(HealthHistoryGroup.allCases))
-            state.lastError = "Health access is limited or unavailable; saved history was preserved."
-            save()
+            let groups = Set(snapshot.uncertaintyGroups).union(HealthHistoryGroup.allCases)
+            var candidate = state
+            candidate.uncertainGroups = Array(Set(candidate.uncertainGroups).union(groups))
+            candidate.pendingWork = true
+            candidate.lastError = "Health access is limited or unavailable; saved history was preserved."
+            _ = persistCandidate(candidate)
             return
         }
 
-        let uncertain = Set(snapshot.uncertaintyGroups).union(state.uncertainGroups)
+        let resolved = resolvedGroups(in: snapshot)
+        let uncertain = Set(snapshot.uncertaintyGroups).union(
+            state.uncertainGroups.filter { !resolved.contains($0) }
+        )
         if let rebuilt = state.pendingIncrementalRebuilt {
             // Use the already persisted rebuild when resuming after interruption.
             await applyIncremental(
@@ -1060,12 +1156,13 @@ public actor HealthHistorySyncCoordinator {
             } catch {
                 state.pendingWork = true
                 state.lastError = error.localizedDescription
-                save()
+                _ = save()
                 return
             }
         }
-        state.pendingIncrementalRebuilt = rebuilt
-        save()
+        var candidate = state
+        candidate.pendingIncrementalRebuilt = rebuilt
+        guard persistCandidate(candidate) else { return }
         await applyIncremental(
             snapshot: snapshot,
             rebuilt: rebuilt,
@@ -1095,12 +1192,35 @@ public actor HealthHistorySyncCoordinator {
                 effectiveUncertain.insert(.overnightVitals)
             }
         }
-        let requests = buildIncrementalRequests(
+        let baseRequests = buildIncrementalRequests(
             snapshot: snapshot,
             rebuilt: rebuilt,
             uncertain: effectiveUncertain,
             deletionRefs: Set(deletionRefs)
         )
+        var requests: [HealthHistoryBatchRequest] = []
+        if !baseRequests.isEmpty {
+            var candidate = state
+            let sequences: [Int]
+            if let existing = state.pendingIncrementalSequences,
+               existing.count == baseRequests.count {
+                sequences = existing
+            } else {
+                var nextSequence = candidate.nextSequence ?? 1
+                sequences = baseRequests.map { _ in
+                    let value = nextSequence
+                    nextSequence += 1
+                    return value
+                }
+                candidate.nextSequence = nextSequence
+            }
+            candidate.pendingIncrementalSequences = sequences
+            // Persist allocated sequences and pending work before any upload.
+            guard persistCandidate(candidate) else { return }
+            requests = zip(baseRequests, sequences).map { request, sequence in
+                request.withSequence(sequence)
+            }
+        }
 
         for request in requests {
             guard canWrite(), !Task.isCancelled else { return }
@@ -1112,32 +1232,40 @@ public actor HealthHistorySyncCoordinator {
             }
         }
 
+        var next = state
         let uncertainKeys = Set(effectiveUncertain.map(\.rawValue))
         for (key, value) in snapshot.anchors where !uncertainKeys.contains(key) {
-            state.anchors[key] = value
+            next.anchors[key] = value
         }
         for sampleId in snapshot.deletedSampleIds {
-            state.sampleBuckets.removeValue(forKey: sampleId)
+            next.sampleBuckets.removeValue(forKey: sampleId)
         }
         for (sampleId, refs) in snapshot.changedSampleAssociations {
-            state.sampleBuckets[sampleId] = refs
+            next.sampleBuckets[sampleId] = refs
         }
         applyWindowReopens(
             snapshot: snapshot,
             deletionRefs: deletionRefs,
-            uncertain: effectiveUncertain
+            uncertain: effectiveUncertain,
+            candidate: &next
         )
-        state.uncertainGroups = Array(
-            Set(state.uncertainGroups)
-                .union(snapshot.uncertaintyGroups)
-                .union(effectiveUncertain)
+        let resolved = resolvedGroups(in: snapshot)
+        var uncertainty = Set(next.uncertainGroups)
+            .union(snapshot.uncertaintyGroups)
+            .union(effectiveUncertain)
+        uncertainty.subtract(
+            resolved
+                .subtracting(effectiveUncertain)
+                .subtracting(Set(snapshot.uncertaintyGroups))
         )
-        state.pendingIncremental = nil
-        state.pendingIncrementalRebuilt = nil
-        state.pendingWork = !state.pendingBatches.isEmpty
-        state.lastSuccessfulIncrementalAt = now
-        state.lastError = nil
-        save()
+        next.uncertainGroups = Array(uncertainty)
+        next.pendingIncremental = nil
+        next.pendingIncrementalRebuilt = nil
+        next.pendingIncrementalSequences = nil
+        next.pendingWork = !next.pendingBatches.isEmpty || snapshot.hasMoreChanges == true
+        next.lastSuccessfulIncrementalAt = now
+        next.lastError = nil
+        guard persistCandidate(next) else { return }
     }
 
     private func buildIncrementalRequests(
@@ -1212,6 +1340,7 @@ public actor HealthHistorySyncCoordinator {
                     requestId: healthHistoryStableUUID(
                         "incremental|\(accountUid ?? "")|\(state.generation)|\(fingerprint)|\(batchIndex)"
                     ),
+                    sequence: 0,
                     reportingTimeZone: tzName,
                     progress: progress,
                     writes: batchWrites(from: batchData),
@@ -1274,7 +1403,8 @@ public actor HealthHistorySyncCoordinator {
     private func applyWindowReopens(
         snapshot: HealthHistoryIncrementalSnapshot,
         deletionRefs: [HealthHistoryBucketRef],
-        uncertain: Set<HealthHistoryGroup>
+        uncertain: Set<HealthHistoryGroup>,
+        candidate: inout HealthHistorySyncState
     ) {
         let tz = currentTimeZone()
         let today = HealthHistoryDates.dayString(from: nowProvider(), timeZone: tz)
@@ -1285,7 +1415,7 @@ public actor HealthHistorySyncCoordinator {
         for (groupKey, days) in daysByGroup {
             guard let group = HealthHistoryGroup(rawValue: groupKey),
                   !uncertain.contains(group) else { continue }
-            var checkpoint = state.checkpoints[group.rawValue] ?? HealthHistoryGroupCheckpoint()
+            var checkpoint = candidate.checkpoints[group.rawValue] ?? HealthHistoryGroupCheckpoint()
             for day in Set(days) {
                 if let earliest = checkpoint.earliestReadableDay, day < earliest {
                     checkpoint.earliestReadableDay = day
@@ -1295,7 +1425,7 @@ public actor HealthHistorySyncCoordinator {
                 guard let earliest = checkpoint.earliestReadableDay else { continue }
                 let windows = buildWindows(
                     earliestDay: earliest,
-                    state: state,
+                    state: candidate,
                     timeZone: tz,
                     today: today
                 )
@@ -1306,7 +1436,7 @@ public actor HealthHistorySyncCoordinator {
                     }
                 }
             }
-            state.checkpoints[group.rawValue] = checkpoint
+            candidate.checkpoints[group.rawValue] = checkpoint
         }
     }
 
@@ -1343,18 +1473,26 @@ public actor HealthHistorySyncCoordinator {
                 let end = min(startIndex + Self.maxBatchOperations, records.count)
                 return dataSlice(group, data: data, range: startIndex..<end)
             }
-            for (index, chunk) in chunks.enumerated() {
-                guard canWrite(), !Task.isCancelled else { return }
-                let request = HealthHistoryBatchRequest(
+            let baseRequests = chunks.enumerated().map { index, chunk in
+                HealthHistoryBatchRequest(
                     generation: state.generation,
                     requestId: healthHistoryStableUUID(
                         "recent|\(accountUid ?? "")|\(state.generation)|\(group.rawValue)|\(start)|\(today)|\(index)"
                     ),
+                    sequence: 0,
                     reportingTimeZone: state.reportingTimeZone ?? timeZone.identifier,
                     progress: nil,
                     writes: writesForGroup(group, data: chunk),
                     deletes: nil
                 )
+            }
+            var candidate = state
+            let requests = baseRequests.map { request in
+                request.withSequence(allocateSequence(in: &candidate))
+            }
+            guard persistCandidate(candidate) else { return }
+            for request in requests {
+                guard canWrite(), !Task.isCancelled else { return }
                 do {
                     _ = try await transport.commit(request)
                 } catch {
@@ -1371,23 +1509,34 @@ public actor HealthHistorySyncCoordinator {
         await cancelActiveSync()
         ensureLoaded()
         guard hasValidAccount() else { throw HealthHistoryCoordinatorError.accountRequired }
-        state.pendingBatches = [:]
-        state.pendingIncremental = nil
-        state.pendingIncrementalRebuilt = nil
-        state.pendingWork = false
-        save()
+        var candidate = state
+        candidate.pendingBatches = [:]
+        candidate.pendingIncremental = nil
+        candidate.pendingIncrementalRebuilt = nil
+        candidate.pendingIncrementalSequences = nil
+        candidate.pendingWork = false
+        guard persistCandidate(candidate) else {
+            throw HealthHistoryCoordinatorError.persistenceFailed
+        }
         do {
             let status = try await transport.disconnect(generation: state.generation)
-            state.generation = status.generation
-            state.enrolled = status.enrolled
-            state.enabled = false
-            state.requiresReenrollment = false
-            state.anchors = [:]
-            state.sampleBuckets = [:]
-            state.checkpoints = [:]
-            state.lastError = nil
-            save()
+            var next = state
+            next.generation = status.generation
+            next.enrolled = status.enrolled
+            next.enabled = false
+            next.requiresReenrollment = false
+            next.anchors = [:]
+            next.sampleBuckets = [:]
+            next.checkpoints = [:]
+            next.nextSequence = 1
+            next.pendingIncrementalSequences = nil
+            next.lastError = nil
+            guard persistCandidate(next) else {
+                throw HealthHistoryCoordinatorError.persistenceFailed
+            }
             return status
+        } catch let error as HealthHistoryCoordinatorError {
+            throw error
         } catch {
             await handleTransportError(error)
             throw error
@@ -1398,12 +1547,16 @@ public actor HealthHistorySyncCoordinator {
         await cancelActiveSync()
         ensureLoaded()
         guard hasValidAccount() else { throw HealthHistoryCoordinatorError.accountRequired }
-        state.pendingBatches = [:]
-        state.pendingIncremental = nil
-        state.pendingIncrementalRebuilt = nil
-        state.pendingWork = false
-        state.enabled = false
-        save()
+        var candidate = state
+        candidate.pendingBatches = [:]
+        candidate.pendingIncremental = nil
+        candidate.pendingIncrementalRebuilt = nil
+        candidate.pendingIncrementalSequences = nil
+        candidate.pendingWork = false
+        candidate.enabled = false
+        guard persistCandidate(candidate) else {
+            throw HealthHistoryCoordinatorError.persistenceFailed
+        }
         return try await performDelete()
     }
 
@@ -1422,20 +1575,27 @@ public actor HealthHistorySyncCoordinator {
     private func performDelete() async throws -> HealthHistoryDeleteResult {
         do {
             let result = try await transport.deleteData(generation: state.generation)
-            state.generation = result.status.generation
-            state.enabled = false
-            state.enrolled = result.status.enrolled
-            state.deletionPending = result.deletionPending
-            state.requiresReenrollment = false
-            state.anchors = [:]
-            state.sampleBuckets = [:]
-            state.checkpoints = [:]
-            state.pendingBatches = [:]
-            state.pendingIncremental = nil
-            state.pendingIncrementalRebuilt = nil
-            state.lastError = nil
-            save()
+            var next = state
+            next.generation = result.status.generation
+            next.enabled = false
+            next.enrolled = result.status.enrolled
+            next.deletionPending = result.deletionPending
+            next.requiresReenrollment = false
+            next.anchors = [:]
+            next.sampleBuckets = [:]
+            next.checkpoints = [:]
+            next.pendingBatches = [:]
+            next.pendingIncremental = nil
+            next.pendingIncrementalRebuilt = nil
+            next.pendingIncrementalSequences = nil
+            next.nextSequence = 1
+            next.lastError = nil
+            guard persistCandidate(next) else {
+                throw HealthHistoryCoordinatorError.persistenceFailed
+            }
             return result
+        } catch let error as HealthHistoryCoordinatorError {
+            throw error
         } catch {
             if let transportError = error as? HealthHistoryTransportError,
                transportError == .deletionPending {

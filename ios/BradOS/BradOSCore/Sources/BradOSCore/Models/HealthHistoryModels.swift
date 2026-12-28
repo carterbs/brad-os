@@ -511,6 +511,7 @@ public struct HealthHistoryBatchRequest: Codable, Equatable, Sendable {
     public let schemaVersion: Int
     public let generation: Int
     public let requestId: String
+    public let sequence: Int
     public let reportingTimeZone: String
     public let progress: HealthHistoryProgress?
     public let writes: HealthHistoryBatchWrites?
@@ -520,6 +521,7 @@ public struct HealthHistoryBatchRequest: Codable, Equatable, Sendable {
         schemaVersion: Int = 1,
         generation: Int,
         requestId: String,
+        sequence: Int,
         reportingTimeZone: String,
         progress: HealthHistoryProgress? = nil,
         writes: HealthHistoryBatchWrites? = nil,
@@ -528,10 +530,28 @@ public struct HealthHistoryBatchRequest: Codable, Equatable, Sendable {
         self.schemaVersion = schemaVersion
         self.generation = generation
         self.requestId = requestId
+        self.sequence = sequence
         self.reportingTimeZone = reportingTimeZone
         self.progress = progress
         self.writes = writes
         self.deletes = deletes
+    }
+
+    /// Bind a batch to its allocated monotonic sequence. Request IDs include
+    /// the sequence so a new attempt with new data is not collapsed into an
+    /// older compacted receipt, while retries of the same pending batch keep
+    /// the same replay identity.
+    public func withSequence(_ sequence: Int) -> HealthHistoryBatchRequest {
+        HealthHistoryBatchRequest(
+            schemaVersion: schemaVersion,
+            generation: generation,
+            requestId: healthHistoryStableUUID("\(requestId)|\(sequence)"),
+            sequence: sequence,
+            reportingTimeZone: reportingTimeZone,
+            progress: progress,
+            writes: writes,
+            deletes: deletes
+        )
     }
 }
 

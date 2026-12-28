@@ -46,6 +46,9 @@ private final class FakeHistoryDataSource: HealthHistoryLocalDataSource, @unchec
     var rebuildResult = HealthHistoryRebuiltBuckets()
     var rebuildError: Error?
     var rebuildCalls: [[HealthHistoryBucketRef]] = []
+    var initialAnchors: [String: String] = [:]
+    var establishError: Error?
+    var events: [String] = []
 
     init(
         previewResult: HealthHistoryPreview = HealthHistoryPreview(
@@ -123,6 +126,7 @@ private final class FakeHistoryDataSource: HealthHistoryLocalDataSource, @unchec
         now: Date
     ) async throws -> HealthHistoryGroupData {
         lock.lock()
+        events.append("window:\(group.rawValue)")
         windowCalls.append((group, startDay, endDay))
         let key = "\(group.rawValue)|\(startDay)|\(endDay)"
         let error = windowErrors[key]
@@ -146,6 +150,19 @@ private final class FakeHistoryDataSource: HealthHistoryLocalDataSource, @unchec
         lock.unlock()
         if let error { throw error }
         return snapshot
+    }
+
+    func establishInitialAnchors(
+        timeZone: TimeZone,
+        now: Date
+    ) async throws -> [String: String] {
+        lock.lock()
+        events.append("anchors")
+        let error = establishError
+        let anchors = initialAnchors
+        lock.unlock()
+        if let error { throw error }
+        return anchors
     }
 
     func rebuildBuckets(
@@ -172,6 +189,7 @@ private final class FakeHistoryServer: @unchecked Sendable {
     private let lock = NSLock()
     private var generation = 0
     private var enabled = true
+    private var lastAppliedSequence = 0
     private(set) var stored: [String: StoredBatch] = [:]
     private(set) var requestOrder: [String] = []
     var failCommit: ((HealthHistoryBatchRequest) -> Error?)?
@@ -190,6 +208,7 @@ private final class FakeHistoryServer: @unchecked Sendable {
         defer { lock.unlock() }
         generation += 1
         enabled = true
+        lastAppliedSequence = 0
         return HealthHistoryEnrollment(
             generation: generation,
             reportingTimeZone: timeZone,
@@ -229,6 +248,20 @@ private final class FakeHistoryServer: @unchecked Sendable {
                 }
             )
         }
+        if request.sequence <= lastAppliedSequence {
+            lock.unlock()
+            return HealthHistoryBatchResponse(
+                committed: true,
+                replayed: true,
+                requestId: request.requestId,
+                generation: request.generation,
+                committedAt: "2026-03-15T12:00:00.000Z",
+                written: 0,
+                deleted: 0,
+                group: nil
+            )
+        }
+        lastAppliedSequence = request.sequence
         let failureAfterApply = failure
         let timestamp = "2026-03-15T12:00:00.000Z"
         let written = Self.writeCount(request.writes)
@@ -278,6 +311,7 @@ private final class FakeHistoryServer: @unchecked Sendable {
         }
         generation += 1
         enabled = false
+        lastAppliedSequence = 0
         let status = HealthHistorySyncStatus(
             schemaVersion: 1,
             configured: true,
@@ -303,6 +337,7 @@ private final class FakeHistoryServer: @unchecked Sendable {
         }
         generation += 1
         enabled = false
+        lastAppliedSequence = 0
         if failDeleteCount > 0 {
             failDeleteCount -= 1
             let pendingStatus = HealthHistorySyncStatus(
@@ -362,6 +397,37 @@ private final class FakeHistoryServer: @unchecked Sendable {
     }
 }
 
+private final class ToggleHealthHistoryStateStore: HealthHistoryStateStoring, @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: HealthHistorySyncState?
+    var failSaves = false
+    var saveCount = 0
+
+    func load() throws -> HealthHistorySyncState? {
+        lock.lock()
+        defer { lock.unlock() }
+        return stored
+    }
+
+    func save(_ state: HealthHistorySyncState) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        if failSaves {
+            throw NSError(domain: "HealthHistoryStore", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Protected data unavailable",
+            ])
+        }
+        saveCount += 1
+        stored = state
+    }
+
+    func clear() throws {
+        lock.lock()
+        defer { lock.unlock() }
+        stored = nil
+    }
+}
+
 private final class FakeTransport: HealthHistoryTransport, @unchecked Sendable {
     let server: FakeHistoryServer
     var enrollError: Error?
@@ -391,7 +457,7 @@ private func makeCoordinator(
     accountUid: String = "owner-uid",
     dataSource: FakeHistoryDataSource,
     server: FakeHistoryServer,
-    store: InMemoryHealthHistoryStateStore
+    store: HealthHistoryStateStoring
 ) -> HealthHistorySyncCoordinator {
     HealthHistorySyncCoordinator(
         accountUid: accountUid,
@@ -579,6 +645,7 @@ struct HealthHistorySyncCoordinatorTests {
         let firstState = await coordinator.stateSnapshot()
         let pendingRequest = firstState.pendingBatches[HealthHistoryGroup.dailyMovement.rawValue]?.first?.request
         #expect(pendingRequest != nil)
+        #expect((pendingRequest?.sequence ?? 0) > 0)
 
         // Server had already applied the request before the transport error.
         let storedCount = server.stored.count
@@ -593,6 +660,7 @@ struct HealthHistorySyncCoordinatorTests {
         )
         #expect(server.stored.count >= storedCount)
         #expect(server.requestOrder.filter { $0 == pendingRequest?.requestId }.count == 1)
+        #expect(server.stored[pendingRequest?.requestId ?? ""]?.request.sequence == pendingRequest?.sequence)
     }
 
     @Test("late old samples reopen an older completed window")
@@ -935,5 +1003,138 @@ struct HealthHistorySyncCoordinatorTests {
         #expect(switched.generation == 0)
         #expect(switched.checkpoints.isEmpty)
         #expect(switched.pendingBatches.isEmpty)
+    }
+    @Test("failed durable state writes block queued uploads and surface recoverable errors")
+    func durableStateFailureBlocksUpload() async throws {
+        let source = FakeHistoryDataSource()
+        source.earliest = Dictionary(uniqueKeysWithValues: HealthHistoryGroup.allCases.map { ($0, nil) })
+        let server = FakeHistoryServer()
+        let store = ToggleHealthHistoryStateStore()
+        let coordinator = makeCoordinator(dataSource: source, server: server, store: store)
+        _ = try await coordinator.preparePreview()
+        _ = try await coordinator.enableCloudSync(previewConfirmed: true)
+        let requestsBefore = server.requestOrder.count
+        let snapshot = HealthHistoryIncrementalSnapshot(
+            anchors: ["measurements": "anchor-after-store-failure"],
+            additions: HealthHistoryGroupData(measurements: [makeMeasurement()])
+        )
+
+        store.failSaves = true
+        source.incrementalSnapshots = [snapshot]
+        await coordinator.runIncrementalNow()
+        let failed = await coordinator.stateSnapshot()
+        #expect(failed.lastError?.contains("could not be saved") == true)
+        #expect(failed.pendingWork)
+        #expect(failed.pendingIncremental == nil)
+        #expect(server.requestOrder.count == requestsBefore)
+
+        store.failSaves = false
+        source.incrementalSnapshots = [snapshot]
+        await coordinator.runIncrementalNow()
+        let recovered = await coordinator.stateSnapshot()
+        #expect(recovered.lastError == nil)
+        #expect(recovered.pendingWork == false)
+        #expect(recovered.anchors["measurements"] == "anchor-after-store-failure")
+        #expect(server.requestOrder.count > requestsBefore)
+    }
+
+    @Test("uncertainty clears after Health access and a clean source snapshot return")
+    func uncertaintyClearsAfterCleanSnapshot() async throws {
+        let source = FakeHistoryDataSource()
+        source.earliest = Dictionary(uniqueKeysWithValues: HealthHistoryGroup.allCases.map { ($0, nil) })
+        let server = FakeHistoryServer()
+        let store = InMemoryHealthHistoryStateStore()
+        let coordinator = makeCoordinator(dataSource: source, server: server, store: store)
+        _ = try await coordinator.preparePreview()
+        _ = try await coordinator.enableCloudSync(previewConfirmed: true)
+        let before = await coordinator.stateSnapshot()
+
+        source.incrementalSnapshots = [
+            HealthHistoryIncrementalSnapshot(
+                anchors: ["dailyMovement": "unchanged"],
+                permissionLost: true
+            )
+        ]
+        await coordinator.runIncrementalNow()
+        let lost = await coordinator.stateSnapshot()
+        #expect(lost.uncertainGroups.count == HealthHistoryGroup.allCases.count)
+        #expect(lost.anchors == before.anchors)
+        #expect(lost.pendingWork)
+
+        let cleanAnchors = Dictionary(
+            uniqueKeysWithValues: HealthHistoryGroup.allCases.map { ($0.rawValue, "clean-\($0.rawValue)") }
+        )
+        source.incrementalSnapshots = [
+            HealthHistoryIncrementalSnapshot(anchors: cleanAnchors)
+        ]
+        await coordinator.runIncrementalNow()
+        let recovered = await coordinator.stateSnapshot()
+        #expect(recovered.uncertainGroups.isEmpty)
+        #expect(recovered.anchors == cleanAnchors)
+        #expect(recovered.pendingWork == false)
+        #expect(recovered.lastError == nil)
+    }
+
+    @Test("initial anchors are established before scanning and old in-flight samples reopen their window")
+    func initialAnchorsBeforeScanCatchOldSample() async throws {
+        let source = FakeHistoryDataSource()
+        source.earliest = [
+            .dailyMovement: "2026-01-15",
+            .workouts: nil,
+            .measurements: nil,
+            .overnightVitals: nil,
+        ]
+        source.initialAnchors = [
+            "dailyMovement": "bundle-0",
+            "workouts": "bundle-w0",
+            "measurements": "bundle-m0",
+            "overnightVitals": "bundle-o0",
+        ]
+        source.windows["dailyMovement|2026-02-14|2026-03-15"] = .init(
+            dailyMovement: [makeMovement(date: "2026-03-01")],
+            availability: .full,
+            coverageStart: "2026-02-14",
+            coverageEnd: "2026-03-15"
+        )
+        source.incrementalSnapshots = [
+            HealthHistoryIncrementalSnapshot(
+                anchors: [
+                    "dailyMovement": "bundle-1",
+                    "workouts": "bundle-w1",
+                    "measurements": "bundle-m1",
+                    "overnightVitals": "bundle-o1",
+                ],
+                changedSampleDaysByGroup: ["dailyMovement": ["2026-02-05"]],
+                affectedBucketRefs: [
+                    HealthHistoryBucketRef(group: .dailyMovement, key: "2026-02-05")
+                ]
+            )
+        ]
+        source.rebuildResult = HealthHistoryRebuiltBuckets(
+            records: HealthHistoryGroupData(
+                dailyMovement: [makeMovement(date: "2026-02-05", steps: 7777)]
+            )
+        )
+        let server = FakeHistoryServer()
+        let store = InMemoryHealthHistoryStateStore()
+        let coordinator = makeCoordinator(dataSource: source, server: server, store: store)
+        _ = try await coordinator.preparePreview()
+        _ = try await coordinator.enableCloudSync(previewConfirmed: true)
+
+        #expect(source.events.first == "anchors")
+        let state = await coordinator.stateSnapshot()
+        #expect(state.anchors["dailyMovement"] == "bundle-1")
+        #expect(state.checkpoints[HealthHistoryGroup.dailyMovement.rawValue]?.reopenedWindowKeys
+            .contains("2026-02-01|2026-02-13") == true)
+        #expect(server.stored.values.contains { stored in
+            stored.request.writes?.dailyMovement?.contains {
+                $0.date == "2026-02-05" && $0.steps == 7777
+            } == true
+        })
+
+        await coordinator.runBackfillNow()
+        #expect(source.windowCalls.contains {
+            $0.0 == .dailyMovement && $0.1 == "2026-02-01" && $0.2 == "2026-02-13"
+        })
     }
 }

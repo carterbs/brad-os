@@ -13,7 +13,6 @@ The new endpoints live under `/health-sync/history/v1` and require both App Chec
 | `HEALTH_SYNC_ALLOWED_UID` | Yes for new routes | Firebase Auth UID allowed to read/write Apple Health history. Missing means `503 HEALTH_SYNC_NOT_CONFIGURED` while legacy health-sync endpoints keep working. |
 | `HEALTH_SYNC_LEGACY_OWNER_UID` | Optional | Verified UID explicitly allowed to read legacy `default-user` lifting/cycling projections for weekly reconciliation. |
 | `HEALTH_SYNC_LEGACY_OWNER_ID` | Optional | Server-side legacy owner document ID (defaults to `default-user` when the UID mapping matches). |
-| `HEALTH_SYNC_TEST_AUTH_TOKEN` | Test environments only | Emulator-only test seam. Ignored unless `NODE_ENV != production`, `BRAD_LOCAL_DEV_ONLY=true`, and `FIRESTORE_EMULATOR_HOST` is loopback. |
 
 Provision the owner account in Firebase Auth in the target environment, then set `HEALTH_SYNC_ALLOWED_UID` on Cloud Run / the local standalone API. In the iOS app, open **Profile → Health Sync** and sign in with that provisioned email/password. Do not test with real user exports or shared production records.
 

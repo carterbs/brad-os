@@ -49,18 +49,21 @@ struct HealthAnchoredQuantityResult: Sendable {
     let additions: [HealthQuantitySampleValue]
     let deletedUUIDs: [String]
     let newAnchorData: Data?
+    let reachedLimit: Bool
 }
 
 struct HealthAnchoredSleepResult: Sendable {
     let additions: [HealthSleepValue]
     let deletedUUIDs: [String]
     let newAnchorData: Data?
+    let reachedLimit: Bool
 }
 
 struct HealthAnchoredWorkoutResult: Sendable {
     let additions: [HealthWorkoutValue]
     let deletedUUIDs: [String]
     let newAnchorData: Data?
+    let reachedLimit: Bool
 }
 
 // MARK: - Injectable query seam
@@ -80,10 +83,17 @@ protocol HealthKitHistoryQuerying: AnyObject, Sendable {
     func fetchSleepSamples(start: Date, end: Date) async throws -> [HealthSleepValue]
     func fetchAnchoredQuantity(
         identifier: HKQuantityTypeIdentifier,
-        anchorData: Data?
+        anchorData: Data?,
+        limit: Int
     ) async throws -> HealthAnchoredQuantityResult
-    func fetchAnchoredSleep(anchorData: Data?) async throws -> HealthAnchoredSleepResult
-    func fetchAnchoredWorkouts(anchorData: Data?) async throws -> HealthAnchoredWorkoutResult
+    func fetchAnchoredSleep(
+        anchorData: Data?,
+        limit: Int
+    ) async throws -> HealthAnchoredSleepResult
+    func fetchAnchoredWorkouts(
+        anchorData: Data?,
+        limit: Int
+    ) async throws -> HealthAnchoredWorkoutResult
 }
 
 // MARK: - Default HealthKit implementation
@@ -300,10 +310,16 @@ final class HealthKitHistoryQueryEngine: HealthKitHistoryQuerying, @unchecked Se
 
     func fetchAnchoredQuantity(
         identifier: HKQuantityTypeIdentifier,
-        anchorData: Data?
+        anchorData: Data?,
+        limit: Int
     ) async throws -> HealthAnchoredQuantityResult {
         guard let type = HKQuantityType.quantityType(forIdentifier: identifier) else {
-            return HealthAnchoredQuantityResult(additions: [], deletedUUIDs: [], newAnchorData: anchorData)
+            return HealthAnchoredQuantityResult(
+                additions: [],
+                deletedUUIDs: [],
+                newAnchorData: anchorData,
+                reachedLimit: false
+            )
         }
         let anchor = Self.decodeAnchor(anchorData)
         return try await withCheckedThrowingContinuation { continuation in
@@ -311,7 +327,7 @@ final class HealthKitHistoryQueryEngine: HealthKitHistoryQuerying, @unchecked Se
                 type: type,
                 predicate: nil,
                 anchor: anchor,
-                limit: HKObjectQueryNoLimit
+                limit: limit
             ) { _, samples, deleted, newAnchor, error in
                 if let error {
                     continuation.resume(throwing: error)
@@ -320,11 +336,13 @@ final class HealthKitHistoryQueryEngine: HealthKitHistoryQuerying, @unchecked Se
                 let additions = (samples as? [HKQuantitySample] ?? []).compactMap {
                     Self.quantitySampleValue($0, identifier: identifier)
                 }
+                let deletedUUIDs = (deleted ?? []).map(\.uuid.uuidString)
                 continuation.resume(
                     returning: HealthAnchoredQuantityResult(
                         additions: additions,
-                        deletedUUIDs: (deleted ?? []).map(\.uuid.uuidString),
-                        newAnchorData: Self.encodeAnchor(newAnchor)
+                        deletedUUIDs: deletedUUIDs,
+                        newAnchorData: Self.encodeAnchor(newAnchor),
+                        reachedLimit: additions.count + deletedUUIDs.count >= limit
                     )
                 )
             }
@@ -332,25 +350,30 @@ final class HealthKitHistoryQueryEngine: HealthKitHistoryQuerying, @unchecked Se
         }
     }
 
-    func fetchAnchoredSleep(anchorData: Data?) async throws -> HealthAnchoredSleepResult {
+    func fetchAnchoredSleep(
+        anchorData: Data?,
+        limit: Int
+    ) async throws -> HealthAnchoredSleepResult {
         let anchor = Self.decodeAnchor(anchorData)
         return try await withCheckedThrowingContinuation { continuation in
             let query = HKAnchoredObjectQuery(
                 type: HKCategoryType(.sleepAnalysis),
                 predicate: nil,
                 anchor: anchor,
-                limit: HKObjectQueryNoLimit
+                limit: limit
             ) { _, samples, deleted, newAnchor, error in
                 if let error {
                     continuation.resume(throwing: error)
                     return
                 }
                 let additions = (samples as? [HKCategorySample] ?? []).compactMap(Self.sleepValue)
+                let deletedUUIDs = (deleted ?? []).map(\.uuid.uuidString)
                 continuation.resume(
                     returning: HealthAnchoredSleepResult(
                         additions: additions,
-                        deletedUUIDs: (deleted ?? []).map(\.uuid.uuidString),
-                        newAnchorData: Self.encodeAnchor(newAnchor)
+                        deletedUUIDs: deletedUUIDs,
+                        newAnchorData: Self.encodeAnchor(newAnchor),
+                        reachedLimit: additions.count + deletedUUIDs.count >= limit
                     )
                 )
             }
@@ -358,25 +381,30 @@ final class HealthKitHistoryQueryEngine: HealthKitHistoryQuerying, @unchecked Se
         }
     }
 
-    func fetchAnchoredWorkouts(anchorData: Data?) async throws -> HealthAnchoredWorkoutResult {
+    func fetchAnchoredWorkouts(
+        anchorData: Data?,
+        limit: Int
+    ) async throws -> HealthAnchoredWorkoutResult {
         let anchor = Self.decodeAnchor(anchorData)
         return try await withCheckedThrowingContinuation { continuation in
             let query = HKAnchoredObjectQuery(
                 type: .workoutType(),
                 predicate: nil,
                 anchor: anchor,
-                limit: HKObjectQueryNoLimit
+                limit: limit
             ) { _, samples, deleted, newAnchor, error in
                 if let error {
                     continuation.resume(throwing: error)
                     return
                 }
                 let additions = (samples as? [HKWorkout] ?? []).map(Self.workoutValue)
+                let deletedUUIDs = (deleted ?? []).map(\.uuid.uuidString)
                 continuation.resume(
                     returning: HealthAnchoredWorkoutResult(
                         additions: additions,
-                        deletedUUIDs: (deleted ?? []).map(\.uuid.uuidString),
-                        newAnchorData: Self.encodeAnchor(newAnchor)
+                        deletedUUIDs: deletedUUIDs,
+                        newAnchorData: Self.encodeAnchor(newAnchor),
+                        reachedLimit: additions.count + deletedUUIDs.count >= limit
                     )
                 )
             }

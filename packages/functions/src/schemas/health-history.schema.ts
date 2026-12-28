@@ -6,8 +6,21 @@ const uuidPattern =
   /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 const requestIdPattern = /^[A-Za-z0-9_-]{8,80}$/;
 const externalIdPattern = /^[A-Za-z0-9._:-]{1,128}$/;
-const labelPattern = /^[A-Za-z0-9._ -]{0,128}$/;
+// Source labels are user-visible HealthKit/device names. Allow Unicode letters,
+// marks, numbers, punctuation, symbols, and spaces, while rejecting control
+// characters and bounding code points.
+const labelPattern = /^[\p{L}\p{M}\p{N}\p{P}\p{S}\p{Zs}]{0,128}$/u;
+const controlCharacterPattern = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
 const revisionPattern = /^[A-Za-z0-9._:-]{1,64}$/;
+const instantPattern =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|([+-])(\d{2}):(\d{2}))$/;
+// Day-key fields (dailyMovement.date, overnightVitals.wakeDate, coverage
+// bounds) are validated as real calendar dates. Instant intervals are validated
+// independently in normalized instant order with explicit duration bounds;
+// a bucket date never substitutes for interval bounds.
+const MAX_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_MEASUREMENT_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const MAX_OVERNIGHT_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 export function isRealDateString(value: string): boolean {
   if (!datePattern.test(value)) return false;
@@ -41,11 +54,36 @@ export function isRealTimeZone(value: string): boolean {
 
 export function isValidInstant(value: string): boolean {
   if (value.length > 40) return false;
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/.test(value)) {
+  const match = instantPattern.exec(value);
+  if (match === null) return false;
+  const [, yearText, monthText, dayText, hourText, minuteText, secondText, , zone, sign, offsetHourText, offsetMinuteText] = match;
+  if (yearText === undefined || monthText === undefined || dayText === undefined
+      || hourText === undefined || minuteText === undefined || secondText === undefined) {
     return false;
+  }
+  const datePart = `${yearText}-${monthText}-${dayText}`;
+  if (!isRealDateString(datePart)) return false;
+  const hour = Number(hourText);
+  const minute = Number(minuteText);
+  const second = Number(secondText);
+  if (hour > 23 || minute > 59 || second > 59) return false;
+  if (zone !== 'Z') {
+    if (sign === undefined || offsetHourText === undefined || offsetMinuteText === undefined) {
+      return false;
+    }
+    const offsetHour = Number(offsetHourText);
+    const offsetMinute = Number(offsetMinuteText);
+    if (offsetHour > 14 || offsetMinute > 59) return false;
+    if (offsetHour === 14 && offsetMinute > 0) return false;
   }
   const parsed = Date.parse(value);
   return Number.isFinite(parsed);
+}
+
+export function isSafeSourceLabel(value: string): boolean {
+  if (controlCharacterPattern.test(value)) return false;
+  if ([...value].length > 128) return false;
+  return labelPattern.test(value);
 }
 
 const dateSchema = z.string().refine(isRealDateString, {
@@ -60,11 +98,14 @@ const instantSchema = z.string().refine(isValidInstant, {
   message: 'Timestamp must be a valid ISO 8601 instant',
 });
 
-const uuidSchema = z.string().regex(uuidPattern, 'Must be a HealthKit UUID');
+const uuidSchema = z
+  .string()
+  .regex(uuidPattern, 'Must be a HealthKit UUID')
+  .transform((value) => value.toLowerCase());
 
 const boundedLabelSchema = z
   .string()
-  .regex(labelPattern, 'Label contains unsupported characters')
+  .refine(isSafeSourceLabel, 'Label contains unsupported characters')
   .nullable();
 
 const coverageSchema = z.enum(['full', 'partial', 'none']);
@@ -118,7 +159,7 @@ export const workoutFixtureSchema = z.object({
 
 export const measurementContextSchema = z
   .object({
-    vo2MaxMethod: z.string().regex(labelPattern).nullable().optional(),
+    vo2MaxMethod: boundedLabelSchema.optional(),
     derived: z.boolean().optional(),
     pairedWeightSampleId: uuidSchema.nullable().optional(),
     derivedFromWeightSampleId: uuidSchema.nullable().optional(),
@@ -148,11 +189,19 @@ const measurementBaseSchema = z.object({
 });
 
 export const discreteMeasurementSchema = measurementBaseSchema.superRefine((value, ctx) => {
-  if (Date.parse(value.endAt) < Date.parse(value.startAt)) {
+  const startMs = Date.parse(value.startAt);
+  const endMs = Date.parse(value.endAt);
+  if (endMs < startMs) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       path: ['endAt'],
       message: 'Measurement end must not precede start',
+    });
+  } else if (endMs - startMs > MAX_MEASUREMENT_INTERVAL_MS) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['endAt'],
+      message: 'Measurement interval exceeds 24 hours',
     });
   }
   const expectedField = {
@@ -217,7 +266,7 @@ const progressSchema = z.object({
 const deleteMeasurementSchema = z.object({
   recordType: z.enum([
     'bodyFatPercentage',
-    'leanMassKg',
+    'leanBodyMassKg',
     'vo2Max',
     'heartRateRecoveryOneMinute',
   ]),
@@ -231,6 +280,7 @@ export const healthHistoryBatchSchema = z
     schemaVersion: z.literal(HEALTH_HISTORY_SCHEMA_VERSION),
     generation: z.number().int().min(1).max(1_000_000),
     requestId: z.string().regex(requestIdPattern, 'Invalid request ID'),
+    sequence: z.number().int().min(1).max(2_000_000_000),
     reportingTimeZone: timeZoneSchema,
     progress: progressSchema.optional(),
     writes: z
@@ -299,24 +349,68 @@ export const healthHistoryBatchSchema = z
     }
     if (value.writes) {
       for (const item of value.writes.workouts ?? []) {
-        if (Date.parse(item.endAt) < Date.parse(item.startAt)) {
+        const startMs = Date.parse(item.startAt);
+        const endMs = Date.parse(item.endAt);
+        if (endMs < startMs) {
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
             path: ['writes', 'workouts'],
             message: 'Workout end must not precede start',
           });
+        } else if (endMs - startMs > MAX_INTERVAL_MS) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['writes', 'workouts'],
+            message: 'Workout interval exceeds 7 days',
+          });
+        } else if (item.durationSeconds > (endMs - startMs) / 1000 + 1) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['writes', 'workouts'],
+            message: 'Reported workout duration exceeds its interval',
+          });
+        }
+      }
+      for (const item of value.writes.measurements ?? []) {
+        const startMs = Date.parse(item.startAt);
+        const endMs = Date.parse(item.endAt);
+        if (endMs < startMs) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['writes', 'measurements'],
+            message: 'Measurement end must not precede start',
+          });
+        } else if (endMs - startMs > MAX_MEASUREMENT_INTERVAL_MS) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['writes', 'measurements'],
+            message: 'Measurement interval exceeds 24 hours',
+          });
         }
       }
       for (const item of value.writes.overnightVitals ?? []) {
-        if (
-          item.sleepStartAt !== null &&
-          item.sleepEndAt !== null &&
-          Date.parse(item.sleepEndAt) < Date.parse(item.sleepStartAt)
-        ) {
+        if ((item.sleepStartAt === null) !== (item.sleepEndAt === null)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['writes', 'overnightVitals'],
+            message: 'Overnight sleep window requires both start and end',
+          });
+          continue;
+        }
+        if (item.sleepStartAt === null || item.sleepEndAt === null) continue;
+        const startMs = Date.parse(item.sleepStartAt);
+        const endMs = Date.parse(item.sleepEndAt);
+        if (endMs < startMs) {
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
             path: ['writes', 'overnightVitals'],
             message: 'Overnight window end must not precede start',
+          });
+        } else if (endMs - startMs > MAX_OVERNIGHT_INTERVAL_MS) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['writes', 'overnightVitals'],
+            message: 'Overnight sleep window exceeds 24 hours',
           });
         }
       }
@@ -343,7 +437,7 @@ export const deleteHealthHistorySchema = z
 
 const dataStatusItemSchema = z.enum([
   'bodyFatPercentage',
-  'leanMassKg',
+  'leanBodyMassKg',
   'vo2Max',
   'heartRateRecoveryOneMinute',
 ]);

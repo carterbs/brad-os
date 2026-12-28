@@ -34,10 +34,13 @@ function batchBody(
   requestId: string,
   overrides: Record<string, unknown> = {}
 ): Record<string, unknown> {
+  const trailingNumber = /(\d+)$/.exec(requestId);
+  const derivedSequence = trailingNumber ? Number(trailingNumber[1]) : 1;
   return {
     schemaVersion: 1,
     generation,
     requestId,
+    sequence: derivedSequence,
     reportingTimeZone: 'America/New_York',
     writes: {
       dailyMovement: [
@@ -137,7 +140,6 @@ describe('Apple Health history API (Integration)', () => {
     process.env['HEALTH_SYNC_ALLOWED_UID'] = ownerUid;
     process.env['HEALTH_SYNC_LEGACY_OWNER_UID'] = ownerUid;
     process.env['HEALTH_SYNC_LEGACY_OWNER_ID'] = 'default-user';
-    delete process.env['HEALTH_SYNC_TEST_AUTH_TOKEN'];
 
     const { createCloudRunApp } = await import('../../cloud-run-app.js');
     app = createCloudRunApp({ developmentOnly: true });
@@ -437,6 +439,353 @@ describe('Apple Health history API (Integration)', () => {
       .set('Authorization', `Bearer ${ownerToken}`)
       .send(batchBody(ownerGeneration, 'cross-owner-0001'));
     expect(crossWrite.status).toBe(403);
+  });
+
+  it('compacts receipts without letting an evicted replay overwrite newer data', async () => {
+    const generation = await enroll();
+    for (let sequence = 1; sequence <= 27; sequence += 1) {
+      const response = await request(app)
+        .post('/api/dev/health-sync/history/v1/batches')
+        .set(ownerAuth())
+        .send(
+          batchBody(generation, `replay-seq-${String(sequence).padStart(4, '0')}`, {
+            sequence,
+            writes: {
+              dailyMovement: [
+                {
+                  date: '2026-04-01',
+                  reportingTimeZone: 'America/New_York',
+                  steps: 8000 + sequence,
+                  walkingMinutes: 20,
+                  coverage: 'full',
+                  reducerVersion: 'v1',
+                  computedAt: '2026-04-02T04:00:00.000Z',
+                },
+              ],
+            },
+          })
+        );
+      expect(response.status).toBe(200);
+    }
+    const replay = await request(app)
+      .post('/api/dev/health-sync/history/v1/batches')
+      .set(ownerAuth())
+      .send(
+        batchBody(generation, 'replay-seq-0001', {
+          sequence: 1,
+          writes: {
+            dailyMovement: [
+              {
+                date: '2026-04-01',
+                reportingTimeZone: 'America/New_York',
+                steps: 8001,
+                walkingMinutes: 20,
+                coverage: 'full',
+                reducerVersion: 'v1',
+                computedAt: '2026-04-02T04:00:00.000Z',
+              },
+            ],
+          },
+        })
+      );
+    expect(replay.status).toBe(200);
+    const replayData = (replay.body as ApiResponse<{ replayed: boolean; written: number }>).data!;
+    expect(replayData.replayed).toBe(true);
+    expect(replayData.written).toBe(0);
+    const read = await request(app)
+      .get('/api/dev/health-sync/history/v1/daily-movement?start=2026-04-01&end=2026-04-01')
+      .set(ownerAuth());
+    const items = (read.body as ApiResponse<{ items: Array<{ steps: number }> }>).data!.items;
+    expect(items[0]?.steps).toBe(8027);
+  });
+
+  it('normalizes HealthKit UUID case for writes, corrections, and deletes', async () => {
+    const generation = await enroll();
+    const uppercaseId = SAMPLE_B.toUpperCase();
+    const write = await request(app)
+      .post('/api/dev/health-sync/history/v1/batches')
+      .set(ownerAuth())
+      .send(
+        batchBody(generation, 'case-write-0001', {
+          sequence: 1,
+          writes: {
+            measurements: [
+              {
+                recordType: 'leanBodyMassKg',
+                sampleId: uppercaseId,
+                startAt: '2026-04-02T07:00:00.000Z',
+                endAt: '2026-04-02T07:00:00.000Z',
+                sourceName: "Renpho’s Scale — José",
+                sourceBundle: null,
+                fatPercentagePoints: null,
+                leanMassKg: 61.2,
+                vo2MaxMlKgMin: null,
+                heartRateRecoveryBpm: null,
+                context: { derived: false },
+                computedAt: '2026-04-02T08:00:00.000Z',
+              },
+            ],
+          },
+        })
+      );
+    expect(write.status).toBe(200);
+    const lower = SAMPLE_B.toLowerCase();
+    const read = await request(app)
+      .get('/api/dev/health-sync/history/v1/measurements?recordType=leanBodyMassKg')
+      .set(ownerAuth());
+    const items = (read.body as ApiResponse<{ items: Array<{ sampleId: string; leanMassKg: number }> }>).data!.items;
+    expect(items.filter((item) => item.sampleId === lower)).toHaveLength(1);
+    expect(items.find((item) => item.sampleId === lower)?.leanMassKg).toBe(61.2);
+
+    const corrected = await request(app)
+      .post('/api/dev/health-sync/history/v1/batches')
+      .set(ownerAuth())
+      .send(
+        batchBody(generation, 'case-write-0002', {
+          sequence: 2,
+          writes: {
+            measurements: [
+              {
+                recordType: 'leanBodyMassKg',
+                sampleId: lower,
+                startAt: '2026-04-02T07:00:00.000Z',
+                endAt: '2026-04-02T07:00:00.000Z',
+                sourceName: "Renpho’s Scale — José",
+                sourceBundle: null,
+                fatPercentagePoints: null,
+                leanMassKg: 62.0,
+                vo2MaxMlKgMin: null,
+                heartRateRecoveryBpm: null,
+                context: { derived: false },
+                computedAt: '2026-04-02T09:00:00.000Z',
+              },
+            ],
+          },
+        })
+      );
+    expect(corrected.status).toBe(200);
+    const readCorrected = await request(app)
+      .get('/api/dev/health-sync/history/v1/measurements?recordType=leanBodyMassKg')
+      .set(ownerAuth());
+    const correctedItems = (readCorrected.body as ApiResponse<{ items: Array<{ sampleId: string; leanMassKg: number }> }>).data!.items;
+    expect(correctedItems.filter((item) => item.sampleId === lower)).toHaveLength(1);
+    expect(correctedItems.find((item) => item.sampleId === lower)?.leanMassKg).toBe(62.0);
+
+    const deleted = await request(app)
+      .post('/api/dev/health-sync/history/v1/batches')
+      .set(ownerAuth())
+      .send(
+        batchBody(generation, 'case-write-0003', {
+          sequence: 3,
+          writes: undefined,
+          deletes: {
+            measurements: [{ recordType: 'leanBodyMassKg', sampleId: uppercaseId }],
+          },
+        })
+      );
+    expect(deleted.status).toBe(200);
+    const readDeleted = await request(app)
+      .get('/api/dev/health-sync/history/v1/measurements?recordType=leanBodyMassKg')
+      .set(ownerAuth());
+    const deletedItems = (readDeleted.body as ApiResponse<{ items: Array<{ sampleId: string }> }>).data!.items;
+    expect(deletedItems.filter((item) => item.sampleId === lower)).toHaveLength(0);
+  });
+
+  it('fences concurrent deletion retries and allows safe re-enrollment afterwards', async () => {
+    const { getFirestoreDb } = await import('../../firebase.js');
+    const db = getFirestoreDb();
+    const generation = await enroll();
+    const userDoc = db.collection('dev_users').doc(ownerUid);
+    // Seed enough rows to span multiple deletion pages.
+    for (let chunkStart = 0; chunkStart < 450; chunkStart += 150) {
+      const batch = db.batch();
+      for (let index = chunkStart; index < chunkStart + 150; index += 1) {
+        batch.set(userDoc.collection('healthDailyMovement').doc(`2026-05-${String(index % 28 + 1).padStart(2, '0')}-${index}`), {
+          date: `2026-05-${String(index % 28 + 1).padStart(2, '0')}`,
+          steps: index,
+        });
+      }
+      await batch.commit();
+    }
+    const stateRef = userDoc.collection('healthHistorySyncState').doc('state');
+    const stateSnapshot = await stateRef.get();
+    const stateData = stateSnapshot.data() as Record<string, unknown>;
+    await stateRef.set({
+      ...stateData,
+      generation,
+      deletionPending: true,
+      deletionToken: 'seed-token',
+      deletionStartedAt: '2026-04-02T00:00:00.000Z',
+      deletionCompletedAt: null,
+      receipts: [],
+      lastAppliedSequence: 0,
+    });
+    const [first, second] = await Promise.all([
+      request(app)
+        .delete('/api/dev/health-sync/history/v1/data')
+        .set(ownerAuth())
+        .send({ generation }),
+      request(app)
+        .delete('/api/dev/health-sync/history/v1/data')
+        .set(ownerAuth())
+        .send({ generation }),
+    ]);
+    expect([first.status, second.status]).toContain(200);
+    let statusResponse = await request(app)
+      .get('/api/dev/health-sync/history/v1/status')
+      .set(ownerAuth());
+    let status = (statusResponse.body as ApiResponse<{
+      deletionPending: boolean;
+      generation: number;
+    }>).data!;
+    if (status.deletionPending) {
+      const retry = await request(app)
+        .delete('/api/dev/health-sync/history/v1/data')
+        .set(ownerAuth())
+        .send({ generation: status.generation });
+      expect(retry.status).toBe(200);
+      statusResponse = await request(app)
+        .get('/api/dev/health-sync/history/v1/status')
+        .set(ownerAuth());
+      status = (statusResponse.body as ApiResponse<{ deletionPending: boolean; generation: number }>).data!;
+    }
+    expect(status.deletionPending).toBe(false);
+    const remaining = await userDoc.collection('healthDailyMovement').limit(1).get();
+    expect(remaining.empty).toBe(true);
+
+    // Re-enrollment works after fencing and new data survives.
+    const reenroll = await request(app)
+      .post('/api/dev/health-sync/history/v1/enroll')
+      .set(ownerAuth())
+      .send({ reportingTimeZone: 'America/New_York' });
+    expect(reenroll.status).toBe(200);
+    const nextGeneration = (reenroll.body as ApiResponse<{ generation: number }>).data!.generation;
+    const write = await request(app)
+      .post('/api/dev/health-sync/history/v1/batches')
+      .set(ownerAuth())
+      .send(
+        batchBody(nextGeneration, 'post-fence-0001', {
+          sequence: 1,
+          writes: {
+            dailyMovement: [
+              {
+                date: '2026-05-01',
+                reportingTimeZone: 'America/New_York',
+                steps: 1234,
+                walkingMinutes: 5,
+                coverage: 'full',
+                reducerVersion: 'v1',
+                computedAt: '2026-05-02T04:00:00.000Z',
+              },
+            ],
+          },
+        })
+      );
+    expect(write.status).toBe(200);
+    const read = await request(app)
+      .get('/api/dev/health-sync/history/v1/daily-movement?start=2026-05-01&end=2026-05-01')
+      .set(ownerAuth());
+    expect((read.body as ApiResponse<{ items: Array<{ steps: number }> }>).data!.items[0]?.steps).toBe(1234);
+  });
+
+  it('paginates workouts and normalized-offset measurements with stable cursor ordering', async () => {
+    const generation = await enroll();
+    const workoutA = '123e4567-e89b-42d3-a456-4266141740a1';
+    const workoutB = '123e4567-e89b-42d3-a456-4266141740b2';
+    const measureA = '123e4567-e89b-42d3-a456-4266141740c3';
+    const measureB = '123e4567-e89b-42d3-a456-4266141740d4';
+    const write = await request(app)
+      .post('/api/dev/health-sync/history/v1/batches')
+      .set(ownerAuth())
+      .send(
+        batchBody(generation, 'cursor-write-0001', {
+          sequence: 1,
+          writes: {
+            workouts: [workoutA, workoutB].map((sampleId) => ({
+              sampleId,
+              activityType: 'walking',
+              startAt: '2026-06-01T12:00:00.000Z',
+              endAt: '2026-06-01T12:30:00.000Z',
+              durationSeconds: 1800,
+              distanceMeters: 2000,
+              environment: 'outdoor',
+              sourceBundle: null,
+              sourceName: 'Apple Watch',
+              externalId: null,
+              canonicalMatch: null,
+              reducerVersion: 'v1',
+              computedAt: '2026-06-02T04:00:00.000Z',
+            })),
+            measurements: [
+              {
+                recordType: 'vo2Max',
+                sampleId: measureA,
+                startAt: '2026-06-01T10:00:00+02:00',
+                endAt: '2026-06-01T10:00:00+02:00',
+                sourceName: 'Apple Watch',
+                sourceBundle: null,
+                fatPercentagePoints: null,
+                leanMassKg: null,
+                vo2MaxMlKgMin: 41.2,
+                heartRateRecoveryBpm: null,
+                context: { vo2MaxMethod: 'Watch' },
+                computedAt: '2026-06-02T04:00:00.000Z',
+              },
+              {
+                recordType: 'vo2Max',
+                sampleId: measureB,
+                startAt: '2026-06-01T08:00:00.000Z',
+                endAt: '2026-06-01T08:00:00.000Z',
+                sourceName: 'Apple Watch',
+                sourceBundle: null,
+                fatPercentagePoints: null,
+                leanMassKg: null,
+                vo2MaxMlKgMin: 41.8,
+                heartRateRecoveryBpm: null,
+                context: { vo2MaxMethod: 'Watch' },
+                computedAt: '2026-06-02T04:00:00.000Z',
+              },
+            ],
+          },
+        })
+      );
+    expect(write.status).toBe(200);
+
+    const workoutPage1 = await request(app)
+      .get('/api/dev/health-sync/history/v1/workouts?limit=1')
+      .set(ownerAuth());
+    const workoutData1 = (workoutPage1.body as ApiResponse<{
+      items: Array<{ sampleId: string }>;
+      nextCursor: string | null;
+    }>).data!;
+    expect(workoutData1.nextCursor).not.toBeNull();
+    const workoutPage2 = await request(app)
+      .get(`/api/dev/health-sync/history/v1/workouts?limit=1&cursor=${encodeURIComponent(workoutData1.nextCursor ?? '')}`)
+      .set(ownerAuth());
+    const workoutData2 = (workoutPage2.body as ApiResponse<{
+      items: Array<{ sampleId: string }>;
+    }>).data!;
+    const workoutIds = [...workoutData1.items, ...workoutData2.items].map((item) => item.sampleId);
+    expect(new Set(workoutIds).size).toBe(2);
+    expect(workoutIds).toEqual([...workoutIds].sort());
+
+    const measurePage1 = await request(app)
+      .get('/api/dev/health-sync/history/v1/measurements?recordType=vo2Max&limit=1')
+      .set(ownerAuth());
+    const measureData1 = (measurePage1.body as ApiResponse<{
+      items: Array<{ sampleId: string }>;
+      nextCursor: string | null;
+    }>).data!;
+    expect(measureData1.nextCursor).not.toBeNull();
+    const measurePage2 = await request(app)
+      .get(`/api/dev/health-sync/history/v1/measurements?recordType=vo2Max&limit=1&cursor=${encodeURIComponent(measureData1.nextCursor ?? '')}`)
+      .set(ownerAuth());
+    const measureData2 = (measurePage2.body as ApiResponse<{
+      items: Array<{ sampleId: string }>;
+    }>).data!;
+    const measureIds = [...measureData1.items, ...measureData2.items].map((item) => item.sampleId);
+    expect(new Set(measureIds).size).toBe(2);
+    expect(measureIds).toEqual([measureA, measureB].sort());
   });
 
   it('authorizes legacy owner lookups through explicit mapping only', async () => {

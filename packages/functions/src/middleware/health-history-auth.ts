@@ -42,27 +42,6 @@ export function getHealthSyncConfig(): HealthSyncConfig | null {
   return { allowedUid, legacyOwnerId };
 }
 
-function isLoopbackHost(host: string | undefined): boolean {
-  if (host === undefined || host === '') return false;
-  return (
-    host.startsWith('127.0.0.1:') ||
-    host.startsWith('localhost:') ||
-    host.startsWith('[::1]:')
-  );
-}
-
-/**
- * Emulator-only verification seam for integration tests. It never activates in
- * production, without an explicit emulator loopback, or without an externally
- * supplied token.
- */
-function readTestAuthToken(): string | null {
-  if (process.env['NODE_ENV'] === 'production') return null;
-  if (process.env['BRAD_LOCAL_DEV_ONLY'] !== 'true') return null;
-  if (!isLoopbackHost(process.env['FIRESTORE_EMULATOR_HOST'])) return null;
-  return readEnv('HEALTH_SYNC_TEST_AUTH_TOKEN');
-}
-
 function readBearerToken(req: Request): string | null {
   const header = req.headers.authorization;
   if (typeof header !== 'string') return null;
@@ -76,13 +55,6 @@ export function resolveHealthSyncOwnerFromToken(
   token: string,
   config: HealthSyncConfig
 ): Promise<HealthSyncOwnerContext> {
-  const testToken = readTestAuthToken();
-  if (testToken !== null && token === testToken) {
-    return Promise.resolve({
-      uid: config.allowedUid,
-      legacyOwnerId: config.legacyOwnerId,
-    });
-  }
   return getAuth()
     .verifyIdToken(token)
     .then((verified) => {
