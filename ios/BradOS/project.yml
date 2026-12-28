@@ -75,6 +75,7 @@ targets:
       path: BradOS/Info.plist
       properties:
         ITSAppUsesNonExemptEncryption: false
+        NSSupportsLiveActivities: true
         AdultBreakfastEnabled: "$(ADULT_BREAKFAST_ENABLED)"
         SyntheticQAMode: "$(BRAD_OS_SYNTHETIC_QA)"
         UILaunchScreen:
@@ -123,6 +124,7 @@ targets:
       - path: BradOSWidget
         excludes:
           - "*.entitlements"
+      - path: BradOS/Services/LiftingWorkoutActivityAttributes.swift
     dependencies:
       - package: BradOSCore
     buildToolPlugins:

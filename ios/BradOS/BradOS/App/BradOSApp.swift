@@ -14,6 +14,7 @@ struct BradOSApp: App {
     @StateObject private var watchWorkoutController: WatchWorkoutController
     @StateObject private var workoutStateManager: WorkoutStateManager
     @StateObject private var restTimerManager: RestTimerManager
+    @StateObject private var liftingLiveActivityCoordinator: LiftingLiveActivityCoordinator
 
     @Environment(\.scenePhase) private var scenePhase
 
@@ -28,10 +29,21 @@ struct BradOSApp: App {
         let workoutState = WorkoutStateManager()
         _workoutStateManager = StateObject(wrappedValue: workoutState)
         let restTimer = ServiceFactory.makeRestTimerManager(stateManager: workoutState)
+        let activityCoordinator = LiftingLiveActivityCoordinator()
         _restTimerManager = StateObject(wrappedValue: restTimer)
+        _liftingLiveActivityCoordinator = StateObject(wrappedValue: activityCoordinator)
         _watchWorkoutController = StateObject(wrappedValue: WatchWorkoutController { completed in
             restTimer.dismiss(forWorkoutId: completed.id)
             workoutState.clearState(for: completed.id)
+            let verifiedAt = Date()
+            let snapshot = restTimer.latestSnapshot
+            Task {
+                await activityCoordinator.reconcile(
+                    workout: completed,
+                    restTimerSnapshot: snapshot,
+                    verifiedAt: verifiedAt
+                )
+            }
         })
 
         let isTestHost = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
@@ -80,13 +92,18 @@ struct BradOSApp: App {
                 .environmentObject(watchWorkoutController)
                 .environmentObject(workoutStateManager)
                 .environmentObject(restTimerManager)
+                .environmentObject(liftingLiveActivityCoordinator)
                 .environment(\.apiClient, APIClient.shared)
                 .preferredColorScheme(.light)
                 .onAppear {
                     RestTimerManager.configureNotificationHandling(for: restTimerManager)
                     let watchController = watchWorkoutController
-                    restTimerManager.onSnapshotChange = { [weak watchController] snapshot in
-                        watchController?.sendRestTimerSnapshot(snapshot)
+                    let activityCoordinator = liftingLiveActivityCoordinator
+                    restTimerManager.onSnapshotChange = { [weak watchController, weak activityCoordinator] snapshot in
+                        Task { @MainActor in
+                            watchController?.sendRestTimerSnapshot(snapshot)
+                            await activityCoordinator?.reconcileRestTimer(snapshot)
+                        }
                     }
                     watchWorkoutController.setRestTimerSnapshotProvider {
                         restTimerManager.latestSnapshot
@@ -141,6 +158,9 @@ struct BradOSApp: App {
             appState.openMealPlan(from: url)
         case "stretch":
             appState.openStretch()
+        case "lifting":
+            guard let workoutId = LiftingWorkoutActivityRoute.workoutId(from: url) else { return }
+            appState.navigateToWorkout(workoutId)
         default:
             break
         }
@@ -189,12 +209,14 @@ class AppState: ObservableObject {
     @Published var isShowingStretch: Bool = false
     @Published var isShowingMeditation: Bool = false
     @Published var isShowingMealPlan: Bool = false
+    @Published var liftingNavigationPath = NavigationPath()
     @Published private(set) var mealPlanWidgetRouteDelivery: MealPlanWidgetRouteDelivery?
 
     private let mealPlanCacheService: MealPlanCacheServiceProtocol
 
     /// Selected workout ID for navigation to workout detail
     @Published var selectedWorkoutId: String?
+    @Published private(set) var workoutRouteRevision: UInt64 = 0
 
     init(mealPlanCacheService: MealPlanCacheServiceProtocol? = nil) {
         self.mealPlanCacheService = mealPlanCacheService ?? ServiceFactory.mealPlanCacheService
@@ -218,12 +240,26 @@ class AppState: ObservableObject {
         #else
         selectedTab = .today
         #endif
+
+        if let savedWorkoutId {
+            liftingNavigationPath.append(WorkoutDestination(workoutId: savedWorkoutId))
+        }
     }
 
     /// Navigate to a specific workout
     func navigateToWorkout(_ workoutId: String) {
+        clearContextNavigation()
         selectedWorkoutId = workoutId
+        workoutRouteRevision &+= 1
+        liftingNavigationPath.append(
+            WorkoutDestination(workoutId: workoutId, routeRevision: workoutRouteRevision)
+        )
         isShowingLiftingContext = true
+    }
+
+    func closeLiftingContext() {
+        liftingNavigationPath = NavigationPath()
+        isShowingLiftingContext = false
     }
 
     /// Routes every widget delivery, including an identical repeat tap, to the
@@ -268,6 +304,7 @@ class AppState: ObservableObject {
     }
 
     private func clearContextNavigation() {
+        liftingNavigationPath = NavigationPath()
         isShowingLiftingContext = false
         isShowingStretch = false
         isShowingMeditation = false

@@ -72,6 +72,26 @@ struct ContentViewNavigationTests {
         #expect(appState.rootDestination == .mealPlan)
     }
 
+    @Test("workout routes reopen the exact workout through the lifting context")
+    func repeatedWorkoutRouteReopensExactWorkout() {
+        let appState = AppState()
+        let workoutId = "synthetic-active-workout"
+        appState.isShowingMealPlan = true
+
+        appState.navigateToWorkout(workoutId)
+        #expect(appState.rootDestination == .lifting)
+        #expect(appState.selectedWorkoutId == workoutId)
+        #expect(appState.workoutRouteRevision == 1)
+        #expect(appState.liftingNavigationPath.count == 1)
+
+        appState.selectedWorkoutId = nil
+        appState.navigateToWorkout(workoutId)
+        #expect(appState.rootDestination == .lifting)
+        #expect(appState.selectedWorkoutId == workoutId)
+        #expect(appState.workoutRouteRevision == 2)
+        #expect(appState.liftingNavigationPath.count == 1)
+    }
+
     @Test("meal widget links replace lifting navigation and repeat delivery")
     func mealWidgetLinkReplacesLiftingNavigation() throws {
         let cacheService = try makeScopedCacheService(environment: "https://api.example.test/api/dev")

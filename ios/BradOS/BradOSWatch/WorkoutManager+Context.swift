@@ -132,8 +132,13 @@ extension WorkoutManager {
     /// Send a set log request to iPhone
     func requestSetLog(setId: String, exerciseId: String) {
         guard let session = wcSession, session.isReachable else { return }
+        guard let context = workoutContext,
+              let workoutId = context.workoutId,
+              context.exercises.first(where: { $0.exerciseId == exerciseId })?.sets.contains(where: {
+                  $0.setId == setId && $0.status == "pending"
+              }) == true else { return }
 
-        let request = WatchSetLogRequest(setId: setId, exerciseId: exerciseId)
+        let request = WatchSetLogRequest(workoutId: workoutId, setId: setId, exerciseId: exerciseId)
 
         do {
             let data = try JSONEncoder().encode(request)

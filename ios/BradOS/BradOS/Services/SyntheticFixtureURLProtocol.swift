@@ -406,7 +406,21 @@ extension SyntheticFixtureStore {
             sets: sets,
             totalSets: sets.count,
             completedSets: 2,
-            restSeconds: 90
+            restSeconds: 12
+        )
+        let nextExerciseSets = (1...2).map { number in
+            WorkoutSet(
+                id: "synthetic-overhead-set-\(number)", workoutId: workoutID, exerciseId: "synthetic-overhead",
+                setNumber: number, targetReps: 8, targetWeight: 95, status: .pending
+            )
+        }
+        let nextExercise = WorkoutExercise(
+            exerciseId: "synthetic-overhead",
+            exerciseName: "Overhead Press",
+            sets: nextExerciseSets,
+            totalSets: nextExerciseSets.count,
+            completedSets: 0,
+            restSeconds: 12
         )
         return Workout(
             id: workoutID,
@@ -416,7 +430,7 @@ extension SyntheticFixtureStore {
             scheduledDate: now,
             status: .inProgress,
             startedAt: now,
-            exercises: [exercise],
+            exercises: [exercise, nextExercise],
             planDayName: "Synthetic Upper"
         )
     }

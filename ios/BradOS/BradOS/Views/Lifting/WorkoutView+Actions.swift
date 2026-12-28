@@ -4,16 +4,44 @@ import BradOSCore
 // MARK: - Data Loading & Workout Actions
 
 extension WorkoutView {
+    private func scheduleLiveActivityReconciliation(
+        for workout: Workout,
+        restTimerSnapshot: RestTimerSnapshot,
+        verifiedAt: Date
+    ) {
+        let coordinator = liftingLiveActivityCoordinator
+        Task { @MainActor in
+            await coordinator.reconcile(
+                workout: workout,
+                restTimerSnapshot: restTimerSnapshot,
+                verifiedAt: verifiedAt
+            )
+        }
+    }
+
+    private func scheduleLiveActivityUnavailable(requestedAt: Date) {
+        let coordinator = liftingLiveActivityCoordinator
+        Task { @MainActor in
+            await coordinator.markUnavailable(forWorkoutId: workoutId, requestedAt: requestedAt)
+        }
+    }
 
     func loadWorkout() async {
+        guard !isWorkoutMutationInProgress else { return }
         restTimer.reconcile(forWorkoutId: workoutId)
         isLoading = true
         error = nil
 
+        let requestStartedAt = Date()
         do {
-            let loadedWorkout = try await apiClient.getWorkout(id: workoutId)
+            let verifiedWorkout = try await apiClient.getWorkout(id: workoutId)
+            guard verifiedWorkout.id == workoutId else {
+                scheduleLiveActivityUnavailable(requestedAt: requestStartedAt)
+                isLoading = false
+                return
+            }
             let storedState = stateManager.loadState(for: workoutId)
-            workout = loadedWorkout.applyingExerciseOrder(storedState?.exerciseOrder)
+            workout = verifiedWorkout.applyingExerciseOrder(storedState?.exerciseOrder)
 
             // Handle state based on workout status
             if let workout = workout {
@@ -26,19 +54,78 @@ extension WorkoutView {
                         // No local state but workout is in progress - initialize fresh
                         stateManager.initializeForWorkout(workoutId: workoutId)
                     }
+
+                    isLoading = false
+                    scheduleLiveActivityReconciliation(
+                        for: workout,
+                        restTimerSnapshot: restTimer.latestSnapshot,
+                        verifiedAt: requestStartedAt
+                    )
+                    watchWorkoutController.sendWorkoutContext(from: workout)
                 } else if workout.status == .completed || workout.status == .skipped {
                     // Workout is finished - clear any stale local state
+                    isLoading = false
+                    scheduleLiveActivityReconciliation(
+                        for: workout,
+                        restTimerSnapshot: restTimer.latestSnapshot,
+                        verifiedAt: requestStartedAt
+                    )
                     watchWorkoutController.sendWorkoutElapsedState(from: workout)
                     dismissRestTimer()
                     stateManager.clearState(for: workoutId)
+                } else {
+                    isLoading = false
+                    scheduleLiveActivityReconciliation(
+                        for: workout,
+                        restTimerSnapshot: restTimer.latestSnapshot,
+                        verifiedAt: requestStartedAt
+                    )
                 }
             }
         } catch {
             self.error = error
+            scheduleLiveActivityUnavailable(requestedAt: requestStartedAt)
             DebugLogger.error("Failed to load workout: \(error)", attributes: ["source": "WorkoutView"])
         }
 
         isLoading = false
+    }
+
+    @discardableResult
+    func refreshVerifiedWorkoutState(
+        allowDuringMutation: Bool = false,
+        reconcileLiveActivity: Bool = true
+    ) async -> Workout? {
+        guard allowDuringMutation || !isWorkoutMutationInProgress else { return nil }
+        let requestStartedAt = Date()
+        do {
+            let verifiedWorkout = try await apiClient.getWorkout(id: workoutId)
+            guard verifiedWorkout.id == workoutId else {
+                scheduleLiveActivityUnavailable(requestedAt: requestStartedAt)
+                return nil
+            }
+            let displayedWorkout = verifiedWorkout.applyingExerciseOrder(
+                stateManager.loadState(for: workoutId)?.exerciseOrder
+            )
+            workout = displayedWorkout
+            syncStateWithServer()
+            if reconcileLiveActivity {
+                scheduleLiveActivityReconciliation(
+                    for: displayedWorkout,
+                    restTimerSnapshot: restTimer.latestSnapshot,
+                    verifiedAt: requestStartedAt
+                )
+            }
+            if verifiedWorkout.status == .inProgress {
+                watchWorkoutController.sendWorkoutContext(from: displayedWorkout)
+            } else {
+                watchWorkoutController.sendWorkoutElapsedState(from: verifiedWorkout)
+            }
+            return displayedWorkout
+        } catch {
+            scheduleLiveActivityUnavailable(requestedAt: requestStartedAt)
+            return nil
+        }
     }
 
     func restoreLocalState(from state: StoredWorkoutState) {
@@ -100,7 +187,7 @@ extension WorkoutView {
     }
 
     func completeWorkout() async {
-        guard !isCompleting, !isSkipping, !watchWorkoutController.isWritingSets(for: workoutId),
+        guard !isWorkoutMutationInProgress,
               let currentWorkout = workout,
               currentWorkout.id == workoutId,
               currentWorkout.status == .inProgress else { return }
@@ -111,8 +198,9 @@ extension WorkoutView {
         do {
             let completed = try await watchWorkoutController.completeWorkout(id: workoutId, apiClient: apiClient)
             showCompletedWorkout(completed)
-            try? await watchWorkoutController.endWorkout()
+            watchWorkoutController.cancelWorkout()
         } catch {
+            await refreshVerifiedWorkoutState(allowDuringMutation: true)
             DebugLogger.error("Failed to complete workout: \(error)", attributes: ["source": "WorkoutView"])
         }
     }
@@ -127,15 +215,22 @@ extension WorkoutView {
     }
 
     func skipWorkout() async {
-        guard !isSkipping, !isCompleting else { return }
+        guard !isWorkoutMutationInProgress else { return }
         isSkipping = true
+        defer { isSkipping = false }
 
         do {
             // Preserve planDayName since the skip API doesn't return it
             let existingPlanDayName = workout?.planDayName
+            let requestStartedAt = Date()
             var skippedWorkout = try await watchWorkoutController.skipWorkout(id: workoutId, apiClient: apiClient)
             skippedWorkout.planDayName = existingPlanDayName
             workout = skippedWorkout
+            scheduleLiveActivityReconciliation(
+                for: skippedWorkout,
+                restTimerSnapshot: restTimer.latestSnapshot,
+                verifiedAt: requestStartedAt
+            )
             watchWorkoutController.sendWorkoutElapsedState(from: skippedWorkout)
 
             // Cancel Watch workout
@@ -144,16 +239,20 @@ extension WorkoutView {
             dismissRestTimer()
             stateManager.clearState(for: workoutId)
         } catch {
+            await refreshVerifiedWorkoutState(allowDuringMutation: true)
             DebugLogger.error("Failed to skip workout: \(error)", attributes: ["source": "WorkoutView"])
         }
-
-        isSkipping = false
     }
 
     // MARK: - Set Actions
 
     func logSet(_ set: WorkoutSet, exercise: WorkoutExercise) async {
-        guard !isCompleting, !isSkipping, workout?.status == .inProgress,
+        guard !isWorkoutMutationInProgress,
+              workout?.id == workoutId,
+              workout?.status == .inProgress,
+              workout?.exercises?.contains(where: { exercise in
+                  exercise.sets.contains(where: { $0.id == set.id && $0.status == .pending })
+              }) == true,
               watchWorkoutController.beginSetWrite(workoutId: workoutId, itemId: set.id) else { return }
         defer { watchWorkoutController.endSetWrite(workoutId: workoutId, itemId: set.id) }
 
@@ -169,20 +268,97 @@ extension WorkoutView {
         stateManager.updateSet(setId: set.id, reps: reps, weight: weight, status: .completed)
 
         do {
-            _ = try await apiClient.logSet(id: set.id, actualReps: reps, actualWeight: weight)
-            if workout?.hasFinishedSets == true {
-                dismissRestTimer()
-            } else {
-                startRestTimer(targetSeconds: exercise.restSeconds, exerciseId: set.exerciseId, setNumber: set.setNumber)
-            }
+            let loggedSet = try await apiClient.logSet(id: set.id, actualReps: reps, actualWeight: weight)
             // Remove from local edits after successful log
             localSetEdits.removeValue(forKey: set.id)
             stateManager.removePendingEdit(setId: set.id)
+            await reconcileSuccessfulSetLog(set, exercise: exercise, loggedSet: loggedSet)
         } catch {
-            // Rollback on failure
-            updateSetInWorkout(setId: set.id, status: .pending, actualWeight: nil, actualReps: nil)
-            DebugLogger.error("Failed to log set: \(error)", attributes: ["source": "WorkoutView"])
+            await recoverSetLogFailure(set, error: error)
         }
+    }
+
+    private func reconcileSuccessfulSetLog(
+        _ set: WorkoutSet,
+        exercise: WorkoutExercise,
+        loggedSet: WorkoutSet
+    ) async {
+        guard loggedSet.id == set.id,
+              loggedSet.workoutId == workoutId,
+              loggedSet.exerciseId == set.exerciseId,
+              loggedSet.status == .completed else {
+            await refreshVerifiedWorkoutState(allowDuringMutation: true)
+            return
+        }
+
+        if workout?.hasFinishedSets == true {
+            dismissRestTimer()
+        } else {
+            startRestTimer(
+                targetSeconds: exercise.restSeconds,
+                exerciseId: loggedSet.exerciseId,
+                setNumber: loggedSet.setNumber
+            )
+        }
+        guard let confirmedWorkout = await refreshVerifiedWorkoutState(
+            allowDuringMutation: true,
+            reconcileLiveActivity: false
+        ) else { return }
+
+        let timerSnapshot = restTimer.latestSnapshot
+        // Project one confirmed state after the persisted timer starts; publishing the workout
+        // response first would briefly report Ready and race the rest deadline into ActivityKit.
+        scheduleLiveActivityReconciliation(
+            for: confirmedWorkout,
+            restTimerSnapshot: timerSnapshot,
+            verifiedAt: Date()
+        )
+    }
+
+    private func recoverSetLogFailure(_ set: WorkoutSet, error: Error) async {
+        updateSetInWorkout(setId: set.id, status: .pending, actualWeight: nil, actualReps: nil)
+        stateManager.updateSet(
+            setId: set.id,
+            reps: set.targetReps,
+            weight: set.targetWeight,
+            status: .pending
+        )
+        let confirmedWorkout = await refreshVerifiedWorkoutState(
+            allowDuringMutation: true,
+            reconcileLiveActivity: false
+        )
+        guard let confirmedWorkout,
+              confirmedWorkout.status == .inProgress,
+              let confirmedExercise = confirmedWorkout.exercises?.first(where: {
+                  $0.exerciseId == set.exerciseId
+              }),
+              let confirmedSet = confirmedExercise.sets.first(where: {
+                  $0.id == set.id && $0.status == .completed
+              }) else {
+            DebugLogger.error("Failed to log set: \(error)", attributes: ["source": "WorkoutView"])
+            return
+        }
+
+        stateManager.updateSet(
+            setId: confirmedSet.id,
+            reps: confirmedSet.actualReps ?? confirmedSet.targetReps,
+            weight: confirmedSet.actualWeight ?? confirmedSet.targetWeight,
+            status: .completed
+        )
+        if confirmedWorkout.hasFinishedSets {
+            dismissRestTimer()
+        } else {
+            startRestTimer(
+                targetSeconds: confirmedExercise.restSeconds,
+                exerciseId: confirmedSet.exerciseId,
+                setNumber: confirmedSet.setNumber
+            )
+        }
+        scheduleLiveActivityReconciliation(
+            for: confirmedWorkout,
+            restTimerSnapshot: restTimer.latestSnapshot,
+            verifiedAt: Date()
+        )
     }
 
     func correctCompletedSet(
@@ -208,7 +384,13 @@ extension WorkoutView {
     }
 
     func unlogSet(_ set: WorkoutSet) async {
-        guard !isCompleting, !isSkipping, watchWorkoutController.beginSetWrite(workoutId: workoutId, itemId: set.id) else { return }
+        guard !isWorkoutMutationInProgress,
+              workout?.id == workoutId,
+              workout?.status == .inProgress,
+              workout?.exercises?.contains(where: { exercise in
+                  exercise.sets.contains(where: { $0.id == set.id && $0.status == .completed })
+              }) == true,
+              watchWorkoutController.beginSetWrite(workoutId: workoutId, itemId: set.id) else { return }
         defer { watchWorkoutController.endSetWrite(workoutId: workoutId, itemId: set.id) }
 
         // Optimistic update
@@ -216,6 +398,12 @@ extension WorkoutView {
 
         do {
             _ = try await apiClient.unlogSet(id: set.id)
+            if restTimer.activeState?.workoutId == workoutId,
+               restTimer.activeState?.exerciseId == set.exerciseId,
+               restTimer.activeState?.setNumber == set.setNumber {
+                dismissRestTimer()
+            }
+            await refreshVerifiedWorkoutState(allowDuringMutation: true)
         } catch {
             // Rollback
             updateSetInWorkout(
@@ -224,12 +412,19 @@ extension WorkoutView {
                 actualWeight: set.actualWeight,
                 actualReps: set.actualReps
             )
+            await refreshVerifiedWorkoutState(allowDuringMutation: true)
             DebugLogger.error("Failed to unlog set: \(error)", attributes: ["source": "WorkoutView"])
         }
     }
 
     func skipSet(_ set: WorkoutSet) async {
-        guard !isCompleting, !isSkipping, watchWorkoutController.beginSetWrite(workoutId: workoutId, itemId: set.id) else { return }
+        guard !isWorkoutMutationInProgress,
+              workout?.id == workoutId,
+              workout?.status == .inProgress,
+              workout?.exercises?.contains(where: { exercise in
+                  exercise.sets.contains(where: { $0.id == set.id && $0.status == .pending })
+              }) == true,
+              watchWorkoutController.beginSetWrite(workoutId: workoutId, itemId: set.id) else { return }
         defer { watchWorkoutController.endSetWrite(workoutId: workoutId, itemId: set.id) }
 
         stateManager.updateCurrentExercise(exerciseId: set.exerciseId)
@@ -241,15 +436,18 @@ extension WorkoutView {
             if workout?.hasFinishedSets == true {
                 dismissRestTimer()
             }
+            await refreshVerifiedWorkoutState(allowDuringMutation: true)
         } catch {
             // Rollback
             updateSetInWorkout(setId: set.id, status: .pending, actualWeight: nil, actualReps: nil)
+            await refreshVerifiedWorkoutState(allowDuringMutation: true)
             DebugLogger.error("Failed to skip set: \(error)", attributes: ["source": "WorkoutView"])
         }
     }
 
     func addSet(exerciseId: String) async {
-        guard watchWorkoutController.beginSetWrite(workoutId: workoutId, itemId: exerciseId) else { return }
+        guard !isWorkoutMutationInProgress,
+              watchWorkoutController.beginSetWrite(workoutId: workoutId, itemId: exerciseId) else { return }
         defer { watchWorkoutController.endSetWrite(workoutId: workoutId, itemId: exerciseId) }
 
         do {
@@ -257,19 +455,24 @@ extension WorkoutView {
             if let newSet = result.currentWorkoutSet {
                 appendSetToExercise(exerciseId: exerciseId, set: newSet)
             }
+            await refreshVerifiedWorkoutState(allowDuringMutation: true)
         } catch {
+            await refreshVerifiedWorkoutState(allowDuringMutation: true)
             DebugLogger.error("Failed to add set: \(error)", attributes: ["source": "WorkoutView"])
         }
     }
 
     func removeSet(exerciseId: String) async {
-        guard watchWorkoutController.beginSetWrite(workoutId: workoutId, itemId: exerciseId) else { return }
+        guard !isWorkoutMutationInProgress,
+              watchWorkoutController.beginSetWrite(workoutId: workoutId, itemId: exerciseId) else { return }
         defer { watchWorkoutController.endSetWrite(workoutId: workoutId, itemId: exerciseId) }
 
         do {
             _ = try await apiClient.removeSet(workoutId: workoutId, exerciseId: exerciseId)
             removeLastPendingSetFromExercise(exerciseId: exerciseId)
+            await refreshVerifiedWorkoutState(allowDuringMutation: true)
         } catch {
+            await refreshVerifiedWorkoutState(allowDuringMutation: true)
             DebugLogger.error("Failed to remove set: \(error)", attributes: ["source": "WorkoutView"])
         }
     }

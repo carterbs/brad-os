@@ -47,6 +47,8 @@
 	<string>Brad OS saves workouts recorded on your Apple Watch and the active calories you burn to Apple Health.</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
 	<string>BradOS uses Reminders to export your weekly grocery shopping list.</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
 	<key>NSUserNotificationsUsageDescription</key>
 	<string>BradOS uses notifications to alert you when rest timers complete during workouts.</string>
 	<key>UIBackgroundModes</key>

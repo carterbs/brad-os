@@ -54,6 +54,7 @@ extension WorkoutView {
             )
             .buttonStyle(GlassPrimaryButtonStyle())
             .disabled(isCompleting)
+            .accessibilityIdentifier("workout.complete")
 
             skipButton
         }
@@ -73,5 +74,6 @@ extension WorkoutView {
         )
         .buttonStyle(GlassSecondaryButtonStyle())
         .disabled(isSkipping)
+        .accessibilityIdentifier("workout.skip")
     }
 }

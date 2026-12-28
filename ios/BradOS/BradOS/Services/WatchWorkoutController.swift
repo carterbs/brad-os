@@ -88,7 +88,8 @@ class WatchWorkoutController: NSObject, ObservableObject {
     // MARK: - WatchConnectivity Setup
 
     private func setupWatchConnectivity() {
-        guard !SyntheticQAConfiguration.isEnabled else { return }
+        guard !SyntheticQAConfiguration.isEnabled
+                || ProcessInfo.processInfo.environment["BRAD_OS_SYNTHETIC_PAIRED_WATCH"] == "1" else { return }
         guard WCSession.isSupported() else {
             DebugLogger.info("WatchConnectivity not supported", attributes: ["source": "WatchWorkoutController"])
             return
@@ -545,11 +546,18 @@ extension WatchWorkoutController: WCSessionDelegate {
 
         // Handle set log request from Watch
         if let requestData = message[WCMessageKey.setLogRequest] as? Data,
-           let request = try? JSONDecoder().decode(WatchSetLogRequest.self, from: requestData) {
+           let request = try? JSONDecoder().decode(WatchSetLogRequest.self, from: requestData),
+           let workoutState = applicationContextState.workoutElapsedState,
+           workoutState.isActive,
+           request.matchesWorkout(workoutState.workoutId) {
             NotificationCenter.default.post(
                 name: .watchSetLogRequested,
                 object: nil,
-                userInfo: ["setId": request.setId, "exerciseId": request.exerciseId]
+                userInfo: [
+                    "workoutId": workoutState.workoutId,
+                    "setId": request.setId,
+                    "exerciseId": request.exerciseId,
+                ]
             )
 
             DebugLogger.info("Watch requested set log: \(request.setId)", attributes: ["source": "WatchWorkoutController"])
