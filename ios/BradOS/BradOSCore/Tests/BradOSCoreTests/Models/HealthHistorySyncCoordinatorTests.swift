@@ -193,6 +193,7 @@ private final class FakeHistoryServer: @unchecked Sendable {
     private(set) var stored: [String: StoredBatch] = [:]
     private(set) var requestOrder: [String] = []
     var failCommit: ((HealthHistoryBatchRequest) -> Error?)?
+    var failBeforeApply: ((HealthHistoryBatchRequest) -> Error?)?
     var onCommit: ((HealthHistoryBatchRequest) -> Void)?
     var failDeleteCount = 0
     private(set) var deleteCallGenerations: [Int] = []
@@ -261,6 +262,14 @@ private final class FakeHistoryServer: @unchecked Sendable {
                 group: nil
             )
         }
+        if request.sequence != lastAppliedSequence + 1 {
+            lock.unlock()
+            throw HealthHistoryTransportError.conflict("SEQUENCE_GAP")
+        }
+        if let beforeApply = failBeforeApply?(request) {
+            lock.unlock()
+            throw beforeApply
+        }
         lastAppliedSequence = request.sequence
         let failureAfterApply = failure
         let timestamp = "2026-03-15T12:00:00.000Z"
@@ -300,6 +309,12 @@ private final class FakeHistoryServer: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         failCommit = closure
+    }
+
+    func setFailBeforeApply(_ closure: ((HealthHistoryBatchRequest) -> Error?)?) {
+        lock.lock()
+        defer { lock.unlock() }
+        failBeforeApply = closure
     }
 
     func disconnect(generation requestGeneration: Int) throws -> HealthHistorySyncStatus {
@@ -591,8 +606,8 @@ struct HealthHistorySyncCoordinatorTests {
         let failedState = await coordinator.stateSnapshot()
         #expect(failedState.checkpoints[HealthHistoryGroup.dailyMovement.rawValue]?.completedWindowKeys.count == 3)
         #expect(failedState.pendingBatches[HealthHistoryGroup.workouts.rawValue]?.isEmpty == false)
-        #expect(failedState.checkpoints[HealthHistoryGroup.measurements.rawValue]?.completedWindowKeys
-            .contains("2026-02-14|2026-03-15") == true)
+        #expect(failedState.pendingBatches[HealthHistoryGroup.measurements.rawValue]?.isEmpty == false)
+        #expect(failedState.checkpoints[HealthHistoryGroup.measurements.rawValue]?.completedWindowKeys.isEmpty == true)
         #expect(failedState.pendingWork)
         let failedRequest = failedState.pendingBatches[HealthHistoryGroup.workouts.rawValue]?.first?.request
 
@@ -603,6 +618,8 @@ struct HealthHistorySyncCoordinatorTests {
         let resumedState = await resumed.stateSnapshot()
         #expect(resumedState.pendingBatches.isEmpty)
         #expect(resumedState.checkpoints[HealthHistoryGroup.workouts.rawValue]?.completedWindowKeys
+            .contains("2026-02-14|2026-03-15") == true)
+        #expect(resumedState.checkpoints[HealthHistoryGroup.measurements.rawValue]?.completedWindowKeys
             .contains("2026-02-14|2026-03-15") == true)
         #expect(server.requestOrder.contains(failedRequest?.requestId ?? ""))
         #expect(server.stored[failedRequest?.requestId ?? ""] != nil)
@@ -1135,6 +1152,132 @@ struct HealthHistorySyncCoordinatorTests {
         await coordinator.runBackfillNow()
         #expect(source.windowCalls.contains {
             $0.0 == .dailyMovement && $0.1 == "2026-02-01" && $0.2 == "2026-02-13"
+        })
+    }
+    @Test("failed first-group upload blocks later sequences until the lower batch retries")
+    func serializeUploadsInContinuousSequenceOrder() async throws {
+        let source = FakeHistoryDataSource()
+        source.earliest = [
+            .dailyMovement: nil,
+            .workouts: "2026-02-20",
+            .measurements: "2026-03-01",
+            .overnightVitals: nil,
+        ]
+        source.windows["workouts|2026-02-14|2026-03-15"] = .init(
+            workouts: [
+                ImportedWorkoutRecord(
+                    sampleId: "123e4567-e89b-42d3-a456-4266141740f1",
+                    activityType: .walking,
+                    startAt: "2026-03-10T12:00:00.000Z",
+                    endAt: "2026-03-10T12:30:00.000Z",
+                    durationSeconds: 1800,
+                    distanceMeters: 2000,
+                    environment: .outdoor,
+                    sourceBundle: nil,
+                    sourceName: "Apple Watch",
+                    externalId: nil,
+                    canonicalMatch: nil,
+                    reducerVersion: "v1",
+                    computedAt: "2026-03-15T12:00:00.000Z"
+                )
+            ],
+            availability: .full,
+            coverageStart: "2026-02-14",
+            coverageEnd: "2026-03-15"
+        )
+        source.windows["measurements|2026-02-14|2026-03-15"] = .init(
+            measurements: [makeMeasurement()],
+            availability: .partial,
+            coverageStart: "2026-03-01",
+            coverageEnd: "2026-03-15"
+        )
+        let server = FakeHistoryServer()
+        let store = InMemoryHealthHistoryStateStore()
+        server.setFailBeforeApply { request in
+            request.progress?.group == .workouts
+                ? HealthHistoryTransportError.network("offline before write")
+                : nil
+        }
+        let coordinator = makeCoordinator(dataSource: source, server: server, store: store)
+        _ = try await coordinator.preparePreview()
+        _ = try await coordinator.enableCloudSync(previewConfirmed: true)
+
+        let blocked = await coordinator.stateSnapshot()
+        let workoutPending = blocked.pendingBatches[HealthHistoryGroup.workouts.rawValue]?.first?.request
+        let measurementPending = blocked.pendingBatches[HealthHistoryGroup.measurements.rawValue]?.first?.request
+        #expect(workoutPending != nil)
+        #expect(measurementPending != nil)
+        #expect((workoutPending?.sequence ?? 0) < (measurementPending?.sequence ?? 0))
+        #expect(server.requestOrder.isEmpty)
+        // Reads for the later group still continued while its upload stayed queued.
+        #expect(source.windowCalls.contains {
+            $0.0 == .measurements && $0.1 == "2026-02-14" && $0.2 == "2026-03-15"
+        })
+
+        server.setFailBeforeApply(nil)
+        await coordinator.syncNow()
+        let resumed = await coordinator.stateSnapshot()
+        #expect(resumed.pendingBatches.isEmpty)
+        #expect(resumed.checkpoints[HealthHistoryGroup.workouts.rawValue]?.completedWindowKeys
+            .contains("2026-02-14|2026-03-15") == true)
+        #expect(resumed.checkpoints[HealthHistoryGroup.measurements.rawValue]?.completedWindowKeys
+            .contains("2026-02-14|2026-03-15") == true)
+        #expect(server.requestOrder.contains(workoutPending?.requestId ?? ""))
+        #expect(server.requestOrder.contains(measurementPending?.requestId ?? ""))
+        #expect(server.stored[workoutPending?.requestId ?? ""] != nil)
+        #expect(server.stored[measurementPending?.requestId ?? ""] != nil)
+    }
+
+    @Test("a stale server generation marks an older phone and clears its queued work")
+    func staleWriterDetectedFromServerStatus() async throws {
+        let source = FakeHistoryDataSource()
+        source.earliest = Dictionary(uniqueKeysWithValues: HealthHistoryGroup.allCases.map { ($0, nil) })
+        let server = FakeHistoryServer()
+        let store = InMemoryHealthHistoryStateStore()
+        let coordinator = makeCoordinator(dataSource: source, server: server, store: store)
+        _ = try await coordinator.preparePreview()
+        _ = try await coordinator.enableCloudSync(previewConfirmed: true)
+        let enabled = await coordinator.stateSnapshot()
+        #expect(enabled.enabled)
+        await coordinator.noteServerGeneration(enabled.generation + 1)
+        let stale = await coordinator.stateSnapshot()
+        #expect(stale.requiresReenrollment)
+        #expect(stale.pendingBatches.isEmpty)
+        #expect(stale.pendingIncremental == nil)
+        #expect(stale.lastError?.contains("Another device") == true)
+    }
+    @Test("an independent read failure does not block another group with no queued upload")
+    func readFailureDoesNotBlockOtherGroupUpload() async throws {
+        let source = FakeHistoryDataSource()
+        source.earliest = [
+            .dailyMovement: nil,
+            .workouts: "2026-02-20",
+            .measurements: "2026-03-01",
+            .overnightVitals: nil,
+        ]
+        source.windowErrors["workouts|2026-02-14|2026-03-15"] = HealthHistoryTransportError.network(
+            "read failed"
+        )
+        source.windows["measurements|2026-02-14|2026-03-15"] = .init(
+            measurements: [makeMeasurement()],
+            availability: .partial,
+            coverageStart: "2026-03-01",
+            coverageEnd: "2026-03-15"
+        )
+        let server = FakeHistoryServer()
+        let store = InMemoryHealthHistoryStateStore()
+        let coordinator = makeCoordinator(dataSource: source, server: server, store: store)
+        _ = try await coordinator.preparePreview()
+        _ = try await coordinator.enableCloudSync(previewConfirmed: true)
+
+        let state = await coordinator.stateSnapshot()
+        #expect(state.pendingBatches.isEmpty)
+        #expect(state.checkpoints[HealthHistoryGroup.measurements.rawValue]?.completedWindowKeys
+            .contains("2026-02-14|2026-03-15") == true)
+        #expect(server.requestOrder.count >= 1)
+        #expect(server.requestOrder.count <= 2)
+        #expect(server.stored.values.contains { stored in
+            stored.request.writes?.measurements?.contains { $0.sampleId == sampleUUID } == true
         })
     }
 }

@@ -107,18 +107,22 @@ extension HealthSyncView {
             }
         }
 
-        let needsAction = viewModel.localState.deletionPending
-            || viewModel.localState.requiresReenrollment
-        let enabled = viewModel.isEnabled || needsAction
-        if !enabled {
-            previewSetupContent
-        } else {
+        switch viewModel.syncMode {
+        case .activeWriter, .staleWriter, .deletionPending:
             enabledStatusContent
+        case .setup, .freshDeviceTakeover:
+            previewSetupContent
         }
     }
 
     @ViewBuilder
     var previewSetupContent: some View {
+        if viewModel.isFreshDeviceTakeover {
+            notice(
+                "Another device is already the active Apple Health writer for this account. This phone stays inactive until you review access and explicitly take over.",
+                color: Theme.warning
+            )
+        }
         Button {
             Task { await viewModel.requestAuthorizationAndPreview() }
         } label: {
@@ -141,7 +145,7 @@ extension HealthSyncView {
             } label: {
                 HStack(spacing: Theme.Spacing.space2) {
                     Image(systemName: "arrow.down.to.line")
-                    Text(viewModel.localState.enrolled ? "Resume Apple Health Import" : "Enable Apple Health Import")
+                    Text(enableButtonTitle)
                         .font(.headline)
                 }
                 .frame(maxWidth: .infinity)
@@ -151,6 +155,15 @@ extension HealthSyncView {
             .tint(Theme.interactivePrimary)
             .disabled(viewModel.isSyncing)
         }
+    }
+
+    var enableButtonTitle: String {
+        if viewModel.isFreshDeviceTakeover {
+            return "Take Over Apple Health Import"
+        }
+        return viewModel.localState.enrolled
+            ? "Resume Apple Health Import"
+            : "Enable Apple Health Import"
     }
 
     func previewView(_ preview: HealthHistoryPreview) -> some View {
@@ -200,24 +213,33 @@ extension HealthSyncView {
 
     var enabledStatusContent: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
+            let isStale = viewModel.syncMode == .staleWriter
             HStack(spacing: Theme.Spacing.space2) {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundColor(Theme.success)
-                Text(viewModel.localState.enabled ? "Apple Health import is on" : "Apple Health uploads are paused")
+                Image(systemName: isStale ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                    .foregroundColor(isStale ? Theme.warning : Theme.success)
+                Text(statusHeadline(isStale: isStale))
                     .font(.subheadline)
                     .fontWeight(.medium)
                     .foregroundColor(Theme.textPrimary)
                 Spacer()
-                if viewModel.localState.requiresReenrollment {
-                    Button("Re-enroll") {
-                        Task { await viewModel.reenroll() }
-                    }
-                    .font(.caption)
-                }
             }
 
-            if viewModel.localState.requiresReenrollment {
-                notice("Another device is the active writer. Re-enroll this device to continue uploading.", color: Theme.warning)
+            if isStale {
+                notice("Another device took over the active writer identity. This phone stopped uploading and kept its local work until you explicitly re-enroll.", color: Theme.warning)
+                Button {
+                    Task { await viewModel.reenroll() }
+                } label: {
+                    HStack(spacing: Theme.Spacing.space2) {
+                        Image(systemName: "person.badge.key")
+                        Text("Re-enroll as Writer")
+                            .font(.headline)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(Theme.Spacing.space3)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Theme.interactivePrimary)
+                .disabled(viewModel.isSyncing)
             }
             if viewModel.localState.deletionPending {
                 notice("Imported data removal is pending.", color: Theme.warning)
@@ -241,20 +263,22 @@ extension HealthSyncView {
                 .foregroundColor(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            Button {
-                Task { await viewModel.syncNow() }
-            } label: {
-                HStack(spacing: Theme.Spacing.space2) {
-                    Image(systemName: "arrow.clockwise")
-                    Text(viewModel.localState.pendingWork ? "Resume / Sync Now" : "Sync Now")
-                        .font(.headline)
+            if viewModel.syncMode == .activeWriter {
+                Button {
+                    Task { await viewModel.syncNow() }
+                } label: {
+                    HStack(spacing: Theme.Spacing.space2) {
+                        Image(systemName: "arrow.clockwise")
+                        Text(viewModel.localState.pendingWork ? "Resume / Sync Now" : "Sync Now")
+                            .font(.headline)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(Theme.Spacing.space3)
                 }
-                .frame(maxWidth: .infinity)
-                .padding(Theme.Spacing.space3)
+                .buttonStyle(.borderedProminent)
+                .tint(Theme.interactivePrimary)
+                .disabled(viewModel.isSyncing)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(Theme.interactivePrimary)
-            .disabled(viewModel.isSyncing)
 
             historyGroupStatusList
 
@@ -352,6 +376,18 @@ extension HealthSyncView {
         case .none, .unsupported: return Theme.textTertiary
         case .error: return Theme.destructive
         }
+    }
+
+    func statusHeadline(isStale: Bool) -> String {
+        if isStale {
+            return "This phone is no longer the active writer"
+        }
+        if viewModel.syncMode == .deletionPending {
+            return "Imported data removal is pending"
+        }
+        return viewModel.localState.enabled
+            ? "Apple Health import is on"
+            : "Apple Health uploads are paused"
     }
 
     func notice(_ message: String, color: Color) -> some View {

@@ -380,9 +380,9 @@ export async function commitHealthHistoryBatch(
         group,
       };
     }
-    // Receipts are bounded. A request whose sequence is at or below the
-    // highest applied sequence is a stale replay and must not overwrite newer
-    // records or resurrect deleted observations after compaction.
+    // Receipts are bounded. Because committed sequences are contiguous from 1,
+    // any sequence at or below the high-water mark was already committed; an
+    // evicted replay is acknowledged harmlessly without mutating data.
     if (input.sequence <= state.lastAppliedSequence) {
       const group = input.progress?.group
         ? state.groups[input.progress.group] ?? null
@@ -397,6 +397,15 @@ export async function commitHealthHistoryBatch(
         deleted: 0,
         group,
       };
+    }
+    // A gap means an earlier uncommitted batch was skipped or lost. Refuse it
+    // so a later accepted batch can never make earlier failed work look replayed.
+    if (input.sequence !== state.lastAppliedSequence + 1) {
+      throw new AppError(
+        409,
+        'SEQUENCE_GAP',
+        `Expected batch sequence ${state.lastAppliedSequence + 1}`
+      );
     }
 
     for (const item of effectiveDeletes) {
@@ -951,11 +960,14 @@ export async function getLegacyActivitiesForRange(
       data['sourceIdentities'] !== null
         ? (data['sourceIdentities'] as Record<string, string>)
         : null;
+    const rideName = typeof data['name'] === 'string' && data['name'].trim().length > 0
+      ? data['name'].trim().slice(0, 256)
+      : formatCyclingName(typeof data['type'] === 'string' ? data['type'] : '');
     activities.push({
       id: `cycling-${doc.id}`,
       kind: 'ride',
       provider: 'strava',
-      name: formatCyclingName(typeof data['type'] === 'string' ? data['type'] : ''),
+      name: rideName,
       startAt,
       endAt,
       durationMinutes,

@@ -56,8 +56,16 @@ final class HealthHistorySyncController: ObservableObject {
             ?? TimeZone.current.identifier
     }
 
+    var syncMode: HealthHistorySyncMode {
+        HealthHistoryPresentation.mode(local: localState, server: serverStatus)
+    }
+
     var isEnabled: Bool {
-        localState.enabled || serverStatus?.enabled == true
+        syncMode == .activeWriter
+    }
+
+    var isFreshDeviceTakeover: Bool {
+        syncMode == .freshDeviceTakeover
     }
 
     var canLeaveScreen: Bool {
@@ -136,6 +144,10 @@ final class HealthHistorySyncController: ObservableObject {
             let status = try await apiClient.getHealthHistoryStatus()
             serverStatus = status
             serverIssue = status.configured ? nil : "Apple Health history is not configured on this server. Legacy sync remains available."
+            if let coordinator {
+                await coordinator.noteServerGeneration(status.generation)
+                await refreshLocalState()
+            }
         } catch let apiError as APIError {
             switch apiError.code {
             case .healthSyncNotConfigured:
@@ -187,6 +199,15 @@ final class HealthHistorySyncController: ObservableObject {
         }
         if isSyntheticQA {
             error = nil
+            var state = localState
+            state.enrolled = true
+            state.enabled = true
+            state.generation = max(
+                state.generation,
+                (serverStatus?.generation ?? 0) + 1
+            )
+            state.reportingTimeZone = serverStatus?.reportingTimeZone
+            localState = state
             return
         }
         guard let coordinator else {

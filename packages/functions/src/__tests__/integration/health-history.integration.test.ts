@@ -788,6 +788,136 @@ describe('Apple Health history API (Integration)', () => {
     expect(measureIds).toEqual([measureA, measureB].sort());
   });
 
+  it('refuses sequence gaps while committed lower replays remain harmless', async () => {
+    const generation = await enroll();
+    const gapResponse = await request(app)
+      .post('/api/dev/health-sync/history/v1/batches')
+      .set(ownerAuth())
+      .send(
+        batchBody(generation, 'gap-seq-0002', {
+          sequence: 2,
+          writes: {
+            dailyMovement: [
+              {
+                date: '2026-07-01',
+                reportingTimeZone: 'America/New_York',
+                steps: 2,
+                walkingMinutes: 0,
+                coverage: 'full',
+                reducerVersion: 'v1',
+                computedAt: '2026-07-02T04:00:00.000Z',
+              },
+            ],
+          },
+        })
+      );
+    expect(gapResponse.status).toBe(409);
+    expect((gapResponse.body as ApiResponse).error?.code).toBe('SEQUENCE_GAP');
+    const emptyRead = await request(app)
+      .get('/api/dev/health-sync/history/v1/daily-movement?start=2026-07-01&end=2026-07-01')
+      .set(ownerAuth());
+    expect((emptyRead.body as ApiResponse<{ items: unknown[] }>).data!.items).toHaveLength(0);
+
+    const first = await request(app)
+      .post('/api/dev/health-sync/history/v1/batches')
+      .set(ownerAuth())
+      .send(
+        batchBody(generation, 'gap-seq-0001', {
+          sequence: 1,
+          writes: {
+            dailyMovement: [
+              {
+                date: '2026-07-01',
+                reportingTimeZone: 'America/New_York',
+                steps: 1,
+                walkingMinutes: 0,
+                coverage: 'full',
+                reducerVersion: 'v1',
+                computedAt: '2026-07-02T04:00:00.000Z',
+              },
+            ],
+          },
+        })
+      );
+    expect(first.status).toBe(200);
+
+    const secondGap = await request(app)
+      .post('/api/dev/health-sync/history/v1/batches')
+      .set(ownerAuth())
+      .send(
+        batchBody(generation, 'gap-seq-0003', {
+          sequence: 3,
+          writes: {
+            dailyMovement: [
+              {
+                date: '2026-07-01',
+                reportingTimeZone: 'America/New_York',
+                steps: 3,
+                walkingMinutes: 0,
+                coverage: 'full',
+                reducerVersion: 'v1',
+                computedAt: '2026-07-02T04:00:00.000Z',
+              },
+            ],
+          },
+        })
+      );
+    expect(secondGap.status).toBe(409);
+
+    const second = await request(app)
+      .post('/api/dev/health-sync/history/v1/batches')
+      .set(ownerAuth())
+      .send(
+        batchBody(generation, 'gap-seq-0002', {
+          sequence: 2,
+          writes: {
+            dailyMovement: [
+              {
+                date: '2026-07-01',
+                reportingTimeZone: 'America/New_York',
+                steps: 2,
+                walkingMinutes: 0,
+                coverage: 'full',
+                reducerVersion: 'v1',
+                computedAt: '2026-07-02T04:00:00.000Z',
+              },
+            ],
+          },
+        })
+      );
+    expect(second.status).toBe(200);
+
+    const oldLowerReplay = await request(app)
+      .post('/api/dev/health-sync/history/v1/batches')
+      .set(ownerAuth())
+      .send(
+        batchBody(generation, 'gap-old-lower-0001', {
+          sequence: 1,
+          writes: {
+            dailyMovement: [
+              {
+                date: '2026-07-01',
+                reportingTimeZone: 'America/New_York',
+                steps: 99,
+                walkingMinutes: 0,
+                coverage: 'full',
+                reducerVersion: 'v1',
+                computedAt: '2026-07-02T04:00:00.000Z',
+              },
+            ],
+          },
+        })
+      );
+    expect(oldLowerReplay.status).toBe(200);
+    expect((oldLowerReplay.body as ApiResponse<{ replayed: boolean; written: number }>).data?.replayed).toBe(true);
+    expect((oldLowerReplay.body as ApiResponse<{ replayed: boolean; written: number }>).data?.written).toBe(0);
+
+    const read = await request(app)
+      .get('/api/dev/health-sync/history/v1/daily-movement?start=2026-07-01&end=2026-07-01')
+      .set(ownerAuth());
+    expect((read.body as ApiResponse<{ items: Array<{ steps: number }> }>).data!.items[0]?.steps).toBe(2);
+  });
+
   it('authorizes legacy owner lookups through explicit mapping only', async () => {
     const { getFirestoreDb } = await import('../../firebase.js');
     const db = getFirestoreDb();
@@ -799,6 +929,7 @@ describe('Apple Health history API (Integration)', () => {
       plan_day_snapshot: { name: 'Push Day' },
     });
     await legacyUser.collection('cyclingActivities').doc('legacy-ride-1').set({
+      name: 'Morning Ride',
       date: '2026-03-03T12:00:00.000Z',
       durationMinutes: 45,
       distanceMeters: 30000,
@@ -820,6 +951,7 @@ describe('Apple Health history API (Integration)', () => {
     expect(mappedData.legacyOwnerConfigured).toBe(true);
     expect(mappedData.activities.map((item) => item.kind).sort()).toEqual(['lift', 'ride']);
     expect(mappedData.activities.find((item) => item.kind === 'lift')?.provider).toBe('brados');
+    expect(mappedData.activities.find((item) => item.kind === 'ride')?.name).toBe('Morning Ride');
 
     process.env['HEALTH_SYNC_LEGACY_OWNER_UID'] = otherUid;
     const unmapped = await request(app)

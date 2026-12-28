@@ -46,6 +46,8 @@ final class HealthHistorySyncViewModel: ObservableObject {
     var lastError: String? { controller.lastError }
     var reportingTimeZoneLabel: String { controller.reportingTimeZoneLabel }
     var isEnabled: Bool { controller.isEnabled }
+    var syncMode: HealthHistorySyncMode { controller.syncMode }
+    var isFreshDeviceTakeover: Bool { controller.isFreshDeviceTakeover }
     var canLeaveScreen: Bool { controller.canLeaveScreen }
 
     func bindAccount(uid: String?) async {

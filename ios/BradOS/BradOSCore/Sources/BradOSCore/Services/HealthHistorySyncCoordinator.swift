@@ -305,6 +305,7 @@ public struct HealthHistorySyncState: Codable, Equatable, Sendable {
     public var lastPreview: HealthHistoryPreview?
     public var nextSequence: Int?
     public var pendingIncrementalSequences: [Int]?
+    public var lastAcknowledgedSequence: Int?
 
     public init(accountUid: String? = nil) {
         self.accountUid = accountUid
@@ -329,6 +330,7 @@ public struct HealthHistorySyncState: Codable, Equatable, Sendable {
         self.lastPreview = nil
         self.nextSequence = nil
         self.pendingIncrementalSequences = nil
+        self.lastAcknowledgedSequence = nil
     }
 }
 
@@ -445,12 +447,48 @@ public actor HealthHistorySyncCoordinator {
         return sequence
     }
 
+    private func expectedUploadSequence() -> Int {
+        (state.lastAcknowledgedSequence ?? 0) + 1
+    }
+
+    private func isNextUpload(_ request: HealthHistoryBatchRequest) -> Bool {
+        request.sequence == expectedUploadSequence()
+    }
+
+    private func markAcknowledged(
+        _ candidate: inout HealthHistorySyncState,
+        sequence: Int
+    ) {
+        candidate.lastAcknowledgedSequence = max(
+            candidate.lastAcknowledgedSequence ?? 0,
+            sequence
+        )
+    }
+
     private func currentTimeZone() -> TimeZone {
         if let identifier = state.reportingTimeZone,
            let pinned = TimeZone(identifier: identifier) {
             return pinned
         }
         return timeZone
+    }
+
+    /// Detect that another device took over writer identity and invalidate this
+    /// phone's queued work instead of waiting for a stale upload attempt.
+    public func noteServerGeneration(_ serverGeneration: Int) async {
+        ensureLoaded()
+        guard state.enrolled, state.generation > 0, serverGeneration > state.generation else {
+            return
+        }
+        var candidate = state
+        candidate.requiresReenrollment = true
+        candidate.pendingBatches = [:]
+        candidate.pendingIncremental = nil
+        candidate.pendingIncrementalRebuilt = nil
+        candidate.pendingIncrementalSequences = nil
+        candidate.pendingWork = false
+        candidate.lastError = "Another device is the active writer. Re-enroll this phone to continue."
+        _ = persistCandidate(candidate)
     }
 
     public func handleAccountChange(uid: String?) {
@@ -589,6 +627,7 @@ public actor HealthHistorySyncCoordinator {
         state.pendingIncrementalRebuilt = nil
         state.pendingIncrementalSequences = nil
         state.nextSequence = 1
+        state.lastAcknowledgedSequence = 0
         state.anchors = [:]
         state.sampleBuckets = [:]
         state.checkpoints = [:]
@@ -732,6 +771,8 @@ public actor HealthHistorySyncCoordinator {
         await runBackfillInternal()
         if Task.isCancelled { return }
         await runIncrementalInternal(background: false)
+        if Task.isCancelled { return }
+        await drainAllPendingBatches()
         if Task.isCancelled { return }
         await reconcileRecentWindowInternal()
     }
@@ -975,9 +1016,19 @@ public actor HealthHistorySyncCoordinator {
     }
 
     private func drainAllPendingBatches() async {
-        for group in HealthHistoryGroup.allCases {
+        for _ in 0..<8 {
             guard canWrite(), !Task.isCancelled else { return }
-            _ = await drainPendingBatches(group: group)
+            var progressed = false
+            for group in HealthHistoryGroup.allCases {
+                guard canWrite(), !Task.isCancelled else { return }
+                let groupHasPending = !(state.pendingBatches[group.rawValue]?.isEmpty ?? true)
+                guard groupHasPending else { continue }
+                let before = state.pendingBatches[group.rawValue]?.count ?? 0
+                _ = await drainPendingBatches(group: group)
+                let after = state.pendingBatches[group.rawValue]?.count ?? 0
+                if after < before { progressed = true }
+            }
+            if !progressed { return }
         }
     }
 
@@ -986,6 +1037,8 @@ public actor HealthHistorySyncCoordinator {
         guard canWrite() else { return false }
         while let pending = state.pendingBatches[group.rawValue]?.first {
             guard canWrite(), !Task.isCancelled else { return false }
+            // Uploads must stay in continuous sequence order across groups.
+            guard isNextUpload(pending.request) else { return false }
             // The pending page must be durable before any upload starts.
             guard save() else { return false }
             do {
@@ -995,6 +1048,7 @@ public actor HealthHistorySyncCoordinator {
                 return false
             }
             var next = state
+            markAcknowledged(&next, sequence: pending.request.sequence)
             next.pendingBatches[group.rawValue]?.removeFirst()
             if next.pendingBatches[group.rawValue]?.isEmpty == true {
                 next.pendingBatches.removeValue(forKey: group.rawValue)
@@ -1223,13 +1277,16 @@ public actor HealthHistorySyncCoordinator {
         }
 
         for request in requests {
-            guard canWrite(), !Task.isCancelled else { return }
+            guard canWrite(), !Task.isCancelled, isNextUpload(request) else { return }
             do {
                 _ = try await transport.commit(request)
             } catch {
                 await handleTransportError(error)
                 return
             }
+            var acknowledged = state
+            markAcknowledged(&acknowledged, sequence: request.sequence)
+            guard persistCandidate(acknowledged) else { return }
         }
 
         var next = state
@@ -1442,6 +1499,7 @@ public actor HealthHistorySyncCoordinator {
 
     private func reconcileRecentWindowInternal() async {
         guard canWrite(), !Task.isCancelled else { return }
+        guard state.pendingBatches.isEmpty, state.pendingIncremental == nil else { return }
         let tz = currentTimeZone()
         let now = nowProvider()
         let today = HealthHistoryDates.dayString(from: now, timeZone: tz)
@@ -1490,16 +1548,12 @@ public actor HealthHistorySyncCoordinator {
             let requests = baseRequests.map { request in
                 request.withSequence(allocateSequence(in: &candidate))
             }
-            guard persistCandidate(candidate) else { return }
-            for request in requests {
-                guard canWrite(), !Task.isCancelled else { return }
-                do {
-                    _ = try await transport.commit(request)
-                } catch {
-                    await handleTransportError(error)
-                    return
-                }
+            let pending = requests.map {
+                HealthHistoryPendingBatch(request: $0, kind: .recent(group: group))
             }
+            candidate.pendingBatches[group.rawValue, default: []].append(contentsOf: pending)
+            guard persistCandidate(candidate) else { return }
+            _ = await drainPendingBatches(group: group)
         }
     }
 
@@ -1529,6 +1583,7 @@ public actor HealthHistorySyncCoordinator {
             next.sampleBuckets = [:]
             next.checkpoints = [:]
             next.nextSequence = 1
+            next.lastAcknowledgedSequence = 0
             next.pendingIncrementalSequences = nil
             next.lastError = nil
             guard persistCandidate(next) else {
@@ -1589,6 +1644,7 @@ public actor HealthHistorySyncCoordinator {
             next.pendingIncrementalRebuilt = nil
             next.pendingIncrementalSequences = nil
             next.nextSequence = 1
+            next.lastAcknowledgedSequence = 0
             next.lastError = nil
             guard persistCandidate(next) else {
                 throw HealthHistoryCoordinatorError.persistenceFailed
