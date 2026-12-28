@@ -50,6 +50,7 @@ pub fn check(config: &LinterConfig) -> CheckResult {
         ("health-sync", "health"),
         ("health", "health"),
         ("calendar", "calendar"),
+        ("training", "calendar"),
         ("today-coach", "today"),
         ("cycling", "cycling"),
         ("cycling-coach", "cycling"),

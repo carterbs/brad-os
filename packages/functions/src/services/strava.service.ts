@@ -303,6 +303,7 @@ export function processStravaActivity(
   return {
     stravaId: stravaActivity.id,
     sourceRecordId: String(stravaActivity.id),
+    ...(stravaActivity.name ? { name: stravaActivity.name.trim().slice(0, 256) } : {}),
     userId,
     date: stravaActivity.start_date,
     durationMinutes: Math.round(stravaActivity.moving_time / 60),

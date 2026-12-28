@@ -6,6 +6,7 @@ import { meditationSessionsApp } from './handlers/meditationSessions.js';
 import { plansApp } from './handlers/plans.js';
 import { workoutsApp } from './handlers/workouts.js';
 import { workoutSetsApp } from './handlers/workoutSets.js';
+import { trainingApp } from './handlers/training.js';
 import { calendarApp } from './handlers/calendar.js';
 import { mesocyclesApp } from './handlers/mesocycles.js';
 import { barcodesApp } from './handlers/barcodes.js';
@@ -53,6 +54,7 @@ export const API_ROUTE_MOUNTS = [
     handlerFile: 'workoutSets',
     app: workoutSetsApp,
   },
+  { routePath: 'training', handlerFile: 'training', app: trainingApp },
   { routePath: 'calendar', handlerFile: 'calendar', app: calendarApp },
   { routePath: 'mesocycles', handlerFile: 'mesocycles', app: mesocyclesApp },
   { routePath: 'barcodes', handlerFile: 'barcodes', app: barcodesApp },

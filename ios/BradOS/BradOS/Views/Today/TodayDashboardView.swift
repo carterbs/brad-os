@@ -7,6 +7,8 @@ struct TodayDashboardView: View {
     @EnvironmentObject var healthKitManager: HealthKitService
     @StateObject private var viewModel = ViewModelFactory.makeDashboardViewModel()
 
+    @StateObject private var training = TrainingViewModel()
+
     /// Track last dashboard load to avoid redundant reloads on foreground
     @State private var lastLoadTime: Date?
     private let foregroundReloadInterval: TimeInterval = 300 // 5 min
@@ -34,16 +36,26 @@ struct TodayDashboardView: View {
             .toolbar(.hidden, for: .navigationBar)
             .refreshable {
                 await viewModel.loadDashboard(forceRefreshIntervals: true)
+                await training.refreshSummary()
                 await healthKitManager.refresh()
                 lastLoadTime = Date()
             }
             .task {
                 await viewModel.loadDashboard()
+                await training.refreshSummary()
                 lastLoadTime = Date()
                 // Keep refreshing HealthKit for users who have already completed setup.
                 if healthKitManager.isHealthDataAvailable
                     && healthKitManager.hasCompletedAuthorizationRequest {
                     await healthKitManager.refresh()
+                }
+            }
+            .onChange(of: appState.isShowingLiftingContext) { _, showing in
+                if !showing {
+                    Task {
+                        await viewModel.loadDashboard()
+                        await training.refreshSummary()
+                    }
                 }
             }
             .onChange(of: healthKitManager.setupStatus) { _, newStatus in
@@ -66,6 +78,7 @@ struct TodayDashboardView: View {
                         return
                     }
                     await viewModel.loadDashboard(date: now)
+                    await training.refreshSummary()
                     lastLoadTime = Date()
                 }
             }
@@ -103,6 +116,7 @@ struct TodayDashboardView: View {
     @ViewBuilder
     private var primaryDashboardCards: some View {
         nextActivitiesCard
+        TrainingStreakRow(summary: training.summary, failed: training.failed)
         mealPlanDashboardCard
     }
 
@@ -117,12 +131,8 @@ struct TodayDashboardView: View {
             isCalendarStale: viewModel.intervalsPlan?.isStale ?? false,
             lastSuccessfulAt: viewModel.intervalsPlan?.lastSuccessfulAt,
             statusMessage: viewModel.nextScheduleStatusMessage,
-            localRideActivities: viewModel.todayActivities.filter { $0.type == .cycling },
             onWorkoutTap: { workoutId in
                 appState.navigateToWorkout(workoutId)
-            },
-            onConfirmRide: { providerId, activityId in
-                Task { try? await viewModel.confirmPlannedRide(providerId: providerId, activityId: activityId) }
             }
         )
     }

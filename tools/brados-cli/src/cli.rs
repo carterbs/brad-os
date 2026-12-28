@@ -18,6 +18,9 @@ pub struct Cli {
 pub enum Commands {
     #[command(flatten)]
     Lifting(crate::lifting::Lifting),
+    /// Training streak, adherence and activity history
+    #[command(subcommand)]
+    Training(TrainingAction),
     /// Meal plan operations
     Mealplan(MealplanCmd),
     /// Meals CRUD operations
@@ -30,6 +33,19 @@ pub enum Commands {
     Recipes(RecipesCmd),
     /// Ingredient operations
     Ingredients(IngredientsCmd),
+}
+
+#[derive(Subcommand, Debug)]
+pub enum TrainingAction {
+    /// Current and best streak, 28-day adherence and sync state
+    Consistency,
+    /// Inclusive local dates (YYYY-MM-DD), up to six months
+    Calendar {
+        #[arg(long)]
+        from: String,
+        #[arg(long)]
+        to: String,
+    },
 }
 
 #[derive(Parser, Debug)]

@@ -6,6 +6,7 @@ export const ENDPOINT_MANIFEST = [
   { routePath: 'plans', handlerFile: 'plans' },
   { routePath: 'workouts', handlerFile: 'workouts' },
   { routePath: 'workout-sets', handlerFile: 'workoutSets' },
+  { routePath: 'training', handlerFile: 'training' },
   { routePath: 'calendar', handlerFile: 'calendar' },
   { routePath: 'mesocycles', handlerFile: 'mesocycles' },
   { routePath: 'barcodes', handlerFile: 'barcodes' },
