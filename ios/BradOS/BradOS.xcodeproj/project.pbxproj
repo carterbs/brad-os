@@ -54,11 +54,11 @@
 		31BA75F66BD51F1E16718677 /* SyntheticTraining.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DD9106AA1B9C892F2FB7B94 /* SyntheticTraining.swift */; };
 		32332EC13A894E6F28F030C9 /* LiftingWorkoutActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 039A7780C415F5C6C8C9E1A6 /* LiftingWorkoutActivityAttributes.swift */; };
 		328E6FBABB08CF31FB025887 /* StretchSupportViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62E7BB00FEA56784F03E89F8 /* StretchSupportViews.swift */; };
-		347954A49AFFE5EC66DB606E /* FirebaseAuth in Frameworks */ = {isa = PBXBuildFile; productRef = 86E50C0DC0DF0A444A46716C /* FirebaseAuth */; };
+		347954A49AFFE5EC66DB606E /* OpenTelemetryApi in Frameworks */ = {isa = PBXBuildFile; productRef = 2C365D3E9A68924CE353D7B7 /* OpenTelemetryApi */; };
 		35D3E2A9780F237391241D01 /* StravaConnectionView+Sections.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A5ABDB9A6FF40B99D519918 /* StravaConnectionView+Sections.swift */; };
 		36BDCF58471798B9A4004C0D /* StretchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06FAC4C7BDEAE262B3CC404F /* StretchView.swift */; };
 		3702FCF6826CAE89C193FBAF /* WorkoutView+State.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA8E4411DD1899BDF442A5FD /* WorkoutView+State.swift */; };
-		37BD38C462D75BC7B182861A /* OpenTelemetryApi in Frameworks */ = {isa = PBXBuildFile; productRef = 2C365D3E9A68924CE353D7B7 /* OpenTelemetryApi */; };
+		37BD38C462D75BC7B182861A /* OpenTelemetrySdk in Frameworks */ = {isa = PBXBuildFile; productRef = 49D1DF46CB352E85209DFC85 /* OpenTelemetrySdk */; };
 		38D3D0B23693B9645D6A3719 /* BradOSCore+UI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F232BBA94FAC6CA005970E7 /* BradOSCore+UI.swift */; };
 		391F2B6A72126570D7F940FB /* HealthSyncView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98BC0F42E331525748292A4A /* HealthSyncView.swift */; };
 		3930C0FF9E4EF7421AD44DA2 /* MealPlanDashboardCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0A5A2096504176F249FB0B8 /* MealPlanDashboardCard.swift */; };
@@ -85,7 +85,6 @@
 		51826CCA127A3AB946135BD5 /* WatchWorkoutController.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAD57049D63F2DE8E959543A /* WatchWorkoutController.swift */; };
 		527A7CB519FA51D5440F46B9 /* TodayDashboardPriorityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0C3E7A675E9D994D7DCE6C21 /* TodayDashboardPriorityTests.swift */; };
 		550E62BDDA9C65FEEEC9AA4C /* PlansView+Components.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB678E9385BA8843B9886F1C /* PlansView+Components.swift */; };
-		57029DFB1891DC20BAA03134 /* HealthSyncAuthManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9787EC6C281D222FA5FDFBBD /* HealthSyncAuthManager.swift */; };
 		5A68965C044E0FAEB179839A /* WorkoutView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 28D0646C1AC2CDBFAA9B5C48 /* WorkoutView.swift */; };
 		5BFC07B87B0651B487E308F2 /* CollapsibleCritiqueView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E8CCBA16EB6E3B89313519E /* CollapsibleCritiqueView.swift */; };
 		5D1E29AAE0F9402749492A0E /* BradOSCore in Frameworks */ = {isa = PBXBuildFile; productRef = 9212B9164743CD23CA9B7BBF /* BradOSCore */; };
@@ -160,7 +159,6 @@
 		BA305A7834D446906A35F982 /* WorkoutView+UI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A12DE5733AC6D6A7EBC02A8 /* WorkoutView+UI.swift */; };
 		BA425F4FAA16BC31E251E506 /* StravaAuthManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5772DDAD04489B4098A5A803 /* StravaAuthManager.swift */; };
 		BA4C5CE0C2ED630651CA0F8E /* WeightGoalViewModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 712168213214C07658DB2CA8 /* WeightGoalViewModelTests.swift */; };
-		BC3C0D1E63EF433D9868AE9A /* OpenTelemetrySdk in Frameworks */ = {isa = PBXBuildFile; productRef = 49D1DF46CB352E85209DFC85 /* OpenTelemetrySdk */; };
 		BCD64D738324F3AF716B33BA /* AppTestDoubles.swift in Sources */ = {isa = PBXBuildFile; fileRef = A879C7FDB4AE28216AEA2105 /* AppTestDoubles.swift */; };
 		BD21F274DA2235C0EAD93573 /* StretchAudioCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BB22A3D8B0F4806B6C120D8 /* StretchAudioCache.swift */; };
 		C12CDD97E3F85F15FA91CBC1 /* TodayFocusView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C4BE480C3B4B0393423F9DF /* TodayFocusView.swift */; };
@@ -388,7 +386,6 @@
 		95A2DE32A58E6CAD1F228067 /* NotificationSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationSettingsView.swift; sourceTree = "<group>"; };
 		96E8D3B865B339056854BB2E /* APIConfiguration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIConfiguration.swift; sourceTree = "<group>"; };
 		9734C716C4EE4D13971E122B /* TrainingCalendarTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrainingCalendarTests.swift; sourceTree = "<group>"; };
-		9787EC6C281D222FA5FDFBBD /* HealthSyncAuthManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthSyncAuthManager.swift; sourceTree = "<group>"; };
 		97BC3FD39CD95DA799E37E3C /* MeditationState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeditationState.swift; sourceTree = "<group>"; };
 		97E88619DBC43B75F597D422 /* StretchDashboardCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StretchDashboardCard.swift; sourceTree = "<group>"; };
 		98BC0F42E331525748292A4A /* HealthSyncView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthSyncView.swift; sourceTree = "<group>"; };
@@ -507,9 +504,8 @@
 			files = (
 				5D1E29AAE0F9402749492A0E /* BradOSCore in Frameworks */,
 				F1CA155CCE43823E7A2DE27A /* FirebaseAppCheck in Frameworks */,
-				347954A49AFFE5EC66DB606E /* FirebaseAuth in Frameworks */,
-				37BD38C462D75BC7B182861A /* OpenTelemetryApi in Frameworks */,
-				BC3C0D1E63EF433D9868AE9A /* OpenTelemetrySdk in Frameworks */,
+				347954A49AFFE5EC66DB606E /* OpenTelemetryApi in Frameworks */,
+				37BD38C462D75BC7B182861A /* OpenTelemetrySdk in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -617,7 +613,6 @@
 				7258704755587E192F5F8FBC /* HealthKitManager+SleepRecovery.swift */,
 				36761A1FC08D5813476E0958 /* HealthKitSyncService.swift */,
 				0252A1C42662F80CBE1F03C1 /* HealthKitSyncService+HistorySync.swift */,
-				9787EC6C281D222FA5FDFBBD /* HealthSyncAuthManager.swift */,
 				12AABD055BCAFEA6814C7072 /* KeychainService.swift */,
 				039A7780C415F5C6C8C9E1A6 /* LiftingWorkoutActivityAttributes.swift */,
 				5F3D18814CDDE99C1B9E404F /* MeditationAPIService.swift */,
@@ -1014,7 +1009,7 @@
 			path = Services;
 			sourceTree = "<group>";
 		};
-		"TEMP_BFDE763D-E9D2-4CDA-AF6F-3243DE410B88" /* Resources */ = {
+		"TEMP_00B50788-07A3-4558-9D42-30CE01D869F2" /* Resources */ = {
 			isa = PBXGroup;
 			children = (
 			);
@@ -1065,7 +1060,6 @@
 			packageProductDependencies = (
 				9212B9164743CD23CA9B7BBF /* BradOSCore */,
 				795777073D266F0F0EDA709F /* FirebaseAppCheck */,
-				86E50C0DC0DF0A444A46716C /* FirebaseAuth */,
 				2C365D3E9A68924CE353D7B7 /* OpenTelemetryApi */,
 				49D1DF46CB352E85209DFC85 /* OpenTelemetrySdk */,
 			);
@@ -1251,7 +1245,6 @@
 				0E30621C5428BFE2F37746AF /* HealthKitSyncService.swift in Sources */,
 				C5B8F89B3D6A5C0653068E04 /* HealthMetricHistoryView.swift in Sources */,
 				8ED182E9A05BA2C7F8B88170 /* HealthMetricHistoryViewModel+AppInit.swift in Sources */,
-				57029DFB1891DC20BAA03134 /* HealthSyncAuthManager.swift in Sources */,
 				8EB1E12488DB234D08BD33DE /* HealthSyncView+History.swift in Sources */,
 				00AF79A3D28620C6674C1E4E /* HealthSyncView+Legacy.swift in Sources */,
 				391F2B6A72126570D7F940FB /* HealthSyncView.swift in Sources */,
@@ -1855,11 +1848,6 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 16D2EC5983DFA6E50B5D556B /* XCRemoteSwiftPackageReference "SwiftLintPlugins" */;
 			productName = "plugin:SwiftLintBuildToolPlugin";
-		};
-		86E50C0DC0DF0A444A46716C /* FirebaseAuth */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 7E4620193E8C2A93E0489FFA /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
-			productName = FirebaseAuth;
 		};
 		9212B9164743CD23CA9B7BBF /* BradOSCore */ = {
 			isa = XCSwiftPackageProductDependency;

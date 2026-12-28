@@ -10,7 +10,6 @@ const externalIdPattern = /^[A-Za-z0-9._:-]{1,128}$/;
 // marks, numbers, punctuation, symbols, and spaces, while rejecting control
 // characters and bounding code points.
 const labelPattern = /^[\p{L}\p{M}\p{N}\p{P}\p{S}\p{Zs}]{0,128}$/u;
-const controlCharacterPattern = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
 const revisionPattern = /^[A-Za-z0-9._:-]{1,64}$/;
 const instantPattern =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|([+-])(\d{2}):(\d{2}))$/;
@@ -80,8 +79,16 @@ export function isValidInstant(value: string): boolean {
   return Number.isFinite(parsed);
 }
 
+function hasControlCharacter(value: string): boolean {
+  for (const character of value) {
+    const code = character.codePointAt(0) ?? 0;
+    if ((code < 0x20 && code !== 0x09) || code === 0x7f) return true;
+  }
+  return false;
+}
+
 export function isSafeSourceLabel(value: string): boolean {
-  if (controlCharacterPattern.test(value)) return false;
+  if (hasControlCharacter(value)) return false;
   if ([...value].length > 128) return false;
   return labelPattern.test(value);
 }

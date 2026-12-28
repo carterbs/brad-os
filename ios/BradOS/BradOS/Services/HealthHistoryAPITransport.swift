@@ -47,7 +47,7 @@ final class HealthHistoryAPITransport: HealthHistoryTransport, @unchecked Sendab
         switch apiError.code {
         case .healthSyncNotConfigured:
             return .notConfigured
-        case .authRequired, .accountNotAllowed, .forbidden:
+        case .forbidden:
             return .unauthorized
         case .staleGeneration:
             return .staleGeneration

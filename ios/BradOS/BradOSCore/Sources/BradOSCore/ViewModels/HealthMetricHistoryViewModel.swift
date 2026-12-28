@@ -317,8 +317,8 @@ public class HealthMetricHistoryViewModel {
         } catch let error as APIError {
             if error.code == .healthSyncNotConfigured {
                 self.error = "Apple Health history is not available on this server. Existing health sync remains available."
-            } else if error.code == .authRequired || error.code == .accountNotAllowed {
-                self.error = "Sign in under Profile > Health Sync to view this history"
+            } else if error.code == .forbidden {
+                self.error = "Apple Health history request was not authorized by App Check"
             } else {
                 self.error = metric.errorMessage
             }

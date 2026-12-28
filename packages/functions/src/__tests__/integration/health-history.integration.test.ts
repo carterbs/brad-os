@@ -3,28 +3,15 @@
  *
  * Exercises the genuinely mounted Express API routes against the disposable
  * Firestore emulator started by `npm run test:integration:emulator`.
- * Firebase ID token verification is mocked; all persistence is real.
+ * The routes use the existing App Check mount and fixed single-owner identity;
+ * all persistence is real.
  */
 
 import '../supertest-loopback.setup.js';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import type express from 'express';
 import { type ApiResponse } from '../utils/index.js';
-
-const tokenToUid = new Map<string, string>();
-
-vi.mock('firebase-admin/auth', () => ({
-  getAuth: () => ({
-    verifyIdToken: async (token: string) => {
-      const uid = tokenToUid.get(token);
-      if (uid === undefined) {
-        throw new Error('invalid token');
-      }
-      return { uid };
-    },
-  }),
-}));
 
 const SAMPLE_A = '123e4567-e89b-42d3-a456-426614174000';
 const SAMPLE_B = '123e4567-e89b-42d3-a456-426614174001';
@@ -110,36 +97,15 @@ function batchBody(
 
 describe('Apple Health history API (Integration)', () => {
   let app: express.Application;
-  let ownerUid: string;
-  let otherUid: string;
-  let ownerToken: string;
-  let otherToken: string;
   const originalEnv: Record<string, string | undefined> = {};
 
   beforeAll(async () => {
-    for (const name of [
-      'HEALTH_SYNC_ALLOWED_UID',
-      'HEALTH_SYNC_LEGACY_OWNER_UID',
-      'HEALTH_SYNC_LEGACY_OWNER_ID',
-      'BRAD_LOCAL_DEV_ONLY',
-      'APP_CHECK_BYPASS',
-    ]) {
+    for (const name of ['BRAD_LOCAL_DEV_ONLY', 'APP_CHECK_BYPASS']) {
       originalEnv[name] = process.env[name];
     }
-    const suffix = `${Date.now()}-${Math.floor(Math.random() * 100000)}`;
-    ownerUid = `history-owner-${suffix}`;
-    otherUid = `history-other-${suffix}`;
-    ownerToken = `owner-token-${suffix}`;
-    otherToken = `other-token-${suffix}`;
-    tokenToUid.set(ownerToken, ownerUid);
-    tokenToUid.set(otherToken, otherUid);
-
     process.env['NODE_ENV'] = 'test';
     process.env['BRAD_LOCAL_DEV_ONLY'] = 'true';
     process.env['APP_CHECK_BYPASS'] = 'true';
-    process.env['HEALTH_SYNC_ALLOWED_UID'] = ownerUid;
-    process.env['HEALTH_SYNC_LEGACY_OWNER_UID'] = ownerUid;
-    process.env['HEALTH_SYNC_LEGACY_OWNER_ID'] = 'default-user';
 
     const { createCloudRunApp } = await import('../../cloud-run-app.js');
     app = createCloudRunApp({ developmentOnly: true });
@@ -152,49 +118,81 @@ describe('Apple Health history API (Integration)', () => {
     }
   });
 
-  beforeEach(() => {
-    process.env['HEALTH_SYNC_ALLOWED_UID'] = ownerUid;
-    process.env['HEALTH_SYNC_LEGACY_OWNER_UID'] = ownerUid;
-  });
-
-  const ownerAuth = (): Record<string, string> => ({
-    Authorization: `Bearer ${ownerToken}`,
-  });
-
   async function enroll(): Promise<number> {
     const response = await request(app)
       .post('/api/dev/health-sync/history/v1/enroll')
-      .set(ownerAuth())
       .send({ reportingTimeZone: 'America/New_York' });
     expect(response.status).toBe(200);
     return (response.body as ApiResponse<{ generation: number }>).data!.generation;
   }
 
-  it('rejects missing, invalid, and wrong identities and ignores x-user-id', async () => {
-    const missing = await request(app)
-      .get('/api/dev/health-sync/history/v1/status')
-      .set('x-user-id', otherUid);
-    expect(missing.status).toBe(401);
+  it('derives the fixed single owner server-side and ignores caller identity hints', async () => {
+    const { getFirestoreDb } = await import('../../firebase.js');
+    const db = getFirestoreDb();
+    const spoofedOwner = 'spoofed-owner';
+    const enrollResponse = await request(app)
+      .post('/api/dev/health-sync/history/v1/enroll?owner=spoofed-owner')
+      .set('x-user-id', spoofedOwner)
+      .set('Authorization', 'Bearer unrelated-token')
+      .send({ reportingTimeZone: 'America/New_York' });
+    expect(enrollResponse.status).toBe(200);
+    const generation = (enrollResponse.body as ApiResponse<{ generation: number }>).data!.generation;
 
-    const invalid = await request(app)
-      .get('/api/dev/health-sync/history/v1/status')
-      .set('Authorization', 'Bearer unknown-token');
-    expect(invalid.status).toBe(401);
+    const write = await request(app)
+      .post('/api/dev/health-sync/history/v1/batches?owner=spoofed-owner')
+      .set('x-user-id', spoofedOwner)
+      .set('Authorization', 'Bearer unrelated-token')
+      .send(
+        batchBody(generation, 'single-owner-0001', {
+          writes: {
+            dailyMovement: [
+              {
+                date: '2026-02-01',
+                reportingTimeZone: 'America/New_York',
+                steps: 4321,
+                walkingMinutes: 12,
+                coverage: 'full',
+                reducerVersion: 'v1',
+                computedAt: '2026-02-02T04:00:00.000Z',
+              },
+            ],
+          },
+        })
+      );
+    expect(write.status).toBe(200);
 
-    const wrong = await request(app)
-      .get('/api/dev/health-sync/history/v1/status')
-      .set('Authorization', `Bearer ${otherToken}`)
-      .set('x-user-id', ownerUid);
-    expect(wrong.status).toBe(403);
+    const ownerRecord = await db
+      .collection('dev_users')
+      .doc('default-user')
+      .collection('healthDailyMovement')
+      .doc('2026-02-01')
+      .get();
+    expect(ownerRecord.exists).toBe(true);
+    expect(ownerRecord.data()?.['steps']).toBe(4321);
+    const spoofedState = await db
+      .collection('dev_users')
+      .doc(spoofedOwner)
+      .collection('healthHistorySyncState')
+      .get();
+    expect(spoofedState.empty).toBe(true);
+    const spoofedMovement = await db
+      .collection('dev_users')
+      .doc(spoofedOwner)
+      .collection('healthDailyMovement')
+      .get();
+    expect(spoofedMovement.empty).toBe(true);
 
-    const missingConfig = process.env['HEALTH_SYNC_ALLOWED_UID'];
-    delete process.env['HEALTH_SYNC_ALLOWED_UID'];
-    const disabled = await request(app)
-      .get('/api/dev/health-sync/history/v1/status')
-      .set(ownerAuth());
-    expect(disabled.status).toBe(503);
-    expect((disabled.body as ApiResponse).error?.code).toBe('HEALTH_SYNC_NOT_CONFIGURED');
-    process.env['HEALTH_SYNC_ALLOWED_UID'] = missingConfig;
+    const bodyOwner = await request(app)
+      .post('/api/dev/health-sync/history/v1/batches')
+      .send(batchBody(generation, 'single-owner-0002', { owner: spoofedOwner }));
+    expect(bodyOwner.status).toBe(400);
+
+    const statusResponse = await request(app)
+      .get('/api/dev/health-sync/history/v1/status?owner=spoofed-owner')
+      .set('x-user-id', spoofedOwner)
+      .set('Authorization', 'Bearer unrelated-token');
+    expect(statusResponse.status).toBe(200);
+    expect((statusResponse.body as ApiResponse<{ enrolled: boolean }>).data!.enrolled).toBe(true);
   });
 
   it('enrolls, writes, replays, corrects, paginates, deletes, and re-enrolls', async () => {
@@ -204,7 +202,6 @@ describe('Apple Health history API (Integration)', () => {
     // Stale generation is rejected.
     const stale = await request(app)
       .post('/api/dev/health-sync/history/v1/batches')
-      .set(ownerAuth())
       .send(batchBody(generation + 99, 'stale-request-1'));
     expect(stale.status).toBe(409);
     expect((stale.body as ApiResponse).error?.code).toBe('STALE_GENERATION');
@@ -212,7 +209,6 @@ describe('Apple Health history API (Integration)', () => {
     // Valid batch with progress.
     const first = await request(app)
       .post('/api/dev/health-sync/history/v1/batches')
-      .set(ownerAuth())
       .send(
         batchBody(generation, 'request-0001', {
           progress: {
@@ -240,7 +236,6 @@ describe('Apple Health history API (Integration)', () => {
     // Duplicate replay does not double-apply or change committed counts.
     const replay = await request(app)
       .post('/api/dev/health-sync/history/v1/batches')
-      .set(ownerAuth())
       .send(batchBody(generation, 'request-0001'));
     expect(replay.status).toBe(200);
     const replayData = (replay.body as ApiResponse<{
@@ -253,8 +248,7 @@ describe('Apple Health history API (Integration)', () => {
 
     // Status reports committed progress.
     const statusResponse = await request(app)
-      .get('/api/dev/health-sync/history/v1/status')
-      .set(ownerAuth());
+      .get('/api/dev/health-sync/history/v1/status');
     expect(statusResponse.status).toBe(200);
     const status = (statusResponse.body as ApiResponse<{
       enrolled: boolean;
@@ -268,7 +262,6 @@ describe('Apple Health history API (Integration)', () => {
     // Corrected upsert overwrites the observation.
     const correction = await request(app)
       .post('/api/dev/health-sync/history/v1/batches')
-      .set(ownerAuth())
       .send(
         batchBody(generation, 'request-0002', {
           writes: {
@@ -295,8 +288,7 @@ describe('Apple Health history API (Integration)', () => {
     const measurements = await request(app)
       .get(
         '/api/dev/health-sync/history/v1/measurements?recordType=bodyFatPercentage&limit=10'
-      )
-      .set(ownerAuth());
+      );
     expect(measurements.status).toBe(200);
     const measurementItems = (measurements.body as ApiResponse<{
       items: Array<{ fatPercentagePoints: number }>;
@@ -307,7 +299,6 @@ describe('Apple Health history API (Integration)', () => {
     // Stable pagination across three movement days.
     await request(app)
       .post('/api/dev/health-sync/history/v1/batches')
-      .set(ownerAuth())
       .send(
         batchBody(generation, 'request-0003', {
           writes: {
@@ -324,8 +315,7 @@ describe('Apple Health history API (Integration)', () => {
         })
       );
     const page1 = await request(app)
-      .get('/api/dev/health-sync/history/v1/daily-movement?start=2026-03-08&end=2026-03-10&limit=2')
-      .set(ownerAuth());
+      .get('/api/dev/health-sync/history/v1/daily-movement?start=2026-03-08&end=2026-03-10&limit=2');
     const page1Data = (page1.body as ApiResponse<{
       items: Array<{ date: string }>;
       nextCursor: string | null;
@@ -335,15 +325,13 @@ describe('Apple Health history API (Integration)', () => {
     const page2 = await request(app)
       .get(
         `/api/dev/health-sync/history/v1/daily-movement?start=2026-03-08&end=2026-03-10&limit=2&cursor=${page1Data.nextCursor}`
-      )
-      .set(ownerAuth());
+      );
     const page2Data = (page2.body as ApiResponse<{ items: Array<{ date: string }> }>).data!;
     expect(page2Data.items.map((item) => item.date)).toEqual(['2026-03-10']);
 
     // Confirmed deletion removes only named records.
     const deleted = await request(app)
       .post('/api/dev/health-sync/history/v1/batches')
-      .set(ownerAuth())
       .send(
         batchBody(generation, 'request-0004', {
           writes: undefined,
@@ -355,49 +343,41 @@ describe('Apple Health history API (Integration)', () => {
       );
     expect(deleted.status).toBe(200);
     const workoutsAfter = await request(app)
-      .get('/api/dev/health-sync/history/v1/workouts')
-      .set(ownerAuth());
+      .get('/api/dev/health-sync/history/v1/workouts');
     expect((workoutsAfter.body as ApiResponse<{ items: unknown[] }>).data!.items).toHaveLength(0);
     const vitals = await request(app)
-      .get('/api/dev/health-sync/history/v1/overnight-vitals')
-      .set(ownerAuth());
+      .get('/api/dev/health-sync/history/v1/overnight-vitals');
     expect((vitals.body as ApiResponse<{ items: unknown[] }>).data!.items).toHaveLength(1);
 
     // Re-enrollment increments generation and invalidates previous writer.
     const reenrolled = await request(app)
       .post('/api/dev/health-sync/history/v1/enroll')
-      .set(ownerAuth())
       .send({ reportingTimeZone: 'America/New_York' });
     const newGeneration = (reenrolled.body as ApiResponse<{ generation: number }>).data!.generation;
     expect(newGeneration).toBe(generation + 1);
     const oldWriter = await request(app)
       .post('/api/dev/health-sync/history/v1/batches')
-      .set(ownerAuth())
       .send(batchBody(generation, 'request-0005'));
     expect(oldWriter.status).toBe(409);
 
     // Disconnect invalidates writes, preserves data, and increments generation.
     const disconnected = await request(app)
       .post('/api/dev/health-sync/history/v1/disconnect')
-      .set(ownerAuth())
       .send({ generation: newGeneration });
     expect(disconnected.status).toBe(200);
     const disconnectGeneration = (disconnected.body as ApiResponse<{ generation: number }>).data!.generation;
     expect(disconnectGeneration).toBe(newGeneration + 1);
     const postDisconnectWrite = await request(app)
       .post('/api/dev/health-sync/history/v1/batches')
-      .set(ownerAuth())
       .send(batchBody(newGeneration, 'request-0006'));
     expect(postDisconnectWrite.status).toBe(409);
     const stillReadable = await request(app)
-      .get('/api/dev/health-sync/history/v1/overnight-vitals')
-      .set(ownerAuth());
+      .get('/api/dev/health-sync/history/v1/overnight-vitals');
     expect((stillReadable.body as ApiResponse<{ items: unknown[] }>).data!.items).toHaveLength(1);
 
     // Deletion increments generation and clears imported collections.
     const deletedData = await request(app)
       .delete('/api/dev/health-sync/history/v1/data')
-      .set(ownerAuth())
       .send({ generation: disconnectGeneration });
     expect(deletedData.status).toBe(200);
     const deleteResult = (deletedData.body as ApiResponse<{
@@ -408,37 +388,8 @@ describe('Apple Health history API (Integration)', () => {
     expect(deleteResult.deletionPending).toBe(false);
     expect(deleteResult.deleted).toBeGreaterThanOrEqual(4);
     const afterDelete = await request(app)
-      .get('/api/dev/health-sync/history/v1/daily-movement')
-      .set(ownerAuth());
+      .get('/api/dev/health-sync/history/v1/daily-movement');
     expect((afterDelete.body as ApiResponse<{ items: unknown[] }>).data!.items).toHaveLength(0);
-  });
-
-  it('keeps separate verified owners isolated', async () => {
-    const ownerGeneration = await enroll();
-    await request(app)
-      .post('/api/dev/health-sync/history/v1/batches')
-      .set(ownerAuth())
-      .send(batchBody(ownerGeneration, 'owner-only-0001'));
-
-    process.env['HEALTH_SYNC_ALLOWED_UID'] = otherUid;
-    const otherStatus = await request(app)
-      .get('/api/dev/health-sync/history/v1/status')
-      .set('Authorization', `Bearer ${otherToken}`);
-    expect(otherStatus.status).toBe(200);
-    expect((otherStatus.body as ApiResponse<{ enrolled: boolean }>).data!.enrolled).toBe(false);
-
-    const otherRead = await request(app)
-      .get('/api/dev/health-sync/history/v1/daily-movement')
-      .set('Authorization', `Bearer ${otherToken}`)
-      .set('x-user-id', ownerUid);
-    expect(otherRead.status).toBe(200);
-    expect((otherRead.body as ApiResponse<{ items: unknown[] }>).data!.items).toHaveLength(0);
-
-    const crossWrite = await request(app)
-      .post('/api/dev/health-sync/history/v1/batches')
-      .set('Authorization', `Bearer ${ownerToken}`)
-      .send(batchBody(ownerGeneration, 'cross-owner-0001'));
-    expect(crossWrite.status).toBe(403);
   });
 
   it('compacts receipts without letting an evicted replay overwrite newer data', async () => {
@@ -446,7 +397,6 @@ describe('Apple Health history API (Integration)', () => {
     for (let sequence = 1; sequence <= 27; sequence += 1) {
       const response = await request(app)
         .post('/api/dev/health-sync/history/v1/batches')
-        .set(ownerAuth())
         .send(
           batchBody(generation, `replay-seq-${String(sequence).padStart(4, '0')}`, {
             sequence,
@@ -469,7 +419,6 @@ describe('Apple Health history API (Integration)', () => {
     }
     const replay = await request(app)
       .post('/api/dev/health-sync/history/v1/batches')
-      .set(ownerAuth())
       .send(
         batchBody(generation, 'replay-seq-0001', {
           sequence: 1,
@@ -493,8 +442,7 @@ describe('Apple Health history API (Integration)', () => {
     expect(replayData.replayed).toBe(true);
     expect(replayData.written).toBe(0);
     const read = await request(app)
-      .get('/api/dev/health-sync/history/v1/daily-movement?start=2026-04-01&end=2026-04-01')
-      .set(ownerAuth());
+      .get('/api/dev/health-sync/history/v1/daily-movement?start=2026-04-01&end=2026-04-01');
     const items = (read.body as ApiResponse<{ items: Array<{ steps: number }> }>).data!.items;
     expect(items[0]?.steps).toBe(8027);
   });
@@ -504,7 +452,6 @@ describe('Apple Health history API (Integration)', () => {
     const uppercaseId = SAMPLE_B.toUpperCase();
     const write = await request(app)
       .post('/api/dev/health-sync/history/v1/batches')
-      .set(ownerAuth())
       .send(
         batchBody(generation, 'case-write-0001', {
           sequence: 1,
@@ -531,15 +478,13 @@ describe('Apple Health history API (Integration)', () => {
     expect(write.status).toBe(200);
     const lower = SAMPLE_B.toLowerCase();
     const read = await request(app)
-      .get('/api/dev/health-sync/history/v1/measurements?recordType=leanBodyMassKg')
-      .set(ownerAuth());
+      .get('/api/dev/health-sync/history/v1/measurements?recordType=leanBodyMassKg');
     const items = (read.body as ApiResponse<{ items: Array<{ sampleId: string; leanMassKg: number }> }>).data!.items;
     expect(items.filter((item) => item.sampleId === lower)).toHaveLength(1);
     expect(items.find((item) => item.sampleId === lower)?.leanMassKg).toBe(61.2);
 
     const corrected = await request(app)
       .post('/api/dev/health-sync/history/v1/batches')
-      .set(ownerAuth())
       .send(
         batchBody(generation, 'case-write-0002', {
           sequence: 2,
@@ -565,15 +510,13 @@ describe('Apple Health history API (Integration)', () => {
       );
     expect(corrected.status).toBe(200);
     const readCorrected = await request(app)
-      .get('/api/dev/health-sync/history/v1/measurements?recordType=leanBodyMassKg')
-      .set(ownerAuth());
+      .get('/api/dev/health-sync/history/v1/measurements?recordType=leanBodyMassKg');
     const correctedItems = (readCorrected.body as ApiResponse<{ items: Array<{ sampleId: string; leanMassKg: number }> }>).data!.items;
     expect(correctedItems.filter((item) => item.sampleId === lower)).toHaveLength(1);
     expect(correctedItems.find((item) => item.sampleId === lower)?.leanMassKg).toBe(62.0);
 
     const deleted = await request(app)
       .post('/api/dev/health-sync/history/v1/batches')
-      .set(ownerAuth())
       .send(
         batchBody(generation, 'case-write-0003', {
           sequence: 3,
@@ -585,8 +528,7 @@ describe('Apple Health history API (Integration)', () => {
       );
     expect(deleted.status).toBe(200);
     const readDeleted = await request(app)
-      .get('/api/dev/health-sync/history/v1/measurements?recordType=leanBodyMassKg')
-      .set(ownerAuth());
+      .get('/api/dev/health-sync/history/v1/measurements?recordType=leanBodyMassKg');
     const deletedItems = (readDeleted.body as ApiResponse<{ items: Array<{ sampleId: string }> }>).data!.items;
     expect(deletedItems.filter((item) => item.sampleId === lower)).toHaveLength(0);
   });
@@ -595,7 +537,7 @@ describe('Apple Health history API (Integration)', () => {
     const { getFirestoreDb } = await import('../../firebase.js');
     const db = getFirestoreDb();
     const generation = await enroll();
-    const userDoc = db.collection('dev_users').doc(ownerUid);
+    const userDoc = db.collection('dev_users').doc('default-user');
     // Seed enough rows to span multiple deletion pages.
     for (let chunkStart = 0; chunkStart < 450; chunkStart += 150) {
       const batch = db.batch();
@@ -623,17 +565,14 @@ describe('Apple Health history API (Integration)', () => {
     const [first, second] = await Promise.all([
       request(app)
         .delete('/api/dev/health-sync/history/v1/data')
-        .set(ownerAuth())
         .send({ generation }),
       request(app)
         .delete('/api/dev/health-sync/history/v1/data')
-        .set(ownerAuth())
         .send({ generation }),
     ]);
     expect([first.status, second.status]).toContain(200);
     let statusResponse = await request(app)
-      .get('/api/dev/health-sync/history/v1/status')
-      .set(ownerAuth());
+      .get('/api/dev/health-sync/history/v1/status');
     let status = (statusResponse.body as ApiResponse<{
       deletionPending: boolean;
       generation: number;
@@ -641,12 +580,10 @@ describe('Apple Health history API (Integration)', () => {
     if (status.deletionPending) {
       const retry = await request(app)
         .delete('/api/dev/health-sync/history/v1/data')
-        .set(ownerAuth())
         .send({ generation: status.generation });
       expect(retry.status).toBe(200);
       statusResponse = await request(app)
-        .get('/api/dev/health-sync/history/v1/status')
-        .set(ownerAuth());
+        .get('/api/dev/health-sync/history/v1/status');
       status = (statusResponse.body as ApiResponse<{ deletionPending: boolean; generation: number }>).data!;
     }
     expect(status.deletionPending).toBe(false);
@@ -656,13 +593,11 @@ describe('Apple Health history API (Integration)', () => {
     // Re-enrollment works after fencing and new data survives.
     const reenroll = await request(app)
       .post('/api/dev/health-sync/history/v1/enroll')
-      .set(ownerAuth())
       .send({ reportingTimeZone: 'America/New_York' });
     expect(reenroll.status).toBe(200);
     const nextGeneration = (reenroll.body as ApiResponse<{ generation: number }>).data!.generation;
     const write = await request(app)
       .post('/api/dev/health-sync/history/v1/batches')
-      .set(ownerAuth())
       .send(
         batchBody(nextGeneration, 'post-fence-0001', {
           sequence: 1,
@@ -683,8 +618,7 @@ describe('Apple Health history API (Integration)', () => {
       );
     expect(write.status).toBe(200);
     const read = await request(app)
-      .get('/api/dev/health-sync/history/v1/daily-movement?start=2026-05-01&end=2026-05-01')
-      .set(ownerAuth());
+      .get('/api/dev/health-sync/history/v1/daily-movement?start=2026-05-01&end=2026-05-01');
     expect((read.body as ApiResponse<{ items: Array<{ steps: number }> }>).data!.items[0]?.steps).toBe(1234);
   });
 
@@ -696,7 +630,6 @@ describe('Apple Health history API (Integration)', () => {
     const measureB = '123e4567-e89b-42d3-a456-4266141740d4';
     const write = await request(app)
       .post('/api/dev/health-sync/history/v1/batches')
-      .set(ownerAuth())
       .send(
         batchBody(generation, 'cursor-write-0001', {
           sequence: 1,
@@ -752,16 +685,14 @@ describe('Apple Health history API (Integration)', () => {
     expect(write.status).toBe(200);
 
     const workoutPage1 = await request(app)
-      .get('/api/dev/health-sync/history/v1/workouts?limit=1')
-      .set(ownerAuth());
+      .get('/api/dev/health-sync/history/v1/workouts?limit=1');
     const workoutData1 = (workoutPage1.body as ApiResponse<{
       items: Array<{ sampleId: string }>;
       nextCursor: string | null;
     }>).data!;
     expect(workoutData1.nextCursor).not.toBeNull();
     const workoutPage2 = await request(app)
-      .get(`/api/dev/health-sync/history/v1/workouts?limit=1&cursor=${encodeURIComponent(workoutData1.nextCursor ?? '')}`)
-      .set(ownerAuth());
+      .get(`/api/dev/health-sync/history/v1/workouts?limit=1&cursor=${encodeURIComponent(workoutData1.nextCursor ?? '')}`);
     const workoutData2 = (workoutPage2.body as ApiResponse<{
       items: Array<{ sampleId: string }>;
     }>).data!;
@@ -770,16 +701,14 @@ describe('Apple Health history API (Integration)', () => {
     expect(workoutIds).toEqual([...workoutIds].sort());
 
     const measurePage1 = await request(app)
-      .get('/api/dev/health-sync/history/v1/measurements?recordType=vo2Max&limit=1')
-      .set(ownerAuth());
+      .get('/api/dev/health-sync/history/v1/measurements?recordType=vo2Max&limit=1');
     const measureData1 = (measurePage1.body as ApiResponse<{
       items: Array<{ sampleId: string }>;
       nextCursor: string | null;
     }>).data!;
     expect(measureData1.nextCursor).not.toBeNull();
     const measurePage2 = await request(app)
-      .get(`/api/dev/health-sync/history/v1/measurements?recordType=vo2Max&limit=1&cursor=${encodeURIComponent(measureData1.nextCursor ?? '')}`)
-      .set(ownerAuth());
+      .get(`/api/dev/health-sync/history/v1/measurements?recordType=vo2Max&limit=1&cursor=${encodeURIComponent(measureData1.nextCursor ?? '')}`);
     const measureData2 = (measurePage2.body as ApiResponse<{
       items: Array<{ sampleId: string }>;
     }>).data!;
@@ -792,7 +721,6 @@ describe('Apple Health history API (Integration)', () => {
     const generation = await enroll();
     const gapResponse = await request(app)
       .post('/api/dev/health-sync/history/v1/batches')
-      .set(ownerAuth())
       .send(
         batchBody(generation, 'gap-seq-0002', {
           sequence: 2,
@@ -814,13 +742,11 @@ describe('Apple Health history API (Integration)', () => {
     expect(gapResponse.status).toBe(409);
     expect((gapResponse.body as ApiResponse).error?.code).toBe('SEQUENCE_GAP');
     const emptyRead = await request(app)
-      .get('/api/dev/health-sync/history/v1/daily-movement?start=2026-07-01&end=2026-07-01')
-      .set(ownerAuth());
+      .get('/api/dev/health-sync/history/v1/daily-movement?start=2026-07-01&end=2026-07-01');
     expect((emptyRead.body as ApiResponse<{ items: unknown[] }>).data!.items).toHaveLength(0);
 
     const first = await request(app)
       .post('/api/dev/health-sync/history/v1/batches')
-      .set(ownerAuth())
       .send(
         batchBody(generation, 'gap-seq-0001', {
           sequence: 1,
@@ -843,7 +769,6 @@ describe('Apple Health history API (Integration)', () => {
 
     const secondGap = await request(app)
       .post('/api/dev/health-sync/history/v1/batches')
-      .set(ownerAuth())
       .send(
         batchBody(generation, 'gap-seq-0003', {
           sequence: 3,
@@ -866,7 +791,6 @@ describe('Apple Health history API (Integration)', () => {
 
     const second = await request(app)
       .post('/api/dev/health-sync/history/v1/batches')
-      .set(ownerAuth())
       .send(
         batchBody(generation, 'gap-seq-0002', {
           sequence: 2,
@@ -889,7 +813,6 @@ describe('Apple Health history API (Integration)', () => {
 
     const oldLowerReplay = await request(app)
       .post('/api/dev/health-sync/history/v1/batches')
-      .set(ownerAuth())
       .send(
         batchBody(generation, 'gap-old-lower-0001', {
           sequence: 1,
@@ -913,15 +836,15 @@ describe('Apple Health history API (Integration)', () => {
     expect((oldLowerReplay.body as ApiResponse<{ replayed: boolean; written: number }>).data?.written).toBe(0);
 
     const read = await request(app)
-      .get('/api/dev/health-sync/history/v1/daily-movement?start=2026-07-01&end=2026-07-01')
-      .set(ownerAuth());
+      .get('/api/dev/health-sync/history/v1/daily-movement?start=2026-07-01&end=2026-07-01');
     expect((read.body as ApiResponse<{ items: Array<{ steps: number }> }>).data!.items[0]?.steps).toBe(2);
   });
 
-  it('authorizes legacy owner lookups through explicit mapping only', async () => {
+  it('uses the fixed single owner for legacy lift and ride projections across endpoints', async () => {
     const { getFirestoreDb } = await import('../../firebase.js');
     const db = getFirestoreDb();
     const legacyUser = db.collection('dev_users').doc('default-user');
+    const spoofedUser = db.collection('dev_users').doc('spoofed-legacy-owner');
     await legacyUser.collection('workouts').doc('legacy-workout-1').set({
       status: 'completed',
       scheduled_date: '2026-03-02',
@@ -937,12 +860,20 @@ describe('Apple Health history API (Integration)', () => {
       type: 'threshold',
       sourceIdentities: { strava: '555' },
     });
+    await spoofedUser.collection('cyclingActivities').doc('spoofed-ride').set({
+      name: 'Spoofed Ride',
+      date: '2026-03-04T12:00:00.000Z',
+      durationMinutes: 30,
+      stravaId: 777,
+      type: 'fun',
+    });
 
     const mapped = await request(app)
       .get(
-        '/api/dev/health-sync/history/v1/legacy-activities?start=2026-03-01&end=2026-03-07'
+        '/api/dev/health-sync/history/v1/legacy-activities?start=2026-03-01&end=2026-03-07&owner=spoofed-legacy-owner'
       )
-      .set(ownerAuth());
+      .set('x-user-id', 'spoofed-legacy-owner')
+      .set('Authorization', 'Bearer unrelated-token');
     expect(mapped.status).toBe(200);
     const mappedData = (mapped.body as ApiResponse<{
       legacyOwnerConfigured: boolean;
@@ -952,19 +883,7 @@ describe('Apple Health history API (Integration)', () => {
     expect(mappedData.activities.map((item) => item.kind).sort()).toEqual(['lift', 'ride']);
     expect(mappedData.activities.find((item) => item.kind === 'lift')?.provider).toBe('brados');
     expect(mappedData.activities.find((item) => item.kind === 'ride')?.name).toBe('Morning Ride');
-
-    process.env['HEALTH_SYNC_LEGACY_OWNER_UID'] = otherUid;
-    const unmapped = await request(app)
-      .get(
-        '/api/dev/health-sync/history/v1/legacy-activities?start=2026-03-01&end=2026-03-07'
-      )
-      .set(ownerAuth());
-    const unmappedData = (unmapped.body as ApiResponse<{
-      legacyOwnerConfigured: boolean;
-      activities: unknown[];
-    }>).data!;
-    expect(unmappedData.legacyOwnerConfigured).toBe(false);
-    expect(unmappedData.activities).toHaveLength(0);
+    expect(mappedData.activities.some((item) => item.name === 'Spoofed Ride')).toBe(false);
   });
 
   it('keeps legacy health sync endpoints working', async () => {

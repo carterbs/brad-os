@@ -1,15 +1,13 @@
 import SwiftUI
 import BradOSCore
 
-/// View for HealthKit sync controls, including the authenticated Apple Health history import.
+/// View for HealthKit sync controls, including the App Check-protected Apple Health history import.
 struct HealthSyncView: View {
     @EnvironmentObject var syncService: HealthSyncBridge
     @EnvironmentObject var viewModel: HealthHistorySyncViewModel
     @State var syncingType: SyncType?
     @State var lastResult: String?
     @State var showResetConfirm = false
-    @State var signInEmail = ""
-    @State var signInPassword = ""
     @State var removalMode: RemovalMode?
 
     static let backfillResetMessage =
@@ -89,7 +87,7 @@ struct HealthSyncView: View {
             Text(removalMessage)
         }
         .task {
-            await viewModel.bindAccount(uid: viewModel.uid)
+            await viewModel.start()
         }
     }
 

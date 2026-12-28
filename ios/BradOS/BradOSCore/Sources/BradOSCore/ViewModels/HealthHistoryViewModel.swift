@@ -4,7 +4,7 @@ public enum HealthHistoryFeatureState: Equatable, Sendable {
     case idle
     case loaded
     case notConfigured
-    case requiresSignIn
+    case unauthorized
     case failed(String)
 }
 
@@ -44,8 +44,8 @@ public final class HealthHistoryViewModel {
         switch featureState {
         case .notConfigured:
             return "Apple Health history is not available on this server yet. Existing health sync continues to work."
-        case .requiresSignIn:
-            return "Sign in with the provisioned owner account under Health Sync to view this history."
+        case .unauthorized:
+            return "Apple Health history request was not authorized by App Check."
         case .failed(let message):
             return message
         default:
@@ -157,8 +157,8 @@ public final class HealthHistoryViewModel {
             switch apiError.code {
             case .healthSyncNotConfigured:
                 featureState = .notConfigured
-            case .authRequired, .accountNotAllowed, .forbidden:
-                featureState = .requiresSignIn
+            case .forbidden:
+                featureState = .unauthorized
             default:
                 error = apiError.localizedDescription
                 featureState = .failed(apiError.localizedDescription)

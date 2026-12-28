@@ -3,40 +3,19 @@ import Foundation
 import BradOSCore
 
 /// ViewModel boundary for Health Sync. Views observe this wrapper instead of
-/// depending on auth or sync service types directly.
+/// depending on sync service types directly.
 @MainActor
 final class HealthHistorySyncViewModel: ObservableObject {
-    private let authManager: HealthSyncAuthManager
     private let controller: HealthHistorySyncController
     private var cancellables: Set<AnyCancellable> = []
 
-    init(authManager: HealthSyncAuthManager, controller: HealthHistorySyncController) {
-        self.authManager = authManager
+    init(controller: HealthHistorySyncController) {
         self.controller = controller
-        authManager.objectWillChange.sink { [weak self] _ in
-            self?.objectWillChange.send()
-        }.store(in: &cancellables)
         controller.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }.store(in: &cancellables)
     }
 
-    // Account
-    var isSignedIn: Bool { authManager.isSignedIn }
-    var email: String? { authManager.email }
-    var uid: String? { authManager.uid }
-    var isAuthWorking: Bool { authManager.isWorking }
-    var authError: String? { authManager.error }
-
-    func signIn(email: String, password: String) async {
-        await authManager.signIn(email: email, password: password)
-    }
-
-    func signOut() {
-        authManager.signOut()
-    }
-
-    // History sync
     var localState: HealthHistorySyncState { controller.localState }
     var serverStatus: HealthHistorySyncStatus? { controller.serverStatus }
     var preview: HealthHistoryPreview? { controller.preview }
@@ -50,8 +29,8 @@ final class HealthHistorySyncViewModel: ObservableObject {
     var isFreshDeviceTakeover: Bool { controller.isFreshDeviceTakeover }
     var canLeaveScreen: Bool { controller.canLeaveScreen }
 
-    func bindAccount(uid: String?) async {
-        await controller.bindAccount(uid: uid)
+    func start() async {
+        await controller.start()
     }
 
     func requestAuthorizationAndPreview() async {

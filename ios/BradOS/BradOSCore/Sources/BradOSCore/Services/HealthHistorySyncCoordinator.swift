@@ -175,7 +175,7 @@ public enum HealthHistoryTransportError: Error, Equatable, LocalizedError, Senda
         case .notConfigured:
             return "Apple Health history sync is not configured on the server"
         case .unauthorized:
-            return "Sign in with the provisioned owner account to sync health history"
+            return "Health Sync request was not authorized by App Check"
         case .staleGeneration:
             return "This device is no longer the active writer. Re-enroll to continue."
         case .deletionPending:
@@ -343,7 +343,7 @@ public enum HealthHistoryCoordinatorError: Error, Equatable, LocalizedError, Sen
     public var errorDescription: String? {
         switch self {
         case .accountRequired:
-            return "Sign in with the provisioned owner account first"
+            return "Apple Health history sync is not ready on this device"
         case .previewRequired:
             return "Review the 30-day preview and confirm import first"
         case .notEnabled:

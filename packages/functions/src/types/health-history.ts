@@ -1,7 +1,8 @@
 /**
  * Apple Health history types.
  *
- * Stored under users/{verifiedUid} with narrow, metric-specific collections.
+ * Stored under the environment-partitioned single-owner document (default-user)
+ * with narrow, metric-specific collections.
  * Field names carry units and timestamps remain UTC instants.
  */
 

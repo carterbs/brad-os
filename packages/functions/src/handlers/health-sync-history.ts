@@ -1,18 +1,16 @@
 /**
  * Apple Health history routes (versioned under /health-sync/history/v1).
  *
- * Every route requires a verified Firebase Auth account matching the
- * server-configured allowed UID. `x-user-id` is never consulted here.
+ * These routes inherit BradOS App Check middleware from the health-sync mount.
+ * The single-owner identity is derived server-side from the established BradOS
+ * partition (`default-user`); caller headers, query, and body fields never
+ * select the owner.
  */
 
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { info } from 'firebase-functions/logger';
 import type { ZodType } from 'zod';
 import { asyncHandler } from '../middleware/async-handler.js';
-import {
-  getHealthSyncOwner,
-  requireHealthSyncOwner,
-} from '../middleware/health-history-auth.js';
 import {
   dailyMovementQuerySchema,
   deleteHealthHistorySchema,
@@ -27,10 +25,9 @@ import {
 import * as healthHistoryService from '../services/firestore-health-history.service.js';
 
 const TAG = '[Health History]';
+const SINGLE_OWNER_ID = 'default-user';
 
 export const healthHistoryRouter = express.Router({ strict: true });
-
-healthHistoryRouter.use(requireHealthSyncOwner);
 
 function validationError(res: Response, details: unknown): void {
   res.status(400).json({
@@ -60,8 +57,7 @@ function parseOrRespond<T>(
 healthHistoryRouter.get(
   '/status',
   asyncHandler(async (_req: Request, res: Response, _next: NextFunction) => {
-    const owner = getHealthSyncOwner(res);
-    const status = await healthHistoryService.getHealthHistoryStatus(owner.uid);
+    const status = await healthHistoryService.getHealthHistoryStatus(SINGLE_OWNER_ID);
     res.json({ success: true, data: status });
   })
 );
@@ -70,11 +66,10 @@ healthHistoryRouter.get(
 healthHistoryRouter.post(
   '/enroll',
   asyncHandler(async (req: Request, res: Response, _next: NextFunction) => {
-    const owner = getHealthSyncOwner(res);
     const input = parseOrRespond(enrollHealthHistorySchema, req.body, res);
     if (input === null) return;
     const enrollment = await healthHistoryService.enrollHealthHistory(
-      owner.uid,
+      SINGLE_OWNER_ID,
       input.reportingTimeZone
     );
     info(`${TAG} enrollment updated`, { generation: enrollment.generation });
@@ -86,11 +81,10 @@ healthHistoryRouter.post(
 healthHistoryRouter.post(
   '/batches',
   asyncHandler(async (req: Request, res: Response, _next: NextFunction) => {
-    const owner = getHealthSyncOwner(res);
     const input = parseOrRespond(healthHistoryBatchSchema, req.body, res);
     if (input === null) return;
     const result = await healthHistoryService.commitHealthHistoryBatch(
-      owner.uid,
+      SINGLE_OWNER_ID,
       input
     );
     res.json({ success: true, data: result });
@@ -101,10 +95,9 @@ healthHistoryRouter.post(
 healthHistoryRouter.get(
   '/daily-movement',
   asyncHandler(async (req: Request, res: Response, _next: NextFunction) => {
-    const owner = getHealthSyncOwner(res);
     const query = parseOrRespond(dailyMovementQuerySchema, req.query, res);
     if (query === null) return;
-    const result = await healthHistoryService.listDailyMovement(owner.uid, query);
+    const result = await healthHistoryService.listDailyMovement(SINGLE_OWNER_ID, query);
     res.json({ success: true, data: result });
   })
 );
@@ -113,10 +106,9 @@ healthHistoryRouter.get(
 healthHistoryRouter.get(
   '/workouts',
   asyncHandler(async (req: Request, res: Response, _next: NextFunction) => {
-    const owner = getHealthSyncOwner(res);
     const query = parseOrRespond(workoutsQuerySchema, req.query, res);
     if (query === null) return;
-    const result = await healthHistoryService.listWorkouts(owner.uid, query);
+    const result = await healthHistoryService.listWorkouts(SINGLE_OWNER_ID, query);
     res.json({ success: true, data: result });
   })
 );
@@ -125,10 +117,9 @@ healthHistoryRouter.get(
 healthHistoryRouter.get(
   '/measurements',
   asyncHandler(async (req: Request, res: Response, _next: NextFunction) => {
-    const owner = getHealthSyncOwner(res);
     const query = parseOrRespond(measurementsQuerySchema, req.query, res);
     if (query === null) return;
-    const result = await healthHistoryService.listMeasurements(owner.uid, query);
+    const result = await healthHistoryService.listMeasurements(SINGLE_OWNER_ID, query);
     res.json({ success: true, data: result });
   })
 );
@@ -137,10 +128,9 @@ healthHistoryRouter.get(
 healthHistoryRouter.get(
   '/overnight-vitals',
   asyncHandler(async (req: Request, res: Response, _next: NextFunction) => {
-    const owner = getHealthSyncOwner(res);
     const query = parseOrRespond(overnightVitalsQuerySchema, req.query, res);
     if (query === null) return;
-    const result = await healthHistoryService.listOvernightVitals(owner.uid, query);
+    const result = await healthHistoryService.listOvernightVitals(SINGLE_OWNER_ID, query);
     res.json({ success: true, data: result });
   })
 );
@@ -149,7 +139,6 @@ healthHistoryRouter.get(
 healthHistoryRouter.get(
   '/legacy-activities',
   asyncHandler(async (req: Request, res: Response, _next: NextFunction) => {
-    const owner = getHealthSyncOwner(res);
     const query = parseOrRespond(legacyActivitiesQuerySchema, req.query, res);
     if (query === null) return;
     if (query.start > query.end) {
@@ -157,14 +146,14 @@ healthHistoryRouter.get(
       return;
     }
     const activities = await healthHistoryService.getLegacyActivitiesForRange(
-      owner.legacyOwnerId,
+      SINGLE_OWNER_ID,
       query.start,
       query.end
     );
     res.json({
       success: true,
       data: {
-        legacyOwnerConfigured: owner.legacyOwnerId !== null,
+        legacyOwnerConfigured: true,
         activities,
       },
     });
@@ -175,11 +164,10 @@ healthHistoryRouter.get(
 healthHistoryRouter.post(
   '/disconnect',
   asyncHandler(async (req: Request, res: Response, _next: NextFunction) => {
-    const owner = getHealthSyncOwner(res);
     const input = parseOrRespond(disconnectHealthHistorySchema, req.body, res);
     if (input === null) return;
     const status = await healthHistoryService.disconnectHealthHistory(
-      owner.uid,
+      SINGLE_OWNER_ID,
       input.generation
     );
     info(`${TAG} uploads disconnected`, { generation: status.generation });
@@ -191,11 +179,10 @@ healthHistoryRouter.post(
 healthHistoryRouter.delete(
   '/data',
   asyncHandler(async (req: Request, res: Response, _next: NextFunction) => {
-    const owner = getHealthSyncOwner(res);
     const input = parseOrRespond(deleteHealthHistorySchema, req.body, res);
     if (input === null) return;
     const result = await healthHistoryService.deleteHealthHistoryData(
-      owner.uid,
+      SINGLE_OWNER_ID,
       input.generation
     );
     info(`${TAG} deletion requested`, {

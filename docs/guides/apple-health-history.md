@@ -4,17 +4,21 @@ Apple Health history is an opt-in extension of Health Sync. It imports daily ste
 
 Apple Health remains the source of truth. Turning off uploads or removing imported data only changes BradOS copies. Routes, location, raw sensor streams, arbitrary HealthKit metadata, and HealthKit UUIDs in product logs/telemetry are never captured. The app's new persisted sync state is stored under Application Support with complete file protection and excluded from device backup.
 
-## Server configuration
+## Access model and server configuration
 
-The new endpoints live under `/health-sync/history/v1` and require both App Check and a verified Firebase Auth ID token for an externally provisioned owner account. There is no signup flow on the client. Identity fails closed when provisioning is missing.
+The new endpoints live under `/health-sync/history/v1` and inherit the existing
+BradOS App Check middleware from the `/health-sync` mount. There is no separate
+Firebase Auth sign-in, owner provisioning environment variable, or account
+selection UI. The server derives the established single-owner identity
+(`default-user`) itself for every new Firestore record and for canonical legacy
+lift/ride lookups, under the existing environment-aware `users` collection
+partition (`dev_users` in dev, `users` in prod). Caller-supplied owner hints in
+headers (`x-user-id`), an unrelated `Authorization` header, query parameters,
+body fields, or a different route cannot switch the owner.
 
-| Variable | Required | Purpose |
-| --- | --- | --- |
-| `HEALTH_SYNC_ALLOWED_UID` | Yes for new routes | Firebase Auth UID allowed to read/write Apple Health history. Missing means `503 HEALTH_SYNC_NOT_CONFIGURED` while legacy health-sync endpoints keep working. |
-| `HEALTH_SYNC_LEGACY_OWNER_UID` | Optional | Verified UID explicitly allowed to read legacy `default-user` lifting/cycling projections for weekly reconciliation. |
-| `HEALTH_SYNC_LEGACY_OWNER_ID` | Optional | Server-side legacy owner document ID (defaults to `default-user` when the UID mapping matches). |
-
-Provision the owner account in Firebase Auth in the target environment, then set `HEALTH_SYNC_ALLOWED_UID` on Cloud Run / the local standalone API. In the iOS app, open **Profile → Health Sync** and sign in with that provisioned email/password. Do not test with real user exports or shared production records.
+Each phone starts inactive with clean local state and requires the explicit
+30-day preview plus cloud sync consent before imports or take-over occur. No
+new Cloud Run configuration is required for this feature.
 
 ## Local verification with synthetic records
 
@@ -26,13 +30,15 @@ Provision the owner account in Firebase Auth in the target environment, then set
      BRAD_IT_EMULATOR_PROJECT=demo-brad-os \
      npm run test:integration:emulator
    ```
-   The integration test file `packages/functions/src/__tests__/integration/health-history.integration.test.ts` mounts the real API routes against the disposable Firestore emulator and verifies missing/wrong identity rejection, `x-user-id` isolation, validation, replay, correction, pagination, confirmed deletion, re-enrollment, disconnect, account separation, legacy mapping, and legacy endpoint compatibility.
+   The integration test file `packages/functions/src/__tests__/integration/health-history.integration.test.ts` mounts the real API routes against the disposable Firestore emulator and verifies the fixed single owner against spoofed headers/query/body and alternate endpoints, validation, replay, correction, pagination, confirmed deletion, re-enrollment, disconnect, legacy projections, and legacy endpoint compatibility. Focused handler tests also verify App Check rejection on every new history route.
 2. For iOS development, use the synthetic simulator mode (`BRAD_OS_SYNTHETIC_QA=YES` in Debug simulator builds). `SyntheticFixtureURLProtocol` serves deterministic Apple Health history fixtures locally without network access.
-3. On a signed physical device with an Apple Watch, configure the nonproduction owner UID and verify:
+3. The physical authorization, background-delivery, and real-device coverage gate runs in the
+   internal TestFlight build with an Apple Watch and synthetic/nonproduction test data:
    - seven same-zone step totals against Health;
    - a new Watch walk appears and a duplicated Strava ride is counted once;
    - real scale, cardio, HR recovery, and sleep samples appear on their actual dates;
    - an actual background update while the app is not foregrounded, and a foreground retry after an interrupted upload.
+   App Check is the only network credential; no owner sign-in is required.
 
 ## Contract notes
 

@@ -1,7 +1,6 @@
 import '../__tests__/supertest-loopback.setup.js';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
-import { type ApiResponse } from '../__tests__/utils/index.js';
 
 const mockHistoryService = vi.hoisted(() => ({
   getHealthHistoryStatus: vi.fn(),
@@ -15,8 +14,6 @@ const mockHistoryService = vi.hoisted(() => ({
   disconnectHealthHistory: vi.fn(),
   deleteHealthHistoryData: vi.fn(),
 }));
-
-const mockVerifyToken = vi.hoisted(() => vi.fn());
 
 vi.mock('../firebase.js', () => ({
   getFirestoreDb: vi.fn(),
@@ -49,14 +46,10 @@ vi.mock('../services/firestore-recovery.service.js', () => ({
 
 vi.mock('../services/firestore-health-history.service.js', () => mockHistoryService);
 
-vi.mock('firebase-admin/auth', () => ({
-  getAuth: () => ({ verifyIdToken: mockVerifyToken }),
-}));
-
 import { healthSyncApp } from './health-sync.js';
 
 const VALID_SAMPLE_ID = '123e4567-e89b-42d3-a456-426614174000';
-const ALLOWED_UID = 'owner-uid-123';
+const SINGLE_OWNER_ID = 'default-user';
 
 function batchBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -83,58 +76,11 @@ function batchBody(overrides: Record<string, unknown> = {}): Record<string, unkn
 }
 
 describe('Health Sync history routes', () => {
-  const originalEnv = { ...process.env };
-
   beforeEach(() => {
     vi.clearAllMocks();
-    delete process.env['HEALTH_SYNC_LEGACY_OWNER_UID'];
-    delete process.env['HEALTH_SYNC_LEGACY_OWNER_ID'];
-    process.env['HEALTH_SYNC_ALLOWED_UID'] = ALLOWED_UID;
-    mockVerifyToken.mockResolvedValue({ uid: ALLOWED_UID });
   });
 
-  afterEach(() => {
-    process.env = { ...originalEnv };
-  });
-
-  it('fails closed when owner provisioning is missing', async () => {
-    delete process.env['HEALTH_SYNC_ALLOWED_UID'];
-    const response = await request(healthSyncApp).get('/history/v1/status');
-    expect(response.status).toBe(503);
-    const body = response.body as ApiResponse;
-    expect(body.error?.code).toBe('HEALTH_SYNC_NOT_CONFIGURED');
-    expect(mockHistoryService.getHealthHistoryStatus).not.toHaveBeenCalled();
-  });
-
-  it('requires a bearer token and ignores x-user-id', async () => {
-    const response = await request(healthSyncApp)
-      .get('/history/v1/status')
-      .set('x-user-id', 'spoofed-user');
-    expect(response.status).toBe(401);
-    const body = response.body as ApiResponse;
-    expect(body.error?.code).toBe('AUTH_REQUIRED');
-    expect(mockHistoryService.getHealthHistoryStatus).not.toHaveBeenCalled();
-  });
-
-  it('rejects an invalid token', async () => {
-    mockVerifyToken.mockRejectedValue(new Error('bad token'));
-    const response = await request(healthSyncApp)
-      .get('/history/v1/status')
-      .set('Authorization', 'Bearer not-valid');
-    expect(response.status).toBe(401);
-    expect((response.body as ApiResponse).error?.code).toBe('AUTH_INVALID');
-  });
-
-  it('rejects a verified account that is not the configured owner', async () => {
-    mockVerifyToken.mockResolvedValue({ uid: 'someone-else' });
-    const response = await request(healthSyncApp)
-      .get('/history/v1/status')
-      .set('Authorization', 'Bearer token');
-    expect(response.status).toBe(403);
-    expect((response.body as ApiResponse).error?.code).toBe('ACCOUNT_NOT_ALLOWED');
-  });
-
-  it('scopes reads and writes to the verified owner, not x-user-id', async () => {
+  it('uses the fixed single owner and ignores caller-supplied owner hints', async () => {
     mockHistoryService.getHealthHistoryStatus.mockResolvedValue({
       schemaVersion: 1,
       configured: true,
@@ -148,11 +94,18 @@ describe('Health Sync history routes', () => {
       groups: {},
     });
     const response = await request(healthSyncApp)
-      .get('/history/v1/status')
-      .set('Authorization', 'Bearer token')
+      .get('/history/v1/status?owner=spoofed-user&userId=spoofed-user')
       .set('x-user-id', 'spoofed-user');
     expect(response.status).toBe(200);
-    expect(mockHistoryService.getHealthHistoryStatus).toHaveBeenCalledWith(ALLOWED_UID);
+    expect(mockHistoryService.getHealthHistoryStatus).toHaveBeenCalledWith(SINGLE_OWNER_ID);
+  });
+
+  it('rejects caller-supplied owner fields in strict request bodies', async () => {
+    const response = await request(healthSyncApp)
+      .post('/history/v1/batches')
+      .send(batchBody({ owner: 'spoofed-user' }));
+    expect(response.status).toBe(400);
+    expect(mockHistoryService.commitHealthHistoryBatch).not.toHaveBeenCalled();
   });
 
   it('enrolls with a validated reporting time zone', async () => {
@@ -164,17 +117,15 @@ describe('Health Sync history routes', () => {
     });
     const response = await request(healthSyncApp)
       .post('/history/v1/enroll')
-      .set('Authorization', 'Bearer token')
       .send({ reportingTimeZone: 'America/New_York' });
     expect(response.status).toBe(200);
     expect(mockHistoryService.enrollHealthHistory).toHaveBeenCalledWith(
-      ALLOWED_UID,
+      SINGLE_OWNER_ID,
       'America/New_York'
     );
 
     const invalid = await request(healthSyncApp)
       .post('/history/v1/enroll')
-      .set('Authorization', 'Bearer token')
       .send({ reportingTimeZone: 'Mars/Olympus' });
     expect(invalid.status).toBe(400);
   });
@@ -192,11 +143,10 @@ describe('Health Sync history routes', () => {
     });
     const response = await request(healthSyncApp)
       .post('/history/v1/batches')
-      .set('Authorization', 'Bearer token')
       .send(batchBody());
     expect(response.status).toBe(200);
     expect(mockHistoryService.commitHealthHistoryBatch).toHaveBeenCalledWith(
-      ALLOWED_UID,
+      SINGLE_OWNER_ID,
       expect.objectContaining({ generation: 1, requestId: 'request-0001' })
     );
   });
@@ -204,7 +154,6 @@ describe('Health Sync history routes', () => {
   it('rejects impossible dates, non-UUIDs, wrong value units, and oversized batches', async () => {
     const impossibleDate = await request(healthSyncApp)
       .post('/history/v1/batches')
-      .set('Authorization', 'Bearer token')
       .send(
         batchBody({
           writes: {
@@ -226,7 +175,6 @@ describe('Health Sync history routes', () => {
 
     const badUuid = await request(healthSyncApp)
       .post('/history/v1/batches')
-      .set('Authorization', 'Bearer token')
       .send(
         batchBody({
           writes: {
@@ -254,7 +202,6 @@ describe('Health Sync history routes', () => {
 
     const wrongUnits = await request(healthSyncApp)
       .post('/history/v1/batches')
-      .set('Authorization', 'Bearer token')
       .send(
         batchBody({
           writes: {
@@ -281,7 +228,6 @@ describe('Health Sync history routes', () => {
 
     const tooMany = await request(healthSyncApp)
       .post('/history/v1/batches')
-      .set('Authorization', 'Bearer token')
       .send(
         batchBody({
           writes: {
@@ -314,7 +260,6 @@ describe('Health Sync history routes', () => {
     });
     const response = await request(healthSyncApp)
       .post('/history/v1/batches')
-      .set('Authorization', 'Bearer token')
       .send(
         batchBody({
           writes: {
@@ -340,7 +285,7 @@ describe('Health Sync history routes', () => {
       );
     expect(response.status).toBe(200);
     expect(mockHistoryService.commitHealthHistoryBatch).toHaveBeenCalledWith(
-      ALLOWED_UID,
+      SINGLE_OWNER_ID,
       expect.objectContaining({
         writes: expect.objectContaining({
           workouts: [
@@ -363,7 +308,6 @@ describe('Health Sync history routes', () => {
     for (const instant of badInstants) {
       const response = await request(healthSyncApp)
         .post('/history/v1/batches')
-        .set('Authorization', 'Bearer token')
         .send(
           batchBody({
             writes: {
@@ -388,13 +332,11 @@ describe('Health Sync history routes', () => {
     delete missingSequence['sequence'];
     const seqResponse = await request(healthSyncApp)
       .post('/history/v1/batches')
-      .set('Authorization', 'Bearer token')
       .send(missingSequence);
     expect(seqResponse.status).toBe(400);
 
     const longWorkout = await request(healthSyncApp)
       .post('/history/v1/batches')
-      .set('Authorization', 'Bearer token')
       .send(
         batchBody({
           writes: {
@@ -422,7 +364,6 @@ describe('Health Sync history routes', () => {
 
     const impossibleDay = await request(healthSyncApp)
       .post('/history/v1/batches')
-      .set('Authorization', 'Bearer token')
       .send(
         batchBody({
           writes: {
@@ -447,31 +388,21 @@ describe('Health Sync history routes', () => {
   it('rejects oversized request bodies with 413', async () => {
     const response = await request(healthSyncApp)
       .post('/history/v1/batches')
-      .set('Authorization', 'Bearer token')
       .send({ padding: 'x'.repeat(300 * 1024) });
     expect(response.status).toBe(413);
   });
 
-  it('accepts an explicit server-side legacy owner mapping only', async () => {
-    process.env['HEALTH_SYNC_LEGACY_OWNER_UID'] = 'someone-else';
+  it('looks up legacy lifts and rides with the fixed single owner only', async () => {
     mockHistoryService.getLegacyActivitiesForRange.mockResolvedValue([]);
-    await request(healthSyncApp)
-      .get('/history/v1/legacy-activities?start=2026-03-01&end=2026-03-08')
-      .set('Authorization', 'Bearer token');
+    const response = await request(healthSyncApp)
+      .get(
+        '/history/v1/legacy-activities?start=2026-03-01&end=2026-03-08&owner=spoofed-user&legacyOwnerId=spoofed-user'
+      )
+      .set('x-user-id', 'spoofed-user')
+      .set('Authorization', 'Bearer unrelated-token');
+    expect(response.status).toBe(200);
     expect(mockHistoryService.getLegacyActivitiesForRange).toHaveBeenCalledWith(
-      null,
-      '2026-03-01',
-      '2026-03-08'
-    );
-
-    mockHistoryService.getLegacyActivitiesForRange.mockClear();
-    process.env['HEALTH_SYNC_LEGACY_OWNER_UID'] = ALLOWED_UID;
-    process.env['HEALTH_SYNC_LEGACY_OWNER_ID'] = 'default-user';
-    await request(healthSyncApp)
-      .get('/history/v1/legacy-activities?start=2026-03-01&end=2026-03-08')
-      .set('Authorization', 'Bearer token');
-    expect(mockHistoryService.getLegacyActivitiesForRange).toHaveBeenCalledWith(
-      'default-user',
+      SINGLE_OWNER_ID,
       '2026-03-01',
       '2026-03-08'
     );
@@ -511,16 +442,14 @@ describe('Health Sync history routes', () => {
       },
     });
 
-    const auth = { Authorization: 'Bearer token' };
     expect(
       (
         await request(healthSyncApp)
           .get('/history/v1/daily-movement?start=2026-03-01&end=2026-03-08&limit=50')
-          .set(auth)
       ).status
     ).toBe(200);
     expect(
-      (await request(healthSyncApp).get('/history/v1/workouts').set(auth)).status
+      (await request(healthSyncApp).get('/history/v1/workouts')).status
     ).toBe(200);
     expect(
       (
@@ -528,29 +457,26 @@ describe('Health Sync history routes', () => {
           .get(
             `/history/v1/measurements?recordType=bodyFatPercentage&start=2026-03-01T00:00:00.000Z&limit=10`
           )
-          .set(auth)
       ).status
     ).toBe(200);
     expect(
-      (await request(healthSyncApp).get('/history/v1/overnight-vitals').set(auth)).status
+      (await request(healthSyncApp).get('/history/v1/overnight-vitals')).status
     ).toBe(200);
     expect(
       (
         await request(healthSyncApp)
           .post('/history/v1/disconnect')
-          .set(auth)
           .send({ generation: 1 })
       ).status
     ).toBe(200);
-    expect(mockHistoryService.disconnectHealthHistory).toHaveBeenCalledWith(ALLOWED_UID, 1);
+    expect(mockHistoryService.disconnectHealthHistory).toHaveBeenCalledWith(SINGLE_OWNER_ID, 1);
     expect(
       (
         await request(healthSyncApp)
           .delete('/history/v1/data')
-          .set(auth)
           .send({ generation: 2 })
       ).status
     ).toBe(200);
-    expect(mockHistoryService.deleteHealthHistoryData).toHaveBeenCalledWith(ALLOWED_UID, 2);
+    expect(mockHistoryService.deleteHealthHistoryData).toHaveBeenCalledWith(SINGLE_OWNER_ID, 2);
   });
 });

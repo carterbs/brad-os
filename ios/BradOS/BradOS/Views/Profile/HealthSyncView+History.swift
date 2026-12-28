@@ -22,77 +22,9 @@ extension HealthSyncView {
                     notice(error, color: Theme.destructive)
                 }
 
-                if !viewModel.isSignedIn {
-                    accountSignIn
-                } else {
-                    signedInAccount
-                    historyStatusContent
-                }
+                historyStatusContent
             }
             .daymarkSection()
-        }
-    }
-
-    var accountSignIn: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.space3) {
-            Text("Owner Account")
-                .font(.headline)
-                .foregroundColor(Theme.textPrimary)
-            Text("Sign in with the externally provisioned owner account. BradOS does not offer account creation or store your password.")
-                .font(.caption)
-                .foregroundColor(Theme.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-            TextField("Email", text: $signInEmail)
-                .textContentType(.emailAddress)
-                .keyboardType(.emailAddress)
-                .autocapitalization(.none)
-                .disableAutocorrection(true)
-                .textFieldStyle(.roundedBorder)
-            SecureField("Password", text: $signInPassword)
-                .textContentType(.password)
-                .textFieldStyle(.roundedBorder)
-            Button {
-                Task { await viewModel.signIn(email: signInEmail, password: signInPassword) }
-            } label: {
-                HStack {
-                    if viewModel.isAuthWorking {
-                        ProgressView().tint(Theme.textPrimary)
-                    }
-                    Text("Sign In")
-                        .font(.headline)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(Theme.Spacing.space3)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(Theme.interactivePrimary)
-            .disabled(viewModel.isAuthWorking)
-            if let error = viewModel.authError {
-                notice(error, color: Theme.destructive)
-            }
-        }
-        .padding(Theme.Spacing.space4)
-        .daymarkListGroup()
-    }
-
-    var signedInAccount: some View {
-        HStack(spacing: Theme.Spacing.space3) {
-            Image(systemName: "person.crop.circle.badge.checkmark")
-                .foregroundColor(Theme.success)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(viewModel.email ?? "Owner account")
-                    .font(.subheadline)
-                    .foregroundColor(Theme.textPrimary)
-                Text("Reporting time zone: \(viewModel.reportingTimeZoneLabel)")
-                    .font(.caption)
-                    .foregroundColor(Theme.textSecondary)
-            }
-            Spacer()
-            Button("Sign Out") {
-                viewModel.signOut()
-            }
-            .font(.caption)
-            .foregroundColor(Theme.textSecondary)
         }
     }
 

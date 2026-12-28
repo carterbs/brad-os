@@ -76,7 +76,7 @@ struct HealthHistoryViewModelTests {
         #expect(abs(viewModel.totalDurationSeconds(inWeekStarting: weekStart) - expected) < 0.001)
     }
 
-    @Test("server not configured and missing sign-in surface clear states without erasing history")
+    @Test("server not configured and App Check authorization failure surface clear states without erasing history")
     @MainActor
     func unavailableStatesPreserveHistory() async {
         let mock = MockAPIClient()
@@ -94,13 +94,13 @@ struct HealthHistoryViewModelTests {
         #expect(viewModel.dailyMovement.count == mock.mockDailyMovement.count)
 
         mock.healthHistoryStatusError = APIError(
-            code: .authRequired,
+            code: .forbidden,
             message: "auth",
-            statusCode: 401
+            statusCode: 403
         )
         await viewModel.load()
-        #expect(viewModel.featureState == .requiresSignIn)
-        #expect(viewModel.unavailableMessage?.contains("Sign in") == true)
+        #expect(viewModel.featureState == .unauthorized)
+        #expect(viewModel.unavailableMessage?.contains("App Check") == true)
     }
 
     @Test("sparse body composition, cardio, and overnight vitals keep actual dates and separate deviation")

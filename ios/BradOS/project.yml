@@ -50,8 +50,6 @@ targets:
       - package: BradOSCore
       - package: Firebase
         product: FirebaseAppCheck
-      - package: Firebase
-        product: FirebaseAuth
       - package: OpenTelemetry
         product: OpenTelemetryApi
       - package: OpenTelemetry

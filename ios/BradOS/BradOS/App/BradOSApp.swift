@@ -11,7 +11,6 @@ struct BradOSApp: App {
     @StateObject private var stravaAuthManager = StravaAuthManager()
     @StateObject private var healthKitManager = HealthKitManager()
     @StateObject private var healthKitSyncService: HealthKitSyncService
-    @StateObject private var healthSyncAuthManager: HealthSyncAuthManager
     @StateObject private var healthHistoryController: HealthHistorySyncController
     @StateObject private var healthHistorySyncViewModel: HealthHistorySyncViewModel
     @StateObject private var watchWorkoutController: WatchWorkoutController
@@ -55,20 +54,14 @@ struct BradOSApp: App {
         // Initialize sync service with shared HealthKitManager
         let hkManager = HealthKitManager()
         let syncService = HealthKitSyncService(healthKitManager: hkManager)
-        let authManager = HealthSyncAuthManager()
         let historyController = HealthHistorySyncController(
-            healthKitManager: hkManager,
-            authManager: authManager
+            healthKitManager: hkManager
         )
         _healthKitManager = StateObject(wrappedValue: hkManager)
         _healthKitSyncService = StateObject(wrappedValue: syncService)
-        _healthSyncAuthManager = StateObject(wrappedValue: authManager)
         _healthHistoryController = StateObject(wrappedValue: historyController)
         _healthHistorySyncViewModel = StateObject(
-            wrappedValue: HealthHistorySyncViewModel(
-                authManager: authManager,
-                controller: historyController
-            )
+            wrappedValue: HealthHistorySyncViewModel(controller: historyController)
         )
 
         if !isTestHost && !isSyntheticQA {

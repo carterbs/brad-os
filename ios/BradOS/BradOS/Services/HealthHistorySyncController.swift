@@ -2,9 +2,14 @@ import Combine
 import Foundation
 import BradOSCore
 
-/// Owns the resumable Apple Health history coordinator for the signed-in owner.
+/// Owns the resumable Apple Health history coordinator for the fixed
+/// single-owner BradOS namespace. Network access uses the app's App Check
+/// credential; each device still opts in through preview and cloud sync consent.
 @MainActor
 final class HealthHistorySyncController: ObservableObject {
+    /// Stable internal coordinator key so reinstall/lifecycle changes do not
+    /// churn the persisted single-owner namespace.
+    static let coordinatorOwnerKey = "default-user"
 
     @Published private(set) var localState: HealthHistorySyncState
     @Published private(set) var serverStatus: HealthHistorySyncStatus?
@@ -13,41 +18,26 @@ final class HealthHistorySyncController: ObservableObject {
     @Published private(set) var isRefreshing = false
     @Published var error: String?
     @Published var serverIssue: String?
-    @Published private(set) var accountUid: String?
     @Published private(set) var isSyntheticQA = false
 
     private let healthKitManager: HealthKitManager
-    private let authManager: HealthSyncAuthManager
     private let apiClient: any HealthHistoryAPIProviding
     private let store: HealthHistoryStateStoring
     private var coordinator: HealthHistorySyncCoordinator?
     private var syncTask: Task<Void, Never>?
-    private var cancellables: Set<AnyCancellable> = []
 
     init(
         healthKitManager: HealthKitManager,
-        authManager: HealthSyncAuthManager,
         apiClient: any HealthHistoryAPIProviding = APIClient.shared,
         store: HealthHistoryStateStoring? = nil
     ) {
         self.healthKitManager = healthKitManager
-        self.authManager = authManager
         self.apiClient = apiClient
         self.store = store ?? (SyntheticQAConfiguration.isEnabled
             ? InMemoryHealthHistoryStateStoreForQA()
             : HealthHistoryFileStateStore())
-        self.localState = HealthHistorySyncState(accountUid: authManager.uid)
-        self.accountUid = authManager.uid
+        self.localState = HealthHistorySyncState(accountUid: Self.coordinatorOwnerKey)
         self.isSyntheticQA = SyntheticQAConfiguration.isEnabled
-
-        authManager.$uid
-            .removeDuplicates()
-            .sink { [weak self] uid in
-                Task { @MainActor [weak self] in
-                    await self?.bindAccount(uid: uid)
-                }
-            }
-            .store(in: &cancellables)
     }
 
     var reportingTimeZoneLabel: String {
@@ -79,35 +69,23 @@ final class HealthHistorySyncController: ObservableObject {
         error ?? localState.lastError ?? serverIssue
     }
 
-    func bindAccount(uid: String?) async {
-        if accountUid == uid, coordinator != nil || uid == nil || isSyntheticQA {
-            if uid != nil { await refreshAll() }
-            return
-        }
-        if let coordinator {
-            await coordinator.signOut()
-        }
-        syncTask?.cancel()
-        syncTask = nil
-        accountUid = uid
-        preview = nil
-        error = nil
+    func start() async {
         if isSyntheticQA {
             coordinator = nil
-            let state = HealthHistorySyncState(accountUid: uid)
-            localState = state
-            await refreshServerStatus()
+            if localState.accountUid != Self.coordinatorOwnerKey {
+                localState = HealthHistorySyncState(accountUid: Self.coordinatorOwnerKey)
+            }
+            await refreshAll()
             return
         }
-        guard let uid, !uid.isEmpty else {
-            coordinator = nil
-            localState = HealthHistorySyncState(accountUid: nil)
-            serverStatus = nil
-            serverIssue = nil
+        if coordinator != nil {
+            await refreshAll()
             return
         }
+        preview = nil
+        error = nil
         let created = HealthHistorySyncCoordinator(
-            accountUid: uid,
+            accountUid: Self.coordinatorOwnerKey,
             dataSource: healthKitManager.makeHistoryReader(),
             transport: HealthHistoryAPITransport(client: apiClient),
             store: store
@@ -131,13 +109,10 @@ final class HealthHistorySyncController: ObservableObject {
     func refreshLocalState() async {
         if let coordinator {
             localState = await coordinator.stateSnapshot()
-        } else if isSyntheticQA {
-            localState = HealthHistorySyncState(accountUid: accountUid)
         }
     }
 
     func refreshServerStatus() async {
-        guard accountUid != nil else { return }
         isRefreshing = true
         defer { isRefreshing = false }
         do {
@@ -153,8 +128,8 @@ final class HealthHistorySyncController: ObservableObject {
             case .healthSyncNotConfigured:
                 serverStatus = nil
                 serverIssue = "Apple Health history is not configured on this server. Legacy sync remains available."
-            case .authRequired, .accountNotAllowed, .forbidden:
-                serverIssue = "Sign in with the provisioned owner account to use Apple Health history."
+            case .forbidden:
+                serverIssue = "Apple Health history request was not authorized by App Check."
             default:
                 if serverStatus == nil {
                     serverIssue = apiError.localizedDescription
@@ -178,7 +153,7 @@ final class HealthHistorySyncController: ObservableObject {
             }
             _ = try await healthKitManager.requestHistoryAuthorization()
             guard let coordinator else {
-                error = "Sign in with the provisioned owner account first"
+                error = "Apple Health history sync is not ready on this device."
                 return
             }
             preview = try await coordinator.preparePreview()
@@ -211,7 +186,7 @@ final class HealthHistorySyncController: ObservableObject {
             return
         }
         guard let coordinator else {
-            error = "Sign in with the provisioned owner account first"
+            error = "Apple Health history sync is not ready on this device."
             return
         }
         isSyncing = true

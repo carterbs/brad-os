@@ -1,12 +1,13 @@
 /**
  * Firestore persistence for Apple Health history.
  *
- * Collections (under the environment-aware users collection, doc = verified UID):
- * - users/{uid}/healthDailyMovement/{YYYY-MM-DD}
- * - users/{uid}/healthImportedWorkouts/{HealthKit UUID}
- * - users/{uid}/healthDiscreteMeasurements/{recordType_sampleId}
- * - users/{uid}/healthOvernightVitals/{wakeDate}
- * - users/{uid}/healthHistorySyncState/state
+ * Collections (under the environment-aware users collection, doc = fixed
+ * single-owner identity `default-user`):
+ * - users/default-user/healthDailyMovement/{YYYY-MM-DD}
+ * - users/default-user/healthImportedWorkouts/{HealthKit UUID}
+ * - users/default-user/healthDiscreteMeasurements/{recordType_sampleId}
+ * - users/default-user/healthOvernightVitals/{wakeDate}
+ * - users/default-user/healthHistorySyncState/state
  */
 
 import { randomUUID } from 'node:crypto';
@@ -337,14 +338,14 @@ export async function commitHealthHistoryBatch(
       throw new AppError(
         409,
         'NOT_ENROLLED',
-        'Enroll this account before writing Apple Health history'
+        'Enroll this single-owner namespace before writing Apple Health history'
       );
     }
     if (state.deletionPending) {
       throw new AppError(
         409,
         'DELETION_PENDING',
-        'Data deletion is pending for this account'
+        'Data deletion is pending for this single-owner namespace'
       );
     }
     if (state.generation !== input.generation) {
@@ -665,7 +666,7 @@ export async function disconnectHealthHistory(
     const snapshot = await transaction.get(stateRef);
     const state = snapshot.exists ? readState(snapshot.data()) : null;
     if (state === null) {
-      throw new AppError(409, 'NOT_ENROLLED', 'This account is not enrolled');
+      throw new AppError(409, 'NOT_ENROLLED', 'This single-owner namespace is not enrolled');
     }
     if (state.deletionPending) {
       throw new AppError(
@@ -713,7 +714,7 @@ async function beginDeletion(
     const snapshot = await transaction.get(stateRef);
     const state = snapshot.exists ? readState(snapshot.data()) : null;
     if (state === null) {
-      throw new AppError(409, 'NOT_ENROLLED', 'This account is not enrolled');
+      throw new AppError(409, 'NOT_ENROLLED', 'This single-owner namespace is not enrolled');
     }
     if (state.deletionPending) {
       if (state.generation !== generation) {
