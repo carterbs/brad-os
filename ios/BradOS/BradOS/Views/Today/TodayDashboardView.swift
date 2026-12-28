@@ -35,20 +35,14 @@ struct TodayDashboardView: View {
             .background(AuroraBackground().ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
             .refreshable {
-                await viewModel.loadDashboard(forceRefreshIntervals: true)
-                await training.refreshSummary()
-                await healthKitManager.refresh()
-                lastLoadTime = Date()
+                // Updating Today can cancel SwiftUI's refresh task mid-request.
+                // Let this user-initiated load finish and await it for the spinner.
+                await Task { @MainActor in
+                    await loadToday(forceRefreshIntervals: true)
+                }.value
             }
             .task {
-                await viewModel.loadDashboard()
-                await training.refreshSummary()
-                lastLoadTime = Date()
-                // Keep refreshing HealthKit for users who have already completed setup.
-                if healthKitManager.isHealthDataAvailable
-                    && healthKitManager.hasCompletedAuthorizationRequest {
-                    await healthKitManager.refresh()
-                }
+                await loadToday(forceRefreshIntervals: false)
             }
             .onChange(of: appState.isShowingLiftingContext) { _, showing in
                 if !showing {
@@ -82,6 +76,15 @@ struct TodayDashboardView: View {
                     lastLoadTime = Date()
                 }
             }
+        }
+    }
+
+    private func loadToday(forceRefreshIntervals: Bool) async {
+        await viewModel.loadDashboard(forceRefreshIntervals: forceRefreshIntervals)
+        await training.refreshSummary()
+        lastLoadTime = Date()
+        if healthKitManager.isHealthDataAvailable && healthKitManager.hasCompletedAuthorizationRequest {
+            await healthKitManager.refresh()
         }
     }
 

@@ -46,7 +46,7 @@ extension APIClient: CompletedWorkoutSetCorrectionClient {
         endDate: String,
         forceRefresh: Bool
     ) async throws -> IntervalsPlannedRidesResponse {
-        try await get(
+        let plan: IntervalsPlannedRidesResponse = try await get(
             "/cycling/planned-rides",
             queryItems: [
                 URLQueryItem(name: "startDate", value: startDate),
@@ -55,6 +55,10 @@ extension APIClient: CompletedWorkoutSetCorrectionClient {
             ],
             cacheTTL: forceRefresh ? nil : CacheTTL.short
         )
+        if forceRefresh {
+            invalidateCache(matching: "/cycling/planned-rides")
+        }
+        return plan
     }
 
     func confirmIntervalsPlannedRide(

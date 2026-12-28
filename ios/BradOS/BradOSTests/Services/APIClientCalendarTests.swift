@@ -7,12 +7,13 @@ import BradOSCore
 struct APIClientCalendarTests {
     /// Helper to create a URLSession with MockURLProtocol for testing
     private func makeTestAPIClient(
+        path: String = "/calendar",
         handler: @escaping (URLRequest) throws -> (HTTPURLResponse, Data)
     ) -> APIClient {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [MockURLProtocol.self]
 
-        MockURLProtocol.setHandler(forPathPrefix: "/calendar", handler: handler)
+        MockURLProtocol.setHandler(forPathPrefix: path, handler: handler)
 
         let session = URLSession(configuration: config)
         return APIClient(configuration: .init(baseURL: URL(string: "http://test.local")!), session: session)
@@ -53,6 +54,30 @@ struct APIClientCalendarTests {
             fatalError("Failed to encode test response")
         }
         return data
+    }
+
+    @Test("Returning to Today after a pull cannot restore the pre-refresh ride cache")
+    func forcedRideRefreshInvalidatesOldPlan() async throws {
+        var refreshed = false
+        let client = makeTestAPIClient(path: "/cycling/planned-rides") { request in
+            let url = try #require(request.url)
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+            if query?.first(where: { $0.name == "refresh" })?.value == "true" {
+                refreshed = true
+            }
+            let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+            return (response, encodeResponse([
+                "status": "connected", "events": [], "isStale": false, "message": refreshed ? "new" : "old"
+            ]))
+        }
+        func load(_ force: Bool) async throws -> String {
+            try await client.getIntervalsPlannedRides(
+                startDate: "2026-01-01", endDate: "2026-01-14", forceRefresh: force
+            ).message
+        }
+        #expect(try await load(false) == "old")
+        #expect(try await load(true) == "new")
+        #expect(try await load(false) == "new")
     }
 
     // MARK: - Query Parameter Tests
