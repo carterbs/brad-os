@@ -43,25 +43,38 @@ async function rideData(
     ])
   );
   const external = new Map<string, string>();
-  const sessions = rides.map((r): Session => {
-    const id = 'ride-' + r.id;
-    if (r.stravaId !== undefined) external.set(String(r.stravaId), id);
+  // Legacy imports can have several document IDs for one Strava activity.
+  // Prefer the same representative even if Firestore returns ties in another order.
+  const aliases = new Map<string, string>();
+  const byStravaId = new Map<number, string>();
+  const sessions: Session[] = [];
+  for (const r of rides.sort((a, b) => a.id.localeCompare(b.id))) {
+    if (r.durationMinutes <= 0) continue;
+    const previous =
+      r.stravaId === undefined ? undefined : byStravaId.get(r.stravaId);
+    const id = previous ?? 'ride-' + r.id;
+    aliases.set(r.id, id);
+    if (r.stravaId !== undefined) {
+      byStravaId.set(r.stravaId, id);
+      external.set(String(r.stravaId), id);
+    }
     const intervals = r.sourceIdentities?.['intervals'];
     if (intervals !== undefined) external.set(intervals, id);
-    return {
+    if (previous !== undefined) continue;
+    sessions.push({
       id,
       kind: 'ride',
       name: r.name ?? 'Ride',
       date: dayAt(new Date(r.date)),
       time: r.date,
       minutes: r.durationMinutes,
-    };
-  });
+    });
+  }
   const plans = Array.from(byId.values(), (p): TrainingPlan => {
     const confirmation = stored.confirmations[p.providerId];
     const confirmedId =
       confirmation?.eventDate === p.date
-        ? 'ride-' + confirmation.activityId
+        ? aliases.get(confirmation.activityId)
         : external.get(p.pairedActivityId ?? '');
     return {
       id: p.providerId,

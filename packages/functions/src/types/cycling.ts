@@ -71,7 +71,7 @@ export type CyclingActivityImport = Omit<CyclingActivity, 'id' | 'sourceIdentiti
 export type CyclingActivityUpdate = Partial<
   Pick<
     CyclingActivity,
-    'ef' | 'peak5MinPower' | 'peak20MinPower' | 'hrCompleteness'
+    'name' | 'ef' | 'peak5MinPower' | 'peak20MinPower' | 'hrCompleteness'
   >
 >;
 

@@ -26,22 +26,31 @@ async function accessToken(): Promise<string> {
 async function refreshRides(from: string): Promise<void> {
   const token = await accessToken();
   const ftp = await stored.getCurrentFTP(user);
-  const current = new Map(
-    (await stored.getCyclingActivities(user)).map((r) => [r.stravaId, r])
-  );
+  const current = await stored.getCyclingActivities(user);
   for (let page = 1; page <= 10; page++) {
     const activities = await strava.fetchStravaActivities(token, page, 200);
     for (const item of strava.filterCyclingActivities(activities)) {
       const day = dayAt(new Date(item.start_date));
       if (day < from || item.moving_time < 30) continue;
-      const previous = current.get(item.id);
+      const existing = current.filter((ride) => ride.stravaId === item.id);
+      // Name backfills don't need to recreate ride identities, streams or metrics.
+      // On conflicting facts keep the repository's normal identity checks.
       if (
-        previous &&
-        previous.name === item.name &&
-        previous.date === item.start_date &&
-        previous.durationMinutes === Math.round(item.moving_time / 60)
-      )
+        existing.length &&
+        existing.every(
+          (ride) =>
+            ride.date === item.start_date &&
+            ride.durationMinutes === Math.round(item.moving_time / 60)
+        )
+      ) {
+        const name = item.name?.trim().slice(0, 256);
+        for (const ride of existing) {
+          if (!name || ride.name === name) continue;
+          if (!(await stored.updateCyclingActivity(user, ride.id, { name })))
+            throw new Error('Ride changed during reconciliation');
+        }
         continue;
+      }
       const ride = strava.processStravaActivity(item, ftp?.value ?? 200, user);
       await stored.createCyclingActivity(user, ride);
     }
@@ -60,12 +69,11 @@ export async function reconcileTraining(now: Date): Promise<string> {
   const through = deadline(now);
   const previous = await repository.verifiedThrough();
   const today = dayAt(now);
-  let start =
-    !previous
-      ? offsetDay(today, -185)
-      : previous < offsetDay(today, -14)
-        ? previous
-        : offsetDay(today, -14);
+  let start = !previous
+    ? offsetDay(today, -185)
+    : previous < offsetDay(today, -14)
+      ? previous
+      : offsetDay(today, -14);
   const end = offsetDay(today, 14);
   const from = start;
   while (start <= end) {

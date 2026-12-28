@@ -58,3 +58,26 @@ it('links a stored ride to exactly the same event on Today and in history', asyn
   expect(history.summary.current).toBe(1);
   expect(mocks.rides).toHaveBeenCalledWith('default-user');
 });
+
+it('credits a repeated Strava ID once, ignores empty recordings and preserves distinct rides', async () => {
+  const ride = {
+    date: '2025-06-19T11:00:00Z',
+    name: 'Tempo',
+    durationMinutes: 30,
+  };
+  mocks.history.mockResolvedValue([]);
+  mocks.rides.mockResolvedValue([
+    { ...ride, id: 'a', stravaId: 91 },
+    { ...ride, id: 'b', stravaId: 91 },
+    { ...ride, id: 'c', stravaId: 92, durationMinutes: 0 },
+    { ...ride, id: 'd', stravaId: 93 },
+    { ...ride, id: 'e' },
+  ]);
+  const history = await readTraining();
+  expect(history.entries.map((e) => e.id)).toEqual([
+    'ride-a',
+    'ride-d',
+    'ride-e',
+  ]);
+  expect(history.summary.current).toBe(3);
+});

@@ -875,7 +875,7 @@ export async function updateCyclingActivity(
   updates: Partial<
     Pick<
       CyclingActivity,
-      'ef' | 'peak5MinPower' | 'peak20MinPower' | 'hrCompleteness'
+      'name' | 'ef' | 'peak5MinPower' | 'peak20MinPower' | 'hrCompleteness'
     >
   >
 ): Promise<boolean> {
