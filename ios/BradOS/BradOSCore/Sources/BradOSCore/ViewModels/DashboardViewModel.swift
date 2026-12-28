@@ -292,14 +292,18 @@ public class DashboardViewModel: ObservableObject {
             intervalsPlan = loaded
             intervalsPlanError = nil
             rideConfirmationError = nil
-        } catch let apiError as APIError {
-            guard requestID == intervalsRequestID else { return }
-            intervalsPlan = nil
-            intervalsPlanError = apiError
         } catch {
-            guard requestID == intervalsRequestID else { return }
-            intervalsPlan = nil
-            intervalsPlanError = APIError.network(error)
+            guard requestID == intervalsRequestID, !Task.isCancelled, !(error is CancellationError) else { return }
+            intervalsPlanError = error as? APIError ?? .network(error)
+            if let prior = intervalsPlan, prior.status == .connected {
+                intervalsPlan = IntervalsPlannedRidesResponse(
+                    status: .unavailable,
+                    events: prior.events,
+                    lastSuccessfulAt: prior.lastSuccessfulAt,
+                    isStale: true,
+                    message: "Couldn’t refresh Intervals.icu. Pull down to try again."
+                )
+            }
         }
     }
 

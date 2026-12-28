@@ -4,6 +4,54 @@ import Testing
 @Suite("DashboardViewModel")
 struct DashboardViewModelTests {
 
+    @Test("An interrupted ride request keeps the current plan without reporting a connection failure")
+    @MainActor
+    func cancelledRideRefresh() async {
+        let mock = MockAPIClient()
+        let today = dashboardDate("2026-03-08", timeZone: .current)
+        mock.mockIntervalsPlan = dashboardPlan(events: [dashboardRide(id: "ride", date: "2026-03-09")])
+        let vm = DashboardViewModel(apiClient: mock)
+        await vm.loadDashboard(date: today)
+
+        mock.shouldFail = true
+        mock.mockError = .network(URLError(.cancelled))
+        let refresh = Task { @MainActor in await vm.refreshIntervalsPlan() }
+        refresh.cancel()
+        await refresh.value
+
+        #expect(vm.nextScheduleRides.map(\.id) == ["ride"])
+        #expect(vm.intervalsPlanError == nil)
+        #expect(vm.nextScheduleStatusMessage == nil)
+        #expect(!vm.isLoadingIntervalsPlan)
+    }
+
+    @Test("A failed refresh shows the prior ride as stale until the next successful pull")
+    @MainActor
+    func rideRefreshRecovery() async {
+        let mock = MockAPIClient()
+        let today = dashboardDate("2026-03-08", timeZone: .current)
+        mock.mockIntervalsPlan = dashboardPlan(events: [dashboardRide(id: "old", date: "2026-03-09")])
+        let vm = DashboardViewModel(apiClient: mock)
+        await vm.loadDashboard(date: today)
+
+        mock.shouldFail = true
+        mock.mockError = .network(URLError(.timedOut))
+        await vm.refreshIntervalsPlan()
+        #expect(vm.nextScheduleRides.map(\.id) == ["old"])
+        #expect(vm.intervalsPlan?.lastSuccessfulAt == mock.mockIntervalsPlan.lastSuccessfulAt)
+        #expect(vm.intervalsPlan?.isStale == true)
+        #expect(vm.nextScheduleStatusMessage != nil)
+        #expect(!vm.showsRestToday)
+
+        mock.shouldFail = false
+        mock.mockIntervalsPlan = dashboardPlan(events: [dashboardRide(id: "new", date: "2026-03-10")])
+        await vm.loadDashboard(date: today, forceRefreshIntervals: true)
+        #expect(mock.capturedIntervalsPlanRequests.last?.forceRefresh == true)
+        #expect(vm.nextScheduleRides.map(\.id) == ["new"])
+        #expect(vm.nextScheduleStatusMessage == nil)
+        #expect(vm.intervalsPlan?.isStale == false)
+    }
+
     @Test("Dashboard shows only today's calendar activities with completion intact")
     @MainActor
     func loadsTodayActivities() async {
