@@ -413,3 +413,21 @@ by setting an environment variable or building a GPT candidate from current sour
 See [Cloud Run rollback](../ops/cloud-run-rollback.md). Rollback restores both the
 last known-good Cloud Run revision and its pinned Hosting release. Firestore schemas are
 unchanged, so data rollback is required only for demonstrated corruption.
+
+## Training consistency
+
+After deploying the API, configure a daily Cloud Scheduler HTTP POST to
+`$CLOUD_RUN_SERVICE_URL/internal/tasks/prod/training-reconcile` at `0 6 * * *` in
+`TRAINING_TIME_ZONE` (default `America/New_York`). Use the existing
+`STRAVA_TASK_OIDC_SERVICE_ACCOUNT` and the exact `STRAVA_TASK_OIDC_AUDIENCE`
+service URL, with retries for failed requests. Use the dev route only with
+the corresponding dev integration credentials. The task requires a configured
+Intervals.icu key, connected Strava account and token refresh credentials.
+
+Run once after deployment. The first run reads 185 days of history in bounded
+calendar requests. Subsequent runs revisit 14 days, extend back across outages
+and look ahead 14 days. Check that the task returns a successful
+`verifiedThrough` and that `brados training consistency` agrees. After 6 a.m.
+Sunday the verified date should be Friday. If either provider fails, existing
+unverified rides stay pending with “Sync delayed” until a successful retry.
+Webhooks can still correct an earlier result. Do not advance verification by hand.

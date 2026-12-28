@@ -119,6 +119,20 @@ struct HealthView: View {
             SectionHeader(title: "Health Metrics")
 
             VStack(spacing: 0) {
+                NavigationLink(destination: TrainingConsistencyView()) {
+                    HealthMetricHistoryRow(
+                        title: "Training consistency",
+                        subtitle: "Streak, adherence and activity calendar",
+                        iconName: "calendar.badge.checkmark",
+                        iconColor: Theme.interactivePrimary
+                    )
+                }
+                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("health.trainingConsistency")
+
+                rowDivider
+
                 NavigationLink(destination: HealthMetricHistoryView(.hrv)) {
                     HealthMetricHistoryRow(
                         title: "HRV History",

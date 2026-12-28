@@ -31,6 +31,7 @@ export interface CyclingActivityIdentityEvidence {
  * A cycling activity synced from Strava.
  */
 export interface CyclingActivity {
+  name?: string;
   id: string;
   /** Legacy Strava identifier. Non-Strava activities do not have one. */
   stravaId?: number;

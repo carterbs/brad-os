@@ -1,3 +1,4 @@
+import { archiveCalendar, autoLink } from './training-history.service.js';
 import type { Firestore } from 'firebase-admin/firestore';
 import { getFirestoreDb } from '../firebase.js';
 import { MesocycleService } from './mesocycle.service.js';
@@ -103,7 +104,10 @@ export function getCalendarService(): CalendarService {
 
 export function getIntervalsCalendarService(): IntervalsCalendarService {
   if (!intervalsCalendarService) {
-    intervalsCalendarService = new IntervalsCalendarService(getFirestoreDb());
+    intervalsCalendarService = new IntervalsCalendarService(getFirestoreDb(), {
+      archive: archiveCalendar,
+      autoLink,
+    });
   }
   return intervalsCalendarService;
 }

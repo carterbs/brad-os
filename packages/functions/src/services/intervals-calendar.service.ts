@@ -36,9 +36,12 @@ interface ProviderEvent {
   start_date_local?: unknown;
   name?: unknown;
   moving_time?: unknown;
+  paired_activity_id?: unknown;
 }
 
 interface Dependencies {
+  archive?: (user: string, cache: IntervalsCalendarCache) => Promise<void>;
+  autoLink?: (user: string, events: IntervalsPlannedRide[]) => Promise<IntervalsPlannedRide[]>;
   fetcher: typeof fetch;
   now: () => Date;
   repository: IntervalsCalendarRepositoryProtocol;
@@ -85,8 +88,20 @@ function normalizedProviderEvent(event: ProviderEvent): IntervalsPlannedRide | n
     date,
     title: title || 'Planned ride',
     activityType: event.type,
+    ...(typeof event.paired_activity_id === 'string' || Number.isSafeInteger(event.paired_activity_id)
+      ? { pairedActivityId: String(event.paired_activity_id) }
+      : {}),
     ...(durationMinutes === undefined ? {} : { durationMinutes }),
   };
+}
+
+function incompleteEvent(value: unknown): boolean {
+  if (value === null || typeof value !== 'object') return true;
+  const event: ProviderEvent = value;
+  if (typeof event.category !== 'string') return true;
+  if (event.category !== 'WORKOUT') return false;
+  if (typeof event.type !== 'string') return true;
+  return RIDE_TYPES.has(event.type) && normalizedProviderEvent(event) === null;
 }
 
 function sanitizedMessage(status: Exclude<IntervalsCalendarStatus, 'connected'>): string {
@@ -118,6 +133,8 @@ export class IntervalsCalendarService {
   constructor(db: Firestore, dependencies: Partial<Dependencies> = {}) {
     const activities = new CyclingActivityRepository(db);
     this.dependencies = {
+      archive: dependencies.archive,
+      autoLink: dependencies.autoLink,
       fetcher: dependencies.fetcher ?? fetch,
       now: dependencies.now ?? (() => new Date()),
       repository: dependencies.repository ?? new IntervalsCalendarRepository(db),
@@ -155,7 +172,7 @@ export class IntervalsCalendarService {
     url.searchParams.set('newest', endDate);
     url.searchParams.set('category', 'WORKOUT');
     url.searchParams.set('limit', '100');
-    url.searchParams.set('fields', 'id,category,type,start_date_local,name,moving_time');
+    url.searchParams.set('fields', 'id,category,type,start_date_local,name,moving_time,paired_activity_id');
     try {
       const response = await this.dependencies.fetcher(url, {
         method: 'GET',
@@ -172,7 +189,7 @@ export class IntervalsCalendarService {
         return await this.fallback(status, cache, matchingCache, cacheAge, stored.confirmations, userId);
       }
       const raw: unknown = await response.json();
-      if (!Array.isArray(raw)) {
+      if (!Array.isArray(raw) || raw.length >= 100 || raw.some(incompleteEvent)) {
         return await this.fallback('unavailable', cache, matchingCache, cacheAge, stored.confirmations, userId);
       }
       const events = raw
@@ -181,12 +198,16 @@ export class IntervalsCalendarService {
         .filter((event): event is IntervalsPlannedRide => event !== null)
         .filter((event) => event.date >= startDate && event.date <= endDate)
         .sort((left, right) => left.date.localeCompare(right.date) || left.providerId.localeCompare(right.providerId));
+      if (new Set(events.map((event) => event.providerId)).size !== events.length) {
+        return await this.fallback('unavailable', cache, matchingCache, cacheAge, stored.confirmations, userId);
+      }
       const freshCache: IntervalsCalendarCache = {
         startDate,
         endDate,
         fetchedAt: now.toISOString(),
         events,
       };
+      await this.dependencies.archive?.(userId, freshCache);
       await this.dependencies.repository.saveSnapshot(userId, freshCache);
       if (cache !== null) {
         const currentProviderIds = new Set(events.map((event) => event.providerId));
@@ -274,7 +295,7 @@ export class IntervalsCalendarService {
     }
     return {
       status,
-      events,
+      events: (await this.dependencies.autoLink?.(userId, events)) ?? events,
       lastSuccessfulAt: cache.fetchedAt,
       isStale,
       message,

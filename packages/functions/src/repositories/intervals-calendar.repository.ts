@@ -10,7 +10,7 @@ import type {
 import { ConflictError } from '../types/errors.js';
 import { isRecord, readString } from './firestore-type-guards.js';
 
-function parseRide(value: unknown): IntervalsPlannedRide | null {
+export function parseRide(value: unknown): IntervalsPlannedRide | null {
   if (!isRecord(value)) return null;
   const providerId = readString(value, 'providerId');
   const date = readString(value, 'date');
@@ -26,6 +26,7 @@ function parseRide(value: unknown): IntervalsPlannedRide | null {
     date,
     title,
     activityType,
+    ...(typeof value['pairedActivityId'] === 'string' ? { pairedActivityId: value['pairedActivityId'] } : {}),
     ...(typeof durationMinutes === 'number' && Number.isInteger(durationMinutes)
       ? { durationMinutes }
       : {}),

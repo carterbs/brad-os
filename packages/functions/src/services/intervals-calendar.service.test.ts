@@ -123,6 +123,15 @@ describe('IntervalsCalendarService', () => {
     expect(JSON.stringify(result)).not.toContain('Not returned to the app');
   });
 
+  it('rejects incomplete or duplicate ride data before replacing the schedule', async () => {
+    for (const body of [[providerEvent({ id: null })], [providerEvent(), providerEvent()], Array(100).fill(providerEvent())]) {
+      const { service, repository } = createService({ fetcher: async () => response(body) });
+      const result = await inProd(() => service.getPlannedRides('default-user', '2026-12-24', '2027-01-06', true));
+      expect(result.status).toBe('unavailable');
+      expect(repository.state.cache).toBeNull();
+    }
+  });
+
   it('keeps local date bounds stable across midnight and daylight-saving dates', async () => {
     const fetcher = vi.fn<typeof fetch>(async () => response([]));
     const { service } = createService({ fetcher });

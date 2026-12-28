@@ -17,6 +17,7 @@ import {
 } from '../services/strava-task.service.js';
 import { runWithEnvironment } from '../runtime/environment-context.js';
 import { logger } from '../runtime/logger.js';
+import { reconcileTraining } from '../services/training-reconcile.service.js';
 import { processStravaActivityEvent } from './strava-webhook.js';
 
 const TAG = '[Internal Tasks]';
@@ -153,6 +154,21 @@ app.post(
       });
     }
   )
+);
+
+app.post(
+  '/:environment/training-reconcile',
+  asyncHandler(async (req, res): Promise<void> => {
+    const environment = stravaTaskEnvironmentSchema.safeParse(req.params['environment']);
+    if (!environment.success) {
+      res.sendStatus(404);
+      return;
+    }
+    const verifiedThrough = await runWithEnvironment(environment.data, () =>
+      reconcileTraining(new Date())
+    );
+    res.json({ success: true, data: { verifiedThrough } });
+  })
 );
 
 app.use(errorHandler);

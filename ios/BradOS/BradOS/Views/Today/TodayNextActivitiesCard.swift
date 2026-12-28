@@ -11,9 +11,7 @@ struct TodayNextActivitiesCard: View {
     let isCalendarStale: Bool
     let lastSuccessfulAt: Date?
     let statusMessage: String?
-    let localRideActivities: [CalendarActivity]
     let onWorkoutTap: (String) -> Void
-    let onConfirmRide: (String, String) -> Void
 
     private var isCalendarReady: Bool {
         calendarStatus == .connected && !isCalendarStale
@@ -116,9 +114,6 @@ struct TodayNextActivitiesCard: View {
 
     @ViewBuilder
     private func rideRow(_ ride: IntervalsPlannedRide) -> some View {
-        let matchingRides = localRideActivities.filter { activity in
-            activity.type == .cycling && activity.id.hasPrefix("cycling-")
-        }
         HStack(alignment: .top, spacing: Theme.Spacing.space3) {
             Image(systemName: "figure.outdoor.cycle")
                 .foregroundStyle(Theme.cycling)
@@ -131,20 +126,7 @@ struct TodayNextActivitiesCard: View {
                     .font(.caption)
                     .foregroundStyle(Theme.textSecondary)
                 if dateLabel == "Today" {
-                    if isCalendarReady && !matchingRides.isEmpty {
-                        Menu("Link recorded ride") {
-                            ForEach(matchingRides) { activity in
-                                Button(rideActivityLabel(activity)) {
-                                    let id = String(activity.id.dropFirst("cycling-".count))
-                                    onConfirmRide(ride.providerId, id)
-                                }
-                                .accessibilityIdentifier("today.linkRide.\(ride.providerId).\(activity.id)")
-                            }
-                        }
-                        .font(.callout.weight(.semibold))
-                        .foregroundStyle(Theme.interactivePrimary)
-                        .accessibilityIdentifier("today.linkRide.\(ride.providerId)")
-                    } else if isCalendarReady {
+                    if isCalendarReady {
                         Text("Waiting for ride to sync")
                             .font(.caption)
                             .foregroundStyle(Theme.textSecondary)
@@ -162,14 +144,6 @@ struct TodayNextActivitiesCard: View {
     private func rideDuration(_ ride: IntervalsPlannedRide) -> String {
         guard let minutes = ride.durationMinutes else { return ride.activityType }
         return "\(ride.activityType) · \(minutes) min"
-    }
-
-    private func rideActivityLabel(_ activity: CalendarActivity) -> String {
-        let name = activity.summary.cyclingType ?? "Recorded ride"
-        if let minutes = activity.summary.durationMinutes {
-            return "\(name) · \(minutes) min"
-        }
-        return name
     }
 
     private func relativeFreshness(_ date: Date) -> String {

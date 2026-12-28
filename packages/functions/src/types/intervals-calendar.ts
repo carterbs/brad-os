@@ -13,7 +13,8 @@ export interface IntervalsPlannedRide {
   title: string;
   activityType: string;
   durationMinutes?: number;
-  /** Present only after the user explicitly linked this event to a canonical BradOS ride. */
+  pairedActivityId?: string;
+  /** Canonical BradOS ride linked automatically or by an earlier confirmation. */
   confirmedActivityId?: string;
 }
 
