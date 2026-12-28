@@ -51,6 +51,80 @@ struct WatchWorkoutControllerTests {
         #expect(state.workoutElapsedState?.status == .ended)
     }
 
+    @Test func watchCompletionRequiresEveryExerciseToBeFinished() async throws {
+        let session = TestWatchWorkoutSession()
+        let controller = WatchWorkoutController(defaults: try makeDefaults(), session: session)
+        let api = MockAPIClient()
+        var workout = makeWorkout()
+        workout.exercises = [
+            exercise(id: "bench", status: .completed),
+            exercise(id: "row", status: .pending)
+        ]
+        controller.sendWorkoutContext(from: workout)
+        api.mockWorkout = workout
+
+        let earlyReply = await controller.workoutCompletionReply(for: workout.id, apiClient: api)
+        #expect(earlyReply["success"] as? Bool == false)
+        #expect(api.mockWorkout?.status == .inProgress)
+
+        workout.exercises?[1] = exercise(id: "row", status: .completed)
+        api.mockWorkout = workout
+        #expect(controller.beginSetWrite(workoutId: workout.id, itemId: "row-set"))
+        let inFlightReply = await controller.workoutCompletionReply(for: workout.id, apiClient: api)
+        #expect(inFlightReply["success"] as? Bool == false)
+        #expect(api.mockWorkout?.status == .inProgress)
+        controller.endSetWrite(workoutId: workout.id, itemId: "row-set")
+
+        let reply = await controller.workoutCompletionReply(for: workout.id, apiClient: api)
+        #expect(reply["success"] as? Bool == true)
+        #expect(api.mockWorkout?.status == .completed)
+        #expect(controller.completedWorkout?.id == workout.id)
+        let stateData = try #require(reply[WCMessageKey.applicationState] as? Data)
+        let state = try JSONDecoder().decode(WorkoutApplicationContext.self, from: stateData)
+        #expect(state.workoutElapsedState?.status == .ended)
+    }
+
+    @Test func failedWatchCompletionLeavesTheWorkoutActiveForRetry() async throws {
+        let controller = WatchWorkoutController(defaults: try makeDefaults(), session: TestWatchWorkoutSession())
+        let api = MockAPIClient()
+        var workout = makeWorkout()
+        workout.exercises = [exercise(id: "bench", status: .completed)]
+        controller.sendWorkoutContext(from: workout)
+        api.mockWorkout = workout
+        api.shouldFail = true
+
+        let failedReply = await controller.workoutCompletionReply(for: workout.id, apiClient: api)
+        #expect(failedReply["success"] as? Bool == false)
+        #expect(api.mockWorkout?.status == .inProgress)
+        #expect(controller.completedWorkout == nil)
+
+        api.shouldFail = false
+        let retry = await controller.workoutCompletionReply(for: workout.id, apiClient: api)
+        #expect(retry["success"] as? Bool == true)
+        let duplicate = await controller.workoutCompletionReply(for: workout.id, apiClient: api)
+        #expect(duplicate["success"] as? Bool == true)
+    }
+
+    private func exercise(id: String, status: SetStatus) -> WorkoutExercise {
+        let set = WorkoutSet(
+            id: "\(id)-set",
+            workoutId: "workout",
+            exerciseId: id,
+            setNumber: 1,
+            targetReps: 10,
+            targetWeight: 100,
+            status: status
+        )
+        return WorkoutExercise(
+            exerciseId: id,
+            exerciseName: id,
+            sets: [set],
+            totalSets: 1,
+            completedSets: status == .completed ? 1 : 0,
+            restSeconds: 90
+        )
+    }
+
     private func makeWorkout() -> Workout {
         Workout(
             id: "workout",

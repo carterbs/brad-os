@@ -14,9 +14,24 @@ struct WorkoutView: View {
                 WaitingView()
             }
 
-            if workoutManager.restTimerActive {
+            if workoutManager.restTimerActive,
+               !workoutManager.canCompleteWorkout,
+               workoutManager.workoutElapsedState?.isActive != false {
                 RestTimerOverlayWatch()
                     .environmentObject(workoutManager)
+            }
+        }
+        .alert(
+            "Couldn’t Complete Workout",
+            isPresented: Binding(
+                get: { workoutManager.workoutCompletionError != nil },
+                set: { if !$0 { workoutManager.workoutCompletionError = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            if let message = workoutManager.workoutCompletionError {
+                Text(message)
             }
         }
         .onAppear {
@@ -97,8 +112,24 @@ struct ExerciseTab: View {
 
                 WatchWorkoutElapsedReadout()
 
-                // Current exercise
-                if let exercise = currentExercise {
+                if workoutManager.canCompleteWorkout {
+                    Button {
+                        workoutManager.requestWorkoutCompletion()
+                    } label: {
+                        if workoutManager.isCompletingWorkout {
+                            ProgressView()
+                                .accessibilityLabel("Saving workout")
+                                .frame(maxWidth: .infinity)
+                        } else {
+                            Label("Complete Workout", systemImage: "checkmark.circle.fill")
+                                .frame(maxWidth: .infinity)
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.green)
+                    .disabled(workoutManager.isCompletingWorkout)
+                    .accessibilityIdentifier("watch-complete-workout")
+                } else if let exercise = currentExercise {
                     VStack(spacing: 4) {
                         Text(exercise.name)
                             .font(.headline)
