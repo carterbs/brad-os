@@ -36,6 +36,8 @@ class WorkoutManager: NSObject, ObservableObject {
     // MARK: - Private Properties
 
     private let healthStore = HKHealthStore()
+    private var isStartingWorkout = false
+    private var isEndingWorkout = false
     #if !targetEnvironment(simulator)
     private var session: HKWorkoutSession?
     private var builder: HKLiveWorkoutBuilder?
@@ -107,7 +109,14 @@ class WorkoutManager: NSObject, ObservableObject {
     // MARK: - Public Methods
 
     /// Start a strength training workout
-    func startWorkout() async throws {
+    func startWorkout(workoutId: String? = nil) async throws {
+        guard !isWorkoutActive, !isStartingWorkout else { return }
+        if let workoutId, let workoutElapsedState {
+            guard workoutElapsedState.isActive, workoutElapsedState.workoutId == workoutId else { return }
+        }
+        isStartingWorkout = true
+        defer { isStartingWorkout = false }
+
         // Reset state
         heartRate = 0
         maxHeartRate = 0
@@ -145,6 +154,11 @@ class WorkoutManager: NSObject, ObservableObject {
 
         isWorkoutActive = true
         startElapsedTimer()
+        if let workoutId, let workoutElapsedState,
+           !workoutElapsedState.isActive || workoutElapsedState.workoutId != workoutId {
+            _ = try await endWorkout()
+            return
+        }
         sendStateToiPhone()
 
         #if DEBUG
@@ -193,6 +207,10 @@ class WorkoutManager: NSObject, ObservableObject {
 
     /// End the workout and send summary back to iOS
     func endWorkout() async throws -> WatchWorkoutSummary {
+        guard !isEndingWorkout, isWorkoutActive else { return WatchWorkoutSummary() }
+        isEndingWorkout = true
+        defer { isEndingWorkout = false }
+
         #if !targetEnvironment(simulator)
         guard let builder = builder,
               let session = session else {

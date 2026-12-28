@@ -26,16 +26,6 @@ extension WorkoutView {
                         // No local state but workout is in progress - initialize fresh
                         stateManager.initializeForWorkout(workoutId: workoutId)
                     }
-
-                    watchWorkoutController.sendWorkoutElapsedState(from: workout)
-
-                    // Resync Watch with in-progress workout context
-                    if watchWorkoutController.canSendToWatch {
-                        if !watchWorkoutController.isWorkoutActive {
-                            try? await watchWorkoutController.startMirroredWorkout()
-                        }
-                        watchWorkoutController.sendWorkoutContext(from: workout)
-                    }
                 } else if workout.status == .completed || workout.status == .skipped {
                     // Workout is finished - clear any stale local state
                     watchWorkoutController.sendWorkoutElapsedState(from: workout)
@@ -102,14 +92,6 @@ extension WorkoutView {
             stateManager.initializeForWorkout(workoutId: workoutId)
             // Reload the full workout to get exercises
             await loadWorkout()
-
-            // Start Watch workout and send context
-            if watchWorkoutController.canSendToWatch {
-                try? await watchWorkoutController.startMirroredWorkout()
-                if let workout = workout {
-                    watchWorkoutController.sendWorkoutContext(from: workout)
-                }
-            }
         } catch {
             DebugLogger.error("Failed to start workout: \(error)", attributes: ["source": "WorkoutView"])
         }
@@ -133,10 +115,7 @@ extension WorkoutView {
             workout = completedWorkout
             watchWorkoutController.sendWorkoutElapsedState(from: completedWorkout)
 
-            // End Watch workout
-            if watchWorkoutController.isWorkoutActive {
-                try? await watchWorkoutController.endWorkout()
-            }
+            try? await watchWorkoutController.endWorkout()
 
             dismissRestTimer()
             stateManager.clearState(for: workoutId)
@@ -194,9 +173,6 @@ extension WorkoutView {
             // Remove from local edits after successful log
             localSetEdits.removeValue(forKey: set.id)
             stateManager.removePendingEdit(setId: set.id)
-
-            // Send update to Watch
-            sendWatchExerciseUpdate(set, status: .completed)
         } catch {
             // Rollback on failure
             updateSetInWorkout(setId: set.id, status: .pending, actualWeight: nil, actualReps: nil)
@@ -232,7 +208,6 @@ extension WorkoutView {
 
         do {
             _ = try await apiClient.unlogSet(id: set.id)
-            sendWatchExerciseUpdate(set, status: .pending)
         } catch {
             // Rollback
             updateSetInWorkout(
@@ -252,7 +227,6 @@ extension WorkoutView {
 
         do {
             _ = try await apiClient.skipSet(id: set.id)
-            sendWatchExerciseUpdate(set, status: .skipped)
         } catch {
             // Rollback
             updateSetInWorkout(setId: set.id, status: .pending, actualWeight: nil, actualReps: nil)

@@ -52,6 +52,10 @@ extension WorkoutManager {
         guard latest != workoutElapsedState else { return }
 
         workoutElapsedState = latest
+        if !latest.isActive || (workoutContext?.workoutId != nil && workoutContext?.workoutId != latest.workoutId) {
+            workoutContext = nil
+            currentExerciseIndex = 0
+        }
         persistWorkoutElapsedState(latest)
         if latest.isActive, latest.startedAt != nil {
             startWorkoutElapsedTicker()

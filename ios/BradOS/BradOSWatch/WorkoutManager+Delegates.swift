@@ -22,6 +22,7 @@ extension WorkoutManager: WCSessionDelegate {
                 #endif
                 self.reconcileRestTimer()
                 self.reconcileWorkoutElapsedState()
+                _ = self.handleApplicationStateMessage(session.receivedApplicationContext)
                 self.requestRestTimerSnapshot()
             }
         }
@@ -67,7 +68,7 @@ extension WorkoutManager: WCSessionDelegate {
 
             switch command {
             case .start:
-                try? await self.startWorkout()
+                try? await self.startWorkout(workoutId: message["workoutId"] as? String)
             case .end:
                 _ = try? await self.endWorkout()
             }
@@ -88,7 +89,7 @@ extension WorkoutManager: WCSessionDelegate {
 
             switch command {
             case .start:
-                try? await self.startWorkout()
+                try? await self.startWorkout(workoutId: userInfo["workoutId"] as? String)
             case .end:
                 _ = try? await self.endWorkout()
             }
@@ -155,8 +156,8 @@ extension WorkoutManager {
         switch command {
         case .start:
             do {
-                try await startWorkout()
-                replyHandler(["success": true])
+                try await startWorkout(workoutId: message["workoutId"] as? String)
+                replyHandler(["success": isWorkoutActive])
             } catch {
                 replyHandler(["success": false, "error": error.localizedDescription])
             }
