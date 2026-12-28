@@ -1,6 +1,6 @@
 use dev_cli::cloud_run_deploy::{
     discover_git_sha, execute, validate_service_description, DeploymentConfig,
-    SecretVersions,
+    HealthSyncConfig, SecretVersions,
 };
 use dev_cli::runner::{CommandCall, CommandResult, CommandRunner};
 use serde_json::json;
@@ -22,6 +22,9 @@ fn obsolete_provider_selection_cannot_prepare_a_release() {
             .env("MEALPLAN_CRITIQUE_PROVIDER", value)
             .env_remove("BRAD_CLOUD_RUN_SERVICE_URL")
             .env_remove("JEV_MODEL")
+            .env_remove("BRAD_HEALTH_SYNC_ALLOWED_UID")
+            .env_remove("BRAD_HEALTH_SYNC_LEGACY_OWNER_UID")
+            .env_remove("BRAD_HEALTH_SYNC_LEGACY_OWNER_ID")
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(2), "obsolete value {value:?}");
@@ -90,6 +93,7 @@ fn config(service_url: Option<&str>, plan_only: bool) -> DeploymentConfig {
         },
         jev_model: "jev-1.13.0".to_string(),
         service_url: service_url.map(str::to_string),
+        health_sync: None,
         plan_only,
     }
 }
@@ -179,6 +183,31 @@ fn service_description(service_url: &str) -> String {
     .to_string()
 }
 
+fn description_with_health(
+    service_url: &str,
+    health: &HealthSyncConfig,
+) -> String {
+    let mut payload: serde_json::Value =
+        serde_json::from_str(&service_description(service_url)).unwrap();
+    let entries = payload["spec"]["template"]["spec"]["containers"][0]["env"]
+        .as_array_mut()
+        .unwrap();
+    entries.push(json!({"name": "HEALTH_SYNC_ALLOWED_UID", "value": health.allowed_uid}));
+    if let (Some(uid), Some(id)) = (&health.legacy_owner_uid, &health.legacy_owner_id) {
+        entries.push(json!({"name": "HEALTH_SYNC_LEGACY_OWNER_UID", "value": uid}));
+        entries.push(json!({"name": "HEALTH_SYNC_LEGACY_OWNER_ID", "value": id}));
+    }
+    payload.to_string()
+}
+
+fn sample_health() -> HealthSyncConfig {
+    HealthSyncConfig {
+        allowed_uid: "owner-uid-placeholder".to_string(),
+        legacy_owner_uid: Some("owner-uid-placeholder".to_string()),
+        legacy_owner_id: Some("default-user-placeholder".to_string()),
+    }
+}
+
 #[test]
 fn explicit_service_url_deploys_one_no_traffic_candidate_and_smokes_it() {
     let service_url = "https://brad-os-api.example.run.app";
@@ -186,6 +215,7 @@ fn explicit_service_url_deploys_one_no_traffic_candidate_and_smokes_it() {
     let runner = FakeRunner::with_results(vec![
         ok("build complete"),
         ok(format!("sha256:{}{warning}", "f".repeat(64))),
+        ok(service_description(service_url)),
         ok("deployed"),
         ok(format!("{}{warning}", service_description(service_url))),
         ok("dev healthy"),
@@ -196,9 +226,9 @@ fn explicit_service_url_deploys_one_no_traffic_candidate_and_smokes_it() {
     execute(&runner, &mut output, &config(Some(service_url), false)).unwrap();
 
     let calls = runner.calls();
-    assert_eq!(calls.len(), 6);
+    assert_eq!(calls.len(), 7);
     assert_eq!(calls[0].args[0..2], ["builds", "submit"]);
-    let deploy = &calls[2];
+    let deploy = &calls[3];
     assert_eq!(deploy.args[0..2], ["run", "deploy"]);
     assert!(deploy.args.contains(&"--no-traffic".to_string()));
     assert!(deploy.args.iter().any(|arg| arg == "--min=0"));
@@ -212,7 +242,7 @@ initialDelaySeconds=0,timeoutSeconds=1,periodSeconds=1,failureThreshold=60"
         arg.contains("CLOUD_RUN_SERVICE_URL=https://brad-os-api.example.run.app")
             && arg.contains("STRAVA_TASK_OIDC_AUDIENCE=https://brad-os-api.example.run.app")
     }));
-    for (call, environment) in calls[4..].iter().zip(["dev", "prod"]) {
+    for (call, environment) in calls[5..].iter().zip(["dev", "prod"]) {
         assert_eq!(call.program, "curl");
         assert!(call.args.contains(&format!(
             "https://candidate---brad-os-api.example.run.app/api/{environment}/health"
@@ -266,6 +296,7 @@ fn configured_typesafe_secret_is_pinned_and_preserves_other_feature_secrets() {
     let runner = FakeRunner::with_results(vec![
         ok("built"),
         ok(format!("sha256:{}", "f".repeat(64))),
+        ok(service_description(service_url)),
         ok("deployed"),
         ok(description.to_string()),
         ok("dev healthy"),
@@ -275,7 +306,7 @@ fn configured_typesafe_secret_is_pinned_and_preserves_other_feature_secrets() {
     execute(&runner, &mut output, &deployment).unwrap();
 
     let calls = runner.calls();
-    let secrets = calls[2]
+    let secrets = calls[3]
         .args
         .iter()
         .find(|arg| arg.starts_with("--set-secrets="))
@@ -290,7 +321,7 @@ fn configured_typesafe_secret_is_pinned_and_preserves_other_feature_secrets() {
     ] {
         assert!(secrets.contains(binding));
     }
-    assert!(calls[2]
+    assert!(calls[3]
         .args
         .iter()
         .any(|arg| arg.contains("JEV_MODEL=jev-1.14.0")));
@@ -399,6 +430,7 @@ fn first_creation_bootstraps_then_reads_stable_url_and_redeploys() {
     let runner = FakeRunner::with_results(vec![
         ok("build complete"),
         ok(format!("sha256:{}", "f".repeat(64))),
+        fail("service not found"),
         ok("bootstrap deployed"),
         ok(json!({"status": {"url": service_url}}).to_string()),
         ok("candidate deployed"),
@@ -484,13 +516,14 @@ fn readback_drift_blocks_success() {
     let runner = FakeRunner::with_results(vec![
         ok("build complete"),
         ok(format!("sha256:{}", "f".repeat(64))),
+        ok(service_description(service_url)),
         ok("deployed"),
         ok(drifted),
     ]);
     let error = execute(&runner, &mut Vec::new(), &config(Some(service_url), false)).unwrap_err();
     assert!(error.contains("configuration read-back failed"));
     assert!(error.contains("maxScale"));
-    assert_eq!(runner.calls().len(), 4);
+    assert_eq!(runner.calls().len(), 5);
 }
 
 #[test]
@@ -709,7 +742,10 @@ fn deployment_plan_is_jev_only_without_remote_commands() {
             .env_remove("BRAD_INTERVALS_SECRET_VERSION")
             .env_remove("BRAD_CLOUD_RUN_SERVICE_URL")
             .env_remove("JEV_MODEL")
-            .env_remove("MEALPLAN_CRITIQUE_PROVIDER");
+            .env_remove("MEALPLAN_CRITIQUE_PROVIDER")
+            .env_remove("BRAD_HEALTH_SYNC_ALLOWED_UID")
+            .env_remove("BRAD_HEALTH_SYNC_LEGACY_OWNER_UID")
+            .env_remove("BRAD_HEALTH_SYNC_LEGACY_OWNER_ID");
         if let Some(version) = typesafe {
             command.env("BRAD_TYPESAFE_SECRET_VERSION", version);
         }
@@ -726,4 +762,257 @@ fn deployment_plan_is_jev_only_without_remote_commands() {
             assert!(plan.contains("meal-plan secret: TYPESAFE_API_KEY:5"));
         }
     }
+}
+
+fn base_deploy_results_without_preflight(description: String) -> Vec<CommandResult> {
+    vec![
+        ok("built"),
+        ok(format!("sha256:{}", "f".repeat(64))),
+        ok("deployed"),
+        ok(description),
+        ok("dev healthy"),
+        ok("prod healthy"),
+    ]
+}
+
+fn deploy_child_command() -> std::process::Command {
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_brad-deploy-cloud-run"));
+    command
+        .arg("--plan")
+        .env("BRAD_CLOUD_RUN_GIT_SHA", "a".repeat(40))
+        .env("BRAD_OPENAI_SECRET_VERSION", "1")
+        .env("BRAD_STRAVA_CLIENT_ID_SECRET_VERSION", "2")
+        .env("BRAD_STRAVA_CLIENT_SECRET_VERSION", "3")
+        .env("BRAD_STRAVA_VERIFY_TOKEN_SECRET_VERSION", "4")
+        .env_remove("BRAD_TYPESAFE_SECRET_VERSION")
+        .env_remove("BRAD_INTERVALS_SECRET_VERSION")
+        .env_remove("BRAD_CLOUD_RUN_SERVICE_URL")
+        .env_remove("JEV_MODEL")
+        .env_remove("MEALPLAN_CRITIQUE_PROVIDER")
+        .env_remove("BRAD_HEALTH_SYNC_ALLOWED_UID")
+        .env_remove("BRAD_HEALTH_SYNC_LEGACY_OWNER_UID")
+        .env_remove("BRAD_HEALTH_SYNC_LEGACY_OWNER_ID");
+    command
+}
+
+#[test]
+fn health_sync_bundle_is_validated_and_redacted_in_plan() {
+    let allowed_uid = "synthetic-owner-uid-not-real";
+    let legacy_uid = "synthetic-legacy-uid-not-real";
+    let legacy_id = "synthetic-legacy-owner-id";
+
+    let mut allowed_only = deploy_child_command();
+    allowed_only.env("BRAD_HEALTH_SYNC_ALLOWED_UID", allowed_uid);
+    let output = allowed_only.output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let plan = String::from_utf8(output.stdout).unwrap();
+    assert!(plan.contains("Health Sync owner provisioning: configured"));
+    assert!(plan.contains("Health Sync legacy owner mapping: not configured"));
+    assert!(!plan.contains(allowed_uid));
+    assert!(!plan.contains(legacy_uid));
+    assert!(!plan.contains(legacy_id));
+
+    let mut full = deploy_child_command();
+    full.env("BRAD_HEALTH_SYNC_ALLOWED_UID", allowed_uid)
+        .env("BRAD_HEALTH_SYNC_LEGACY_OWNER_UID", legacy_uid)
+        .env("BRAD_HEALTH_SYNC_LEGACY_OWNER_ID", legacy_id);
+    let output = full.output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let plan = String::from_utf8(output.stdout).unwrap();
+    assert!(plan.contains("Health Sync legacy owner mapping: configured"));
+    assert!(!plan.contains(allowed_uid));
+    assert!(!plan.contains(legacy_uid));
+    assert!(!plan.contains(legacy_id));
+
+    let oversized_uid = "a".repeat(129);
+    let invalid_cases = [
+        (vec![("BRAD_HEALTH_SYNC_LEGACY_OWNER_UID", legacy_uid)], "BRAD_HEALTH_SYNC_ALLOWED_UID"),
+        (vec![("BRAD_HEALTH_SYNC_ALLOWED_UID", allowed_uid), ("BRAD_HEALTH_SYNC_LEGACY_OWNER_UID", legacy_uid)], "must be provided together"),
+        (vec![("BRAD_HEALTH_SYNC_ALLOWED_UID", "bad,value")], "safe 1-128 character identifier"),
+        (vec![("BRAD_HEALTH_SYNC_ALLOWED_UID", "bad value")], "safe 1-128 character identifier"),
+        (vec![("BRAD_HEALTH_SYNC_ALLOWED_UID", "")], "safe 1-128 character identifier"),
+        (vec![("BRAD_HEALTH_SYNC_ALLOWED_UID", oversized_uid.as_str())], "safe 1-128 character identifier"),
+    ];
+    for (bindings, expected_error) in invalid_cases {
+        let mut command = deploy_child_command();
+        for (name, value) in bindings {
+            command.env(name, value);
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expected_error), "stderr was {stderr:?}");
+        assert!(output.stdout.is_empty());
+    }
+}
+
+#[test]
+fn explicit_health_sync_bundle_is_deployed_and_read_back_exactly() {
+    let service_url = "https://brad-os-api.example.run.app";
+    let health = sample_health();
+    let mut deployment = config(Some(service_url), false);
+    deployment.health_sync = Some(health.clone());
+    let debug = format!("{health:?}");
+    assert!(debug.contains("redacted"));
+    assert!(!debug.contains("owner-uid-placeholder"));
+    assert!(!debug.contains("default-user-placeholder"));
+    let description = description_with_health(service_url, &health);
+    let runner = FakeRunner::with_results(base_deploy_results_without_preflight(description));
+    let mut output = Vec::new();
+    execute(&runner, &mut output, &deployment).unwrap();
+
+    let calls = runner.calls();
+    assert_eq!(calls.len(), 6);
+    let deploy_env = calls[2]
+        .args
+        .iter()
+        .find(|arg| arg.starts_with("--set-env-vars="))
+        .expect("deploy env vars");
+    assert!(deploy_env.contains(
+        "HEALTH_SYNC_ALLOWED_UID=owner-uid-placeholder"
+    ));
+    assert!(deploy_env.contains(
+        "HEALTH_SYNC_LEGACY_OWNER_UID=owner-uid-placeholder"
+    ));
+    assert!(deploy_env.contains(
+        "HEALTH_SYNC_LEGACY_OWNER_ID=default-user-placeholder"
+    ));
+    let rendered = String::from_utf8(output).unwrap();
+    assert!(!rendered.contains("owner-uid-placeholder"));
+    assert!(!rendered.contains("default-user-placeholder"));
+}
+
+#[test]
+fn readback_rejects_health_sync_binding_omission_or_mismatch_without_leaking_ids() {
+    let service_url = "https://brad-os-api.example.run.app";
+    let image = format!(
+        "us-central1-docker.pkg.dev/brad-os/brad-os-api/brad-os-api@sha256:{}",
+        "f".repeat(64)
+    );
+    let health = sample_health();
+    let mut deployment = config(Some(service_url), false);
+    deployment.health_sync = Some(health.clone());
+
+    let missing = service_description(service_url);
+    let error =
+        validate_service_description(&missing, &deployment, &image, service_url)
+            .expect_err("missing health bindings must fail");
+    assert!(error.contains("HEALTH_SYNC_ALLOWED_UID"));
+    assert!(!error.contains("owner-uid-placeholder"));
+    assert!(!error.contains("default-user-placeholder"));
+
+    for (name, wrong_value, expected_name) in [
+        ("HEALTH_SYNC_ALLOWED_UID", json!("other-uid-secret"), "HEALTH_SYNC_ALLOWED_UID"),
+        ("HEALTH_SYNC_LEGACY_OWNER_UID", json!("other-legacy-secret"), "HEALTH_SYNC_LEGACY_OWNER_UID"),
+        ("HEALTH_SYNC_LEGACY_OWNER_ID", json!("other-owner-id-secret"), "HEALTH_SYNC_LEGACY_OWNER_ID"),
+    ] {
+        let mut payload: serde_json::Value =
+            serde_json::from_str(&description_with_health(service_url, &health)).unwrap();
+        payload["spec"]["template"]["spec"]["containers"][0]["env"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|entry| entry["name"] == name)
+            .unwrap()["value"] = wrong_value;
+        let error = validate_service_description(
+            &payload.to_string(),
+            &deployment,
+            &image,
+            service_url,
+        )
+        .expect_err("health binding drift must fail");
+        assert!(error.contains(expected_name));
+        assert!(!error.contains("owner-uid-placeholder"));
+        assert!(!error.contains("other-uid-secret"));
+        assert!(!error.contains("other-legacy-secret"));
+        assert!(!error.contains("other-owner-id-secret"));
+    }
+
+    let unexpected = description_with_health(
+        service_url,
+        &HealthSyncConfig {
+            allowed_uid: "owner-uid-placeholder".to_string(),
+            legacy_owner_uid: None,
+            legacy_owner_id: None,
+        },
+    );
+    let error = validate_service_description(
+        &unexpected,
+        &config(Some(service_url), false),
+        &image,
+        service_url,
+    )
+    .expect_err("unexpected health binding must fail");
+    assert!(error.contains("unexpected Health Sync environment bindings"));
+    assert!(!error.contains("owner-uid-placeholder"));
+}
+
+#[test]
+fn omitted_health_bundle_preserves_existing_service_bindings() {
+    let service_url = "https://brad-os-api.example.run.app";
+    let health = sample_health();
+    let existing = description_with_health(service_url, &health);
+    let runner = FakeRunner::with_results(vec![
+        ok("built"),
+        ok(format!("sha256:{}", "f".repeat(64))),
+        ok(existing.clone()),
+        ok("deployed"),
+        ok(existing),
+        ok("dev healthy"),
+        ok("prod healthy"),
+    ]);
+    let mut output = Vec::new();
+    execute(&runner, &mut output, &config(Some(service_url), false)).unwrap();
+    let calls = runner.calls();
+    assert_eq!(calls[2].args[0..4], ["run", "services", "describe", "brad-os-api"]);
+    let deploy_env = calls[3]
+        .args
+        .iter()
+        .find(|arg| arg.starts_with("--set-env-vars="))
+        .expect("deploy env vars");
+    assert!(deploy_env.contains("HEALTH_SYNC_ALLOWED_UID=owner-uid-placeholder"));
+    assert!(deploy_env.contains("HEALTH_SYNC_LEGACY_OWNER_UID=owner-uid-placeholder"));
+    assert!(deploy_env.contains("HEALTH_SYNC_LEGACY_OWNER_ID=default-user-placeholder"));
+    let rendered = String::from_utf8(output).unwrap();
+    assert!(!rendered.contains("owner-uid-placeholder"));
+    assert!(!rendered.contains("default-user-placeholder"));
+}
+
+#[test]
+fn omitted_health_bundle_fails_safely_for_partial_binding_or_unavailable_describe() {
+    let service_url = "https://brad-os-api.example.run.app";
+    let mut partial: serde_json::Value =
+        serde_json::from_str(&service_description(service_url)).unwrap();
+    partial["spec"]["template"]["spec"]["containers"][0]["env"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name": "HEALTH_SYNC_LEGACY_OWNER_ID", "value": "partial-owner-secret"}));
+    let runner = FakeRunner::with_results(vec![
+        ok("built"),
+        ok(format!("sha256:{}", "f".repeat(64))),
+        ok(partial.to_string()),
+    ]);
+    let error = execute(
+        &runner,
+        &mut Vec::new(),
+        &config(Some(service_url), false),
+    )
+    .unwrap_err();
+    assert!(error.contains("invalid or incomplete Health Sync binding"));
+    assert!(!error.contains("partial-owner-secret"));
+    assert_eq!(runner.calls().len(), 3);
+
+    let runner = FakeRunner::with_results(vec![
+        ok("built"),
+        ok(format!("sha256:{}", "f".repeat(64))),
+        fail("describe denied"),
+    ]);
+    let error = execute(
+        &runner,
+        &mut Vec::new(),
+        &config(Some(service_url), false),
+    )
+    .unwrap_err();
+    assert!(error.contains("Unable to read the existing Cloud Run service before deploy"));
+    assert_eq!(runner.calls().len(), 3);
 }

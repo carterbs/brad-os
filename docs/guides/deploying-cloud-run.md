@@ -186,6 +186,9 @@ Bind an existing TypeSafe secret using its actual enabled numeric version:
 unset MEALPLAN_CRITIQUE_PROVIDER
 export BRAD_TYPESAFE_SECRET_VERSION=1
 export JEV_MODEL=jev-1.13.0
+HEALTH_SYNC_ALLOWED_UID=<validated deployment input when configured or preserved>
+HEALTH_SYNC_LEGACY_OWNER_UID=<optional validated legacy mapping when configured>
+HEALTH_SYNC_LEGACY_OWNER_ID=<optional validated legacy mapping when configured>
 ```
 
 JEV is the only meal-plan critique engine. `MEALPLAN_CRITIQUE_PROVIDER` is obsolete:
@@ -221,6 +224,42 @@ npm run deploy:cloud-run -- --plan
 The plan confirms the project, region, immutable image name, scale-to-zero settings,
 candidate-only traffic posture, JEV meal-plan engine, pinned model, and TypeSafe
 credential binding or missing-configuration warning. It does not read secret values.
+
+## Health Sync owner provisioning
+
+The Apple Health history routes require a verified Firebase Auth owner UID. Supply
+the deployment bundle explicitly with `BRAD_`-prefixed deployment inputs; the tool
+maps them to the runtime variables and validates them before deploying:
+
+```bash
+export BRAD_HEALTH_SYNC_ALLOWED_UID=REPLACE_WITH_PROVISIONED_OWNER_UID
+# Optional: explicit legacy BradOS owner mapping
+export BRAD_HEALTH_SYNC_LEGACY_OWNER_UID=REPLACE_WITH_PROVISIONED_OWNER_UID
+export BRAD_HEALTH_SYNC_LEGACY_OWNER_ID=REPLACE_WITH_LEGACY_OWNER_DOCUMENT_ID
+```
+
+- `BRAD_HEALTH_SYNC_ALLOWED_UID` is required whenever Health Sync bindings are configured.
+- `BRAD_HEALTH_SYNC_LEGACY_OWNER_UID` and `BRAD_HEALTH_SYNC_LEGACY_OWNER_ID` are optional together;
+  supplying only one is rejected.
+- Values must be safe 1–128 character identifiers (letters, digits, `. _ : @ + -`).
+- The deployment plan reports that Health Sync provisioning is configured without
+  printing the owner or legacy identifiers, and read-back verifies the exact runtime
+  bindings `HEALTH_SYNC_ALLOWED_UID`, `HEALTH_SYNC_LEGACY_OWNER_UID`, and
+  `HEALTH_SYNC_LEGACY_OWNER_ID`. Read-back mismatches fail the deployment without
+  echoing the configured IDs.
+
+For routine deployments where the bundle is omitted, the tool reads the existing
+Cloud Run service before deploying. If the service already has a Health Sync binding,
+the tool preserves those exact values through the new revision and verifies them on
+read-back. A partial or malformed existing binding, or an unreadable existing service
+when `BRAD_CLOUD_RUN_SERVICE_URL` is set, fails before deploy rather than silently
+dropping the feature; provide the explicit bundle above to repair or change it.
+A first deployment with no existing Health Sync binding continues without the optional
+feature, matching prior behavior. Setting an explicit bundle updates the bindings;
+omitting it never silently disables an existing enrollment.
+
+Do not place real owner IDs in documentation, plans, logs, shell history, or committed
+files. Use the provisioned values only in the operator environment for that deployment.
 
 ## Build and deploy a candidate
 
