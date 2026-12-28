@@ -36,6 +36,21 @@ export function errorHandler(
     return;
   }
 
+  if (
+    typeof (err as { type?: unknown }).type === 'string' &&
+    (err as { type?: unknown }).type === 'entity.too.large'
+  ) {
+    const response: ApiError = {
+      success: false,
+      error: {
+        code: 'PAYLOAD_TOO_LARGE',
+        message: 'Request body exceeds the allowed size',
+      },
+    };
+    res.status(413).json(response);
+    return;
+  }
+
   // Handle known application errors
   if (err instanceof AppError) {
     const response: ApiError = {
