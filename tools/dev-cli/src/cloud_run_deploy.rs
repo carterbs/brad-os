@@ -29,37 +29,6 @@ const STRAVA_CLIENT_ID_VERSION_ENV: &str = "BRAD_STRAVA_CLIENT_ID_SECRET_VERSION
 const STRAVA_CLIENT_SECRET_VERSION_ENV: &str = "BRAD_STRAVA_CLIENT_SECRET_VERSION";
 const STRAVA_VERIFY_VERSION_ENV: &str = "BRAD_STRAVA_VERIFY_TOKEN_SECRET_VERSION";
 const SERVICE_URL_ENV: &str = "BRAD_CLOUD_RUN_SERVICE_URL";
-const HEALTH_SYNC_ALLOWED_UID_INPUT: &str = "BRAD_HEALTH_SYNC_ALLOWED_UID";
-const HEALTH_SYNC_LEGACY_OWNER_UID_INPUT: &str = "BRAD_HEALTH_SYNC_LEGACY_OWNER_UID";
-const HEALTH_SYNC_LEGACY_OWNER_ID_INPUT: &str = "BRAD_HEALTH_SYNC_LEGACY_OWNER_ID";
-const HEALTH_SYNC_ALLOWED_UID_RUNTIME: &str = "HEALTH_SYNC_ALLOWED_UID";
-const HEALTH_SYNC_LEGACY_OWNER_UID_RUNTIME: &str = "HEALTH_SYNC_LEGACY_OWNER_UID";
-const HEALTH_SYNC_LEGACY_OWNER_ID_RUNTIME: &str = "HEALTH_SYNC_LEGACY_OWNER_ID";
-const MAX_HEALTH_IDENTIFIER_LENGTH: usize = 128;
-
-#[derive(Clone, PartialEq, Eq)]
-pub struct HealthSyncConfig {
-    pub allowed_uid: String,
-    pub legacy_owner_uid: Option<String>,
-    pub legacy_owner_id: Option<String>,
-}
-
-impl std::fmt::Debug for HealthSyncConfig {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("HealthSyncConfig")
-            .field("allowed_uid", &"<redacted>")
-            .field(
-                "legacy_owner_uid",
-                &self.legacy_owner_uid.as_ref().map(|_| "<redacted>"),
-            )
-            .field(
-                "legacy_owner_id",
-                &self.legacy_owner_id.as_ref().map(|_| "<redacted>"),
-            )
-            .finish()
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecretVersions {
@@ -77,7 +46,6 @@ pub struct DeploymentConfig {
     pub secret_versions: SecretVersions,
     pub jev_model: String,
     pub service_url: Option<String>,
-    pub health_sync: Option<HealthSyncConfig>,
     pub plan_only: bool,
 }
 
@@ -114,7 +82,6 @@ impl DeploymentConfig {
             },
             service_url,
             jev_model: parse_jev_model(env::var("JEV_MODEL").ok())?,
-            health_sync: parse_health_sync_config_from_env()?,
             plan_only,
         })
     }
@@ -189,32 +156,6 @@ pub fn render_plan<W: Write>(writer: &mut W, config: &DeploymentConfig) -> Resul
     writeln!(writer, "  image: {}", config.image_tag()).map_err(|error| error.to_string())?;
     writeln!(writer, "  meal-plan engine: JEV").map_err(|error| error.to_string())?;
     writeln!(writer, "  Jev model pin: {}", config.jev_model).map_err(|error| error.to_string())?;
-    match &config.health_sync {
-        Some(health) => {
-            writeln!(
-                writer,
-                "  Health Sync owner provisioning: configured (identifiers redacted from plan)"
-            )
-            .map_err(|error| error.to_string())?;
-            writeln!(
-                writer,
-                "  Health Sync legacy owner mapping: {}",
-                if health.legacy_owner_uid.is_some() {
-                    "configured (identifiers redacted from plan)"
-                } else {
-                    "not configured"
-                }
-            )
-            .map_err(|error| error.to_string())?;
-        }
-        None => {
-            writeln!(
-                writer,
-                "  Health Sync owner provisioning: not provided by deployment input; existing service bindings are preserved when present"
-            )
-            .map_err(|error| error.to_string())?;
-        }
-    }
     if let Some(version) = &config.secret_versions.typesafe {
         writeln!(writer, "  meal-plan secret: TYPESAFE_API_KEY:{version}")
             .map_err(|error| error.to_string())?;
@@ -313,19 +254,11 @@ pub fn execute<R: CommandRunner, W: Write>(
     let digest = extract_digest(&digest_result.stdout)?;
     let image =
         format!("{REGION}-docker.pkg.dev/{PROJECT}/{ARTIFACT_REPOSITORY}/{SERVICE}@{digest}");
-    let effective_config = resolve_health_sync_for_deploy(runner, config)?;
 
-    let service_url = match &effective_config.service_url {
+    let service_url = match &config.service_url {
         Some(url) => url.clone(),
         None => {
-            run_deploy(
-                runner,
-                &effective_config,
-                &image,
-                &effective_config.bootstrap_tag(),
-                None,
-                false,
-            )?;
+            run_deploy(runner, config, &image, &config.bootstrap_tag(), None, false)?;
             read_service_url(runner)?
         }
     };
@@ -333,9 +266,9 @@ pub fn execute<R: CommandRunner, W: Write>(
 
     run_deploy(
         runner,
-        &effective_config,
+        config,
         &image,
-        &effective_config.candidate_tag(),
+        &config.candidate_tag(),
         Some(&service_url),
         true,
     )?;
@@ -345,12 +278,7 @@ pub fn execute<R: CommandRunner, W: Write>(
         describe_command(),
         "Unable to read back the deployed Cloud Run service",
     )?;
-    validate_service_description(
-        &description.stdout,
-        &effective_config,
-        &image,
-        &service_url,
-    )?;
+    validate_service_description(&description.stdout, config, &image, &service_url)?;
     let candidate_url =
         candidate_url_from_description(&description.stdout, &config.candidate_tag())?;
 
@@ -423,16 +351,6 @@ STRAVA_WEBHOOK_VERIFY_TOKEN=STRAVA_WEBHOOK_VERIFY_TOKEN:{}",
     if let Some(url) = service_url {
         env_vars.push(format!("CLOUD_RUN_SERVICE_URL={url}"));
         env_vars.push(format!("STRAVA_TASK_OIDC_AUDIENCE={url}"));
-    }
-    if let Some(health) = &config.health_sync {
-        env_vars.push(format!(
-            "{HEALTH_SYNC_ALLOWED_UID_RUNTIME}={}",
-            health.allowed_uid
-        ));
-        if let (Some(uid), Some(id)) = (&health.legacy_owner_uid, &health.legacy_owner_id) {
-            env_vars.push(format!("{HEALTH_SYNC_LEGACY_OWNER_UID_RUNTIME}={uid}"));
-            env_vars.push(format!("{HEALTH_SYNC_LEGACY_OWNER_ID_RUNTIME}={id}"));
-        }
     }
 
     let mut args = vec![
@@ -685,8 +603,6 @@ fn validate_environment(
         }
     }
 
-    validate_health_sync_environment(entries, config, violations);
-
     for name in ["APP_CHECK_BYPASS", "FUNCTIONS_EMULATOR"] {
         if env_value(entries, name) == Some("true") {
             violations.push(format!(
@@ -744,147 +660,6 @@ fn validate_environment(
             ));
         }
     }
-}
-
-fn validate_health_sync_environment(
-    entries: &[Value],
-    config: &DeploymentConfig,
-    violations: &mut Vec<String>,
-) {
-    let allowed = env_value(entries, HEALTH_SYNC_ALLOWED_UID_RUNTIME);
-    let legacy_uid = env_value(entries, HEALTH_SYNC_LEGACY_OWNER_UID_RUNTIME);
-    let legacy_id = env_value(entries, HEALTH_SYNC_LEGACY_OWNER_ID_RUNTIME);
-    match &config.health_sync {
-        Some(expected) => {
-            if allowed != Some(expected.allowed_uid.as_str()) {
-                violations.push(
-                    "environment HEALTH_SYNC_ALLOWED_UID does not match the validated deployment binding"
-                        .to_string(),
-                );
-            }
-            if legacy_uid != expected.legacy_owner_uid.as_deref() {
-                violations.push(
-                    "environment HEALTH_SYNC_LEGACY_OWNER_UID does not match the validated deployment binding"
-                        .to_string(),
-                );
-            }
-            if legacy_id != expected.legacy_owner_id.as_deref() {
-                violations.push(
-                    "environment HEALTH_SYNC_LEGACY_OWNER_ID does not match the validated deployment binding"
-                        .to_string(),
-                );
-            }
-        }
-        None => {
-            if allowed.is_some() || legacy_uid.is_some() || legacy_id.is_some() {
-                violations.push(
-                    "unexpected Health Sync environment bindings without validated deployment input"
-                        .to_string(),
-                );
-            }
-        }
-    }
-}
-
-fn parse_health_sync_config_from_env() -> Result<Option<HealthSyncConfig>, String> {
-    let allowed = env::var(HEALTH_SYNC_ALLOWED_UID_INPUT).ok();
-    let legacy_uid = env::var(HEALTH_SYNC_LEGACY_OWNER_UID_INPUT).ok();
-    let legacy_id = env::var(HEALTH_SYNC_LEGACY_OWNER_ID_INPUT).ok();
-    validate_health_sync_inputs(allowed, legacy_uid, legacy_id)
-}
-
-fn validate_health_sync_inputs(
-    allowed: Option<String>,
-    legacy_uid: Option<String>,
-    legacy_id: Option<String>,
-) -> Result<Option<HealthSyncConfig>, String> {
-    if allowed.is_none() && legacy_uid.is_none() && legacy_id.is_none() {
-        return Ok(None);
-    }
-    let allowed = allowed.ok_or_else(|| {
-        format!(
-            "{HEALTH_SYNC_ALLOWED_UID_INPUT} is required when configuring Health Sync owner bindings."
-        )
-    })?;
-    validate_health_identifier(HEALTH_SYNC_ALLOWED_UID_INPUT, &allowed)?;
-    match (legacy_uid, legacy_id) {
-        (None, None) => Ok(Some(HealthSyncConfig {
-            allowed_uid: allowed,
-            legacy_owner_uid: None,
-            legacy_owner_id: None,
-        })),
-        (Some(uid), Some(id)) => {
-            validate_health_identifier(HEALTH_SYNC_LEGACY_OWNER_UID_INPUT, &uid)?;
-            validate_health_identifier(HEALTH_SYNC_LEGACY_OWNER_ID_INPUT, &id)?;
-            Ok(Some(HealthSyncConfig {
-                allowed_uid: allowed,
-                legacy_owner_uid: Some(uid),
-                legacy_owner_id: Some(id),
-            }))
-        }
-        _ => Err(format!(
-            "{HEALTH_SYNC_LEGACY_OWNER_UID_INPUT} and {HEALTH_SYNC_LEGACY_OWNER_ID_INPUT} must be provided together."
-        )),
-    }
-}
-
-fn validate_health_identifier(name: &str, value: &str) -> Result<(), String> {
-    let valid = !value.is_empty()
-        && value.len() <= MAX_HEALTH_IDENTIFIER_LENGTH
-        && value != "."
-        && value != ".."
-        && value.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'@' | b'+' | b'-')
-        });
-    if !valid {
-        return Err(format!(
-            "{name} must be a safe 1-{MAX_HEALTH_IDENTIFIER_LENGTH} character identifier (letters, digits, . _ : @ + -)."
-        ));
-    }
-    Ok(())
-}
-
-fn parse_existing_health_sync(raw: &str) -> Result<Option<HealthSyncConfig>, String> {
-    let payload = parse_json_value(raw)?;
-    let entries = payload
-        .pointer("/spec/template/spec/containers/0/env")
-        .and_then(Value::as_array);
-    let Some(entries) = entries else {
-        return Ok(None);
-    };
-    let allowed = env_value(entries, HEALTH_SYNC_ALLOWED_UID_RUNTIME).map(str::to_string);
-    let legacy_uid =
-        env_value(entries, HEALTH_SYNC_LEGACY_OWNER_UID_RUNTIME).map(str::to_string);
-    let legacy_id = env_value(entries, HEALTH_SYNC_LEGACY_OWNER_ID_RUNTIME).map(str::to_string);
-    match validate_health_sync_inputs(allowed, legacy_uid, legacy_id) {
-        Ok(value) => Ok(value),
-        Err(_) => Err(
-            "Existing Cloud Run service has an invalid or incomplete Health Sync binding. Provide an explicit BRAD_HEALTH_SYNC_ALLOWED_UID bundle (and paired legacy owner inputs when used) so the deployment cannot drop or corrupt the existing setup."
-                .to_string(),
-        ),
-    }
-}
-
-fn resolve_health_sync_for_deploy<R: CommandRunner>(
-    runner: &R,
-    config: &DeploymentConfig,
-) -> Result<DeploymentConfig, String> {
-    if config.health_sync.is_some() {
-        return Ok(config.clone());
-    }
-    let existing = runner.run(describe_command());
-    if existing.success() {
-        let mut effective = config.clone();
-        effective.health_sync = parse_existing_health_sync(&existing.stdout)?;
-        return Ok(effective);
-    }
-    if config.service_url.is_some() {
-        return Err(
-            "Unable to read the existing Cloud Run service before deploy. Set BRAD_CLOUD_RUN_SERVICE_URL and verify describe access, or provide an explicit Health Sync owner binding so an existing configuration cannot be dropped."
-                .to_string(),
-        );
-    }
-    Ok(config.clone())
 }
 
 fn env_value<'a>(entries: &'a [Value], name: &str) -> Option<&'a str> {
