@@ -70,6 +70,7 @@ The on-device coordinator stores HealthKit anchors, checkpoints, pending batches
 - `POST /health-sync/history/v1/disconnect`, `DELETE /health-sync/history/v1/data` — stop uploads / retryable removal of BradOS copies
 
 ## Notes
+- CLI reads use the existing App Check configuration: `brados health-sync status`, `daily-movement`, `workouts`, `measurements` (optional `--record-type`), and `overnight-vitals`. Read commands support `--limit`, `--cursor`, and `--all`; see [Apple Health History Setup](../guides/apple-health-history.md#cli-access) for copyable examples and pagination behavior.
 - HealthKit is the source of truth for raw metrics; iOS calculates recovery scores and syncs to Firebase
 - Recovery scoring: HRV vs baseline (60-day median), RHR vs baseline, sleep hours/efficiency/deep%
 - Recovery states: ready (score >= 70), moderate (50-69), recover (< 50)
