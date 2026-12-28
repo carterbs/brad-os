@@ -10,6 +10,7 @@ import { errorHandler } from '../middleware/error-handler.js';
 import { createBaseApp } from '../middleware/create-resource-router.js';
 import { asyncHandler } from '../middleware/async-handler.js';
 import * as recoveryService from '../services/firestore-recovery.service.js';
+import { healthHistoryRouter } from './health-sync-history.js';
 import {
   syncHealthDataSchema,
   getRecoveryQuerySchema,
@@ -22,6 +23,9 @@ import {
 const TAG = '[Health Sync]';
 
 const app = createBaseApp('health-sync');
+
+// Versioned, account-authenticated Apple Health history routes.
+app.use('/history/v1', healthHistoryRouter);
 
 /**
  * Parse recovery history days parameter from query string.

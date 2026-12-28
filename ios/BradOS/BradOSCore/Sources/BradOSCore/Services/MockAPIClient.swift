@@ -43,6 +43,25 @@ public final class MockAPIClient: APIClientProtocol, @unchecked Sendable {
     public var mockHRVHistory: [HRVHistoryEntry] = []
     public var mockRHRHistory: [RHRHistoryEntry] = []
     public var mockSleepHistory: [SleepHistoryEntry] = []
+    public var mockHealthHistoryStatus = HealthHistorySyncStatus(
+        schemaVersion: 1,
+        configured: true,
+        enrolled: false,
+        enabled: false,
+        generation: 0,
+        reportingTimeZone: nil,
+        lastSuccessfulCommitAt: nil,
+        deletionPending: false,
+        disconnectedAt: nil,
+        groups: [:]
+    )
+    public var mockDailyMovement: [DailyMovementRecord] = []
+    public var mockImportedWorkouts: [ImportedWorkoutRecord] = []
+    public var mockMeasurements: [DiscreteMeasurementRecord] = []
+    public var mockOvernightVitals: [OvernightVitalsRecord] = []
+    public var mockLegacyActivities: [LegacyActivityProjection] = []
+    public var healthHistoryStatusError: APIError?
+    public internal(set) var capturedHealthHistoryBatches: [HealthHistoryBatchRequest] = []
 
     // MARK: - Initialization
 
@@ -64,6 +83,11 @@ public final class MockAPIClient: APIClientProtocol, @unchecked Sendable {
         mockHRVHistory = HRVHistoryEntry.mockEntries
         mockRHRHistory = RHRHistoryEntry.mockEntries
         mockSleepHistory = SleepHistoryEntry.mockEntries
+        mockDailyMovement = DailyMovementRecord.mockEntries
+        mockImportedWorkouts = ImportedWorkoutRecord.mockEntries
+        mockMeasurements = DiscreteMeasurementRecord.mockEntries
+        mockOvernightVitals = OvernightVitalsRecord.mockEntries
+        mockLegacyActivities = LegacyActivityProjection.mockEntries
     }
 
     // MARK: - Helper Methods

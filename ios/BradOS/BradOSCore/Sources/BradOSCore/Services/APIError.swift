@@ -10,6 +10,12 @@ public enum APIErrorCode: String, Codable, Sendable {
     case networkError = "NETWORK_ERROR"
     case decodingError = "DECODING_ERROR"
     case unknown = "UNKNOWN_ERROR"
+    case healthSyncNotConfigured = "HEALTH_SYNC_NOT_CONFIGURED"
+    case staleGeneration = "STALE_GENERATION"
+    case deletionPending = "DELETION_PENDING"
+    case notEnrolled = "NOT_ENROLLED"
+    case payloadTooLarge = "PAYLOAD_TOO_LARGE"
+    case reportingTimeZoneMismatch = "REPORTING_TIME_ZONE_MISMATCH"
 }
 
 /// Structured API error with code and message

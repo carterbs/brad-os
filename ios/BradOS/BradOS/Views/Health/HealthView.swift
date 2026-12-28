@@ -5,11 +5,15 @@ import BradOSCore
 struct HealthView: View {
     @EnvironmentObject var appState: AppState
     @StateObject private var viewModel: CalendarViewModel
+    @State var healthHistoryViewModel: HealthHistoryViewModel
+    @State var selectedWeekStart = Date()
     @State private var isShowingHistory = false
 
     init(apiClient: APIClientProtocol? = nil) {
         let client = apiClient ?? DefaultAPIClient.instance
+        let historyClient = (client as? any HealthHistoryAPIProviding) ?? MockAPIClient()
         _viewModel = StateObject(wrappedValue: CalendarViewModel(apiClient: client))
+        _healthHistoryViewModel = State(initialValue: HealthHistoryViewModel(apiClient: historyClient))
     }
 
     var body: some View {
@@ -20,6 +24,11 @@ struct HealthView: View {
 
                     // Recent Activity Section
                     recentActivitySection
+
+                    // Apple Health movement and weekly activity
+                    dailyMovementSection
+
+                    weeklyActivitySection
 
                     // Health Metrics Section
                     healthMetricsSection
@@ -35,6 +44,8 @@ struct HealthView: View {
             }
             .task {
                 await viewModel.fetchMonth()
+                await healthHistoryViewModel.load()
+                selectedWeekStart = healthHistoryViewModel.weekStart(for: Date())
             }
         }
     }
@@ -169,12 +180,90 @@ struct HealthView: View {
                 }
                 .contentShape(Rectangle())
                 .buttonStyle(.plain)
+
+                rowDivider
+
+                NavigationLink(destination: HealthMetricHistoryView(.bodyFat)) {
+                    HealthMetricHistoryRow(
+                        title: "Body Fat",
+                        subtitle: "Dated scale readings",
+                        iconName: "percent",
+                        iconColor: ThemeColors.lifting
+                    )
+                }
+                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+
+                rowDivider
+
+                NavigationLink(destination: HealthMetricHistoryView(.leanMass)) {
+                    HealthMetricHistoryRow(
+                        title: "Lean Mass",
+                        subtitle: "Measured or derived from paired weigh-ins",
+                        iconName: "figure.stand",
+                        iconColor: ThemeColors.stretch
+                    )
+                }
+                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+
+                rowDivider
+
+                NavigationLink(destination: HealthMetricHistoryView(.vo2Max)) {
+                    HealthMetricHistoryRow(
+                        title: "Cardio Fitness",
+                        subtitle: "Apple cardio fitness trend",
+                        iconName: "lungs.fill",
+                        iconColor: ThemeColors.cycling
+                    )
+                }
+                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+
+                rowDivider
+
+                NavigationLink(destination: HealthMetricHistoryView(.hrRecovery)) {
+                    HealthMetricHistoryRow(
+                        title: "Heart-Rate Recovery",
+                        subtitle: "One-minute recovery after workouts",
+                        iconName: "heart.circle.fill",
+                        iconColor: Theme.destructive
+                    )
+                }
+                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+
+                rowDivider
+
+                NavigationLink(destination: HealthMetricHistoryView(.respiratoryRate)) {
+                    HealthMetricHistoryRow(
+                        title: "Overnight Respiratory Rate",
+                        subtitle: "Median breaths per minute",
+                        iconName: "wind",
+                        iconColor: ThemeColors.meditation
+                    )
+                }
+                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+
+                rowDivider
+
+                NavigationLink(destination: HealthMetricHistoryView(.wristTemperature)) {
+                    HealthMetricHistoryRow(
+                        title: "Wrist Temperature",
+                        subtitle: "Overnight absolute value and BradOS deviation",
+                        iconName: "thermometer.medium",
+                        iconColor: ThemeColors.mealPlan
+                    )
+                }
+                .contentShape(Rectangle())
+                .buttonStyle(.plain)
             }
             .daymarkListGroup()
         }
     }
 
-    private var rowDivider: some View {
+    var rowDivider: some View {
         Divider()
             .overlay(Theme.divider)
             .padding(.leading, Theme.Spacing.space4 + 36 + Theme.Spacing.space3)

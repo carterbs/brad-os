@@ -67,6 +67,7 @@ class HealthKitManager: ObservableObject {
     ]
 
     private var backgroundObserverQueries: [HKObserverQuery] = []
+    private var historyObserverQueries: [HKObserverQuery] = []
 
     // Cache baseline to avoid recalculating every time
     var cachedBaseline: RecoveryBaseline?
@@ -195,6 +196,92 @@ class HealthKitManager: ObservableObject {
 
     var registeredBackgroundObserverCount: Int {
         backgroundObserverQueries.count
+    }
+
+    var registeredHistoryObserverCount: Int {
+        historyObserverQueries.count
+    }
+
+    // MARK: - Apple Health History access
+
+    /// Requests the additional history read types only after an explicit user action.
+    /// HealthKit cannot confirm read permission; callers rely on readable coverage.
+    func requestHistoryAuthorization() async throws -> HealthHistoryAuthorizationResult {
+        guard isHealthDataAvailable else {
+            setupStatus = .unavailable
+            throw HealthKitError.notAvailable
+        }
+        let engine = HealthKitHistoryQueryEngine(healthStore: healthStore)
+        let historyTypes = engine.authorizationReadTypes()
+        do {
+            try await healthStore.requestAuthorization(
+                toShare: [],
+                read: readTypes.union(historyTypes)
+            )
+            markAuthorizationRequestCompleted()
+            await enableBackgroundDelivery()
+            await enableHistoryBackgroundDelivery()
+            return try await makeHistoryReader().requestHistoryAuthorization()
+        } catch {
+            throw HealthKitError.queryFailed(error)
+        }
+    }
+
+    func makeHistoryReader() -> HealthKitHistoryReader {
+        HealthKitHistoryReader(healthStore: healthStore)
+    }
+
+    /// Registers observers for newly supported history types once cloud history
+    /// is enabled. Existing recovery observers remain untouched.
+    func registerHistoryObservers(onUpdate: @escaping @MainActor () async -> Void) {
+        guard isHealthDataAvailable else { return }
+        guard historyObserverQueries.isEmpty else { return }
+        let types = historyObserverTypes()
+        historyObserverQueries = types.map { sampleType in
+            let query = makeBackgroundObserver(for: sampleType, onUpdate: onUpdate)
+            observerExecutor.execute(query)
+            return query
+        }
+        HealthKitBackgroundLogger.info(
+            "Registered \(historyObserverQueries.count) Apple Health history observers"
+        )
+    }
+
+    func prepareHistoryBackgroundDelivery() async {
+        guard isHealthDataAvailable else { return }
+        await enableHistoryBackgroundDelivery()
+        registerHistoryObservers { }
+    }
+
+    private func historyObserverTypes() -> [HKSampleType] {
+        var types: [HKSampleType] = [.workoutType(), HKCategoryType(.sleepAnalysis)]
+        let identifiers: [HKQuantityTypeIdentifier] = [
+            .stepCount,
+            .bodyFatPercentage,
+            .leanBodyMass,
+            .vo2Max,
+            .heartRateRecoveryOneMinute,
+            .respiratoryRate,
+            .appleSleepingWristTemperature,
+        ]
+        for identifier in identifiers {
+            if let type = HKQuantityType.quantityType(forIdentifier: identifier) {
+                types.append(type)
+            }
+        }
+        return types
+    }
+
+    private func enableHistoryBackgroundDelivery() async {
+        for sampleType in historyObserverTypes() {
+            do {
+                try await enableBackgroundDelivery(for: sampleType)
+            } catch {
+                HealthKitBackgroundLogger.error(
+                    "Failed to enable history delivery for \(sampleType.identifier): \(error.localizedDescription)"
+                )
+            }
+        }
     }
 
     /// Stores a calculated baseline for short background wakes.

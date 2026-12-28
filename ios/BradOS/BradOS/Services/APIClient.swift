@@ -214,6 +214,14 @@ final class APIClient: APIClientProtocol {
         return try await performRequest(request)
     }
 
+    /// Perform DELETE request with a JSON body and response body
+    func deleteRequest<T: Decodable, B: Encodable>(_ path: String, body: B) async throws -> T {
+        var request = try buildRequest(path: path, method: "DELETE")
+        request.httpBody = try encoder.encode(body)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        return try await performRequest(request)
+    }
+
     // MARK: - Request Building
 
     func buildRequest(
@@ -253,6 +261,7 @@ final class APIClient: APIClientProtocol {
         let isTestHost = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
         let isSyntheticQA = SyntheticQAConfiguration.isEnabled
         let hasFirebaseApp = !isSyntheticQA && FirebaseApp.app() != nil
+
         // A standalone API may run on localhost while still using the real dev database,
         // so local URLs receive App Check tokens just like hosted URLs.
         if isSyntheticQA || isTestHost || !hasFirebaseApp {

@@ -1,17 +1,27 @@
 import SwiftUI
+import BradOSCore
 
-/// View for manually triggering HealthKit to Firebase sync for individual data types
+/// View for HealthKit sync controls, including the App Check-protected Apple Health history import.
 struct HealthSyncView: View {
-    @EnvironmentObject private var syncService: HealthSyncBridge
-    @State private var syncingType: SyncType?
-    @State private var lastResult: String?
-    @State private var showResetConfirm = false
+    @EnvironmentObject var syncService: HealthSyncBridge
+    @EnvironmentObject var viewModel: HealthHistorySyncViewModel
+    @State var syncingType: SyncType?
+    @State var lastResult: String?
+    @State var showResetConfirm = false
+    @State var removalMode: RemovalMode?
 
-    private static let backfillResetMessage =
+    static let backfillResetMessage =
         "This will clear backfill flags so the next sync re-downloads " +
         "all historical HRV, RHR, and sleep data from HealthKit (up to 10 years)."
 
-    private enum SyncType: String {
+    static let historyDisclosure =
+        "BradOS uploads 30-day daily step totals and logged walking minutes, " +
+        "completed workouts, body-fat and lean-mass readings, Apple cardio fitness, " +
+        "one-minute heart-rate recovery, and overnight respiratory rate and wrist temperature. " +
+        "Routes, location, raw sensor streams, and arbitrary Health metadata are never uploaded. " +
+        "Removing imported data deletes only BradOS copies; Apple Health source records stay intact."
+
+    enum SyncType: String {
         case all = "All"
         case recovery = "Recovery"
         case weight = "Weight"
@@ -20,13 +30,21 @@ struct HealthSyncView: View {
         case sleep = "Sleep"
     }
 
+    enum RemovalMode: String, Identifiable {
+        case disconnect
+        case delete
+        var id: String { rawValue }
+    }
+
     var body: some View {
         ScrollView {
             VStack(spacing: Theme.Spacing.space6) {
-                // Status
+                appleHealthHistorySection
+
+                // Legacy Status
                 statusSection
 
-                // Sync Buttons
+                // Legacy Sync Buttons
                 syncButtonsSection
 
                 // Backfill Reset
@@ -47,247 +65,39 @@ struct HealthSyncView: View {
         } message: {
             Text(Self.backfillResetMessage)
         }
-    }
-
-    // MARK: - Status Section
-
-    private var statusSection: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.space3) {
-            HStack(spacing: Theme.Spacing.space2) {
-                Image(systemName: "arrow.triangle.2.circlepath")
-                    .font(.system(size: Theme.Typography.cardHeaderIcon))
-                    .foregroundColor(Theme.interactivePrimary)
-                    .frame(width: Theme.Dimensions.iconFrameMD, height: Theme.Dimensions.iconFrameMD)
-                    .background(Theme.interactivePrimary.opacity(0.12))
-                    .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
-
-                Text("Sync Status")
-                    .font(.title3)
-                    .fontWeight(.semibold)
-                    .foregroundColor(Theme.textPrimary)
-            }
-
-            if let result = lastResult {
-                Text(result)
-                    .font(.subheadline)
-                    .foregroundColor(Theme.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if syncingType != nil {
-                HStack(spacing: Theme.Spacing.space2) {
-                    ProgressView()
-                        .tint(Theme.interactivePrimary)
-                    Text("Syncing \(syncingType?.rawValue ?? "")...")
-                        .font(.subheadline)
-                        .foregroundColor(Theme.textSecondary)
+        .confirmationDialog(
+            removalTitle,
+            isPresented: Binding(
+                get: { removalMode != nil },
+                set: { if !$0 { removalMode = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if removalMode == .disconnect {
+                Button("Turn Off New Uploads") {
+                    Task { await viewModel.disconnect(keepImportedData: true) }
+                }
+            } else if removalMode == .delete {
+                Button("Remove Imported Data", role: .destructive) {
+                    Task { await viewModel.disconnect(keepImportedData: false) }
                 }
             }
-
-            if let lastSync = syncService.lastSyncDate {
-                HStack(spacing: Theme.Spacing.space2) {
-                    Image(systemName: "clock")
-                        .font(.caption)
-                        .foregroundColor(Theme.textTertiary)
-                    Text("Last sync: \(lastSync, style: .relative) ago")
-                        .font(.caption)
-                        .foregroundColor(Theme.textTertiary)
-                }
-            }
-
-            if syncService.latestReport.hasAnyOutcome {
-                HStack(alignment: .top, spacing: Theme.Spacing.space2) {
-                    Image(
-                        systemName: syncService.latestReport.hasProblems
-                            ? "exclamationmark.triangle.fill"
-                            : "checkmark.circle.fill"
-                    )
-                        .font(.caption)
-                        .foregroundColor(syncService.latestReport.hasProblems ? Theme.warning : Theme.success)
-                    Text(syncService.latestReport.summary)
-                        .font(.caption)
-                        .foregroundColor(Theme.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(removalMessage)
         }
-        .daymarkSection()
-    }
-
-    // MARK: - Sync Buttons
-
-    private var syncButtonsSection: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
-            SectionHeader(title: "Force Sync")
-
-            VStack(spacing: 0) {
-                syncRow(
-                    title: "Sync All",
-                    subtitle: "Recovery, weight, HRV, RHR, and sleep",
-                    icon: "arrow.triangle.2.circlepath",
-                    color: Theme.interactivePrimary,
-                    type: .all
-                )
-
-                Divider().background(Theme.divider)
-
-                syncRow(
-                    title: "Recovery",
-                    subtitle: "Today's HRV, RHR, sleep score",
-                    icon: "heart.text.square.fill",
-                    color: Theme.success,
-                    type: .recovery
-                )
-
-                Divider().background(Theme.divider)
-
-                syncRow(
-                    title: "Weight",
-                    subtitle: "Last 90 days from HealthKit",
-                    icon: "scalemass.fill",
-                    color: Theme.textSecondary,
-                    type: .weight
-                )
-
-                Divider().background(Theme.divider)
-
-                syncRow(
-                    title: "HRV",
-                    subtitle: "Heart rate variability history",
-                    icon: "waveform.path.ecg",
-                    color: Theme.interactivePrimary,
-                    type: .hrv
-                )
-
-                Divider().background(Theme.divider)
-
-                syncRow(
-                    title: "RHR",
-                    subtitle: "Resting heart rate history",
-                    icon: "heart.fill",
-                    color: Theme.destructive,
-                    type: .rhr
-                )
-
-                Divider().background(Theme.divider)
-
-                syncRow(
-                    title: "Sleep",
-                    subtitle: "Sleep stages and duration history",
-                    icon: "bed.double.fill",
-                    color: Theme.interactiveSecondary,
-                    type: .sleep
-                )
-            }
-            .daymarkListGroup()
+        .task {
+            await viewModel.start()
         }
     }
 
-    private func syncRow(
-        title: String,
-        subtitle: String,
-        icon: String,
-        color: Color,
-        type: SyncType
-    ) -> some View {
-        Button {
-            Task { await performSync(type: type) }
-        } label: {
-            HStack(spacing: Theme.Spacing.space4) {
-                Image(systemName: icon)
-                    .foregroundColor(color)
-                    .frame(width: 24)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.headline)
-                        .foregroundColor(Theme.textPrimary)
-                    Text(subtitle)
-                        .font(.subheadline)
-                        .foregroundColor(Theme.textSecondary)
-                }
-
-                Spacer()
-
-                if syncingType == type {
-                    ProgressView()
-                        .tint(color)
-                } else {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(Theme.textTertiary)
-                }
-            }
-            .padding(Theme.Spacing.space4)
-            .frame(minHeight: Theme.Dimensions.listRowMinHeight)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(syncingType != nil)
+    private var removalTitle: String {
+        removalMode == .delete ? "Remove imported Apple Health data?" : "Turn off new uploads?"
     }
 
-    // MARK: - Backfill Section
-
-    private var backfillSection: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
-            SectionHeader(title: "Advanced")
-
-            VStack(spacing: 0) {
-                Button {
-                    showResetConfirm = true
-                } label: {
-                    HStack(spacing: Theme.Spacing.space4) {
-                        Image(systemName: "clock.arrow.trianglehead.counterclockwise.rotate.90")
-                            .foregroundColor(Theme.warning)
-                            .frame(width: 24)
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Reset Backfill")
-                                .font(.headline)
-                                .foregroundColor(Theme.textPrimary)
-                            Text("Re-sync all historical data on next sync")
-                                .font(.subheadline)
-                                .foregroundColor(Theme.textSecondary)
-                        }
-
-                        Spacer()
-                    }
-                    .padding(Theme.Spacing.space4)
-                    .frame(minHeight: Theme.Dimensions.listRowMinHeight)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-            .daymarkListGroup()
-        }
-    }
-
-    // MARK: - Sync Logic
-
-    private func performSync(type: SyncType) async {
-        syncingType = type
-        lastResult = nil
-
-        let startTime = Date()
-
-        switch type {
-        case .all:
-            await syncService.sync()
-        case .recovery:
-            await syncService.forceSyncRecovery()
-        case .weight:
-            await syncService.forceSyncWeight()
-        case .hrv:
-            await syncService.forceSyncHRV()
-        case .rhr:
-            await syncService.forceSyncRHR()
-        case .sleep:
-            await syncService.forceSyncSleep()
-        }
-
-        let duration = Date().timeIntervalSince(startTime)
-        syncingType = nil
-
-        lastResult = "Sync attempt finished in \(String(format: "%.1f", duration))s"
+    private var removalMessage: String {
+        removalMode == .delete
+            ? "This deletes previously imported records from BradOS. Apple Health source records remain untouched. If removal is interrupted you can retry it."
+            : "Existing imported history stays in BradOS, but new Apple Health changes will not upload until you enroll again."
     }
 }

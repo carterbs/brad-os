@@ -11,6 +11,8 @@ struct BradOSApp: App {
     @StateObject private var stravaAuthManager = StravaAuthManager()
     @StateObject private var healthKitManager = HealthKitManager()
     @StateObject private var healthKitSyncService: HealthKitSyncService
+    @StateObject private var healthHistoryController: HealthHistorySyncController
+    @StateObject private var healthHistorySyncViewModel: HealthHistorySyncViewModel
     @StateObject private var watchWorkoutController: WatchWorkoutController
     @StateObject private var workoutStateManager: WorkoutStateManager
     @StateObject private var restTimerManager: RestTimerManager
@@ -46,6 +48,34 @@ struct BradOSApp: App {
             }
         })
 
+        let isTestHost = Self.configureFirebaseAndTelemetry()
+        let isSyntheticQA = SyntheticQAConfiguration.isEnabled
+
+        // Initialize sync service with shared HealthKitManager
+        let hkManager = HealthKitManager()
+        let syncService = HealthKitSyncService(healthKitManager: hkManager)
+        let historyController = HealthHistorySyncController(
+            healthKitManager: hkManager
+        )
+        _healthKitManager = StateObject(wrappedValue: hkManager)
+        _healthKitSyncService = StateObject(wrappedValue: syncService)
+        _healthHistoryController = StateObject(wrappedValue: historyController)
+        _healthHistorySyncViewModel = StateObject(
+            wrappedValue: HealthHistorySyncViewModel(controller: historyController)
+        )
+
+        if !isTestHost && !isSyntheticQA {
+            hkManager.registerBackgroundObservers {
+                await syncService.syncForBackground()
+                await historyController.handleBackgroundWake()
+            }
+            Task { @MainActor in
+                await hkManager.prepareBackgroundDelivery()
+            }
+        }
+    }
+
+    private static func configureFirebaseAndTelemetry() -> Bool {
         let isTestHost = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
         let isSyntheticQA = SyntheticQAConfiguration.isEnabled
         if !isTestHost && !isSyntheticQA {
@@ -65,21 +95,7 @@ struct BradOSApp: App {
         if !isSyntheticQA {
             DebugTelemetry.shared.setup()
         }
-
-        // Initialize sync service with shared HealthKitManager
-        let hkManager = HealthKitManager()
-        let syncService = HealthKitSyncService(healthKitManager: hkManager)
-        _healthKitManager = StateObject(wrappedValue: hkManager)
-        _healthKitSyncService = StateObject(wrappedValue: syncService)
-
-        if !isTestHost && !isSyntheticQA {
-            hkManager.registerBackgroundObservers {
-                await syncService.syncForBackground()
-            }
-            Task { @MainActor in
-                await hkManager.prepareBackgroundDelivery()
-            }
-        }
+        return isTestHost
     }
 
     var body: some Scene {
@@ -89,6 +105,7 @@ struct BradOSApp: App {
                 .environmentObject(stravaAuthManager)
                 .environmentObject(healthKitManager)
                 .environmentObject(healthKitSyncService)
+                .environmentObject(healthHistorySyncViewModel)
                 .environmentObject(watchWorkoutController)
                 .environmentObject(workoutStateManager)
                 .environmentObject(restTimerManager)
@@ -187,6 +204,9 @@ struct BradOSApp: App {
                 }
                 Task {
                     await healthKitSyncService.syncIfNeeded()
+                }
+                Task {
+                    await healthHistoryController.resumeIfNeeded()
                 }
             }
         case .background:

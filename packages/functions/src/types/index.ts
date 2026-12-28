@@ -16,6 +16,7 @@ export * from './guided-meditation.js';
 export * from './stretch.js';
 export * from './cycling.js';
 export * from './recovery.js';
+export * from './health-history.js';
 export * from './today-coach.js';
 export * from './shopping-list.js';
 export * from './strava-task.js';

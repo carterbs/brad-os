@@ -14,6 +14,7 @@ export * from './cycling.schema.js';
 export * from './today-coach.schema.js';
 export * from './plan-modification.schema.js';
 export * from './recovery.schema.js';
+export * from './health-history.schema.js';
 export * from './strava-task.schema.js';
 export {
   guidedMeditationSegmentSchema,

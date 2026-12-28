@@ -94,7 +94,7 @@ targets:
           - audio
         LSApplicationQueriesSchemes:
           - spotify
-        NSHealthShareUsageDescription: We use your HRV, sleep, and weight data to track recovery and provide personalized cycling training recommendations.
+        NSHealthShareUsageDescription: BradOS reads your HRV, sleep, weight, activity, workouts, body composition, cardio fitness, and overnight vitals to show health history and track recovery.
         NSHealthUpdateUsageDescription: Brad OS saves workouts recorded on your Apple Watch and the active calories you burn to Apple Health.
         NSRemindersFullAccessUsageDescription: BradOS uses Reminders to export your weekly grocery shopping list.
         NSUserNotificationsUsageDescription: BradOS uses notifications to alert you when rest timers complete during workouts.

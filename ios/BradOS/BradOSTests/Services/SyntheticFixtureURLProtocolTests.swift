@@ -206,6 +206,30 @@ struct SyntheticFixtureURLProtocolTests {
         #expect(sleep[0].totalSleepMinutes == 406)
     }
 
+    @Test("history fixtures use App Check-only fixture transport and decode without owner credentials")
+    func healthHistoryFixturesUseNoOwnerCredential() async throws {
+        SyntheticFixtureStore.shared.reset()
+        let client = makeClient()
+
+        let status = try await client.getHealthHistoryStatus()
+        #expect(status.configured)
+        #expect(status.enrolled)
+        #expect(status.enabled)
+        let movement = try await client.getHealthHistoryDailyMovement(
+            start: nil,
+            end: nil,
+            cursor: nil,
+            limit: 50
+        )
+        #expect(!movement.items.isEmpty)
+        let legacy = try await client.getHealthHistoryLegacyActivities(
+            start: "2020-01-01",
+            end: "2099-12-31"
+        )
+        #expect(legacy.legacyOwnerConfigured)
+        #expect(!legacy.activities.isEmpty)
+    }
+
     @Test("Strava sync fixtures return and retain synthetic import status")
     func cyclingSyncUpdatesSyntheticStatus() async throws {
         SyntheticFixtureStore.shared.reset()

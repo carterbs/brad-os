@@ -11,3 +11,9 @@ extension SleepHistoryViewModel {
         self.init(apiClient: APIClient.shared)
     }
 }
+
+extension HealthHistoryViewModel {
+    convenience init() {
+        self.init(apiClient: APIClient.shared)
+    }
+}

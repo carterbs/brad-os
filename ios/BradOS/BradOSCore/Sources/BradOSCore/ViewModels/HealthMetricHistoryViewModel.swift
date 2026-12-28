@@ -7,11 +7,30 @@ import SwiftUI
 public enum HealthMetric {
     case hrv
     case rhr
+    case bodyFat
+    case leanMass
+    case vo2Max
+    case hrRecovery
+    case respiratoryRate
+    case wristTemperature
+
+    public var isAppleHealthHistoryMetric: Bool {
+        switch self {
+        case .hrv, .rhr: return false
+        default: return true
+        }
+    }
 
     public var navigationTitle: String {
         switch self {
         case .hrv: return "HRV History"
         case .rhr: return "RHR History"
+        case .bodyFat: return "Body Fat History"
+        case .leanMass: return "Lean Mass History"
+        case .vo2Max: return "Cardio Fitness"
+        case .hrRecovery: return "Heart-Rate Recovery"
+        case .respiratoryRate: return "Respiratory Rate"
+        case .wristTemperature: return "Wrist Temperature"
         }
     }
 
@@ -19,6 +38,12 @@ public enum HealthMetric {
         switch self {
         case .hrv: return "Current HRV"
         case .rhr: return "Current RHR"
+        case .bodyFat: return "Latest Body Fat"
+        case .leanMass: return "Latest Lean Mass"
+        case .vo2Max: return "Latest Cardio Fitness"
+        case .hrRecovery: return "Latest HR Recovery"
+        case .respiratoryRate: return "Latest Overnight Respiratory Rate"
+        case .wristTemperature: return "Latest Overnight Wrist Temperature"
         }
     }
 
@@ -26,6 +51,12 @@ public enum HealthMetric {
         switch self {
         case .hrv: return "HRV Trend"
         case .rhr: return "RHR Trend"
+        case .bodyFat: return "Body Fat Trend"
+        case .leanMass: return "Lean Mass Trend"
+        case .vo2Max: return "Cardio Fitness Trend"
+        case .hrRecovery: return "HR Recovery Trend"
+        case .respiratoryRate: return "Respiratory Rate Trend"
+        case .wristTemperature: return "Wrist Temperature Trend"
         }
     }
 
@@ -33,6 +64,12 @@ public enum HealthMetric {
         switch self {
         case .hrv: return "waveform.path.ecg"
         case .rhr: return "heart.fill"
+        case .bodyFat: return "percent"
+        case .leanMass: return "figure.stand"
+        case .vo2Max: return "lungs.fill"
+        case .hrRecovery: return "heart.circle.fill"
+        case .respiratoryRate: return "wind"
+        case .wristTemperature: return "thermometer.medium"
         }
     }
 
@@ -40,6 +77,12 @@ public enum HealthMetric {
         switch self {
         case .hrv: return ThemeColors.lifting
         case .rhr: return Color.red
+        case .bodyFat: return ThemeColors.lifting
+        case .leanMass: return ThemeColors.stretch
+        case .vo2Max: return ThemeColors.cycling
+        case .hrRecovery: return Color.red
+        case .respiratoryRate: return ThemeColors.meditation
+        case .wristTemperature: return ThemeColors.mealPlan
         }
     }
 
@@ -47,6 +90,19 @@ public enum HealthMetric {
         switch self {
         case .hrv: return "ms"
         case .rhr: return "bpm"
+        case .bodyFat: return "%"
+        case .leanMass: return "kg"
+        case .vo2Max: return "mL/kg/min"
+        case .hrRecovery: return "bpm"
+        case .respiratoryRate: return "breaths/min"
+        case .wristTemperature: return "°C"
+        }
+    }
+
+    public var precision: Int {
+        switch self {
+        case .hrv, .rhr, .hrRecovery: return 0
+        case .bodyFat, .leanMass, .vo2Max, .respiratoryRate, .wristTemperature: return 1
         }
     }
 
@@ -54,6 +110,12 @@ public enum HealthMetric {
         switch self {
         case .hrv: return "No HRV data"
         case .rhr: return "No RHR data"
+        case .bodyFat: return "No body-fat readings"
+        case .leanMass: return "No lean-mass readings"
+        case .vo2Max: return "No cardio fitness readings"
+        case .hrRecovery: return "No heart-rate recovery readings"
+        case .respiratoryRate: return "No overnight respiratory readings"
+        case .wristTemperature: return "No overnight wrist-temperature readings"
         }
     }
 
@@ -61,6 +123,12 @@ public enum HealthMetric {
         switch self {
         case .hrv: return "HRV"
         case .rhr: return "RHR"
+        case .bodyFat: return "Body fat"
+        case .leanMass: return "Lean mass"
+        case .vo2Max: return "VO₂ max"
+        case .hrRecovery: return "HR recovery"
+        case .respiratoryRate: return "Respiratory rate"
+        case .wristTemperature: return "Wrist temperature"
         }
     }
 
@@ -68,7 +136,7 @@ public enum HealthMetric {
     public var iconBeforeValue: Bool {
         switch self {
         case .hrv: return false
-        case .rhr: return true
+        case .rhr, .bodyFat, .leanMass, .vo2Max, .hrRecovery, .respiratoryRate, .wristTemperature: return true
         }
     }
 
@@ -76,6 +144,12 @@ public enum HealthMetric {
         switch self {
         case .hrv: return "Failed to load HRV history"
         case .rhr: return "Failed to load RHR history"
+        case .bodyFat: return "Failed to load body-fat history"
+        case .leanMass: return "Failed to load lean-mass history"
+        case .vo2Max: return "Failed to load cardio fitness history"
+        case .hrRecovery: return "Failed to load heart-rate recovery history"
+        case .respiratoryRate: return "Failed to load respiratory-rate history"
+        case .wristTemperature: return "Failed to load wrist-temperature history"
         }
     }
 
@@ -83,6 +157,12 @@ public enum HealthMetric {
         switch self {
         case .hrv: return (20, 60)
         case .rhr: return (50, 80)
+        case .bodyFat: return (5, 40)
+        case .leanMass: return (30, 90)
+        case .vo2Max: return (20, 65)
+        case .hrRecovery: return (5, 60)
+        case .respiratoryRate: return (8, 22)
+        case .wristTemperature: return (34, 37.5)
         }
     }
 }
@@ -104,12 +184,20 @@ public class HealthMetricHistoryViewModel {
     public var error: String?
     public private(set) var loadStatus: HealthDataLoadStatus = .idle
     public var trendSlope: Double?
+    public var measurementRecords: [DiscreteMeasurementRecord] = []
+    public var overnightRecords: [OvernightVitalsRecord] = []
 
     private let apiClient: any APIClientProtocol
+    private let historyClient: (any HealthHistoryAPIProviding)?
 
-    public init(_ metric: HealthMetric, apiClient: any APIClientProtocol) {
+    public init(
+        _ metric: HealthMetric,
+        apiClient: any APIClientProtocol,
+        historyClient: (any HealthHistoryAPIProviding)? = nil
+    ) {
         self.metric = metric
         self.apiClient = apiClient
+        self.historyClient = historyClient ?? (apiClient as? any HealthHistoryAPIProviding)
     }
 
     // MARK: - Computed
@@ -166,17 +254,135 @@ public class HealthMetricHistoryViewModel {
             case .rhr:
                 let entries = try await apiClient.getRHRHistory(days: 365)
                 rawPoints = entries.map { ($0.date, $0.avgBpm) }
+            case .bodyFat, .leanMass, .vo2Max, .hrRecovery:
+                guard let historyClient else { throw APIError.network(URLError(.unsupportedURL)) }
+                let recordType: DiscreteMeasurementType
+                switch metric {
+                case .bodyFat: recordType = .bodyFatPercentage
+                case .leanMass: recordType = .leanBodyMassKg
+                case .vo2Max: recordType = .vo2Max
+                default: recordType = .heartRateRecoveryOneMinute
+                }
+                var collected: [DiscreteMeasurementRecord] = []
+                var cursor: String?
+                for _ in 0..<25 {
+                    let page = try await historyClient.getHealthHistoryMeasurements(
+                        recordType: recordType,
+                        start: nil,
+                        end: nil,
+                        cursor: cursor,
+                        limit: 200
+                    )
+                    collected.append(contentsOf: page.items)
+                    guard let next = page.nextCursor, !next.isEmpty else { break }
+                    cursor = next
+                }
+                measurementRecords = collected.sorted { $0.startAt < $1.startAt }
+                rawPoints = measurementRecords.compactMap { record in
+                    guard let value = record.value,
+                          let date = HealthHistoryDates.parseInstant(record.startAt) else { return nil }
+                    let day = HealthHistoryDates.dayString(from: date, timeZone: .current)
+                    return (day, value)
+                }
+            case .respiratoryRate, .wristTemperature:
+                guard let historyClient else { throw APIError.network(URLError(.unsupportedURL)) }
+                var collected: [OvernightVitalsRecord] = []
+                var cursor: String?
+                for _ in 0..<25 {
+                    let page = try await historyClient.getHealthHistoryOvernightVitals(
+                        start: nil,
+                        end: nil,
+                        cursor: cursor,
+                        limit: 200
+                    )
+                    collected.append(contentsOf: page.items)
+                    guard let next = page.nextCursor, !next.isEmpty else { break }
+                    cursor = next
+                }
+                overnightRecords = collected.sorted { $0.wakeDate < $1.wakeDate }
+                rawPoints = overnightRecords.compactMap { record in
+                    if metric == .respiratoryRate {
+                        guard let value = record.respiratoryRateMedianBreathsPerMin else { return nil }
+                        return (record.wakeDate, value)
+                    }
+                    guard let value = record.wristTemperatureCelsius else { return nil }
+                    return (record.wakeDate, value)
+                }
             }
 
             allHistory = parseDatePoints(rawPoints)
             allSmoothedHistory = calculateSMA(points: allHistory, window: 7)
             updateTrend()
             loadStatus = allHistory.isEmpty ? .empty : .loaded
+        } catch let error as APIError {
+            if error.code == .healthSyncNotConfigured {
+                self.error = "Apple Health history is not available on this server. Existing health sync remains available."
+            } else if error.code == .forbidden {
+                self.error = "Apple Health history request was not authorized by App Check"
+            } else {
+                self.error = metric.errorMessage
+            }
+            loadStatus = .failed
+            print("[\(metric.chartLabel)HistoryVM] Error: \(error)")
         } catch {
             self.error = metric.errorMessage
             loadStatus = .failed
             print("[\(metric.chartLabel)HistoryVM] Error: \(error)")
         }
+    }
+
+    /// BradOS wrist-temperature deviation from the prior 28-night rolling
+    /// median, shown separately from the absolute HealthKit reading.
+    public var latestWristTemperatureDeviation: Double? {
+        guard metric == .wristTemperature,
+              let latest = overnightRecords.last,
+              let value = latest.wristTemperatureCelsius else { return nil }
+        let sourceKey = HealthHistoryOvernightReducer.wristBaselineSourceKey(
+            sourceName: latest.sourceName,
+            sourceBundle: latest.sourceBundle,
+            deviceRevision: latest.wristTemperatureDeviceRevision
+        ) ?? ""
+        let prior = overnightRecords
+            .filter { $0.wakeDate < latest.wakeDate }
+            .compactMap { record -> NightlyTemperatureObservation? in
+                guard let celsius = record.wristTemperatureCelsius else { return nil }
+                let key = HealthHistoryOvernightReducer.wristBaselineSourceKey(
+                    sourceName: record.sourceName,
+                    sourceBundle: record.sourceBundle,
+                    deviceRevision: record.wristTemperatureDeviceRevision
+                ) ?? ""
+                return NightlyTemperatureObservation(
+                    wakeDate: record.wakeDate,
+                    sourceKey: key,
+                    celsius: celsius
+                )
+            }
+        return HealthHistoryOvernightReducer.bradOSDeviation(
+            currentCelsius: value,
+            currentSourceKey: sourceKey,
+            priorNights: prior
+        )
+    }
+
+    public var wristTemperatureBaselineNightCount: Int {
+        guard metric == .wristTemperature,
+              let latest = overnightRecords.last else { return 0 }
+        let sourceKey = HealthHistoryOvernightReducer.wristBaselineSourceKey(
+            sourceName: latest.sourceName,
+            sourceBundle: latest.sourceBundle,
+            deviceRevision: latest.wristTemperatureDeviceRevision
+        ) ?? ""
+        let dates = Set(overnightRecords
+            .filter { $0.wakeDate < latest.wakeDate && $0.wristTemperatureCelsius != nil }
+            .filter {
+                (HealthHistoryOvernightReducer.wristBaselineSourceKey(
+                    sourceName: $0.sourceName,
+                    sourceBundle: $0.sourceBundle,
+                    deviceRevision: $0.wristTemperatureDeviceRevision
+                ) ?? "") == sourceKey
+            }
+            .map(\.wakeDate))
+        return min(dates.count, HealthHistoryOvernightReducer.baselineWindowNights)
     }
 
     private func updateTrend() {
