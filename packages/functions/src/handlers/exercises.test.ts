@@ -353,7 +353,7 @@ describe('Exercises Handler', () => {
   });
 
   describe('GET /exercises/:id/previous-session', () => {
-    it('returns the latest completed session while excluding the current workout', async () => {
+    it('returns the latest logged session while excluding the current workout', async () => {
       const exercise = createExercise({ id: 'exercise-123' });
       const previousSession = {
         exercise_id: 'exercise-123',
@@ -366,20 +366,20 @@ describe('Exercises Handler', () => {
         ],
       };
       mockExerciseRepo.findById.mockResolvedValue(exercise);
-      mockWorkoutSetRepo.findPreviousCompletedSessionByExerciseId.mockResolvedValue(previousSession);
+      mockWorkoutSetRepo.findPreviousLoggedSessionByExerciseId.mockResolvedValue(previousSession);
 
       const response = await request(exercisesApp)
         .get('/exercise-123/previous-session?exclude_workout_id=workout-current');
 
       expect(response.status).toBe(200);
       expect(response.body).toEqual({ success: true, data: previousSession });
-      expect(mockWorkoutSetRepo.findPreviousCompletedSessionByExerciseId)
+      expect(mockWorkoutSetRepo.findPreviousLoggedSessionByExerciseId)
         .toHaveBeenCalledWith('exercise-123', 'workout-current');
     });
 
-    it('returns null when there is no prior completed session', async () => {
+    it('returns null when there are no prior logged sets', async () => {
       mockExerciseRepo.findById.mockResolvedValue(createExercise({ id: 'exercise-123' }));
-      mockWorkoutSetRepo.findPreviousCompletedSessionByExerciseId.mockResolvedValue(null);
+      mockWorkoutSetRepo.findPreviousLoggedSessionByExerciseId.mockResolvedValue(null);
 
       const response = await request(exercisesApp)
         .get('/exercise-123/previous-session?exclude_workout_id=workout-current');
@@ -390,13 +390,13 @@ describe('Exercises Handler', () => {
 
     it('returns 404 when the exercise does not exist', async () => {
       mockExerciseRepo.findById.mockResolvedValue(null);
-      mockWorkoutSetRepo.findPreviousCompletedSessionByExerciseId.mockClear();
+      mockWorkoutSetRepo.findPreviousLoggedSessionByExerciseId.mockClear();
 
       const response = await request(exercisesApp)
         .get('/missing/previous-session?exclude_workout_id=workout-current');
 
       expect(response.status).toBe(404);
-      expect(mockWorkoutSetRepo.findPreviousCompletedSessionByExerciseId).not.toHaveBeenCalled();
+      expect(mockWorkoutSetRepo.findPreviousLoggedSessionByExerciseId).not.toHaveBeenCalled();
     });
   });
 

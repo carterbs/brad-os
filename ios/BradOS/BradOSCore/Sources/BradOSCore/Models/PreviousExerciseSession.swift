@@ -1,12 +1,13 @@
 import Foundation
 
-/// The latest completed workout's working sets for one exercise.
+/// The latest workout session with at least one logged working set for one exercise.
 public struct PreviousExerciseSession: Codable, Equatable, Identifiable, Sendable {
     public var id: String { workoutId }
 
     public let exerciseId: String
     public let workoutId: String
     public let completedAt: Date?
+    public let startedAt: Date?
     public let scheduledDate: Date
     public let sets: [PreviousExerciseSet]
 
@@ -14,6 +15,7 @@ public struct PreviousExerciseSession: Codable, Equatable, Identifiable, Sendabl
         case exerciseId = "exercise_id"
         case workoutId = "workout_id"
         case completedAt = "completed_at"
+        case startedAt = "started_at"
         case scheduledDate = "scheduled_date"
         case sets
     }
@@ -22,19 +24,22 @@ public struct PreviousExerciseSession: Codable, Equatable, Identifiable, Sendabl
         exerciseId: String,
         workoutId: String,
         completedAt: Date?,
+        startedAt: Date? = nil,
         scheduledDate: Date,
         sets: [PreviousExerciseSet]
     ) {
         self.exerciseId = exerciseId
         self.workoutId = workoutId
         self.completedAt = completedAt
+        self.startedAt = startedAt
         self.scheduledDate = scheduledDate
         self.sets = sets.sorted { $0.setNumber < $1.setNumber }
     }
 
-    /// Prefer the actual completion time; scheduled date is the legacy fallback.
+    /// Effective date used to rank and display this session: the source workout's
+    /// completion time, then its start time. Scheduled date is the legacy fallback.
     public var sessionDate: Date {
-        completedAt ?? scheduledDate
+        completedAt ?? startedAt ?? scheduledDate
     }
 
     /// Last actual set recorded in this session, not its planned target.

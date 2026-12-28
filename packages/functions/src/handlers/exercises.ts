@@ -43,7 +43,7 @@ export const exercisesApp = createResourceRouter({
 
       const excludedWorkoutId = req.query['exclude_workout_id'];
       const previousSession: PreviousExerciseSession | null =
-        await getWorkoutSetRepo().findPreviousCompletedSessionByExerciseId(
+        await getWorkoutSetRepo().findPreviousLoggedSessionByExerciseId(
           id,
           typeof excludedWorkoutId === 'string' ? excludedWorkoutId : ''
         );
