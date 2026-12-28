@@ -1,0 +1,321 @@
+import Combine
+import Foundation
+import BradOSCore
+
+/// Owns the resumable Apple Health history coordinator for the signed-in owner.
+@MainActor
+final class HealthHistorySyncController: ObservableObject {
+
+    @Published private(set) var localState: HealthHistorySyncState
+    @Published private(set) var serverStatus: HealthHistorySyncStatus?
+    @Published private(set) var preview: HealthHistoryPreview?
+    @Published private(set) var isSyncing = false
+    @Published private(set) var isRefreshing = false
+    @Published var error: String?
+    @Published var serverIssue: String?
+    @Published private(set) var accountUid: String?
+    @Published private(set) var isSyntheticQA = false
+
+    private let healthKitManager: HealthKitManager
+    private let authManager: HealthSyncAuthManager
+    private let apiClient: any HealthHistoryAPIProviding
+    private let store: HealthHistoryStateStoring
+    private var coordinator: HealthHistorySyncCoordinator?
+    private var syncTask: Task<Void, Never>?
+    private var cancellables: Set<AnyCancellable> = []
+
+    init(
+        healthKitManager: HealthKitManager,
+        authManager: HealthSyncAuthManager,
+        apiClient: any HealthHistoryAPIProviding = APIClient.shared,
+        store: HealthHistoryStateStoring? = nil
+    ) {
+        self.healthKitManager = healthKitManager
+        self.authManager = authManager
+        self.apiClient = apiClient
+        self.store = store ?? (SyntheticQAConfiguration.isEnabled
+            ? InMemoryHealthHistoryStateStoreForQA()
+            : HealthHistoryFileStateStore())
+        self.localState = HealthHistorySyncState(accountUid: authManager.uid)
+        self.accountUid = authManager.uid
+        self.isSyntheticQA = SyntheticQAConfiguration.isEnabled
+
+        authManager.$uid
+            .removeDuplicates()
+            .sink { [weak self] uid in
+                Task { @MainActor [weak self] in
+                    await self?.bindAccount(uid: uid)
+                }
+            }
+            .store(in: &cancellables)
+    }
+
+    var reportingTimeZoneLabel: String {
+        localState.reportingTimeZone
+            ?? serverStatus?.reportingTimeZone
+            ?? TimeZone.current.identifier
+    }
+
+    var isEnabled: Bool {
+        localState.enabled || serverStatus?.enabled == true
+    }
+
+    var canLeaveScreen: Bool {
+        localState.enabled
+            && localState.pendingBatches.isEmpty
+            && localState.pendingIncremental == nil
+            && !localState.pendingWork
+    }
+
+    var lastError: String? {
+        error ?? localState.lastError ?? serverIssue
+    }
+
+    func bindAccount(uid: String?) async {
+        if accountUid == uid, coordinator != nil || uid == nil || isSyntheticQA {
+            if uid != nil { await refreshAll() }
+            return
+        }
+        if let coordinator {
+            await coordinator.signOut()
+        }
+        syncTask?.cancel()
+        syncTask = nil
+        accountUid = uid
+        preview = nil
+        error = nil
+        if isSyntheticQA {
+            coordinator = nil
+            let state = HealthHistorySyncState(accountUid: uid)
+            localState = state
+            await refreshServerStatus()
+            return
+        }
+        guard let uid, !uid.isEmpty else {
+            coordinator = nil
+            localState = HealthHistorySyncState(accountUid: nil)
+            serverStatus = nil
+            serverIssue = nil
+            return
+        }
+        let created = HealthHistorySyncCoordinator(
+            accountUid: uid,
+            dataSource: healthKitManager.makeHistoryReader(),
+            transport: HealthHistoryAPITransport(client: apiClient),
+            store: store
+        )
+        coordinator = created
+        localState = await created.stateSnapshot()
+        await refreshAll()
+        if localState.enabled {
+            healthKitManager.registerHistoryObservers { [weak self] in
+                await self?.handleBackgroundWake()
+            }
+            await healthKitManager.prepareHistoryBackgroundDelivery()
+        }
+    }
+
+    func refreshAll() async {
+        await refreshLocalState()
+        await refreshServerStatus()
+    }
+
+    func refreshLocalState() async {
+        if let coordinator {
+            localState = await coordinator.stateSnapshot()
+        } else if isSyntheticQA {
+            localState = HealthHistorySyncState(accountUid: accountUid)
+        }
+    }
+
+    func refreshServerStatus() async {
+        guard accountUid != nil else { return }
+        isRefreshing = true
+        defer { isRefreshing = false }
+        do {
+            let status = try await apiClient.getHealthHistoryStatus()
+            serverStatus = status
+            serverIssue = status.configured ? nil : "Apple Health history is not configured on this server. Legacy sync remains available."
+        } catch let apiError as APIError {
+            switch apiError.code {
+            case .healthSyncNotConfigured:
+                serverStatus = nil
+                serverIssue = "Apple Health history is not configured on this server. Legacy sync remains available."
+            case .authRequired, .accountNotAllowed, .forbidden:
+                serverIssue = "Sign in with the provisioned owner account to use Apple Health history."
+            default:
+                if serverStatus == nil {
+                    serverIssue = apiError.localizedDescription
+                }
+            }
+        } catch {
+            if serverStatus == nil {
+                serverIssue = error.localizedDescription
+            }
+        }
+    }
+
+    func requestAuthorizationAndPreview() async {
+        error = nil
+        isRefreshing = true
+        defer { isRefreshing = false }
+        do {
+            if isSyntheticQA {
+                preview = Self.syntheticPreview()
+                return
+            }
+            _ = try await healthKitManager.requestHistoryAuthorization()
+            guard let coordinator else {
+                error = "Sign in with the provisioned owner account first"
+                return
+            }
+            preview = try await coordinator.preparePreview()
+            await refreshLocalState()
+        } catch let apiError as APIError {
+            error = apiError.localizedDescription
+        } catch let transportError as HealthHistoryTransportError {
+            error = transportError.localizedDescription
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func enableAndImport() async {
+        guard preview != nil else {
+            error = "Review the preview before enabling Apple Health import"
+            return
+        }
+        if isSyntheticQA {
+            error = nil
+            return
+        }
+        guard let coordinator else {
+            error = "Sign in with the provisioned owner account first"
+            return
+        }
+        isSyncing = true
+        error = nil
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                _ = try await coordinator.enableCloudSync(previewConfirmed: true)
+                await self.healthKitManager.prepareHistoryBackgroundDelivery()
+                self.healthKitManager.registerHistoryObservers { [weak self] in
+                    await self?.handleBackgroundWake()
+                }
+            } catch let transportError as HealthHistoryTransportError {
+                self.error = transportError.localizedDescription
+            } catch {
+                self.error = error.localizedDescription
+            }
+            await self.refreshAll()
+            self.isSyncing = false
+        }
+        syncTask = task
+        await task.value
+    }
+
+    func reenroll() async {
+        guard let coordinator else { return }
+        isSyncing = true
+        error = nil
+        do {
+            _ = try await coordinator.reenrollAsWriter()
+            await refreshAll()
+        } catch {
+            self.error = error.localizedDescription
+        }
+        isSyncing = false
+    }
+
+    func syncNow() async {
+        guard let coordinator else { return }
+        isSyncing = true
+        error = nil
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await coordinator.syncNow()
+            await self.refreshAll()
+            self.isSyncing = false
+        }
+        syncTask = task
+        await task.value
+    }
+
+    func handleBackgroundWake() async {
+        guard let coordinator else { return }
+        await coordinator.handleBackgroundWake()
+        await refreshAll()
+    }
+
+    func resumeIfNeeded() async {
+        guard let coordinator else {
+            if isSyntheticQA { await refreshServerStatus() }
+            return
+        }
+        await coordinator.resumeIfNeeded()
+        await refreshAll()
+    }
+
+    func disconnect(keepImportedData: Bool) async {
+        guard let coordinator else { return }
+        isSyncing = true
+        error = nil
+        do {
+            if keepImportedData {
+                let status = try await coordinator.disconnect()
+                serverStatus = status
+            } else {
+                let result = try await coordinator.deleteImportedData()
+                serverStatus = result.status
+                if result.deletionPending {
+                    error = "Removal is pending. Retry removal to finish."
+                }
+            }
+            await refreshAll()
+        } catch {
+            self.error = error.localizedDescription
+            await refreshLocalState()
+        }
+        isSyncing = false
+    }
+
+    func retryDeletion() async {
+        guard let coordinator else { return }
+        isSyncing = true
+        error = nil
+        do {
+            let result = try await coordinator.retryDeletion()
+            serverStatus = result.status
+            if result.deletionPending {
+                error = "Removal is still pending. Try again later."
+            }
+            await refreshAll()
+        } catch {
+            self.error = error.localizedDescription
+        }
+        isSyncing = false
+    }
+
+    private static func syntheticPreview() -> HealthHistoryPreview {
+        let calendar = Calendar.current
+        let today = Date()
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        let end = formatter.string(from: today)
+        let startDate = calendar.date(byAdding: .day, value: -29, to: today) ?? today
+        let start = formatter.string(from: startDate)
+        return HealthHistoryPreview(
+            generatedAt: HealthHistoryDates.instantString(from: today),
+            reportingTimeZone: TimeZone.current.identifier,
+            windowDays: 30,
+            groups: [
+                .init(group: .dailyMovement, availability: .full, sampleCount: 30, bucketCount: 30, dateStart: start, dateEnd: end),
+                .init(group: .workouts, availability: .full, sampleCount: 4, bucketCount: 4, dateStart: start, dateEnd: end),
+                .init(group: .measurements, availability: .partial, sampleCount: 4, bucketCount: 4, dateStart: start, dateEnd: end),
+                .init(group: .overnightVitals, availability: .partial, sampleCount: 26, bucketCount: 14, dateStart: start, dateEnd: end),
+            ]
+        )
+    }
+}

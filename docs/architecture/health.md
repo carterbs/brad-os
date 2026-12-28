@@ -19,10 +19,15 @@ HealthView/HealthMetricHistoryView -> HealthMetricHistoryViewModel -> APIClient 
 
 ## Backend Layer
 - **Handlers:**
-  - `packages/functions/src/handlers/health-sync.ts` — sync, recovery, weight, HRV, RHR, sleep endpoints
+  - `packages/functions/src/handlers/health-sync.ts` — legacy sync, recovery, weight, HRV, RHR, sleep endpoints
+  - `packages/functions/src/handlers/health-sync-history.ts` — versioned `/health-sync/history/v1` endpoints (status, enroll, batches, paginated reads, legacy activities, disconnect, delete)
   - `packages/functions/src/handlers/health.ts` — health check endpoint (status/version)
-- **Services:** `packages/functions/src/services/firestore-recovery.service.ts` — Firestore CRUD for all health data
-- **Schemas:** `packages/functions/src/schemas/recovery.schema.ts`
+- **Middleware:** `packages/functions/src/middleware/health-history-auth.ts` — App Check remains on the mount; every history route requires an Admin SDK-verified ID token matching `HEALTH_SYNC_ALLOWED_UID`, with explicit legacy-owner mapping and fail-closed missing provisioning.
+- **Services:**
+  - `packages/functions/src/services/firestore-recovery.service.ts` — Firestore CRUD for legacy health data
+  - `packages/functions/src/services/firestore-health-history.service.ts` — transactional idempotent batch writes, stable pagination, enrollment/generation, disconnect/delete, legacy projections
+- **Schemas:** `packages/functions/src/schemas/recovery.schema.ts`, `packages/functions/src/schemas/health-history.schema.ts`
+- **iOS history:** `HealthKitManager` history authorization/observers, `HealthKitHistoryQueryEngine` + `HealthKitHistoryReader` typed query seam/reducers, `HealthHistorySyncController` coordinator with app-protected state, `HealthSyncAuthManager`, generalized `HealthMetricHistoryViewModel`, `HealthHistoryViewModel`
 - **Types:** `packages/functions/src/types/recovery.ts` — RecoverySnapshot, RecoveryBaseline, WeightEntry
 
 ## Firestore Collections
@@ -32,6 +37,16 @@ HealthView/HealthMetricHistoryView -> HealthMetricHistoryViewModel -> APIClient 
 - `users/{uid}/hrvHistory` — HRV history
 - `users/{uid}/rhrHistory` — resting heart rate history
 - `users/{uid}/sleepHistory` — sleep data history
+
+Apple Health history uses narrowly scoped collections under the verified owner `users/{verifiedUid}`:
+
+- `healthDailyMovement/{YYYY-MM-DD}` — fixed reporting-zone steps, walking minutes, coverage, reducer version
+- `healthImportedWorkouts/{HealthKit UUID}` — observed workouts with separate canonical match information
+- `healthDiscreteMeasurements/{recordType_sampleId}` — dated body fat, lean mass, VO2 max, HR recovery (units in field names)
+- `healthOvernightVitals/{wakeDate}` — sleep window, respiratory median/count, absolute wrist temperature
+- `healthHistorySyncState/state` — enrollment generation, reporting zone, coverage bounds, per-group progress, bounded request receipts
+
+The on-device coordinator stores HealthKit anchors, checkpoints, pending batches/work, and sample-to-bucket associations in an app-protected, backup-excluded file (in-memory in synthetic QA).
 
 ## Key Endpoints
 - `POST /health-sync/sync` — sync recovery snapshot, baseline, and weight from iOS
@@ -47,6 +62,12 @@ HealthView/HealthMetricHistoryView -> HealthMetricHistoryViewModel -> APIClient 
 - `POST /health-sync/sleep/bulk` — bulk sleep sync
 - `GET /health-sync/sleep` — sleep history
 - `GET /health/` — health check (status, version)
+- `GET /health-sync/history/v1/status` — authenticated history capability, enrollment, coverage, last commit, deletion state
+- `POST /health-sync/history/v1/enroll` — explicit owner writer enrollment / re-enrollment with generation change
+- `POST /health-sync/history/v1/batches` — bounded transactional idempotent upserts/deletes/progress
+- `GET /health-sync/history/v1/daily-movement|workouts|measurements|overnight-vitals` — stable paginated range reads
+- `GET /health-sync/history/v1/legacy-activities` — mapped legacy lift/Strava projections for reconciliation
+- `POST /health-sync/history/v1/disconnect`, `DELETE /health-sync/history/v1/data` — stop uploads / retryable removal of BradOS copies
 
 ## Notes
 - HealthKit is the source of truth for raw metrics; iOS calculates recovery scores and syncs to Firebase
@@ -61,6 +82,7 @@ HealthView/HealthMetricHistoryView -> HealthMetricHistoryViewModel -> APIClient 
 - Registration, enablement, observer receipt/completion, and background sync outcome are recorded through unified logging under the `HealthKitBackground` category in both Debug and Release builds without logging health values.
 - HealthKit background delivery requires the background-delivery entitlement and Background App Refresh on a physical device. It does not run after the user force-quits the app. Watch samples trigger observers only after iOS transfers them into the iPhone HealthKit store, so morning recovery can lag.
 - HealthKit background delivery cannot be exercised in Simulator; verify observer wakes and Firebase writes on a signed physical-device build.
+- Apple Health history is an opt-in, separately persisted coordinator so legacy history-complete flags do not govern it. Preview reads 30 days locally without upload; backfill pages month windows newest-to-oldest; anchored observers/catch-up retain anchors only after durable/committed work; deletions rebuild affected daily/nightly buckets from tracked sample membership. New status/read/write routes fail closed without `HEALTH_SYNC_ALLOWED_UID`, while legacy sync keeps working. See [Apple Health History Setup](../guides/apple-health-history.md).
 
 ## See Also
 - [Today](today.md) — recovery/readiness shown in daily briefing

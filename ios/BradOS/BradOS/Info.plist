@@ -4,8 +4,6 @@
 <dict>
 	<key>AdultBreakfastEnabled</key>
 	<string>$(ADULT_BREAKFAST_ENABLED)</string>
-	<key>SyntheticQAMode</key>
-	<string>$(BRAD_OS_SYNTHETIC_QA)</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleExecutable</key>
@@ -42,7 +40,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>BradOS uses the camera to scan barcode values into the wallet form.</string>
 	<key>NSHealthShareUsageDescription</key>
-	<string>We use your HRV, sleep, and weight data to track recovery and provide personalized cycling training recommendations.</string>
+	<string>BradOS reads your HRV, sleep, weight, activity, workouts, body composition, cardio fitness, and overnight vitals to show health history and track recovery.</string>
 	<key>NSHealthUpdateUsageDescription</key>
 	<string>Brad OS saves workouts recorded on your Apple Watch and the active calories you burn to Apple Health.</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
@@ -51,6 +49,8 @@
 	<true/>
 	<key>NSUserNotificationsUsageDescription</key>
 	<string>BradOS uses notifications to alert you when rest timers complete during workouts.</string>
+	<key>SyntheticQAMode</key>
+	<string>$(BRAD_OS_SYNTHETIC_QA)</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>

@@ -1,6 +1,7 @@
 import Foundation
 import BradOSCore
 import FirebaseAppCheck
+import FirebaseAuth
 import FirebaseCore
 
 /// Empty body for POST/PUT requests that don't need a body
@@ -214,6 +215,14 @@ final class APIClient: APIClientProtocol {
         return try await performRequest(request)
     }
 
+    /// Perform DELETE request with a JSON body and response body
+    func deleteRequest<T: Decodable, B: Encodable>(_ path: String, body: B) async throws -> T {
+        var request = try buildRequest(path: path, method: "DELETE")
+        request.httpBody = try encoder.encode(body)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        return try await performRequest(request)
+    }
+
     // MARK: - Request Building
 
     func buildRequest(
@@ -253,6 +262,20 @@ final class APIClient: APIClientProtocol {
         let isTestHost = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
         let isSyntheticQA = SyntheticQAConfiguration.isEnabled
         let hasFirebaseApp = !isSyntheticQA && FirebaseApp.app() != nil
+
+        // Authenticated Health history routes require a verified account ID token.
+        // Legacy health-sync calls deliberately stay on their existing App Check path.
+        if path.contains("/health-sync/history/"),
+           !isSyntheticQA,
+           !isTestHost,
+           hasFirebaseApp,
+           request.value(forHTTPHeaderField: "Authorization") == nil {
+            if let user = Auth.auth().currentUser,
+               let token = try? await user.getIDToken() {
+                request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            }
+        }
+
         // A standalone API may run on localhost while still using the real dev database,
         // so local URLs receive App Check tokens just like hosted URLs.
         if isSyntheticQA || isTestHost || !hasFirebaseApp {

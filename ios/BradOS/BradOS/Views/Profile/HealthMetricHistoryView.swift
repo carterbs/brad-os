@@ -11,10 +11,11 @@ struct HealthMetricHistoryView: View {
 
     private var metric: HealthMetric { viewModel.metric }
 
-    private var syncMetric: HealthSyncMetric {
+    private var syncMetric: HealthSyncMetric? {
         switch metric {
         case .hrv: .hrv
         case .rhr: .rhr
+        default: nil
         }
     }
 
@@ -29,11 +30,13 @@ struct HealthMetricHistoryView: View {
                     loadingState
                 } else {
                     currentValueSection
+                    sourceAndDerivedSection
 
                     if let error = viewModel.error {
                         statusNotice(error)
                     }
-                    if let localIssue = syncService.latestReport.localIssue(
+                    if let syncMetric,
+                       let localIssue = syncService.latestReport.localIssue(
                         for: syncMetric,
                         setupStatus: healthKit.setupStatus
                     ) {
@@ -86,7 +89,7 @@ struct HealthMetricHistoryView: View {
                     if metric.iconBeforeValue {
                         metricIcon(color: metric.color)
                     }
-                    Text(String(format: "%.0f", value))
+                    Text(String(format: "%.\(metric.precision)f", value))
                         .font(.system(size: 34, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(Theme.textPrimary)
@@ -108,6 +111,76 @@ struct HealthMetricHistoryView: View {
             .frame(minHeight: Theme.Dimensions.listRowMinHeight)
             .daymarkListGroup()
         }
+    }
+
+    @ViewBuilder
+    private var sourceAndDerivedSection: some View {
+        if metric.isAppleHealthHistoryMetric {
+            VStack(alignment: .leading, spacing: Theme.Spacing.space2) {
+                if let latest = latestMeasurement {
+                    if let source = latest.sourceName, !source.isEmpty {
+                        Text("Source: \(source)")
+                            .font(.caption)
+                            .foregroundColor(Theme.textSecondary)
+                    }
+                    if let derived = latest.context?.derived, derived {
+                        Text("Derived from a paired weigh-in from the same source")
+                            .font(.caption)
+                            .foregroundColor(Theme.warning)
+                    } else if latest.recordType == .leanBodyMassKg {
+                        Text("Direct scale measurement")
+                            .font(.caption)
+                            .foregroundColor(Theme.textSecondary)
+                    }
+                    if let method = latest.context?.vo2MaxMethod {
+                        Text("Apple cardio fitness method: \(method). Separate from the BradOS cycling VO2 estimate.")
+                            .font(.caption)
+                            .foregroundColor(Theme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if latest.recordType == .vo2Max {
+                        Text("Apple cardio fitness is shown separately from the BradOS cycling VO2 estimate.")
+                            .font(.caption)
+                            .foregroundColor(Theme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let workoutId = latest.context?.workoutSampleId {
+                        Text("Linked to workout \(workoutId.prefix(8))")
+                            .font(.caption2)
+                            .foregroundColor(Theme.textTertiary)
+                    }
+                }
+                if metric == .wristTemperature {
+                    if let deviation = viewModel.latestWristTemperatureDeviation {
+                        Text(String(
+                            format: "BradOS deviation from prior 28-night median: %+.2f °C",
+                            deviation
+                        ))
+                        .font(.caption)
+                        .foregroundColor(Theme.textSecondary)
+                    } else {
+                        Text("BradOS deviation unavailable: needs 7 prior nights from the same Watch source (have \(viewModel.wristTemperatureBaselineNightCount)).")
+                            .font(.caption)
+                            .foregroundColor(Theme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Text("Absolute temperature is shown separately from the BradOS rolling-median deviation.")
+                        .font(.caption2)
+                        .foregroundColor(Theme.textTertiary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(Theme.Spacing.space4)
+            .daymarkListGroup()
+        }
+    }
+
+    private var latestMeasurement: DiscreteMeasurementRecord? {
+        guard metric.isAppleHealthHistoryMetric else { return nil }
+        if metric == .respiratoryRate || metric == .wristTemperature {
+            return nil
+        }
+        return viewModel.measurementRecords.last
     }
 
     private func metricIcon(color: Color) -> some View {
@@ -146,7 +219,7 @@ struct HealthMetricHistoryView: View {
                         Text(nearest.date, format: .dateTime.month(.abbreviated).day())
                             .font(.caption)
                             .foregroundStyle(Theme.textSecondary)
-                        Text(String(format: "%.0f \(metric.unit)", nearest.value))
+                        Text(String(format: "%.\(metric.precision)f \(metric.unit)", nearest.value))
                             .font(.caption)
                             .fontWeight(.semibold)
                             .monospacedDigit()
@@ -166,15 +239,19 @@ struct HealthMetricHistoryView: View {
                         .symbolSize(20)
                     }
 
-                    // 7-day smoothed average line
-                    ForEach(viewModel.smoothedHistory) { point in
-                        LineMark(
-                            x: .value("Date", point.date),
-                            y: .value(metric.chartLabel, point.value)
-                        )
-                        .foregroundStyle(metric.color)
-                        .interpolationMethod(.catmullRom)
-                        .lineStyle(StrokeStyle(lineWidth: 2))
+                    // 7-day smoothed average line (legacy daily metrics only).
+                    // Apple Health sparse readings are plotted as actual dated points
+                    // with gaps preserved and no interpolation between readings.
+                    if !metric.isAppleHealthHistoryMetric {
+                        ForEach(viewModel.smoothedHistory) { point in
+                            LineMark(
+                                x: .value("Date", point.date),
+                                y: .value(metric.chartLabel, point.value)
+                            )
+                            .foregroundStyle(metric.color)
+                            .interpolationMethod(.catmullRom)
+                            .lineStyle(StrokeStyle(lineWidth: 2))
+                        }
                     }
 
                     // Selection indicator
@@ -207,10 +284,18 @@ struct HealthMetricHistoryView: View {
                     }
                 }
                 .chartXAxis {
-                    AxisMarks(values: .stride(by: .month, count: 2)) { _ in
-                        AxisValueLabel(format: .dateTime.month(.abbreviated))
-                            .font(.caption2)
-                            .foregroundStyle(Theme.textTertiary)
+                    if metric.isAppleHealthHistoryMetric {
+                        AxisMarks(values: .automatic) { _ in
+                            AxisValueLabel(format: .dateTime.month(.abbreviated).day())
+                                .font(.caption2)
+                                .foregroundStyle(Theme.textTertiary)
+                        }
+                    } else {
+                        AxisMarks(values: .stride(by: .month, count: 2)) { _ in
+                            AxisValueLabel(format: .dateTime.month(.abbreviated))
+                                .font(.caption2)
+                                .foregroundStyle(Theme.textTertiary)
+                        }
                     }
                 }
                 .frame(height: 200)
@@ -247,11 +332,17 @@ struct HealthMetricHistoryView: View {
                             .foregroundStyle(Theme.textTertiary)
                     }
 
-                    HStack(spacing: Theme.Spacing.space1) {
-                        RoundedRectangle(cornerRadius: 1)
-                            .fill(metric.color)
-                            .frame(width: 16, height: 2)
-                        Text("7-Day Avg")
+                    if !metric.isAppleHealthHistoryMetric {
+                        HStack(spacing: Theme.Spacing.space1) {
+                            RoundedRectangle(cornerRadius: 1)
+                                .fill(metric.color)
+                                .frame(width: 16, height: 2)
+                            Text("7-Day Avg")
+                                .font(.caption)
+                                .foregroundStyle(Theme.textTertiary)
+                        }
+                    } else {
+                        Text("Dated readings only — gaps are not interpolated")
                             .font(.caption)
                             .foregroundStyle(Theme.textTertiary)
                     }
