@@ -531,95 +531,230 @@ describe('WorkoutSetRepository', () => {
     });
   });
 
-  describe('findPreviousCompletedSessionByExerciseId', () => {
-    it('chooses the latest completed same-exercise workout and preserves ordered working-set positions', async () => {
-      const repository = new WorkoutSetRepository(mockDb as Firestore);
-      const setData = (
-        workoutId: string,
-        setNumber: number,
-        status: 'pending' | 'completed' | 'skipped',
-        actualWeight: number | null,
-        actualReps: number | null
-      ) => ({
+  describe('findPreviousLoggedSessionByExerciseId', () => {
+    const makeSet = (
+      id: string,
+      workoutId: string,
+      setNumber: number,
+      overrides: Partial<{
+        status: 'pending' | 'completed' | 'skipped';
+        actual_weight: number | null;
+        actual_reps: number | null;
+      }> = {}
+    ): { id: string; data: Record<string, unknown> } => ({
+      id,
+      data: {
         workout_id: workoutId,
         exercise_id: 'ex-1',
         set_number: setNumber,
         target_reps: 10,
         target_weight: 135,
-        actual_reps: actualReps,
-        actual_weight: actualWeight,
-        status,
-      });
-      const sets = [
-        { id: 's-current', data: setData('w-current', 1, 'completed', 999, 1) },
-        { id: 's-newer-pending-workout', data: setData('w-in-progress', 1, 'completed', 500, 2) },
-        { id: 's-old', data: setData('w-old', 1, 'completed', 100, 8) },
-        { id: 's-latest-4', data: setData('w-latest', 4, 'completed', 112.5, 6) },
-        { id: 's-latest-3', data: setData('w-latest', 3, 'skipped', null, null) },
-        { id: 's-latest-1', data: setData('w-latest', 1, 'completed', 0, 5) },
-      ];
-      const workoutSummaries = new Map([
-        ['w-current', { scheduled_date: '2024-03-01', completed_at: '2024-03-01T12:00:00Z', week_number: 1, mesocycle_id: 'm-1', status: 'completed' }],
-        ['w-in-progress', { scheduled_date: '2024-03-02', completed_at: null, week_number: 1, mesocycle_id: 'm-1', status: 'in_progress' }],
-        ['w-old', { scheduled_date: '2024-01-01', completed_at: '2024-01-01T12:00:00Z', week_number: 1, mesocycle_id: 'm-1', status: 'completed' }],
-        ['w-latest', { scheduled_date: '2024-02-15', completed_at: '2024-02-15T09:30:00Z', week_number: 2, mesocycle_id: 'm-1', status: 'completed' }],
-      ]);
-      const mockQuery = createMockQuery(createMockQuerySnapshot(sets));
-      (mockCollection.where as ReturnType<typeof vi.fn>).mockReturnValue(mockQuery);
-      (mockWorkoutsCollection.doc as ReturnType<typeof vi.fn>).mockImplementation((id: string) => ({
-        get: vi.fn().mockResolvedValue(createMockDoc(id, workoutSummaries.get(id) ?? null)),
-      }));
+        status: overrides.status ?? 'pending',
+        actual_weight: overrides.actual_weight ?? null,
+        actual_reps: overrides.actual_reps ?? null,
+      },
+    });
 
-      const result = await repository.findPreviousCompletedSessionByExerciseId('ex-1', 'w-current');
+    const mockSets = (sets: Array<{ id: string; data: Record<string, unknown> }>): void => {
+      (mockCollection.where as ReturnType<typeof vi.fn>).mockReturnValue(
+        createMockQuery(createMockQuerySnapshot(sets))
+      );
+    };
+
+    const mockWorkouts = (
+      workoutDataById: Record<string, Record<string, unknown> | null>
+    ): void => {
+      (mockWorkoutsCollection.doc as ReturnType<typeof vi.fn>).mockImplementation((id: string) => ({
+        get: vi.fn().mockResolvedValue(createMockDoc(id, workoutDataById[id] ?? null)),
+      }));
+    };
+
+    it('chooses the newest qualifying logged session and returns its complete ordered working sets', async () => {
+      const repository = new WorkoutSetRepository(mockDb as Firestore);
+      mockSets([
+        makeSet('s-current', 'w-current', 1, { status: 'completed', actual_weight: 999, actual_reps: 1 }),
+        makeSet('s-skipped-1', 'w-all-skipped', 1, { status: 'skipped' }),
+        makeSet('s-skipped-2', 'w-all-skipped', 2, { status: 'pending' }),
+        makeSet('s-unfinished-4', 'w-unfinished', 4, { status: 'completed', actual_weight: 112.5, actual_reps: 6 }),
+        makeSet('s-unfinished-2', 'w-unfinished', 2, { status: 'pending' }),
+        makeSet('s-unfinished-1', 'w-unfinished', 1, { status: 'completed', actual_weight: 0, actual_reps: 5 }),
+        makeSet('s-unfinished-3', 'w-unfinished', 3, { status: 'skipped' }),
+        makeSet('s-old-2', 'w-old', 2, { status: 'completed', actual_weight: 100, actual_reps: 8 }),
+      ]);
+      mockWorkouts({
+        'w-current': { scheduled_date: '2024-03-10', completed_at: '2024-03-10T09:00:00Z', week_number: 1, mesocycle_id: 'm-1', status: 'completed' },
+        'w-all-skipped': { scheduled_date: '2024-03-05', completed_at: '2024-03-05T09:00:00Z', week_number: 1, mesocycle_id: 'm-1', status: 'completed' },
+        'w-unfinished': { scheduled_date: '2024-03-02', started_at: '2024-03-02T08:00:00Z', completed_at: null, week_number: 1, mesocycle_id: 'm-1', status: 'in_progress' },
+        'w-old': { scheduled_date: '2024-01-01', completed_at: '2024-01-01T09:00:00Z', week_number: 1, mesocycle_id: 'm-1', status: 'completed' },
+      });
+
+      const result = await repository.findPreviousLoggedSessionByExerciseId('ex-1', 'w-current');
 
       expect(mockCollection.where).toHaveBeenCalledWith('exercise_id', '==', 'ex-1');
       expect(result).toEqual({
         exercise_id: 'ex-1',
-        workout_id: 'w-latest',
-        completed_at: '2024-02-15T09:30:00Z',
-        scheduled_date: '2024-02-15',
+        workout_id: 'w-unfinished',
+        completed_at: null,
+        started_at: '2024-03-02T08:00:00Z',
+        scheduled_date: '2024-03-02',
         sets: [
           { set_number: 1, status: 'completed', actual_weight: 0, actual_reps: 5 },
+          { set_number: 2, status: 'pending', actual_weight: null, actual_reps: null },
           { set_number: 3, status: 'skipped', actual_weight: null, actual_reps: null },
           { set_number: 4, status: 'completed', actual_weight: 112.5, actual_reps: 6 },
         ],
       });
     });
 
-    it('returns the latest completed session when every working set was skipped', async () => {
+    it('rejects groups whose sets lack a completed actual weight and reps', async () => {
       const repository = new WorkoutSetRepository(mockDb as Firestore);
-      const sets = [
-        { id: 's-1', data: { workout_id: 'w-skipped', exercise_id: 'ex-1', set_number: 1, target_reps: 8, target_weight: 100, actual_reps: null, actual_weight: null, status: 'skipped' } },
-        { id: 's-2', data: { workout_id: 'w-skipped', exercise_id: 'ex-1', set_number: 2, target_reps: 8, target_weight: 100, actual_reps: null, actual_weight: null, status: 'skipped' } },
-      ];
-      const mockQuery = createMockQuery(createMockQuerySnapshot(sets));
-      (mockCollection.where as ReturnType<typeof vi.fn>).mockReturnValue(mockQuery);
-      (mockWorkoutsCollection.doc as ReturnType<typeof vi.fn>).mockReturnValue({
-        get: vi.fn().mockResolvedValue(createMockDoc('w-skipped', {
-          scheduled_date: '2024-04-05',
-          completed_at: '2024-04-05T11:00:00Z',
-          week_number: 3,
-          mesocycle_id: 'm-1',
-          status: 'completed',
-        })),
+      mockSets([
+        makeSet('s-no-weight', 'w-no-weight', 1, { status: 'completed', actual_weight: null, actual_reps: 8 }),
+        makeSet('s-no-reps', 'w-no-reps', 1, { status: 'completed', actual_weight: 100, actual_reps: null }),
+        makeSet('s-pending-values', 'w-pending-values', 1, { status: 'pending', actual_weight: 100, actual_reps: 8 }),
+        makeSet('s-skipped-values', 'w-skipped-values', 1, { status: 'skipped', actual_weight: 100, actual_reps: 8 }),
+        makeSet('s-valid', 'w-valid', 1, { status: 'completed', actual_weight: 100, actual_reps: 8 }),
+      ]);
+      mockWorkouts({
+        'w-no-weight': { scheduled_date: '2024-04-05', completed_at: '2024-04-05T09:00:00Z', week_number: 1, mesocycle_id: 'm-1', status: 'completed' },
+        'w-no-reps': { scheduled_date: '2024-04-04', completed_at: '2024-04-04T09:00:00Z', week_number: 1, mesocycle_id: 'm-1', status: 'completed' },
+        'w-pending-values': { scheduled_date: '2024-04-03', completed_at: '2024-04-03T09:00:00Z', week_number: 1, mesocycle_id: 'm-1', status: 'completed' },
+        'w-skipped-values': { scheduled_date: '2024-04-02', completed_at: '2024-04-02T09:00:00Z', week_number: 1, mesocycle_id: 'm-1', status: 'completed' },
+        'w-valid': { scheduled_date: '2024-04-01', completed_at: '2024-04-01T09:00:00Z', week_number: 1, mesocycle_id: 'm-1', status: 'completed' },
       });
 
-      const result = await repository.findPreviousCompletedSessionByExerciseId('ex-1', 'w-current');
+      const result = await repository.findPreviousLoggedSessionByExerciseId('ex-1', 'w-current');
 
-      expect(result?.workout_id).toBe('w-skipped');
+      expect(result?.workout_id).toBe('w-valid');
       expect(result?.sets).toEqual([
-        { set_number: 1, status: 'skipped', actual_weight: null, actual_reps: null },
-        { set_number: 2, status: 'skipped', actual_weight: null, actual_reps: null },
+        { set_number: 1, status: 'completed', actual_weight: 100, actual_reps: 8 },
+      ]);
+      expect(mockWorkoutsCollection.doc).not.toHaveBeenCalledWith('w-no-weight');
+      expect(mockWorkoutsCollection.doc).not.toHaveBeenCalledWith('w-no-reps');
+      expect(mockWorkoutsCollection.doc).not.toHaveBeenCalledWith('w-pending-values');
+      expect(mockWorkoutsCollection.doc).not.toHaveBeenCalledWith('w-skipped-values');
+    });
+
+    it('excludes the active workout and unlogged groups before reading parent workouts', async () => {
+      const repository = new WorkoutSetRepository(mockDb as Firestore);
+      mockSets([
+        makeSet('s-current', 'w-current', 1, { status: 'completed', actual_weight: 999, actual_reps: 1 }),
+        makeSet('s-skipped', 'w-skipped-only', 1, { status: 'skipped' }),
+        makeSet('s-pending', 'w-skipped-only', 2, { status: 'pending' }),
+      ]);
+      mockWorkouts({});
+
+      const result = await repository.findPreviousLoggedSessionByExerciseId('ex-1', 'w-current');
+
+      expect(result).toBeNull();
+      expect(mockWorkoutsCollection.doc).not.toHaveBeenCalled();
+    });
+
+    it('omits orphaned sets without a parent workout and falls back to an older qualifying session', async () => {
+      const repository = new WorkoutSetRepository(mockDb as Firestore);
+      mockSets([
+        makeSet('s-orphan', 'w-orphan', 1, { status: 'completed', actual_weight: 150, actual_reps: 5 }),
+        makeSet('s-valid-old', 'w-old', 1, { status: 'completed', actual_weight: 100, actual_reps: 8 }),
+      ]);
+      mockWorkouts({
+        'w-orphan': null,
+        'w-old': { scheduled_date: '2024-01-15', completed_at: '2024-01-15T09:00:00Z', week_number: 1, mesocycle_id: 'm-1', status: 'completed' },
+      });
+
+      const result = await repository.findPreviousLoggedSessionByExerciseId('ex-1', 'w-current');
+
+      expect(result?.workout_id).toBe('w-old');
+      expect(result?.sets).toEqual([
+        { set_number: 1, status: 'completed', actual_weight: 100, actual_reps: 8 },
+      ]);
+    });
+
+    it('ranks completion timestamp ahead of start and scheduled dates', async () => {
+      const repository = new WorkoutSetRepository(mockDb as Firestore);
+      mockSets([
+        makeSet('s-completed', 'w-completed', 1, { status: 'completed', actual_weight: 100, actual_reps: 8 }),
+        makeSet('s-started', 'w-started', 1, { status: 'completed', actual_weight: 110, actual_reps: 8 }),
+        makeSet('s-scheduled', 'w-scheduled', 1, { status: 'completed', actual_weight: 120, actual_reps: 8 }),
+      ]);
+      mockWorkouts({
+        'w-completed': { scheduled_date: '2024-01-01', started_at: '2024-01-02T01:00:00Z', completed_at: '2024-01-05T01:00:00Z', status: 'completed' },
+        'w-started': { scheduled_date: '2024-01-01', started_at: '2024-01-04T01:00:00Z', completed_at: null, status: 'in_progress' },
+        'w-scheduled': { scheduled_date: '2024-01-03', status: 'pending' },
+      });
+
+      const result = await repository.findPreviousLoggedSessionByExerciseId('ex-1', 'w-current');
+
+      expect(result?.workout_id).toBe('w-completed');
+      expect(result?.completed_at).toBe('2024-01-05T01:00:00Z');
+    });
+
+    it('falls back to the start timestamp before the scheduled date', async () => {
+      const repository = new WorkoutSetRepository(mockDb as Firestore);
+      mockSets([
+        makeSet('s-started', 'w-started', 1, { status: 'completed', actual_weight: 110, actual_reps: 8 }),
+        makeSet('s-scheduled', 'w-scheduled', 1, { status: 'completed', actual_weight: 120, actual_reps: 8 }),
+      ]);
+      mockWorkouts({
+        'w-started': { scheduled_date: '2024-01-01', started_at: '2024-02-02T01:00:00Z', completed_at: null, status: 'in_progress' },
+        'w-scheduled': { scheduled_date: '2024-01-15', status: 'completed' },
+      });
+
+      const result = await repository.findPreviousLoggedSessionByExerciseId('ex-1', 'w-current');
+
+      expect(result?.workout_id).toBe('w-started');
+      expect(result?.completed_at).toBeNull();
+      expect(result?.started_at).toBe('2024-02-02T01:00:00Z');
+    });
+
+    it('uses the scheduled date for legacy skipped workouts without optional timestamps', async () => {
+      const repository = new WorkoutSetRepository(mockDb as Firestore);
+      mockSets([
+        makeSet('s-legacy', 'w-legacy', 1, { status: 'completed', actual_weight: 0, actual_reps: 8 }),
+        makeSet('s-older', 'w-older', 1, { status: 'completed', actual_weight: 100, actual_reps: 8 }),
+      ]);
+      mockWorkouts({
+        'w-legacy': { scheduled_date: '2024-04-10', status: 'skipped' },
+        'w-older': { scheduled_date: '2024-04-01', completed_at: '2024-04-01T09:00:00Z', status: 'completed' },
+      });
+
+      const result = await repository.findPreviousLoggedSessionByExerciseId('ex-1', 'w-current');
+
+      expect(result).toEqual({
+        exercise_id: 'ex-1',
+        workout_id: 'w-legacy',
+        completed_at: null,
+        started_at: null,
+        scheduled_date: '2024-04-10',
+        sets: [
+          { set_number: 1, status: 'completed', actual_weight: 0, actual_reps: 8 },
+        ],
+      });
+    });
+
+    it('resolves equal effective dates deterministically by workout id', async () => {
+      const repository = new WorkoutSetRepository(mockDb as Firestore);
+      mockSets([
+        makeSet('s-a', 'w-a', 1, { status: 'completed', actual_weight: 100, actual_reps: 8 }),
+        makeSet('s-b', 'w-b', 1, { status: 'completed', actual_weight: 110, actual_reps: 8 }),
+      ]);
+      mockWorkouts({
+        'w-a': { scheduled_date: '2024-05-01', completed_at: '2024-05-01T09:00:00Z', status: 'completed' },
+        'w-b': { scheduled_date: '2024-05-01', completed_at: '2024-05-01T09:00:00Z', status: 'completed' },
+      });
+
+      const result = await repository.findPreviousLoggedSessionByExerciseId('ex-1', 'w-current');
+
+      expect(result?.workout_id).toBe('w-b');
+      expect(result?.sets).toEqual([
+        { set_number: 1, status: 'completed', actual_weight: 110, actual_reps: 8 },
       ]);
     });
 
     it('returns null when no exercise sets exist', async () => {
       const repository = new WorkoutSetRepository(mockDb as Firestore);
-      (mockCollection.where as ReturnType<typeof vi.fn>).mockReturnValue(
-        createMockQuery(createMockQuerySnapshot([]))
-      );
+      mockSets([]);
 
-      await expect(repository.findPreviousCompletedSessionByExerciseId('ex-empty', 'w-current'))
+      await expect(repository.findPreviousLoggedSessionByExerciseId('ex-empty', 'w-current'))
         .resolves.toBeNull();
     });
   });

@@ -51,6 +51,9 @@ struct SyntheticFixtureURLProtocolTests {
 
         #expect(session.exerciseId == "synthetic-bench")
         #expect(session.workoutId == "synthetic-previous-workout")
+        #expect(session.completedAt == nil)
+        #expect(session.startedAt != nil)
+        #expect(session.sessionDate == session.startedAt)
         #expect(session.sets.map(\.setNumber) == [1, 2, 3])
         #expect(session.set(forNumber: 1)?.comparisonText == "130.5 × 10")
         #expect(session.set(forNumber: 2)?.comparisonText == "Skipped")

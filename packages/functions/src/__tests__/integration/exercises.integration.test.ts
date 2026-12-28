@@ -129,7 +129,7 @@ describe('Exercises API (Integration)', () => {
     expect(result.error.code).toBe('NOT_FOUND');
   });
 
-  it('reads the latest completed session with set states and leaves exercise history unchanged', async () => {
+  it('reads the latest logged session with set states and leaves exercise history unchanged', async () => {
     const createResponse = await fetch(EXERCISES_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -206,15 +206,18 @@ describe('Exercises API (Integration)', () => {
       const comparison = (await comparisonResponse.json()) as ApiResponse<{
         exercise_id: string;
         workout_id: string;
-        completed_at: string;
+        completed_at: string | null;
+        started_at: string | null;
+        scheduled_date: string;
         sets: Array<{ set_number: number; status: string; actual_weight: number | null; actual_reps: number | null }>;
       } | null>;
       expect(comparison.data?.exercise_id).toBe(exerciseId);
-      expect(comparison.data?.workout_id).toBe(workoutIds.skipped);
-      expect(comparison.data?.completed_at).toBe('2026-12-10T09:30:00.000Z');
+      expect(comparison.data?.workout_id).toBe(workoutIds.pending);
+      expect(comparison.data?.completed_at).toBeNull();
+      expect(comparison.data?.started_at).toBe('2026-12-12T08:00:00.000Z');
+      expect(comparison.data?.scheduled_date).toBe('2026-12-12');
       expect(comparison.data?.sets).toEqual([
-        { set_number: 1, status: 'skipped', actual_weight: null, actual_reps: null },
-        { set_number: 2, status: 'skipped', actual_weight: null, actual_reps: null },
+        { set_number: 1, status: 'completed', actual_weight: 1000, actual_reps: 1 },
       ]);
 
       const historyResponse = await fetch(`${EXERCISES_URL}/${exerciseId}/history`);

@@ -616,8 +616,9 @@ extension SyntheticFixtureStore {
         return PreviousExerciseSession(
             exerciseId: exerciseId,
             workoutId: "synthetic-previous-workout",
-            completedAt: previousDate,
-            scheduledDate: previousDate,
+            completedAt: nil,
+            startedAt: previousDate,
+            scheduledDate: Calendar.current.startOfDay(for: previousDate),
             sets: [
                 PreviousExerciseSet(setNumber: 1, status: .completed, actualWeight: 130.5, actualReps: 10),
                 PreviousExerciseSet(setNumber: 2, status: .skipped, actualWeight: nil, actualReps: nil),
