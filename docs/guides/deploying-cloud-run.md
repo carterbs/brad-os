@@ -272,6 +272,26 @@ JEV_MODEL=jev-1.13.0
 The tool never modifies Firebase Hosting. A candidate cannot receive normal iOS traffic
 until Hosting is changed separately.
 
+## Optional hosted telemetry
+
+The API candidate can send OpenTelemetry to the separate IAM-authenticated Collector by
+setting the runtime variables it reads:
+
+```bash
+export BRAD_TELEMETRY_ENABLED=true
+export BRAD_TELEMETRY_COLLECTOR_AUTH=google_id_token
+export BRAD_TELEMETRY_COLLECTOR_URL=https://YOUR-COLLECTOR-SERVICE.run.app
+export BRAD_TELEMETRY_COLLECTOR_AUDIENCE="$BRAD_TELEMETRY_COLLECTOR_URL"
+export BRAD_TELEMETRY_DEPLOYMENT_ENVIRONMENT=production
+```
+
+`BRAD_TELEMETRY_SERVICE_VERSION`, `BRAD_TELEMETRY_API_ENVIRONMENT`, and
+`BRAD_TELEMETRY_IOS_APP_ID` are optional. When `BRAD_TELEMETRY_ENABLED` is unset or
+`false`, deployment adds no telemetry variables and preserves current behavior. The
+API never receives `DATADOG_API_KEY`; only the Collector reads that secret. See
+[Deploying the BradOS OpenTelemetry Collector](deploying-otel-collector.md) for
+Collector deployment, IAM setup, smoke checks, and rollback.
+
 ## Validate the Strava verification challenge
 
 The canonical Strava subscription callback is:

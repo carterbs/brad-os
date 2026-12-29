@@ -5,6 +5,10 @@ import {
   type DocumentSnapshot,
 } from 'firebase-admin/firestore';
 import { getFirestoreDb, getCollectionName } from '../firebase.js';
+import {
+  type TelemetryOperation,
+} from '../types/telemetry.js';
+import { runWithTelemetrySpan } from '../runtime/telemetry/runtime.js';
 import { isRecord } from './firestore-type-guards.js';
 
 export abstract class BaseRepository<
@@ -33,32 +37,36 @@ export abstract class BaseRepository<
   ): T | null;
 
   async findById(id: string): Promise<T | null> {
-    const doc = await this.collection.doc(id).get();
-    if (!doc.exists) {
-      return null;
-    }
+    return this.withFirestoreSpan('read', async () => {
+      const doc = await this.collection.doc(id).get();
+      if (!doc.exists) {
+        return null;
+      }
 
-    return this.docToEntity(doc);
+      return this.docToEntity(doc);
+    });
   }
 
   async update(id: string, data: UpdateDTO): Promise<T | null> {
-    const existing = await this.findById(id);
-    if (!existing) {
-      return null;
-    }
+    return this.withFirestoreSpan('update', async () => {
+      const existing = await this.findById(id);
+      if (!existing) {
+        return null;
+      }
 
-    const updates = this.buildUpdatePayload(data);
+      const updates = this.buildUpdatePayload(data);
 
-    if (Object.keys(updates).length === 0) {
-      return existing;
-    }
+      if (Object.keys(updates).length === 0) {
+        return existing;
+      }
 
-    if (this.includeTimestampOnUpdate) {
-      updates['updated_at'] = this.updateTimestamp();
-    }
+      if (this.includeTimestampOnUpdate) {
+        updates['updated_at'] = this.updateTimestamp();
+      }
 
-    await this.collection.doc(id).update(updates);
-    return this.findById(id);
+      await this.collection.doc(id).update(updates);
+      return this.findById(id);
+    });
   }
 
   protected buildUpdatePayload(data: UpdateDTO): Record<string, unknown> {
@@ -72,12 +80,41 @@ export abstract class BaseRepository<
   }
 
   async delete(id: string): Promise<boolean> {
-    const existing = await this.findById(id);
-    if (!existing) {
-      return false;
-    }
-    await this.collection.doc(id).delete();
-    return true;
+    return this.withFirestoreSpan('delete', async () => {
+      const existing = await this.findById(id);
+      if (!existing) {
+        return false;
+      }
+      await this.collection.doc(id).delete();
+      return true;
+    });
+  }
+
+  protected async withFirestoreSpan<T>(
+    operation: TelemetryOperation,
+    callback: () => Promise<T>
+  ): Promise<T> {
+    return runWithTelemetrySpan(
+      {
+        name: 'firestore.operation',
+        kind: 'client',
+        attributes: {
+          'brados.dependency': 'firestore',
+          'brados.operation': operation,
+          'brados.source': 'api',
+        },
+      },
+      async (span) => {
+        try {
+          const result = await callback();
+          span.setOutcome('success');
+          return result;
+        } catch (error) {
+          span.setOutcome('error', 'storage');
+          throw error;
+        }
+      }
+    );
   }
 
   protected updateTimestamp(): string {

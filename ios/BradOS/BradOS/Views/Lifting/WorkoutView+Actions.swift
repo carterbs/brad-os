@@ -85,7 +85,7 @@ extension WorkoutView {
         } catch {
             self.error = error
             scheduleLiveActivityUnavailable(requestedAt: requestStartedAt)
-            DebugLogger.error("Failed to load workout: \(error)", attributes: ["source": "WorkoutView"])
+            recordWorkoutOutcome(.read, outcome: .error, error: error)
         }
 
         isLoading = false
@@ -179,8 +179,9 @@ extension WorkoutView {
             stateManager.initializeForWorkout(workoutId: workoutId)
             // Reload the full workout to get exercises
             await loadWorkout()
+            recordWorkoutOutcome(.start, outcome: .success)
         } catch {
-            DebugLogger.error("Failed to start workout: \(error)", attributes: ["source": "WorkoutView"])
+            recordWorkoutOutcome(.start, outcome: .error, error: error)
         }
 
         isStarting = false
@@ -199,9 +200,10 @@ extension WorkoutView {
             let completed = try await watchWorkoutController.completeWorkout(id: workoutId, apiClient: apiClient)
             showCompletedWorkout(completed)
             watchWorkoutController.cancelWorkout()
+            recordWorkoutOutcome(.end, outcome: .success)
         } catch {
             await refreshVerifiedWorkoutState(allowDuringMutation: true)
-            DebugLogger.error("Failed to complete workout: \(error)", attributes: ["source": "WorkoutView"])
+            recordWorkoutOutcome(.end, outcome: .error, error: error)
         }
     }
 
@@ -238,9 +240,10 @@ extension WorkoutView {
 
             dismissRestTimer()
             stateManager.clearState(for: workoutId)
+            recordWorkoutOutcome(.end, outcome: .success)
         } catch {
             await refreshVerifiedWorkoutState(allowDuringMutation: true)
-            DebugLogger.error("Failed to skip workout: \(error)", attributes: ["source": "WorkoutView"])
+            recordWorkoutOutcome(.end, outcome: .error, error: error)
         }
     }
 
@@ -273,6 +276,7 @@ extension WorkoutView {
             localSetEdits.removeValue(forKey: set.id)
             stateManager.removePendingEdit(setId: set.id)
             await reconcileSuccessfulSetLog(set, exercise: exercise, loggedSet: loggedSet)
+            recordWorkoutOutcome(.write, outcome: .success)
         } catch {
             await recoverSetLogFailure(set, error: error)
         }
@@ -335,7 +339,7 @@ extension WorkoutView {
               let confirmedSet = confirmedExercise.sets.first(where: {
                   $0.id == set.id && $0.status == .completed
               }) else {
-            DebugLogger.error("Failed to log set: \(error)", attributes: ["source": "WorkoutView"])
+            recordWorkoutOutcome(.write, outcome: .error, error: error)
             return
         }
 
@@ -404,6 +408,7 @@ extension WorkoutView {
                 dismissRestTimer()
             }
             await refreshVerifiedWorkoutState(allowDuringMutation: true)
+            recordWorkoutOutcome(.write, outcome: .success)
         } catch {
             // Rollback
             updateSetInWorkout(
@@ -413,7 +418,7 @@ extension WorkoutView {
                 actualReps: set.actualReps
             )
             await refreshVerifiedWorkoutState(allowDuringMutation: true)
-            DebugLogger.error("Failed to unlog set: \(error)", attributes: ["source": "WorkoutView"])
+            recordWorkoutOutcome(.write, outcome: .error, error: error)
         }
     }
 
@@ -437,11 +442,12 @@ extension WorkoutView {
                 dismissRestTimer()
             }
             await refreshVerifiedWorkoutState(allowDuringMutation: true)
+            recordWorkoutOutcome(.write, outcome: .success)
         } catch {
             // Rollback
             updateSetInWorkout(setId: set.id, status: .pending, actualWeight: nil, actualReps: nil)
             await refreshVerifiedWorkoutState(allowDuringMutation: true)
-            DebugLogger.error("Failed to skip set: \(error)", attributes: ["source": "WorkoutView"])
+            recordWorkoutOutcome(.write, outcome: .error, error: error)
         }
     }
 
@@ -456,9 +462,10 @@ extension WorkoutView {
                 appendSetToExercise(exerciseId: exerciseId, set: newSet)
             }
             await refreshVerifiedWorkoutState(allowDuringMutation: true)
+            recordWorkoutOutcome(.write, outcome: .success)
         } catch {
             await refreshVerifiedWorkoutState(allowDuringMutation: true)
-            DebugLogger.error("Failed to add set: \(error)", attributes: ["source": "WorkoutView"])
+            recordWorkoutOutcome(.write, outcome: .error, error: error)
         }
     }
 
@@ -471,9 +478,34 @@ extension WorkoutView {
             _ = try await apiClient.removeSet(workoutId: workoutId, exerciseId: exerciseId)
             removeLastPendingSetFromExercise(exerciseId: exerciseId)
             await refreshVerifiedWorkoutState(allowDuringMutation: true)
+            recordWorkoutOutcome(.write, outcome: .success)
         } catch {
             await refreshVerifiedWorkoutState(allowDuringMutation: true)
-            DebugLogger.error("Failed to remove set: \(error)", attributes: ["source": "WorkoutView"])
+            recordWorkoutOutcome(.write, outcome: .error, error: error)
         }
+    }
+
+    private func recordWorkoutOutcome(
+        _ operation: TelemetryOperation,
+        outcome: TelemetryOutcome,
+        error: Error? = nil
+    ) {
+        let errorType: TelemetryErrorCategory? = error.map { caught in
+            if let apiError = caught as? APIError {
+                return TelemetryErrorCategory.from(apiError: apiError)
+            }
+            return TelemetryErrorMapping.category(for: caught, fallback: .workout)
+        }
+        let attributes = TelemetryAttributes(
+            operation: operation,
+            outcome: outcome,
+            errorType: errorType,
+            target: .iphone,
+            source: .ios
+        )
+        if outcome == .error || outcome == .cancelled {
+            Telemetry.recordEvent(.iosWorkoutFailed, attributes: attributes)
+        }
+        Telemetry.count(.bradIosWorkouts, attributes: attributes)
     }
 }

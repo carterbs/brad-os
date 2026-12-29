@@ -1,0 +1,127 @@
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:${env:PORT}
+        max_request_body_size: 4194304
+        read_header_timeout: 5s
+        read_timeout: 10s
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 400
+    spike_limit_mib: 80
+  cumulative_to_delta: {}
+
+connectors:
+  forward/traces_sample: {}
+  span_metrics:
+    aggregation_temporality: AGGREGATION_TEMPORALITY_DELTA
+    add_resource_attributes: true
+    histogram:
+      exponential: {}
+      unit: s
+    dimensions:
+      - name: deployment.environment.name
+      - name: service.version
+      - name: http.response.status_code
+      - name: brados.api.environment
+      - name: container.id
+      - name: aws.ecs.launchtype
+      - name: aws.ecs.task.arn
+      - name: cloud.provider
+      - name: cloud.account.id
+      - name: host.id
+      - name: host.name
+      - name: k8s.node.name
+      - name: k8s.cluster.name
+      - name: azure.resourcegroup.name
+      - name: aws.s3.bucket
+      - name: db.namespace
+      - name: messaging.destination.name
+      - name: messaging.system
+      - name: server.address
+      - name: operation.name
+      - name: http.request.method
+      - name: http.method
+      - name: db.system
+      - name: messaging.operation
+      - name: rpc.system
+      - name: rpc.service
+      - name: faas.invoked_provider
+      - name: faas.invoked_name
+      - name: faas.trigger
+      - name: graphql.operation.type
+      - name: network.protocol.name
+      - name: resource.name
+      - name: http.route
+      - name: messaging.destination
+      - name: rpc.method
+      - name: graphql.operation.name
+
+exporters:
+  otlp_http:
+    endpoint: https://otlp.${env:DD_SITE}
+    headers:
+      dd-api-key: ${env:DATADOG_API_KEY}
+      dd-otel-metric-config: >-
+        {"resource_attributes_as_tags": true, "instrumentation_scope_metadata_as_tags": true}
+    compression: zstd
+    compression_params:
+      level: 3
+    sending_queue:
+      enabled: true
+      sizer: requests
+      num_consumers: 2
+      queue_size: 50
+      batch:
+        sizer: bytes
+        min_size: 2097152
+        max_size: 4194304
+    retry_on_failure:
+      enabled: true
+      initial_interval: 1s
+      max_interval: 30s
+      max_elapsed_time: 60s
+    timeout: 10s
+
+service:
+  pipelines:
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter]
+      exporters: [otlp_http]
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, cumulative_to_delta]
+      exporters: [otlp_http]
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter]
+      exporters: [forward/traces_sample, span_metrics]
+    traces/sample:
+      receivers: [forward/traces_sample]
+      processors: [memory_limiter]
+      exporters: [otlp_http]
+    metrics/span_metrics:
+      receivers: [span_metrics]
+      processors: [memory_limiter]
+      exporters: [otlp_http]
+  telemetry:
+    metrics:
+      readers:
+        - periodic:
+            interval: 60000
+            exporter:
+              otlp:
+                protocol: http/protobuf
+                endpoint: https://otlp.${env:DD_SITE}/v1/metrics
+                headers:
+                  - name: dd-api-key
+                    value: ${env:DATADOG_API_KEY}
+                  - name: dd-otel-metric-config
+                    value: '{"resource_attributes_as_tags": true, "instrumentation_scope_metadata_as_tags": true}'
+                compression: gzip
+                timeout: 10000
+                temporality_preference: delta

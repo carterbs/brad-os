@@ -16,6 +16,7 @@ export * from './plan-modification.schema.js';
 export * from './recovery.schema.js';
 export * from './health-history.schema.js';
 export * from './strava-task.schema.js';
+export * from './telemetry.schema.js';
 export {
   guidedMeditationSegmentSchema,
   guidedMeditationInterjectionSchema,

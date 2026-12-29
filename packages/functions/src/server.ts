@@ -1,3 +1,4 @@
+import './runtime/telemetry-bootstrap.js';
 import type { Server } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
@@ -7,8 +8,10 @@ import { initializeFirebase } from './firebase.js';
 import { internalTasksApp } from './handlers/internal-tasks.js';
 import { logger } from './runtime/logger.js';
 import { readRuntimeConfig } from './runtime/runtime-config.js';
+import { shutdownTelemetry } from './runtime/telemetry/index.js';
 
-const SHUTDOWN_GRACE_PERIOD_MS = 10_000;
+const SHUTDOWN_GRACE_PERIOD_MS = 8_500;
+const SHUTDOWN_TELEMETRY_FLUSH_MS = 1_500;
 
 export function startServer(app?: express.Application): Server {
   const config = readRuntimeConfig();
@@ -52,17 +55,21 @@ export function startServer(app?: express.Application): Server {
 
     server.close((error) => {
       clearTimeout(forceCloseTimer);
-      if (error !== undefined) {
-        logger.error('HTTP server shutdown failed', {
-          error: {
-            name: error.name,
-            message: error.message,
-          },
+      void shutdownTelemetry(SHUTDOWN_TELEMETRY_FLUSH_MS)
+        .catch(() => undefined)
+        .finally(() => {
+          if (error !== undefined) {
+            logger.error('HTTP server shutdown failed', {
+              error: {
+                name: error.name,
+                message: error.message,
+              },
+            });
+            process.exitCode = 1;
+            return;
+          }
+          logger.info('HTTP server shutdown complete');
         });
-        process.exitCode = 1;
-        return;
-      }
-      logger.info('HTTP server shutdown complete');
     });
   });
 

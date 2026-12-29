@@ -56,6 +56,15 @@ immediately.
 Do not redeploy Firebase Functions, delete the Cloud Run service, remove the Cloud Tasks
 queue, or clean up revisions/images during an incident rollback.
 
+## Telemetry Collector
+
+The hosted OpenTelemetry Collector is a separate Cloud Run service,
+`brad-os-otel-collector`. If telemetry causes trouble, disable API telemetry with
+`BRAD_TELEMETRY_ENABLED=false` on the API candidate and restore the known-good API
+revision/Hosting release. Restore the prior Collector revision separately if needed.
+See [Deploying the BradOS OpenTelemetry Collector](../guides/deploying-otel-collector.md)
+for the exact commands and IAM/secret split.
+
 ## Strava tasks
 
 The canonical Strava callback remains

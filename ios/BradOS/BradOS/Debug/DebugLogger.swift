@@ -1,17 +1,16 @@
 import Foundation
 
-/// Structured debug logger. All methods are no-ops in release builds.
-/// Use this instead of print() for structured, queryable logging.
+/// Console-only debug logger. Telemetry must use the typed Telemetry interface instead.
 enum DebugLogger {
     static func info(_ message: String, attributes: [String: String] = [:]) {
         #if DEBUG
-        DebugTelemetry.shared.log(severity: .info, message: message, attributes: attributes)
+        print("[Debug] \(message) \(attributes)")
         #endif
     }
 
     static func warn(_ message: String, attributes: [String: String] = [:]) {
         #if DEBUG
-        DebugTelemetry.shared.log(severity: .warn, message: message, attributes: attributes)
+        print("[Debug][WARN] \(message) \(attributes)")
         #endif
     }
 
@@ -21,7 +20,7 @@ enum DebugLogger {
         if let error = error {
             attrs["error"] = String(describing: error)
         }
-        DebugTelemetry.shared.log(severity: .error, message: message, attributes: attrs)
+        print("[Debug][ERROR] \(message) \(attrs)")
         #endif
     }
 }

@@ -37,6 +37,7 @@ extension WorkoutManager {
         } else {
             startRestTimerTicker()
         }
+        recordRestTimerSyncCompleted()
     }
 
     func handleApplicationContext(_ context: WorkoutApplicationContext) {
@@ -124,6 +125,7 @@ extension WorkoutManager {
                 Task { @MainActor in
                     self?.isCompletingWorkout = false
                     self?.workoutCompletionError = "Couldn't reach Brad OS on your iPhone. Try again."
+                    self?.recordConnectivityFailure(operation: .delivery)
                 }
             }
         )
@@ -143,10 +145,13 @@ extension WorkoutManager {
         do {
             let data = try JSONEncoder().encode(request)
             let message: [String: Any] = [WCMessageKey.setLogRequest: data]
-            session.sendMessage(message, replyHandler: nil, errorHandler: { error in
+            session.sendMessage(message, replyHandler: nil, errorHandler: { [weak self] error in
                 #if DEBUG
                 print("[WorkoutManager] Failed to send set log request: \(error)")
                 #endif
+                Task { @MainActor in
+                    self?.recordConnectivityFailure(operation: .delivery)
+                }
             })
         } catch {
             #if DEBUG
@@ -186,19 +191,29 @@ extension WorkoutManager {
         session.sendMessage(
             ["restTimerSyncRequest": true],
             replyHandler: { [weak self] reply in
-                if let data = reply[WCMessageKey.applicationState] as? Data,
-                   let context = try? JSONDecoder().decode(WorkoutApplicationContext.self, from: data) {
-                    Task { @MainActor in
-                        self?.handleApplicationContext(context)
-                    }
-                } else if let data = reply[WCMessageKey.restTimerEvent] as? Data,
-                          let snapshot = try? JSONDecoder().decode(RestTimerSnapshot.self, from: data) {
-                    Task { @MainActor in
-                        self?.handleRestTimerSnapshot(snapshot)
+                let context = (reply[WCMessageKey.applicationState] as? Data).flatMap {
+                    try? JSONDecoder().decode(WorkoutApplicationContext.self, from: $0)
+                }
+                let snapshot = (reply[WCMessageKey.restTimerEvent] as? Data).flatMap {
+                    try? JSONDecoder().decode(RestTimerSnapshot.self, from: $0)
+                }
+                Task { @MainActor in
+                    guard let self else { return }
+                    if let context {
+                        self.handleApplicationContext(context)
+                    } else if let snapshot {
+                        self.handleRestTimerSnapshot(snapshot)
+                    } else {
+                        self.recordRestTimerSyncFailed(errorType: .decoding)
                     }
                 }
             },
-            errorHandler: nil
+            errorHandler: { [weak self] _ in
+                Task { @MainActor in
+                    self?.recordRestTimerSyncFailed(errorType: .network)
+                    self?.recordConnectivityFailure(operation: .delivery)
+                }
+            }
         )
     }
 
@@ -280,10 +295,13 @@ extension WorkoutManager {
             "heartRate": heartRate
         ]
 
-        session.sendMessage(message, replyHandler: nil, errorHandler: { error in
+        session.sendMessage(message, replyHandler: nil, errorHandler: { [weak self] error in
             #if DEBUG
             print("[WorkoutManager] Failed to send state to iPhone: \(error)")
             #endif
+            Task { @MainActor in
+                self?.recordConnectivityFailure(operation: .delivery)
+            }
         })
     }
 
@@ -298,10 +316,13 @@ extension WorkoutManager {
             ]
 
             if session.isReachable {
-                session.sendMessage(message, replyHandler: nil, errorHandler: { error in
+                session.sendMessage(message, replyHandler: nil, errorHandler: { [weak self] error in
                     #if DEBUG
                     print("[WorkoutManager] Failed to send summary to iPhone: \(error)")
                     #endif
+                    Task { @MainActor in
+                        self?.recordConnectivityFailure(operation: .delivery)
+                    }
                 })
             } else {
                 session.transferUserInfo(message)

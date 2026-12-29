@@ -40,6 +40,10 @@ name = "brad-deploy-cloud-run"
 path = "src/bin/deploy-cloud-run.rs"
 
 [[bin]]
+name = "brad-deploy-otel-collector"
+path = "src/bin/deploy-otel-collector.rs"
+
+[[bin]]
 name = "brad-container-tests"
 path = "src/bin/container-tests.rs"
 
@@ -53,6 +57,7 @@ serde_json = "1"
 tempfile = "3"
 regex = "1"
 sha2 = "0.10"
+url = "2"
 
 
 [[bin]]

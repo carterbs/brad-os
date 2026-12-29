@@ -2,17 +2,18 @@ use serde_json::Value;
 use std::error::Error;
 use std::fmt::{self, Display, Formatter};
 use std::fs;
-use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::io::{self, Write};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::qa_http::{read_http_headers, LoopbackServer};
+use crate::qa_otel_sink::SyntheticOtlpSink;
 
 const APP_BUNDLE_ID: &str = "com.bradcarter.brad-os";
 const SETTING: &str = "BRAD_OS_SYNTHETIC_QA=YES";
+const TELEMETRY_SETTING: &str = "BRAD_OS_TELEMETRY_ENABLED=YES";
 #[cfg(test)]
 const SYNTHETIC_UDID: &str = "A1B2C3D4-E5F6-4789-ABCD-0123456789AB";
 const IOS_PROJECT_RELATIVE: &str = "ios/BradOS";
@@ -143,12 +144,15 @@ impl Drop for DeviceCleanup<'_> {
 pub struct SyntheticSession<'a> {
     pub udid: String,
     pub artifact_dir: PathBuf,
+    pub qa_session_id: String,
     cleanup: Option<DeviceCleanup<'a>>,
     fixture_server: Option<FixtureServer>,
+    otel_sink: Option<SyntheticOtlpSink>,
 }
 
 impl SyntheticSession<'_> {
     pub fn cleanup(&mut self) {
+        self.otel_sink.take();
         self.fixture_server.take();
         if let Some(mut cleanup) = self.cleanup.take() {
             cleanup.cleanup();
@@ -164,50 +168,21 @@ impl Drop for SyntheticSession<'_> {
 
 struct FixtureServer {
     base_url: String,
-    shutdown: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
+    _server: LoopbackServer,
 }
 
 impl FixtureServer {
     fn start() -> io::Result<Self> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-        listener.set_nonblocking(true)?;
-        let address = listener.local_addr()?;
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let thread_shutdown = Arc::clone(&shutdown);
-        let server_thread = thread::Builder::new()
-            .name("brad-os-synthetic-fixtures".to_string())
-            .spawn(move || {
-                while !thread_shutdown.load(Ordering::Relaxed) {
-                    match listener.accept() {
-                        Ok((stream, _)) => serve_connection(stream),
-                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                            thread::sleep(Duration::from_millis(20));
-                        }
-                        Err(_) => break,
-                    }
-                }
-            })?;
-
+        let server = LoopbackServer::start("brad-os-synthetic-fixtures", serve_connection)?;
         Ok(Self {
-            base_url: format!("http://{address}/api/dev"),
-            shutdown,
-            thread: Some(server_thread),
+            base_url: format!("{}/api/dev", server.base_url),
+            _server: server,
         })
     }
 }
 
-impl Drop for FixtureServer {
-    fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::Relaxed);
-        if let Some(server_thread) = self.thread.take() {
-            let _ = server_thread.join();
-        }
-    }
-}
-
 fn serve_connection(mut stream: TcpStream) {
-    let request = read_http_headers(&mut stream).unwrap_or_default();
+    let request = read_http_headers(&mut stream, 8192).unwrap_or_default();
     if request.is_empty() {
         return;
     }
@@ -227,23 +202,6 @@ fn serve_connection(mut stream: TcpStream) {
         body
     );
     let _ = stream.write_all(response.as_bytes());
-}
-
-fn read_http_headers(reader: &mut impl Read) -> io::Result<Vec<u8>> {
-    let mut request = Vec::new();
-    let mut chunk = [0_u8; 1024];
-    while request.len() < 8192 {
-        let limit = (8192 - request.len()).min(chunk.len());
-        let read = reader.read(&mut chunk[..limit])?;
-        if read == 0 {
-            break;
-        }
-        request.extend_from_slice(&chunk[..read]);
-        if request.windows(4).any(|window| window == b"\r\n\r\n") {
-            break;
-        }
-    }
-    Ok(request)
 }
 
 fn fixture_response(method: &str, request_path: &str) -> (u16, String) {
@@ -511,6 +469,32 @@ fn app_path(derived_data: &Path) -> PathBuf {
     derived_data.join(APP_RELATIVE_PATH)
 }
 
+fn session_id_for_artifact_dir(artifact_dir: &Path) -> String {
+    let raw = artifact_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("synthetic-qa")
+        .to_ascii_lowercase();
+    let sanitized: String = raw
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '-' {
+                character
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = sanitized.trim_matches('-');
+    let base = if trimmed.is_empty() {
+        "synthetic-qa"
+    } else {
+        trimmed
+    };
+    let prefixed = format!("synthetic-{base}");
+    prefixed.chars().take(64).collect()
+}
+
 fn print_summary<W: Write>(
     writer: &mut W,
     udid: &str,
@@ -545,6 +529,8 @@ pub fn launch_scenario<'a>(
     }
 
     let artifact_dir = unique_artifact_dir(artifact_root)?;
+    let qa_session_id = session_id_for_artifact_dir(&artifact_dir);
+    let otel_sink = SyntheticOtlpSink::start(&artifact_dir, &qa_session_id)?;
     let project_dir = create_private_project(runner, repository_root, &artifact_dir)?;
     run_checked(
         runner,
@@ -660,6 +646,7 @@ pub fn launch_scenario<'a>(
         package_cache.display().to_string(),
         "-skipPackageUpdates".to_string(),
         SETTING.to_string(),
+        TELEMETRY_SETTING.to_string(),
         "CODE_SIGNING_ALLOWED=NO".to_string(),
         "build".to_string(),
     ];
@@ -707,10 +694,9 @@ pub fn launch_scenario<'a>(
         Some(&project_dir),
         &[
             ("SIMCTL_CHILD_BRAD_OS_API_URL", &fixture_server.base_url),
-            (
-                "SIMCTL_CHILD_BRAD_OS_OTEL_BASE_URL",
-                "http://127.0.0.1:4318",
-            ),
+            ("SIMCTL_CHILD_BRAD_OS_OTEL_BASE_URL", &otel_sink.base_url),
+            ("SIMCTL_CHILD_BRAD_OS_TELEMETRY_ENABLED", "1"),
+            ("SIMCTL_CHILD_BRAD_OS_QA_ID", &qa_session_id),
             ("SIMCTL_CHILD_BRAD_OS_SKIP_SYSTEM_PROMPTS", "1"),
             ("SIMCTL_CHILD_BRAD_OS_SYNTHETIC_QA", "YES"),
             ("SIMCTL_CHILD_XCTestConfigurationFilePath", "synthetic-qa"),
@@ -724,8 +710,10 @@ pub fn launch_scenario<'a>(
     let session = SyntheticSession {
         udid,
         artifact_dir,
+        qa_session_id,
         cleanup: Some(cleanup),
         fixture_server: Some(fixture_server),
+        otel_sink: Some(otel_sink),
     };
     Ok(session)
 }
@@ -763,6 +751,7 @@ pub fn run<W: Write>(writer: &mut W, repository_root: &Path) -> Result<(), Synth
 mod tests {
     use super::*;
     use std::collections::HashSet;
+    use std::io::Read;
     use std::sync::Mutex;
     use tempfile::TempDir;
 
@@ -941,6 +930,10 @@ mod tests {
         assert!(calls[build_index]
             .args
             .iter()
+            .any(|arg| arg == TELEMETRY_SETTING));
+        assert!(calls[build_index]
+            .args
+            .iter()
             .any(|arg| arg == "-skipPackageUpdates"));
         assert!(calls[build_index].args.windows(2).any(|pair| {
             pair[0] == "-destination"
@@ -971,7 +964,12 @@ mod tests {
                 ),
                 (
                     "SIMCTL_CHILD_BRAD_OS_OTEL_BASE_URL".into(),
-                    "http://127.0.0.1:4318".into()
+                    session.otel_sink.as_ref().unwrap().base_url.clone()
+                ),
+                ("SIMCTL_CHILD_BRAD_OS_TELEMETRY_ENABLED".into(), "1".into()),
+                (
+                    "SIMCTL_CHILD_BRAD_OS_QA_ID".into(),
+                    session.qa_session_id.clone()
                 ),
                 (
                     "SIMCTL_CHILD_BRAD_OS_SKIP_SYSTEM_PROMPTS".into(),
@@ -1143,34 +1141,6 @@ mod tests {
     }
 
     #[test]
-    fn request_reader_waits_for_fragmented_headers() {
-        struct FragmentedReader {
-            bytes: Vec<u8>,
-            offset: usize,
-            max_chunk: usize,
-        }
-
-        impl Read for FragmentedReader {
-            fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
-                let remaining = self.bytes.len().saturating_sub(self.offset);
-                let count = remaining.min(output.len()).min(self.max_chunk);
-                output[..count].copy_from_slice(&self.bytes[self.offset..self.offset + count]);
-                self.offset += count;
-                Ok(count)
-            }
-        }
-
-        let request = b"GET /api/dev/workouts/today HTTP/1.1\r\nHost: localhost\r\n\r\n";
-        let mut reader = FragmentedReader {
-            bytes: request.to_vec(),
-            offset: 0,
-            max_chunk: 3,
-        };
-        assert_eq!(read_http_headers(&mut reader).unwrap(), request);
-        assert_eq!(reader.offset, request.len());
-    }
-
-    #[test]
     fn system_command_runner_captures_output_directory_and_environment() {
         let runner = SystemCommandRunner;
         assert!(runner.exists("sh"));
@@ -1212,6 +1182,18 @@ mod tests {
         fs::create_dir_all(&missing).unwrap();
         let error = create_private_project(&FakeRunner::default(), &missing, &first).unwrap_err();
         assert!(error.to_string().contains("project.yml"));
+    }
+
+    #[test]
+    fn session_ids_sanitize_artifact_directory_names() {
+        assert_eq!(
+            session_id_for_artifact_dir(Path::new("/tmp/My QA_Session!")),
+            "synthetic-my-qa-session"
+        );
+        assert_eq!(
+            session_id_for_artifact_dir(Path::new("/")),
+            "synthetic-synthetic-qa"
+        );
     }
 
     #[test]

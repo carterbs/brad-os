@@ -21,6 +21,7 @@
     "test:coverage": "vitest run --coverage --config vitest.coverage.config.ts",
     "deploy:hosting": "firebase deploy --only hosting",
     "deploy:cloud-run": "bash scripts/deploy-cloud-run.sh",
+    "deploy:otel-collector": "bash scripts/deploy-otel-collector.sh",
     "test:integration": "vitest run --config vitest.integration.config.ts --no-file-parallelism",
     "test:integration:watch": "vitest --config vitest.integration.config.ts --no-file-parallelism",
     "test:integration:emulator": "bash scripts/run-integration-tests.sh",

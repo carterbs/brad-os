@@ -2,6 +2,7 @@ use crate::runner::{CommandCall, CommandRunner};
 use serde_json::Value;
 use std::env;
 use std::io::Write;
+use url::Url;
 
 pub const PROJECT: &str = "brad-os";
 pub const REGION: &str = "us-central1";
@@ -29,6 +30,27 @@ const STRAVA_CLIENT_ID_VERSION_ENV: &str = "BRAD_STRAVA_CLIENT_ID_SECRET_VERSION
 const STRAVA_CLIENT_SECRET_VERSION_ENV: &str = "BRAD_STRAVA_CLIENT_SECRET_VERSION";
 const STRAVA_VERIFY_VERSION_ENV: &str = "BRAD_STRAVA_VERIFY_TOKEN_SECRET_VERSION";
 const SERVICE_URL_ENV: &str = "BRAD_CLOUD_RUN_SERVICE_URL";
+const TELEMETRY_ENABLED_ENV: &str = "BRAD_TELEMETRY_ENABLED";
+const TELEMETRY_COLLECTOR_AUTH_ENV: &str = "BRAD_TELEMETRY_COLLECTOR_AUTH";
+const TELEMETRY_COLLECTOR_URL_ENV: &str = "BRAD_TELEMETRY_COLLECTOR_URL";
+const TELEMETRY_COLLECTOR_AUDIENCE_ENV: &str = "BRAD_TELEMETRY_COLLECTOR_AUDIENCE";
+const TELEMETRY_DEPLOYMENT_ENVIRONMENT_ENV: &str = "BRAD_TELEMETRY_DEPLOYMENT_ENVIRONMENT";
+const TELEMETRY_SERVICE_VERSION_ENV: &str = "BRAD_TELEMETRY_SERVICE_VERSION";
+const TELEMETRY_API_ENVIRONMENT_ENV: &str = "BRAD_TELEMETRY_API_ENVIRONMENT";
+const TELEMETRY_IOS_APP_ID_ENV: &str = "BRAD_TELEMETRY_IOS_APP_ID";
+const HOSTED_TELEMETRY_AUTH: &str = "google_id_token";
+const DEFAULT_TELEMETRY_DEPLOYMENT_ENVIRONMENT: &str = "production";
+const DATADOG_API_KEY_ENV: &str = "DATADOG_API_KEY";
+const TELEMETRY_ENV_NAMES: [&str; 8] = [
+    TELEMETRY_ENABLED_ENV,
+    TELEMETRY_COLLECTOR_AUTH_ENV,
+    TELEMETRY_COLLECTOR_URL_ENV,
+    TELEMETRY_COLLECTOR_AUDIENCE_ENV,
+    TELEMETRY_DEPLOYMENT_ENVIRONMENT_ENV,
+    TELEMETRY_SERVICE_VERSION_ENV,
+    TELEMETRY_API_ENVIRONMENT_ENV,
+    TELEMETRY_IOS_APP_ID_ENV,
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecretVersions {
@@ -41,11 +63,28 @@ pub struct SecretVersions {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnabledTelemetryDeployment {
+    pub collector_url: String,
+    pub collector_audience: String,
+    pub deployment_environment: String,
+    pub service_version: Option<String>,
+    pub api_environment: Option<String>,
+    pub ios_app_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TelemetryDeployment {
+    Disabled,
+    Enabled(EnabledTelemetryDeployment),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeploymentConfig {
     pub git_sha: String,
     pub secret_versions: SecretVersions,
     pub jev_model: String,
     pub service_url: Option<String>,
+    pub telemetry: TelemetryDeployment,
     pub plan_only: bool,
 }
 
@@ -63,6 +102,7 @@ impl DeploymentConfig {
         if let Some(url) = &service_url {
             validate_service_url(url)?;
         }
+        let telemetry = TelemetryDeployment::from_env()?;
 
         Ok(Self {
             git_sha,
@@ -82,6 +122,7 @@ impl DeploymentConfig {
             },
             service_url,
             jev_model: parse_jev_model(env::var("JEV_MODEL").ok())?,
+            telemetry,
             plan_only,
         })
     }
@@ -100,6 +141,288 @@ impl DeploymentConfig {
     fn bootstrap_tag(&self) -> String {
         format!("bootstrap-{}", &self.git_sha[..12])
     }
+}
+
+impl TelemetryDeployment {
+    pub fn from_env() -> Result<Self, String> {
+        let enabled = match env::var(TELEMETRY_ENABLED_ENV) {
+            Err(env::VarError::NotPresent) => false,
+            Ok(value) if value.is_empty() || value == "false" => false,
+            Ok(value) if value == "true" => true,
+            Ok(_) | Err(env::VarError::NotUnicode(_)) => {
+                return Err(format!("{TELEMETRY_ENABLED_ENV} must be true or false"));
+            }
+        };
+        if !enabled {
+            return Ok(Self::Disabled);
+        }
+
+        let auth = match env::var(TELEMETRY_COLLECTOR_AUTH_ENV) {
+            Ok(value) => value,
+            Err(env::VarError::NotPresent) => HOSTED_TELEMETRY_AUTH.to_string(),
+            Err(_) => {
+                return Err(format!(
+                    "{TELEMETRY_COLLECTOR_AUTH_ENV} must be {HOSTED_TELEMETRY_AUTH} for hosted API deployment"
+                ))
+            }
+        };
+        if auth != HOSTED_TELEMETRY_AUTH {
+            return Err(format!(
+                "{TELEMETRY_COLLECTOR_AUTH_ENV} must be {HOSTED_TELEMETRY_AUTH} for hosted API deployment"
+            ));
+        }
+
+        let collector_url_raw = match env::var(TELEMETRY_COLLECTOR_URL_ENV) {
+            Ok(value) if !value.is_empty() => value,
+            Ok(_) | Err(env::VarError::NotPresent) => {
+                return Err(format!(
+                    "{TELEMETRY_COLLECTOR_URL_ENV} is required when telemetry is enabled"
+                ))
+            }
+            Err(_) => {
+                return Err(format!(
+                    "{TELEMETRY_COLLECTOR_URL_ENV} is required when telemetry is enabled"
+                ))
+            }
+        };
+        let collector_url = parse_https_origin(&collector_url_raw, TELEMETRY_COLLECTOR_URL_ENV)?;
+
+        let collector_audience = match env::var(TELEMETRY_COLLECTOR_AUDIENCE_ENV) {
+            Ok(value) if !value.is_empty() => {
+                parse_https_origin(&value, TELEMETRY_COLLECTOR_AUDIENCE_ENV)?
+            }
+            Ok(_) | Err(env::VarError::NotPresent) => collector_url.clone(),
+            Err(_) => {
+                return Err(format!(
+                    "{TELEMETRY_COLLECTOR_AUDIENCE_ENV} must be a valid HTTPS origin"
+                ))
+            }
+        };
+
+        let deployment_environment = match env::var(TELEMETRY_DEPLOYMENT_ENVIRONMENT_ENV) {
+            Ok(value) if !value.is_empty() => {
+                if !["production", "development", "qa"].contains(&value.as_str()) {
+                    return Err(format!(
+                        "{TELEMETRY_DEPLOYMENT_ENVIRONMENT_ENV} must be production, development, or qa"
+                    ));
+                }
+                value
+            }
+            Ok(_) | Err(env::VarError::NotPresent) => {
+                DEFAULT_TELEMETRY_DEPLOYMENT_ENVIRONMENT.to_string()
+            }
+            Err(_) => {
+                return Err(format!(
+                    "{TELEMETRY_DEPLOYMENT_ENVIRONMENT_ENV} must be production, development, or qa"
+                ))
+            }
+        };
+
+        let service_version =
+            optional_validated_env(TELEMETRY_SERVICE_VERSION_ENV, validate_service_version)?;
+        let api_environment =
+            optional_validated_env(TELEMETRY_API_ENVIRONMENT_ENV, validate_api_environment)?;
+        let ios_app_id = optional_validated_env(TELEMETRY_IOS_APP_ID_ENV, validate_ios_app_id)?;
+
+        Ok(Self::Enabled(EnabledTelemetryDeployment {
+            collector_url,
+            collector_audience,
+            deployment_environment,
+            service_version,
+            api_environment,
+            ios_app_id,
+        }))
+    }
+
+    fn append_env_vars(&self, env_vars: &mut Vec<String>) {
+        let Self::Enabled(config) = self else {
+            return;
+        };
+        env_vars.push(format!("{TELEMETRY_ENABLED_ENV}=true"));
+        env_vars.push(format!(
+            "{TELEMETRY_COLLECTOR_AUTH_ENV}={HOSTED_TELEMETRY_AUTH}"
+        ));
+        env_vars.push(format!(
+            "{TELEMETRY_COLLECTOR_URL_ENV}={}",
+            config.collector_url
+        ));
+        env_vars.push(format!(
+            "{TELEMETRY_COLLECTOR_AUDIENCE_ENV}={}",
+            config.collector_audience
+        ));
+        env_vars.push(format!(
+            "{TELEMETRY_DEPLOYMENT_ENVIRONMENT_ENV}={}",
+            config.deployment_environment
+        ));
+        if let Some(value) = &config.service_version {
+            env_vars.push(format!("{TELEMETRY_SERVICE_VERSION_ENV}={value}"));
+        }
+        if let Some(value) = &config.api_environment {
+            env_vars.push(format!("{TELEMETRY_API_ENVIRONMENT_ENV}={value}"));
+        }
+        if let Some(value) = &config.ios_app_id {
+            env_vars.push(format!("{TELEMETRY_IOS_APP_ID_ENV}={value}"));
+        }
+    }
+
+    fn render_plan<W: Write>(&self, writer: &mut W) -> Result<(), String> {
+        match self {
+            Self::Disabled => {
+                writeln!(writer, "  telemetry: disabled").map_err(|error| error.to_string())
+            }
+            Self::Enabled(config) => {
+                writeln!(
+                    writer,
+                    "  telemetry: enabled collector={} audience={} deployment-environment={} auth={HOSTED_TELEMETRY_AUTH}",
+                    config.collector_url, config.collector_audience, config.deployment_environment
+                )
+                .map_err(|error| error.to_string())?;
+                if let Some(value) = &config.service_version {
+                    writeln!(writer, "  telemetry service version: {value}")
+                        .map_err(|error| error.to_string())?;
+                }
+                if let Some(value) = &config.api_environment {
+                    writeln!(writer, "  telemetry API environment: {value}")
+                        .map_err(|error| error.to_string())?;
+                }
+                if let Some(value) = &config.ios_app_id {
+                    writeln!(writer, "  telemetry iOS app id: {value}")
+                        .map_err(|error| error.to_string())?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn validate_environment(&self, entries: &[Value], violations: &mut Vec<String>) {
+        match self {
+            Self::Disabled => {
+                for name in TELEMETRY_ENV_NAMES {
+                    if env_value(entries, name).is_some() {
+                        violations.push(format!(
+                            "telemetry environment {name} must not be set when telemetry is disabled"
+                        ));
+                    }
+                }
+            }
+            Self::Enabled(config) => {
+                for (name, expected) in [
+                    (TELEMETRY_ENABLED_ENV, "true"),
+                    (TELEMETRY_COLLECTOR_AUTH_ENV, HOSTED_TELEMETRY_AUTH),
+                    (TELEMETRY_COLLECTOR_URL_ENV, config.collector_url.as_str()),
+                    (
+                        TELEMETRY_COLLECTOR_AUDIENCE_ENV,
+                        config.collector_audience.as_str(),
+                    ),
+                    (
+                        TELEMETRY_DEPLOYMENT_ENVIRONMENT_ENV,
+                        config.deployment_environment.as_str(),
+                    ),
+                ] {
+                    let actual = env_value(entries, name);
+                    if actual != Some(expected) {
+                        violations.push(format!(
+                            "environment {name} expected '{expected}', found {:?}",
+                            actual
+                        ));
+                    }
+                }
+                for (name, expected) in [
+                    (
+                        TELEMETRY_SERVICE_VERSION_ENV,
+                        config.service_version.as_deref(),
+                    ),
+                    (
+                        TELEMETRY_API_ENVIRONMENT_ENV,
+                        config.api_environment.as_deref(),
+                    ),
+                    (TELEMETRY_IOS_APP_ID_ENV, config.ios_app_id.as_deref()),
+                ] {
+                    let actual = env_value(entries, name);
+                    if actual != expected {
+                        violations.push(match expected {
+                            Some(value) => format!(
+                                "environment {name} expected '{value}', found {:?}",
+                                actual
+                            ),
+                            None => format!(
+                                "environment {name} must not be set when not configured, found {:?}",
+                                actual
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn optional_validated_env(
+    name: &str,
+    validate: fn(&str) -> Result<(), String>,
+) -> Result<Option<String>, String> {
+    match env::var(name) {
+        Ok(value) if value.is_empty() => Ok(None),
+        Ok(value) => {
+            validate(&value)?;
+            Ok(Some(value))
+        }
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(_) => Err(format!("{name} is invalid")),
+    }
+}
+
+fn parse_https_origin(value: &str, name: &str) -> Result<String, String> {
+    let parsed = Url::parse(value).map_err(|_| format!("{name} must be a valid URL"))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(format!("{name} must not contain credentials"));
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(format!("{name} must not contain a query or fragment"));
+    }
+    if parsed.path() != "/" && !parsed.path().is_empty() {
+        return Err(format!("{name} must not contain a path"));
+    }
+    if parsed.scheme() != "https" {
+        return Err(format!("{name} must use HTTPS"));
+    }
+    if parsed.host_str().map(str::is_empty).unwrap_or(true) {
+        return Err(format!("{name} must be a valid URL"));
+    }
+    Ok(parsed.origin().ascii_serialization())
+}
+
+fn validate_service_version(value: &str) -> Result<(), String> {
+    if value.len() > 64
+        || value.is_empty()
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._@:+-".contains(&byte))
+    {
+        return Err(format!("{TELEMETRY_SERVICE_VERSION_ENV} is invalid"));
+    }
+    Ok(())
+}
+
+fn validate_api_environment(value: &str) -> Result<(), String> {
+    if value != "dev" && value != "prod" {
+        return Err(format!(
+            "{TELEMETRY_API_ENVIRONMENT_ENV} must be dev or prod"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_ios_app_id(value: &str) -> Result<(), String> {
+    if value.is_empty()
+        || value.len() > 128
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b":._-".contains(&byte))
+    {
+        return Err(format!("{TELEMETRY_IOS_APP_ID_ENV} is invalid"));
+    }
+    Ok(())
 }
 
 pub fn parse_plan_only(args: &[String]) -> Result<bool, String> {
@@ -163,8 +486,11 @@ pub fn render_plan<W: Write>(writer: &mut W, config: &DeploymentConfig) -> Resul
         warn_missing_typesafe_secret(writer)?;
     }
     if let Some(version) = &config.secret_versions.intervals {
-        writeln!(writer, "  planned cycling secret: INTERVALS_API_KEY:{version}")
-            .map_err(|error| error.to_string())?;
+        writeln!(
+            writer,
+            "  planned cycling secret: INTERVALS_API_KEY:{version}"
+        )
+        .map_err(|error| error.to_string())?;
     } else {
         warn_missing_intervals_secret(writer)?;
     }
@@ -178,6 +504,7 @@ pub fn render_plan<W: Write>(writer: &mut W, config: &DeploymentConfig) -> Resul
         "  startup probe: /healthz every 1s, 1s timeout, 60-failure budget"
     )
     .map_err(|error| error.to_string())?;
+    config.telemetry.render_plan(writer)?;
     writeln!(
         writer,
         "  traffic: none (candidate tag {})",
@@ -352,6 +679,7 @@ STRAVA_WEBHOOK_VERIFY_TOKEN=STRAVA_WEBHOOK_VERIFY_TOKEN:{}",
         env_vars.push(format!("CLOUD_RUN_SERVICE_URL={url}"));
         env_vars.push(format!("STRAVA_TASK_OIDC_AUDIENCE={url}"));
     }
+    config.telemetry.append_env_vars(&mut env_vars);
 
     let mut args = vec![
         "run".to_string(),
@@ -660,6 +988,14 @@ fn validate_environment(
             ));
         }
     }
+    config.telemetry.validate_environment(entries, violations);
+    if env_value(entries, DATADOG_API_KEY_ENV).is_some()
+        || secret_ref(entries, DATADOG_API_KEY_ENV).is_some()
+    {
+        violations.push(format!(
+            "API must not receive {DATADOG_API_KEY_ENV}; only the Collector reads it"
+        ));
+    }
 }
 
 fn env_value<'a>(entries: &'a [Value], name: &str) -> Option<&'a str> {
@@ -916,5 +1252,104 @@ mod tests {
         ] {
             assert!(parse_jev_model(Some(model.to_string())).is_err());
         }
+    }
+
+    #[test]
+    fn parses_https_origins_and_rejects_unsafe_urls() {
+        assert_eq!(
+            parse_https_origin("https://collector.example.run.app", "URL").unwrap(),
+            "https://collector.example.run.app"
+        );
+        assert_eq!(
+            parse_https_origin("https://Collector.Example.Run.App:443/", "URL").unwrap(),
+            "https://collector.example.run.app"
+        );
+        assert_eq!(
+            parse_https_origin("https://collector.example.run.app:8443/", "URL").unwrap(),
+            "https://collector.example.run.app:8443"
+        );
+        for (value, expected) in [
+            ("not-a-url", "valid URL"),
+            ("http://collector.example.run.app", "HTTPS"),
+            ("https://user:pass@collector.example.run.app", "credentials"),
+            ("https://collector.example.run.app/path", "path"),
+            ("https://collector.example.run.app?x=1", "query or fragment"),
+            (
+                "https://collector.example.run.app#frag",
+                "query or fragment",
+            ),
+        ] {
+            let error = parse_https_origin(value, "URL").unwrap_err();
+            assert!(error.contains(expected), "{value}: {error}");
+            assert!(!error.contains(value), "{value}: {error}");
+        }
+    }
+
+    #[test]
+    fn validates_telemetry_metadata_fields() {
+        for value in ["build-123", "v1.2.3@abc:def+ghi"] {
+            assert!(validate_service_version(value).is_ok(), "{value}");
+        }
+        assert!(validate_service_version(&"b".repeat(40)).is_ok());
+        for value in ["", "bad version", "a/b", "?"] {
+            assert!(validate_service_version(value).is_err(), "{value}");
+        }
+        assert!(validate_service_version(&"a".repeat(65)).is_err());
+        assert!(validate_api_environment("dev").is_ok());
+        assert!(validate_api_environment("prod").is_ok());
+        for value in ["", "qa", "production"] {
+            assert!(validate_api_environment(value).is_err(), "{value}");
+        }
+        assert!(validate_ios_app_id("1:123:ios:abc").is_ok());
+        assert!(validate_ios_app_id(&"a".repeat(128)).is_ok());
+        for value in ["", "bad app id", "a/b"] {
+            assert!(validate_ios_app_id(value).is_err(), "{value}");
+        }
+        assert!(validate_ios_app_id(&"a".repeat(129)).is_err());
+    }
+
+    #[test]
+    fn telemetry_plan_and_env_are_added_only_when_enabled() {
+        let disabled = TelemetryDeployment::Disabled;
+        let mut env_vars = vec!["EXISTING=1".to_string()];
+        disabled.append_env_vars(&mut env_vars);
+        assert_eq!(env_vars, vec!["EXISTING=1"]);
+        let mut disabled_plan = Vec::new();
+        disabled.render_plan(&mut disabled_plan).unwrap();
+        assert_eq!(
+            String::from_utf8(disabled_plan).unwrap(),
+            "  telemetry: disabled\n"
+        );
+
+        let enabled = TelemetryDeployment::Enabled(EnabledTelemetryDeployment {
+            collector_url: "https://collector.example.run.app".to_string(),
+            collector_audience: "https://audience.example.run.app".to_string(),
+            deployment_environment: "production".to_string(),
+            service_version: Some("build-123".to_string()),
+            api_environment: Some("prod".to_string()),
+            ios_app_id: Some("1:123:ios:abc".to_string()),
+        });
+        let mut env_vars = vec![];
+        enabled.append_env_vars(&mut env_vars);
+        assert_eq!(
+            env_vars,
+            vec![
+                "BRAD_TELEMETRY_ENABLED=true",
+                "BRAD_TELEMETRY_COLLECTOR_AUTH=google_id_token",
+                "BRAD_TELEMETRY_COLLECTOR_URL=https://collector.example.run.app",
+                "BRAD_TELEMETRY_COLLECTOR_AUDIENCE=https://audience.example.run.app",
+                "BRAD_TELEMETRY_DEPLOYMENT_ENVIRONMENT=production",
+                "BRAD_TELEMETRY_SERVICE_VERSION=build-123",
+                "BRAD_TELEMETRY_API_ENVIRONMENT=prod",
+                "BRAD_TELEMETRY_IOS_APP_ID=1:123:ios:abc",
+            ]
+        );
+        let mut enabled_plan = Vec::new();
+        enabled.render_plan(&mut enabled_plan).unwrap();
+        let text = String::from_utf8(enabled_plan).unwrap();
+        assert!(text.contains("telemetry: enabled collector=https://collector.example.run.app"));
+        assert!(text.contains("telemetry service version: build-123"));
+        assert!(text.contains("telemetry API environment: prod"));
+        assert!(text.contains("telemetry iOS app id: 1:123:ios:abc"));
     }
 }

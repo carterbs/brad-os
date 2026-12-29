@@ -189,6 +189,11 @@ final class HealthHistorySyncController: ObservableObject {
             error = "Apple Health history sync is not ready on this device."
             return
         }
+        let span = Telemetry.startSpan(TelemetrySpanDescriptor(
+            name: .iosHealthSync,
+            kind: .internal,
+            attributes: TelemetryAttributes(operation: .sync, target: .api, source: .healthkit)
+        ))
         isSyncing = true
         error = nil
         let task = Task { @MainActor [weak self] in
@@ -209,6 +214,7 @@ final class HealthHistorySyncController: ObservableObject {
         }
         syncTask = task
         await task.value
+        finishHistorySyncTelemetry(span: span)
     }
 
     func reenroll() async {
@@ -226,6 +232,11 @@ final class HealthHistorySyncController: ObservableObject {
 
     func syncNow() async {
         guard let coordinator else { return }
+        let span = Telemetry.startSpan(TelemetrySpanDescriptor(
+            name: .iosHealthSync,
+            kind: .internal,
+            attributes: TelemetryAttributes(operation: .sync, target: .api, source: .healthkit)
+        ))
         isSyncing = true
         error = nil
         let task = Task { @MainActor [weak self] in
@@ -236,12 +247,37 @@ final class HealthHistorySyncController: ObservableObject {
         }
         syncTask = task
         await task.value
+        finishHistorySyncTelemetry(span: span)
     }
 
     func handleBackgroundWake() async {
         guard let coordinator else { return }
+        let span = Telemetry.startSpan(TelemetrySpanDescriptor(
+            name: .iosHealthSync,
+            kind: .internal,
+            attributes: TelemetryAttributes(operation: .sync, target: .api, source: .healthkit)
+        ))
         await coordinator.handleBackgroundWake()
         await refreshAll()
+        finishHistorySyncTelemetry(span: span)
+    }
+
+    private func finishHistorySyncTelemetry(span: TelemetrySpanHandle) {
+        let hasError = error != nil || localState.lastError != nil
+        let outcome: TelemetryOutcome = hasError ? .error : .success
+        let errorType: TelemetryErrorCategory? = hasError ? .network : nil
+        let attributes = TelemetryAttributes(
+            operation: .sync,
+            outcome: outcome,
+            errorType: errorType,
+            target: .api,
+            source: .healthkit
+        )
+        Telemetry.recordEvent(.iosHealthSyncCompleted, attributes: attributes, traceContext: span.traceContext)
+        Telemetry.count(.bradIosHealthSync, attributes: attributes)
+        span.setAttributes(TelemetryAttributes(outcome: outcome, errorType: errorType))
+        span.setOutcome(outcome, errorCategory: errorType)
+        span.end()
     }
 
     func resumeIfNeeded() async {

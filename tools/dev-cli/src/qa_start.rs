@@ -129,6 +129,7 @@ pub fn run(raw_args: &[String], root_dir: &Path, qa_state_root: &Path) -> io::Re
             &sanitized_session,
             &project_id,
             ports.api,
+            args.start_otel.then_some(ports.otel),
             root_dir,
             &api_log,
             &api_pid_file,
@@ -278,6 +279,7 @@ fn start_api(
     sanitized_session: &str,
     project_id: &str,
     port: u16,
+    otel_port: Option<u16>,
     root_dir: &Path,
     api_log: &Path,
     api_pid_file: &Path,
@@ -403,6 +405,7 @@ fn start_api(
     let api_environment = build_api_environment(
         project_id,
         port,
+        otel_port,
         if isolated {
             vec![
                 ("APP_CHECK_BYPASS".into(), "true".into()),
@@ -573,6 +576,7 @@ fn evaluate_dev_firestore_preflight(result: CommandResult) -> io::Result<()> {
 fn build_api_environment(
     project_id: &str,
     port: u16,
+    otel_port: Option<u16>,
     optional_secrets: Vec<(String, String)>,
     jev_model: &str,
 ) -> Vec<(String, String)> {
@@ -585,6 +589,27 @@ fn build_api_environment(
         ("APP_CHECK_BYPASS".to_string(), "false".to_string()),
         ("JEV_MODEL".to_string(), jev_model.to_string()),
     ];
+    if let Some(otel_port) = otel_port {
+        environment.extend([
+            ("BRAD_TELEMETRY_ENABLED".to_string(), "true".to_string()),
+            (
+                "BRAD_TELEMETRY_COLLECTOR_URL".to_string(),
+                format!("http://127.0.0.1:{otel_port}"),
+            ),
+            (
+                "BRAD_TELEMETRY_COLLECTOR_AUTH".to_string(),
+                "none".to_string(),
+            ),
+            (
+                "BRAD_TELEMETRY_DEPLOYMENT_ENVIRONMENT".to_string(),
+                "qa".to_string(),
+            ),
+            (
+                "BRAD_TELEMETRY_SERVICE_VERSION".to_string(),
+                "local-qa".to_string(),
+            ),
+        ]);
+    }
     environment.extend(optional_secrets);
     environment
 }
@@ -710,6 +735,8 @@ fn start_otel(
         &[
             ("OTEL_COLLECTOR_PORT", collector_port.as_str()),
             ("OTEL_OUTPUT_DIR", output_dir.as_str()),
+            ("OTEL_QA_SESSION_ID", sanitized_session),
+            ("OTEL_DEPLOYMENT_ENVIRONMENT", "qa"),
         ],
         &[],
         otel_log,
@@ -919,6 +946,10 @@ fn lease_and_boot(
             format!("http://127.0.0.1:{otel_port}"),
         ),
         ("BRAD_OS_QA_ID", sanitized_session.to_owned()),
+        (
+            "BRAD_OS_TELEMETRY_ENABLED",
+            if args.start_otel { "1" } else { "0" }.to_owned(),
+        ),
     ] {
         simctl(&["simctl", "spawn", &udid, "launchctl", "setenv", key, &value])?;
     }
@@ -1087,6 +1118,7 @@ mod tests {
         let environment = build_api_environment(
             "brad-os",
             15_123,
+            None,
             vec![("OPENAI_API_KEY".to_string(), "redacted".to_string())],
             "jev-1.13.0",
         )
@@ -1123,6 +1155,7 @@ mod tests {
         let environment = build_api_environment(
             "brad-os",
             15_123,
+            None,
             vec![(
                 "TYPESAFE_API_KEY".to_string(),
                 "test-only-value".to_string(),
@@ -1140,6 +1173,140 @@ mod tests {
             Some("jev-1.14.0")
         );
         assert!(OPTIONAL_FEATURE_SECRETS.contains(&"TYPESAFE_API_KEY"));
+    }
+
+    #[test]
+    fn local_api_exports_to_the_session_collector_without_production_auth() {
+        let environment =
+            build_api_environment("brad-os", 15_123, Some(15_124), vec![], "jev-1.13.0")
+                .into_iter()
+                .collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(
+            environment
+                .get("BRAD_TELEMETRY_ENABLED")
+                .map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            environment
+                .get("BRAD_TELEMETRY_COLLECTOR_URL")
+                .map(String::as_str),
+            Some("http://127.0.0.1:15124")
+        );
+        assert_eq!(
+            environment
+                .get("BRAD_TELEMETRY_COLLECTOR_AUTH")
+                .map(String::as_str),
+            Some("none")
+        );
+        assert_eq!(
+            environment
+                .get("BRAD_TELEMETRY_DEPLOYMENT_ENVIRONMENT")
+                .map(String::as_str),
+            Some("qa")
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn run_records_telemetry_plumbing_on_api_start_failure() {
+        const CHILD: &str = "BRAD_TEST_QA_RUN_CHILD";
+        if env::var_os(CHILD).is_some() {
+            let root = tempdir().unwrap();
+            let qa_root = tempdir().unwrap();
+            let args = args_of(&["--id", "demo-session", "--no-simulator", "--timeout", "0"]);
+            assert!(run(&args, root.path(), qa_root.path()).is_err());
+            return;
+        }
+
+        let empty = tempdir().unwrap();
+        let mut command = Command::new(env::current_exe().unwrap());
+        command.args([
+            "--exact",
+            "qa_start::tests::run_records_telemetry_plumbing_on_api_start_failure",
+            "--nocapture",
+        ]);
+        command.env(CHILD, "1").env("PATH", empty.path());
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn start_api_passes_telemetry_environment_to_the_server() {
+        use std::os::unix::fs::PermissionsExt;
+
+        const COLLECTOR_PORT: u16 = 51555;
+        const CHILD: &str = "BRAD_TEST_START_API_TELEMETRY_CHILD";
+        if env::var_os(CHILD).is_some() {
+            let root = tempdir().unwrap();
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            drop(listener);
+            let log = root.path().join("api.log");
+            let pid_file = root.path().join("api.pid");
+            let mut guard = StartupProcessGuard::new();
+            let error = start_api(
+                "demo-session",
+                "brad-os",
+                port,
+                Some(COLLECTOR_PORT),
+                root.path(),
+                &log,
+                &pid_file,
+                5,
+                &mut guard,
+            )
+            .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::BrokenPipe, "{error}");
+            let log_text = fs::read_to_string(&log).unwrap();
+            assert!(log_text.contains("telemetry=true"), "{log_text}");
+            assert!(
+                log_text.contains(&format!("collector=http://127.0.0.1:{COLLECTOR_PORT}")),
+                "{log_text}"
+            );
+            assert!(log_text.contains("auth=none"), "{log_text}");
+            assert!(log_text.contains("env=qa"), "{log_text}");
+            assert!(log_text.contains("version=local-qa"), "{log_text}");
+            return;
+        }
+
+        let bin = tempdir().unwrap();
+        let scripts = [
+            ("npm", "#!/bin/sh\nexit 0\n"),
+            ("lsof", "#!/bin/sh\nexit 1\n"),
+            ("curl", "#!/bin/sh\nexit 1\n"),
+            ("gcloud", "#!/bin/sh\nexit 1\n"),
+            (
+                "node",
+                "#!/bin/sh\nif [ \"$1\" = \"packages/functions/lib/runtime/dev-firestore-preflight.js\" ]; then exit 0; fi\nprintf 'telemetry=%s\\ncollector=%s\\nauth=%s\\nenv=%s\\nversion=%s\\n' \"$BRAD_TELEMETRY_ENABLED\" \"$BRAD_TELEMETRY_COLLECTOR_URL\" \"$BRAD_TELEMETRY_COLLECTOR_AUTH\" \"$BRAD_TELEMETRY_DEPLOYMENT_ENVIRONMENT\" \"$BRAD_TELEMETRY_SERVICE_VERSION\"\nexit 1\n",
+            ),
+        ];
+        for (name, content) in scripts {
+            let path = bin.path().join(name);
+            fs::write(&path, content).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let inherited_path = env::var("PATH").unwrap_or_default();
+        let mut command = Command::new(env::current_exe().unwrap());
+        command.args([
+            "--exact",
+            "qa_start::tests::start_api_passes_telemetry_environment_to_the_server",
+            "--nocapture",
+        ]);
+        command
+            .env(CHILD, "1")
+            .env("PATH", format!("{}:{inherited_path}", bin.path().display()));
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[test]

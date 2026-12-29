@@ -1,8 +1,10 @@
 import express, { type RequestHandler } from 'express';
 import { createApiRouter } from './api-router.js';
+import { createTelemetryRouter } from './handlers/telemetry.js';
 import { assertAppCheckConfiguration } from './middleware/app-check.js';
 import { withEnvironment } from './runtime/environment-context.js';
 import { createRequestLogger } from './runtime/request-logger.js';
+import { getActiveTelemetryConfig } from './runtime/telemetry/index.js';
 
 export interface CloudRunAppOptions {
   internalTaskApp?: RequestHandler;
@@ -27,6 +29,15 @@ export function createCloudRunApp(
     });
   });
 
+  const telemetryConfig = getActiveTelemetryConfig();
+  if (telemetryConfig?.enabled === true && telemetryConfig.intakeEnabled) {
+    app.use(
+      '/api/dev/telemetry',
+      withEnvironment('dev'),
+      createTelemetryRouter('dev', telemetryConfig)
+    );
+  }
+
   app.use(
     '/api/dev',
     withEnvironment('dev'),
@@ -34,6 +45,13 @@ export function createCloudRunApp(
     createApiRouter()
   );
   if (options.developmentOnly !== true) {
+    if (telemetryConfig?.enabled === true && telemetryConfig.intakeEnabled) {
+      app.use(
+        '/api/prod/telemetry',
+        withEnvironment('prod'),
+        createTelemetryRouter('prod', telemetryConfig)
+      );
+    }
     app.use(
       '/api/prod',
       withEnvironment('prod'),

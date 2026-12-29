@@ -1,6 +1,6 @@
 use dev_cli::cloud_run_deploy::{
     discover_git_sha, execute, validate_service_description, DeploymentConfig,
-    SecretVersions,
+    EnabledTelemetryDeployment, SecretVersions, TelemetryDeployment,
 };
 use dev_cli::runner::{CommandCall, CommandResult, CommandRunner};
 use serde_json::json;
@@ -10,7 +10,9 @@ use std::collections::VecDeque;
 #[test]
 fn obsolete_provider_selection_cannot_prepare_a_release() {
     for value in ["gpt", "jev", "automatic", ""] {
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_brad-deploy-cloud-run"))
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_brad-deploy-cloud-run"));
+        clear_optional_env(&mut command);
+        let output = command
             .arg("--plan")
             .env("BRAD_CLOUD_RUN_GIT_SHA", "a".repeat(40))
             .env("BRAD_OPENAI_SECRET_VERSION", "1")
@@ -20,8 +22,6 @@ fn obsolete_provider_selection_cannot_prepare_a_release() {
             .env("BRAD_TYPESAFE_SECRET_VERSION", "1")
             .env("BRAD_INTERVALS_SECRET_VERSION", "2")
             .env("MEALPLAN_CRITIQUE_PROVIDER", value)
-            .env_remove("BRAD_CLOUD_RUN_SERVICE_URL")
-            .env_remove("JEV_MODEL")
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(2), "obsolete value {value:?}");
@@ -77,6 +77,27 @@ fn fail(stdout: impl Into<String>) -> CommandResult {
     }
 }
 
+fn clear_optional_env(command: &mut std::process::Command) {
+    for name in [
+        "BRAD_TELEMETRY_ENABLED",
+        "BRAD_TELEMETRY_COLLECTOR_AUTH",
+        "BRAD_TELEMETRY_COLLECTOR_URL",
+        "BRAD_TELEMETRY_COLLECTOR_AUDIENCE",
+        "BRAD_TELEMETRY_DEPLOYMENT_ENVIRONMENT",
+        "BRAD_TELEMETRY_SERVICE_VERSION",
+        "BRAD_TELEMETRY_API_ENVIRONMENT",
+        "BRAD_TELEMETRY_IOS_APP_ID",
+        "BRAD_CLOUD_RUN_SERVICE_URL",
+        "JEV_MODEL",
+        "MEALPLAN_CRITIQUE_PROVIDER",
+        "BRAD_TYPESAFE_SECRET_VERSION",
+        "BRAD_INTERVALS_SECRET_VERSION",
+        "DATADOG_API_KEY",
+    ] {
+        command.env_remove(name);
+    }
+}
+
 fn config(service_url: Option<&str>, plan_only: bool) -> DeploymentConfig {
     DeploymentConfig {
         git_sha: "a".repeat(40),
@@ -90,6 +111,7 @@ fn config(service_url: Option<&str>, plan_only: bool) -> DeploymentConfig {
         },
         jev_model: "jev-1.13.0".to_string(),
         service_url: service_url.map(str::to_string),
+        telemetry: TelemetryDeployment::Disabled,
         plan_only,
     }
 }
@@ -177,6 +199,55 @@ fn service_description(service_url: &str) -> String {
         }
     })
     .to_string()
+}
+
+fn telemetry_env_entries(telemetry: &TelemetryDeployment) -> Vec<serde_json::Value> {
+    let TelemetryDeployment::Enabled(config) = telemetry else {
+        return Vec::new();
+    };
+    let mut entries = vec![
+        json!({"name": "BRAD_TELEMETRY_ENABLED", "value": "true"}),
+        json!({"name": "BRAD_TELEMETRY_COLLECTOR_AUTH", "value": "google_id_token"}),
+        json!({"name": "BRAD_TELEMETRY_COLLECTOR_URL", "value": config.collector_url.as_str()}),
+        json!({"name": "BRAD_TELEMETRY_COLLECTOR_AUDIENCE", "value": config.collector_audience.as_str()}),
+        json!({"name": "BRAD_TELEMETRY_DEPLOYMENT_ENVIRONMENT", "value": config.deployment_environment.as_str()}),
+    ];
+    if let Some(value) = &config.service_version {
+        entries.push(json!({"name": "BRAD_TELEMETRY_SERVICE_VERSION", "value": value.as_str()}));
+    }
+    if let Some(value) = &config.api_environment {
+        entries.push(json!({"name": "BRAD_TELEMETRY_API_ENVIRONMENT", "value": value.as_str()}));
+    }
+    if let Some(value) = &config.ios_app_id {
+        entries.push(json!({"name": "BRAD_TELEMETRY_IOS_APP_ID", "value": value.as_str()}));
+    }
+    entries
+}
+
+fn service_description_with_telemetry(
+    service_url: &str,
+    telemetry: &TelemetryDeployment,
+) -> String {
+    let mut value: serde_json::Value =
+        serde_json::from_str(&service_description(service_url)).unwrap();
+    if !telemetry_env_entries(telemetry).is_empty() {
+        value["spec"]["template"]["spec"]["containers"][0]["env"]
+            .as_array_mut()
+            .unwrap()
+            .extend(telemetry_env_entries(telemetry));
+    }
+    value.to_string()
+}
+
+fn enabled_telemetry() -> TelemetryDeployment {
+    TelemetryDeployment::Enabled(EnabledTelemetryDeployment {
+        collector_url: "https://brad-os-otel-collector.example.run.app".to_string(),
+        collector_audience: "https://brad-os-otel-collector.example.run.app".to_string(),
+        deployment_environment: "production".to_string(),
+        service_version: None,
+        api_environment: None,
+        ios_app_id: None,
+    })
 }
 
 #[test]
@@ -346,7 +417,6 @@ fn readback_rejects_typesafe_secret_and_model_drift() {
     assert!(error.contains("environment JEV_MODEL"));
 }
 
-
 #[test]
 fn readback_rejects_unpinned_or_wrong_intervals_secret_binding() {
     let service_url = "https://brad-os-api.example.run.app";
@@ -368,7 +438,9 @@ fn readback_rejects_unpinned_or_wrong_intervals_secret_binding() {
             payload["spec"]["template"]["spec"]["containers"][0]["env"]
                 .as_array_mut()
                 .unwrap()
-                .push(json!({"name": "INTERVALS_API_KEY", "valueFrom": {"secretKeyRef": reference}}));
+                .push(
+                    json!({"name": "INTERVALS_API_KEY", "valueFrom": {"secretKeyRef": reference}}),
+                );
         }
         let error =
             validate_service_description(&payload.to_string(), &deployment, &image, service_url)
@@ -698,23 +770,23 @@ fn git_discovery_requires_clean_full_commit() {
 fn deployment_plan_is_jev_only_without_remote_commands() {
     for typesafe in [None, Some("5")] {
         let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_brad-deploy-cloud-run"));
+        clear_optional_env(&mut command);
         command
             .arg("--plan")
             .env("BRAD_CLOUD_RUN_GIT_SHA", "a".repeat(40))
             .env("BRAD_OPENAI_SECRET_VERSION", "1")
             .env("BRAD_STRAVA_CLIENT_ID_SECRET_VERSION", "2")
             .env("BRAD_STRAVA_CLIENT_SECRET_VERSION", "3")
-            .env("BRAD_STRAVA_VERIFY_TOKEN_SECRET_VERSION", "4")
-            .env_remove("BRAD_TYPESAFE_SECRET_VERSION")
-            .env_remove("BRAD_INTERVALS_SECRET_VERSION")
-            .env_remove("BRAD_CLOUD_RUN_SERVICE_URL")
-            .env_remove("JEV_MODEL")
-            .env_remove("MEALPLAN_CRITIQUE_PROVIDER");
+            .env("BRAD_STRAVA_VERIFY_TOKEN_SECRET_VERSION", "4");
         if let Some(version) = typesafe {
             command.env("BRAD_TYPESAFE_SECRET_VERSION", version);
         }
         let output = command.output().unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         let plan = String::from_utf8(output.stdout).unwrap();
         assert!(plan.contains("meal-plan engine: JEV"));
         assert!(plan.contains("Jev model pin: jev-1.13.0"));
@@ -725,5 +797,426 @@ fn deployment_plan_is_jev_only_without_remote_commands() {
         if typesafe.is_some() {
             assert!(plan.contains("meal-plan secret: TYPESAFE_API_KEY:5"));
         }
+    }
+}
+
+#[test]
+fn enabled_telemetry_is_validated_and_added_to_candidate_deploy() {
+    let service_url = "https://brad-os-api.example.run.app";
+    let mut deployment = config(Some(service_url), false);
+    deployment.telemetry = TelemetryDeployment::Enabled(EnabledTelemetryDeployment {
+        collector_url: "https://brad-os-otel-collector.example.run.app".to_string(),
+        collector_audience: "https://collector-audience.example.run.app".to_string(),
+        deployment_environment: "production".to_string(),
+        service_version: Some("build-123".to_string()),
+        api_environment: Some("prod".to_string()),
+        ios_app_id: Some("1:123:ios:abc".to_string()),
+    });
+    let runner = FakeRunner::with_results(vec![
+        ok("built"),
+        ok(format!("sha256:{}", "f".repeat(64))),
+        ok("deployed"),
+        ok(service_description_with_telemetry(
+            service_url,
+            &deployment.telemetry,
+        )),
+        ok("dev healthy"),
+        ok("prod healthy"),
+    ]);
+    let mut output = Vec::new();
+
+    execute(&runner, &mut output, &deployment).unwrap();
+
+    let calls = runner.calls();
+    let deploy = &calls[2];
+    let env = deploy
+        .args
+        .iter()
+        .find(|arg| arg.starts_with("--set-env-vars="))
+        .unwrap();
+    for binding in [
+        "BRAD_TELEMETRY_ENABLED=true",
+        "BRAD_TELEMETRY_COLLECTOR_AUTH=google_id_token",
+        "BRAD_TELEMETRY_COLLECTOR_URL=https://brad-os-otel-collector.example.run.app",
+        "BRAD_TELEMETRY_COLLECTOR_AUDIENCE=https://collector-audience.example.run.app",
+        "BRAD_TELEMETRY_DEPLOYMENT_ENVIRONMENT=production",
+        "BRAD_TELEMETRY_SERVICE_VERSION=build-123",
+        "BRAD_TELEMETRY_API_ENVIRONMENT=prod",
+        "BRAD_TELEMETRY_IOS_APP_ID=1:123:ios:abc",
+    ] {
+        assert!(env.contains(binding), "missing {binding} in {env}");
+    }
+    let secrets = deploy
+        .args
+        .iter()
+        .find(|arg| arg.starts_with("--set-secrets="))
+        .unwrap();
+    assert!(!secrets.contains("DATADOG_API_KEY"));
+    assert!(!env.contains("DATADOG_API_KEY"));
+    assert!(deploy.args.contains(&"--no-traffic".to_string()));
+}
+
+#[test]
+fn disabled_telemetry_leaves_candidate_environment_unchanged_and_rejects_telemetry_drift() {
+    let service_url = "https://brad-os-api.example.run.app";
+    let deployment = config(Some(service_url), false);
+    let image = format!(
+        "us-central1-docker.pkg.dev/brad-os/brad-os-api/brad-os-api@sha256:{}",
+        "f".repeat(64)
+    );
+    let runner = FakeRunner::with_results(vec![
+        ok("built"),
+        ok(format!("sha256:{}", "f".repeat(64))),
+        ok("deployed"),
+        ok(service_description(service_url)),
+        ok("dev healthy"),
+        ok("prod healthy"),
+    ]);
+    let mut output = Vec::new();
+
+    execute(&runner, &mut output, &deployment).unwrap();
+
+    let calls = runner.calls();
+    let deploy = &calls[2];
+    let env = deploy
+        .args
+        .iter()
+        .find(|arg| arg.starts_with("--set-env-vars="))
+        .unwrap();
+    assert!(!env.contains("BRAD_TELEMETRY_"));
+    let secrets = deploy
+        .args
+        .iter()
+        .find(|arg| arg.starts_with("--set-secrets="))
+        .unwrap();
+    assert!(!secrets.contains("DATADOG_API_KEY"));
+
+    for entry in [
+        json!({"name": "BRAD_TELEMETRY_ENABLED", "value": "true"}),
+        json!({"name": "BRAD_TELEMETRY_COLLECTOR_URL", "value": "https://collector.example.run.app"}),
+    ] {
+        let mut payload: serde_json::Value =
+            serde_json::from_str(&service_description(service_url)).unwrap();
+        payload["spec"]["template"]["spec"]["containers"][0]["env"]
+            .as_array_mut()
+            .unwrap()
+            .push(entry);
+        let error =
+            validate_service_description(&payload.to_string(), &deployment, &image, service_url)
+                .unwrap_err();
+        assert!(error.contains("BRAD_TELEMETRY_"), "{error}");
+    }
+}
+
+#[test]
+fn readback_rejects_telemetry_and_datadog_key_drift() {
+    let service_url = "https://brad-os-api.example.run.app";
+    let image = format!(
+        "us-central1-docker.pkg.dev/brad-os/brad-os-api/brad-os-api@sha256:{}",
+        "f".repeat(64)
+    );
+    let deployment = DeploymentConfig {
+        telemetry: enabled_telemetry(),
+        ..config(Some(service_url), false)
+    };
+    let description = service_description_with_telemetry(service_url, &deployment.telemetry);
+    validate_service_description(&description, &deployment, &image, service_url).unwrap();
+
+    for (name, wrong_value) in [
+        ("BRAD_TELEMETRY_ENABLED", "false"),
+        ("BRAD_TELEMETRY_COLLECTOR_AUTH", "none"),
+        (
+            "BRAD_TELEMETRY_COLLECTOR_URL",
+            "https://other-collector.example.run.app",
+        ),
+        (
+            "BRAD_TELEMETRY_COLLECTOR_AUDIENCE",
+            "https://other-audience.example.run.app",
+        ),
+        ("BRAD_TELEMETRY_DEPLOYMENT_ENVIRONMENT", "development"),
+    ] {
+        let mut payload: serde_json::Value = serde_json::from_str(&description).unwrap();
+        payload["spec"]["template"]["spec"]["containers"][0]["env"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|entry| entry["name"] == name)
+            .unwrap()["value"] = json!(wrong_value);
+        let error =
+            validate_service_description(&payload.to_string(), &deployment, &image, service_url)
+                .unwrap_err();
+        assert!(error.contains(name), "{error}");
+    }
+
+    let mut unexpected_optional: serde_json::Value = serde_json::from_str(&description).unwrap();
+    unexpected_optional["spec"]["template"]["spec"]["containers"][0]["env"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name": "BRAD_TELEMETRY_SERVICE_VERSION", "value": "build-1"}));
+    let error = validate_service_description(
+        &unexpected_optional.to_string(),
+        &deployment,
+        &image,
+        service_url,
+    )
+    .unwrap_err();
+    assert!(error.contains("BRAD_TELEMETRY_SERVICE_VERSION"));
+
+    let configured_optional = DeploymentConfig {
+        telemetry: TelemetryDeployment::Enabled(EnabledTelemetryDeployment {
+            collector_url: "https://brad-os-otel-collector.example.run.app".to_string(),
+            collector_audience: "https://brad-os-otel-collector.example.run.app".to_string(),
+            deployment_environment: "production".to_string(),
+            service_version: Some("build-1".to_string()),
+            api_environment: Some("prod".to_string()),
+            ios_app_id: Some("1:123:ios:abc".to_string()),
+        }),
+        ..config(Some(service_url), false)
+    };
+    let error =
+        validate_service_description(&description, &configured_optional, &image, service_url)
+            .unwrap_err();
+    for name in [
+        "BRAD_TELEMETRY_SERVICE_VERSION",
+        "BRAD_TELEMETRY_API_ENVIRONMENT",
+        "BRAD_TELEMETRY_IOS_APP_ID",
+    ] {
+        assert!(error.contains(name), "{error}");
+    }
+
+    for entry in [
+        json!({"name": "DATADOG_API_KEY", "value": "synthetic"}),
+        json!({
+            "name": "DATADOG_API_KEY",
+            "valueFrom": {"secretKeyRef": {"name": "DATADOG_API_KEY", "key": "1"}}
+        }),
+    ] {
+        let mut payload: serde_json::Value = serde_json::from_str(&description).unwrap();
+        payload["spec"]["template"]["spec"]["containers"][0]["env"]
+            .as_array_mut()
+            .unwrap()
+            .push(entry);
+        let error =
+            validate_service_description(&payload.to_string(), &deployment, &image, service_url)
+                .unwrap_err();
+        assert!(error.contains("DATADOG_API_KEY"), "{error}");
+    }
+}
+
+#[test]
+fn candidate_deploy_plan_validates_telemetry_env_names() {
+    let run_plan = |extra: &[(&str, &str)]| {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_brad-deploy-cloud-run"));
+        clear_optional_env(&mut command);
+        command
+            .arg("--plan")
+            .env("BRAD_CLOUD_RUN_GIT_SHA", "a".repeat(40))
+            .env("BRAD_OPENAI_SECRET_VERSION", "1")
+            .env("BRAD_STRAVA_CLIENT_ID_SECRET_VERSION", "2")
+            .env("BRAD_STRAVA_CLIENT_SECRET_VERSION", "3")
+            .env("BRAD_STRAVA_VERIFY_TOKEN_SECRET_VERSION", "4");
+        for (name, value) in extra {
+            command.env(name, value);
+        }
+        command.output().unwrap()
+    };
+
+    let valid = run_plan(&[
+        ("BRAD_TELEMETRY_ENABLED", "true"),
+        (
+            "BRAD_TELEMETRY_COLLECTOR_URL",
+            "https://collector.example.run.app/",
+        ),
+    ]);
+    assert!(
+        valid.status.success(),
+        "{}",
+        String::from_utf8_lossy(&valid.stderr)
+    );
+    let plan = String::from_utf8(valid.stdout).unwrap();
+    assert!(plan.contains(
+        "telemetry: enabled collector=https://collector.example.run.app audience=https://collector.example.run.app deployment-environment=production auth=google_id_token"
+    ));
+
+    let full = run_plan(&[
+        ("BRAD_TELEMETRY_ENABLED", "true"),
+        (
+            "BRAD_TELEMETRY_COLLECTOR_URL",
+            "https://collector.example.run.app",
+        ),
+        (
+            "BRAD_TELEMETRY_COLLECTOR_AUDIENCE",
+            "https://audience.example.run.app/",
+        ),
+        ("BRAD_TELEMETRY_DEPLOYMENT_ENVIRONMENT", "qa"),
+        ("BRAD_TELEMETRY_SERVICE_VERSION", "build-123"),
+        ("BRAD_TELEMETRY_API_ENVIRONMENT", "prod"),
+        ("BRAD_TELEMETRY_IOS_APP_ID", "1:123:ios:abc"),
+    ]);
+    assert!(
+        full.status.success(),
+        "{}",
+        String::from_utf8_lossy(&full.stderr)
+    );
+    let plan = String::from_utf8(full.stdout).unwrap();
+    assert!(plan.contains("deployment-environment=qa"));
+    assert!(plan.contains("telemetry service version: build-123"));
+    assert!(plan.contains("telemetry API environment: prod"));
+    assert!(plan.contains("telemetry iOS app id: 1:123:ios:abc"));
+
+    let disabled = run_plan(&[
+        ("BRAD_TELEMETRY_ENABLED", "false"),
+        (
+            "BRAD_TELEMETRY_COLLECTOR_URL",
+            "not-a-url-with-synthetic-value",
+        ),
+    ]);
+    assert!(disabled.status.success());
+    assert!(String::from_utf8(disabled.stdout)
+        .unwrap()
+        .contains("telemetry: disabled"));
+
+    let invalid_cases: Vec<(&[(&str, &str)], &str)> = vec![
+        (
+            &[("BRAD_TELEMETRY_ENABLED", "maybe")],
+            "BRAD_TELEMETRY_ENABLED",
+        ),
+        (
+            &[("BRAD_TELEMETRY_ENABLED", "true")],
+            "BRAD_TELEMETRY_COLLECTOR_URL",
+        ),
+        (
+            &[
+                ("BRAD_TELEMETRY_ENABLED", "true"),
+                (
+                    "BRAD_TELEMETRY_COLLECTOR_URL",
+                    "http://collector.example.run.app",
+                ),
+            ],
+            "HTTPS",
+        ),
+        (
+            &[
+                ("BRAD_TELEMETRY_ENABLED", "true"),
+                (
+                    "BRAD_TELEMETRY_COLLECTOR_URL",
+                    "https://collector.example.run.app/path",
+                ),
+            ],
+            "path",
+        ),
+        (
+            &[
+                ("BRAD_TELEMETRY_ENABLED", "true"),
+                (
+                    "BRAD_TELEMETRY_COLLECTOR_URL",
+                    "https://user:pass@collector.example.run.app",
+                ),
+            ],
+            "credentials",
+        ),
+        (
+            &[
+                ("BRAD_TELEMETRY_ENABLED", "true"),
+                (
+                    "BRAD_TELEMETRY_COLLECTOR_URL",
+                    "https://collector.example.run.app?x=1",
+                ),
+            ],
+            "query or fragment",
+        ),
+        (
+            &[
+                ("BRAD_TELEMETRY_ENABLED", "true"),
+                (
+                    "BRAD_TELEMETRY_COLLECTOR_URL",
+                    "not-a-url-with-synthetic-value",
+                ),
+            ],
+            "valid URL",
+        ),
+        (
+            &[
+                ("BRAD_TELEMETRY_ENABLED", "true"),
+                (
+                    "BRAD_TELEMETRY_COLLECTOR_URL",
+                    "https://collector.example.run.app",
+                ),
+                ("BRAD_TELEMETRY_COLLECTOR_AUTH", "none"),
+            ],
+            "BRAD_TELEMETRY_COLLECTOR_AUTH",
+        ),
+        (
+            &[
+                ("BRAD_TELEMETRY_ENABLED", "true"),
+                (
+                    "BRAD_TELEMETRY_COLLECTOR_URL",
+                    "https://collector.example.run.app",
+                ),
+                (
+                    "BRAD_TELEMETRY_COLLECTOR_AUDIENCE",
+                    "http://audience.example.run.app",
+                ),
+            ],
+            "HTTPS",
+        ),
+        (
+            &[
+                ("BRAD_TELEMETRY_ENABLED", "true"),
+                (
+                    "BRAD_TELEMETRY_COLLECTOR_URL",
+                    "https://collector.example.run.app",
+                ),
+                ("BRAD_TELEMETRY_DEPLOYMENT_ENVIRONMENT", "staging"),
+            ],
+            "BRAD_TELEMETRY_DEPLOYMENT_ENVIRONMENT",
+        ),
+        (
+            &[
+                ("BRAD_TELEMETRY_ENABLED", "true"),
+                (
+                    "BRAD_TELEMETRY_COLLECTOR_URL",
+                    "https://collector.example.run.app",
+                ),
+                ("BRAD_TELEMETRY_SERVICE_VERSION", "bad version"),
+            ],
+            "BRAD_TELEMETRY_SERVICE_VERSION",
+        ),
+        (
+            &[
+                ("BRAD_TELEMETRY_ENABLED", "true"),
+                (
+                    "BRAD_TELEMETRY_COLLECTOR_URL",
+                    "https://collector.example.run.app",
+                ),
+                ("BRAD_TELEMETRY_API_ENVIRONMENT", "qa"),
+            ],
+            "BRAD_TELEMETRY_API_ENVIRONMENT",
+        ),
+        (
+            &[
+                ("BRAD_TELEMETRY_ENABLED", "true"),
+                (
+                    "BRAD_TELEMETRY_COLLECTOR_URL",
+                    "https://collector.example.run.app",
+                ),
+                ("BRAD_TELEMETRY_IOS_APP_ID", "bad app id"),
+            ],
+            "BRAD_TELEMETRY_IOS_APP_ID",
+        ),
+    ];
+    for (env, expected) in invalid_cases {
+        let output = run_plan(env);
+        assert_eq!(output.status.code(), Some(2), "{env:?}");
+        assert!(output.stdout.is_empty(), "{env:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(expected),
+            "expected '{expected}' in '{stderr}'"
+        );
+        assert!(
+            !stderr.contains("not-a-url-with-synthetic-value"),
+            "{stderr}"
+        );
     }
 }

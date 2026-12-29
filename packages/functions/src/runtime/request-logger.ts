@@ -2,6 +2,10 @@ import { randomUUID } from 'node:crypto';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { logger } from './logger.js';
 import type { ApiEnvironment } from './environment-context.js';
+import {
+  instrumentHttpRequest,
+  normalizeExpressRoute,
+} from './telemetry/request.js';
 
 let firstApiRequest = true;
 
@@ -18,37 +22,44 @@ function requestIdFrom(request: Request): string {
   return randomUUID();
 }
 
-function pathWithoutQuery(request: Request): string {
-  return new URL(request.originalUrl, 'http://localhost').pathname;
-}
-
 /**
- * Emit one body-free structured record when an API response completes.
+ * Emit one body-free structured record and one correlated server span when an
+ * API response completes. Concrete paths and queries never enter telemetry.
  */
 export function createRequestLogger(
   environment: ApiEnvironment
 ): RequestHandler {
   return (req: Request, res: Response, next: NextFunction): void => {
-    const startedAt = performance.now();
     const requestId = requestIdFrom(req);
     const coldStart = firstApiRequest;
     firstApiRequest = false;
 
     res.setHeader('x-request-id', requestId);
-    res.once('finish', () => {
-      logger.info('HTTP request completed', {
-        requestId,
+    instrumentHttpRequest(req, res, next, {
+      spanName: 'http.server.request',
+      eventName: 'api.request.completed',
+      environment,
+      operation: 'request',
+      source: 'api',
+      resolveRoute: (request) => ({
+        route: normalizeExpressRoute(request),
         environment,
-        method: req.method,
-        path: pathWithoutQuery(req),
-        status: res.statusCode,
-        elapsedMs: Math.round(performance.now() - startedAt),
-        revision: process.env['K_REVISION'],
-        coldStart,
-      });
+      }),
+      onComplete: (info) => {
+        logger.info('HTTP request completed', {
+          requestId,
+          environment: info.environment ?? environment,
+          method: req.method,
+          route: info.route ?? 'unmatched',
+          status: info.status,
+          elapsedMs: Math.round(info.elapsedMs),
+          revision: process.env['K_REVISION'],
+          coldStart,
+          traceId: info.traceId,
+          spanId: info.spanId,
+        });
+      },
     });
-
-    next();
   };
 }
 

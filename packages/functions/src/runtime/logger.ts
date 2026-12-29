@@ -1,3 +1,5 @@
+import { context, isSpanContextValid, trace } from '@opentelemetry/api';
+
 type LogMetadata = Record<string, unknown>;
 
 interface StructuredLogger {
@@ -11,7 +13,13 @@ function writeLog(
   message: string,
   metadata: LogMetadata = {}
 ): void {
+  const spanContext = trace.getSpan(context.active())?.spanContext();
+  const traceContext =
+    spanContext !== undefined && isSpanContextValid(spanContext)
+      ? { traceId: spanContext.traceId, spanId: spanContext.spanId }
+      : {};
   const record = JSON.stringify({
+    ...traceContext,
     ...metadata,
     severity,
     message,
