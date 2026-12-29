@@ -90,17 +90,78 @@ public enum WorkoutElapsedStateReducer {
     }
 }
 
-/// The complete application-context value. Updating either field preserves the other.
+/// The complete application-context value. Updating one field preserves the others.
 public struct WorkoutApplicationContext: Codable, Equatable, Sendable {
     public private(set) var restTimerSnapshot: RestTimerSnapshot
     public private(set) var workoutElapsedState: WorkoutElapsedState?
+    public private(set) var watchPresentationScopeToken: String?
+    public private(set) var watchScheduleSnapshot: WatchScheduleSnapshot?
+    public private(set) var watchActiveSnapshot: WatchActiveSnapshot?
+    public private(set) var watchPresentationIsCleared: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case restTimerSnapshot
+        case workoutElapsedState
+        case watchPresentationScopeToken
+        case watchScheduleSnapshot
+        case watchActiveSnapshot
+        case watchPresentationIsCleared
+    }
 
     public init(
         restTimerSnapshot: RestTimerSnapshot = .empty,
-        workoutElapsedState: WorkoutElapsedState? = nil
+        workoutElapsedState: WorkoutElapsedState? = nil,
+        watchPresentationScopeToken: String? = nil,
+        watchScheduleSnapshot: WatchScheduleSnapshot? = nil,
+        watchActiveSnapshot: WatchActiveSnapshot? = nil,
+        watchPresentationIsCleared: Bool = false
     ) {
         self.restTimerSnapshot = restTimerSnapshot
         self.workoutElapsedState = workoutElapsedState
+        self.watchPresentationScopeToken = watchPresentationScopeToken
+        self.watchScheduleSnapshot = watchScheduleSnapshot
+        self.watchActiveSnapshot = watchActiveSnapshot
+        self.watchPresentationIsCleared = watchPresentationIsCleared
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.restTimerSnapshot = try values.decodeIfPresent(
+            RestTimerSnapshot.self,
+            forKey: .restTimerSnapshot
+        ) ?? .empty
+        self.workoutElapsedState = try values.decodeIfPresent(
+            WorkoutElapsedState.self,
+            forKey: .workoutElapsedState
+        )
+        self.watchPresentationScopeToken = try? values.decodeIfPresent(
+            String.self,
+            forKey: .watchPresentationScopeToken
+        )
+        self.watchScheduleSnapshot = try? values.decodeIfPresent(
+            WatchScheduleSnapshot.self,
+            forKey: .watchScheduleSnapshot
+        )
+        self.watchActiveSnapshot = try? values.decodeIfPresent(
+            WatchActiveSnapshot.self,
+            forKey: .watchActiveSnapshot
+        )
+        self.watchPresentationIsCleared = (try? values.decodeIfPresent(
+            Bool.self,
+            forKey: .watchPresentationIsCleared
+        )) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(restTimerSnapshot, forKey: .restTimerSnapshot)
+        try values.encodeIfPresent(workoutElapsedState, forKey: .workoutElapsedState)
+        try values.encodeIfPresent(watchPresentationScopeToken, forKey: .watchPresentationScopeToken)
+        try values.encodeIfPresent(watchScheduleSnapshot, forKey: .watchScheduleSnapshot)
+        try values.encodeIfPresent(watchActiveSnapshot, forKey: .watchActiveSnapshot)
+        if watchPresentationIsCleared {
+            try values.encode(true, forKey: .watchPresentationIsCleared)
+        }
     }
 
     public static let empty = WorkoutApplicationContext()
@@ -115,5 +176,106 @@ public struct WorkoutApplicationContext: Codable, Equatable, Sendable {
         var updated = self
         updated.workoutElapsedState = WorkoutElapsedStateReducer.apply(incoming, to: workoutElapsedState)
         return updated
+    }
+
+    public func applying(watchPresentationScopeToken scopeToken: String?) -> WorkoutApplicationContext {
+        let previous = watchPresentationScopeToken
+        guard previous != scopeToken else { return self }
+        var updated = self
+        updated.watchPresentationScopeToken = scopeToken
+        updated.watchScheduleSnapshot = nil
+        updated.watchActiveSnapshot = nil
+        if previous != nil || scopeToken == nil {
+            updated.watchPresentationIsCleared = true
+        }
+        return updated
+    }
+
+    public func applying(watchScheduleSnapshot incoming: WatchScheduleSnapshot?) -> WorkoutApplicationContext {
+        var updated = self
+        if let incoming,
+           let currentScope = watchPresentationScopeToken,
+           currentScope != incoming.scopeToken {
+            updated.watchActiveSnapshot = nil
+        }
+        updated.watchScheduleSnapshot = incoming.map {
+            WatchScheduleReducer.apply($0, to: watchScheduleSnapshot)
+        }
+        if let incoming {
+            updated.watchPresentationScopeToken = incoming.scopeToken
+            updated.watchPresentationIsCleared = false
+        }
+        return updated
+    }
+
+    public func applying(watchActiveSnapshot incoming: WatchActiveSnapshot?) -> WorkoutApplicationContext {
+        var updated = self
+        if let incoming,
+           let currentScope = watchPresentationScopeToken,
+           currentScope != incoming.scopeToken {
+            updated.watchScheduleSnapshot = nil
+        }
+        updated.watchActiveSnapshot = incoming.map {
+            WatchActiveSnapshotReducer.apply($0, to: watchActiveSnapshot)
+        }
+        if let incoming {
+            updated.watchPresentationScopeToken = incoming.scopeToken
+            updated.watchPresentationIsCleared = false
+        }
+        return updated
+    }
+
+    public func applyingWatchPresentationCleared(_ cleared: Bool = true) -> WorkoutApplicationContext {
+        var updated = self
+        updated.watchPresentationIsCleared = cleared
+        if cleared {
+            updated.watchScheduleSnapshot = nil
+            updated.watchActiveSnapshot = nil
+        }
+        return updated
+    }
+}
+
+public extension RestTimerSnapshot {
+    var watchRestSnapshot: WatchRestSnapshot {
+        WatchRestSnapshot(
+            revision: revision,
+            timer: timer.map { state in
+                WatchRestTimer(
+                    id: state.id,
+                    workoutId: state.workoutId,
+                    startedAt: state.startedAt,
+                    deadline: state.deadline,
+                    targetSeconds: state.targetSeconds,
+                    exerciseId: state.exerciseId,
+                    exerciseName: state.exerciseName,
+                    setNumber: state.setNumber
+                )
+            }
+        )
+    }
+}
+
+public extension WorkoutElapsedState {
+    var watchElapsedSnapshot: WatchElapsedSnapshot {
+        WatchElapsedSnapshot(
+            workoutId: workoutId,
+            startedAt: startedAt,
+            status: status == .active ? .active : .ended,
+            revision: revision
+        )
+    }
+}
+
+public extension WorkoutApplicationContext {
+    var watchPresentationPayload: WatchApplicationContextPayload {
+        WatchApplicationContextPayload(
+            scopeToken: watchPresentationScopeToken,
+            isCleared: watchPresentationIsCleared,
+            rest: restTimerSnapshot.watchRestSnapshot,
+            elapsed: workoutElapsedState?.watchElapsedSnapshot,
+            schedule: watchScheduleSnapshot,
+            active: watchActiveSnapshot
+        )
     }
 }

@@ -34,6 +34,7 @@ class WorkoutManager: NSObject, ObservableObject {
     @Published var workoutElapsedNow = Date()
     @Published var isCompletingWorkout = false
     @Published var workoutCompletionError: String?
+    @Published private(set) var watchPlanState: WatchPlanRootState?
 
     // MARK: - Private Properties
 
@@ -50,27 +51,96 @@ class WorkoutManager: NSObject, ObservableObject {
     var workoutElapsedTimer: Timer?
     var wcSession: WCSession?
     var workoutTraceContext: TelemetryTraceContext?
+    var presentationController: (any WatchPresentationControlling)?
+    var timelineReloader: any WatchTimelineReloading
 
     let restTimerStorageKey = "brad_os_watch_rest_timer_snapshot"
     let workoutElapsedStorageKey = "brad_os_watch_workout_elapsed_state"
 
-    var restTimerActive: Bool { restTimerSnapshot?.timer != nil }
+    var restTimerActive: Bool {
+        guard restTimerSnapshot?.timer != nil else { return false }
+        guard let authority = activeWorkoutAuthority else { return true }
+        guard case .confirmed(let active) = authority else { return false }
+        return active.isResting
+    }
+    var activeWorkoutAuthority: WatchWorkoutAuthority? {
+        presentationController?.activeWorkoutAuthority
+    }
+    var activeWorkoutPresentation: WatchActivePresentation? {
+        guard case .some(.confirmed(let active)) = activeWorkoutAuthority else { return nil }
+        return active
+    }
+    var hasActiveWorkoutPresentation: Bool {
+        switch activeWorkoutAuthority {
+        case .some(.confirmed):
+            return true
+        case .some(.ended):
+            return false
+        case .some(.uncertain(let uncertain)):
+            guard hasValidLiveWorkoutSession else { return false }
+            guard let workoutId = uncertain.workoutId else { return true }
+            return workoutElapsedState?.workoutId == workoutId
+                || workoutContext?.workoutId == workoutId
+        case .some(.inactive), .none:
+            return hasValidLiveWorkoutSession
+        }
+    }
     var restTimerTarget: Int { restTimerSnapshot?.timer?.targetSeconds ?? 0 }
     var restTimerElapsed: Int { restTimerSnapshot?.timer?.elapsedSeconds(at: restTimerNow) ?? 0 }
     var restTimerRemaining: Int { restTimerSnapshot?.timer?.remainingSeconds(at: restTimerNow) ?? 0 }
     var restTimerComplete: Bool { restTimerSnapshot?.timer?.isComplete(at: restTimerNow) ?? false }
     var restExerciseName: String? { restTimerSnapshot?.timer?.exerciseName }
 
+    private var hasValidLiveWorkoutSession: Bool {
+        guard isWorkoutActive else { return false }
+        guard let elapsed = workoutElapsedState else { return true }
+        guard elapsed.isActive else { return false }
+        if let contextId = workoutContext?.workoutId, contextId != elapsed.workoutId {
+            return false
+        }
+        return true
+    }
+
     // MARK: - Initialization
 
     override init() {
+        timelineReloader = WidgetCenterTimelineReloader()
         super.init()
+        configureSystemIntegrations()
+    }
+
+    init(
+        presentationController: (any WatchPresentationControlling)?,
+        timelineReloader: (any WatchTimelineReloading)? = nil,
+        configureSystemIntegrations: Bool = true
+    ) {
+        self.presentationController = presentationController
+        self.timelineReloader = timelineReloader ?? WidgetCenterTimelineReloader()
+        super.init()
+        if configureSystemIntegrations {
+            self.configureSystemIntegrations()
+        }
+    }
+
+    private func configureSystemIntegrations() {
+        reconcilePresentation()
         reconcileRestTimer()
         reconcileWorkoutElapsedState()
         setupWatchConnectivity()
         WatchTelemetryBootstrap.setup(session: wcSession)
         WatchTelemetryBootstrap.setActiveSession(isWorkoutActive || workoutElapsedState?.isActive == true)
         requestHealthKitAuthorization()
+    }
+
+    func syncPresentationState(reload: Bool) {
+        let state = presentationController?.planState
+        if state != watchPlanState {
+            watchPlanState = state
+        }
+        reconcileWorkoutContextAuthority()
+        if reload {
+            timelineReloader.reloadNextResumeTimeline()
+        }
     }
 
     // MARK: - Setup
@@ -164,6 +234,13 @@ class WorkoutManager: NSObject, ObservableObject {
         isWorkoutActive = true
         startElapsedTimer()
         recordWorkoutStarted(span: span)
+        let committed = presentationController?.acceptLocalActivity(
+            isActive: true,
+            workoutId: workoutId ?? workoutElapsedState?.workoutId ?? workoutContext?.workoutId,
+            startedAt: startDate,
+            at: Date()
+        ) ?? false
+        syncPresentationState(reload: committed)
         if let workoutId, let workoutElapsedState,
            !workoutElapsedState.isActive || workoutElapsedState.workoutId != workoutId {
             _ = try await endWorkout()
@@ -185,6 +262,7 @@ class WorkoutManager: NSObject, ObservableObject {
         activeCalories = 0
         elapsedTime = 0
         let span = beginWorkoutSpan(operation: .start)
+        let workoutStartDate = Date()
 
         do {
             session = try HKWorkoutSession(healthStore: healthStore, configuration: configuration)
@@ -198,7 +276,6 @@ class WorkoutManager: NSObject, ObservableObject {
                 workoutConfiguration: configuration
             )
 
-            let workoutStartDate = Date()
             startDate = workoutStartDate
             session?.startActivity(with: workoutStartDate)
             try await builder?.beginCollection(at: workoutStartDate)
@@ -206,6 +283,13 @@ class WorkoutManager: NSObject, ObservableObject {
             isWorkoutActive = true
             startElapsedTimer()
             recordWorkoutStarted(span: span)
+            let committed = presentationController?.acceptLocalActivity(
+                isActive: true,
+                workoutId: workoutElapsedState?.workoutId ?? workoutContext?.workoutId,
+                startedAt: workoutElapsedState?.startedAt ?? workoutStartDate,
+                at: Date()
+            ) ?? false
+            syncPresentationState(reload: committed)
             sendStateToiPhone()
 
             #if DEBUG
@@ -224,6 +308,7 @@ class WorkoutManager: NSObject, ObservableObject {
         isEndingWorkout = true
         defer { isEndingWorkout = false }
         let span = beginWorkoutSpan(operation: .end)
+        let endedWorkoutId = workoutContext?.workoutId ?? workoutElapsedState?.workoutId
 
         #if !targetEnvironment(simulator)
         guard let builder = builder,
@@ -263,6 +348,23 @@ class WorkoutManager: NSObject, ObservableObject {
         isWorkoutActive = false
         workoutContext = nil
         currentExerciseIndex = 0
+        if let endedWorkoutId,
+           let elapsed = workoutElapsedState,
+           elapsed.workoutId == endedWorkoutId,
+           elapsed.isActive {
+            let ended = WorkoutElapsedState(
+                workoutId: elapsed.workoutId,
+                startedAt: elapsed.startedAt,
+                status: .ended,
+                revision: WorkoutElapsedState.nextRevision(at: Date(), after: elapsed.revision)
+            )
+            _ = handleWorkoutElapsedState(ended, publish: false)
+        }
+        let committed = presentationController?.acceptTerminal(
+            workoutId: endedWorkoutId,
+            at: Date()
+        ) ?? false
+        syncPresentationState(reload: committed)
         // Send summary to iPhone
         sendSummaryToiPhone(summary)
 

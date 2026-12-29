@@ -17,7 +17,7 @@ enum WCMessageKey {
 // MARK: - iPhone → Watch: Full Workout Context
 
 /// Complete workout snapshot sent when a workout starts on iPhone
-struct WatchWorkoutContext: Codable {
+struct WatchWorkoutContext: Codable, Equatable {
     var workoutId: String?
     let dayName: String
     var exercises: [WatchExerciseInfo]
@@ -37,7 +37,7 @@ struct WatchWorkoutContext: Codable {
 }
 
 /// Exercise info for Watch display
-struct WatchExerciseInfo: Codable, Identifiable {
+struct WatchExerciseInfo: Codable, Identifiable, Equatable {
     let exerciseId: String
     let name: String
     let totalSets: Int
@@ -48,7 +48,7 @@ struct WatchExerciseInfo: Codable, Identifiable {
 }
 
 /// Individual set info for Watch display
-struct WatchSetInfo: Codable, Identifiable {
+struct WatchSetInfo: Codable, Identifiable, Equatable {
     let setId: String
     let targetReps: Int
     let targetWeight: Double

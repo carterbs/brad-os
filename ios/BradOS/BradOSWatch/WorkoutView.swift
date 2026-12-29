@@ -7,7 +7,7 @@ struct WorkoutView: View {
 
     var body: some View {
         ZStack {
-            if workoutManager.workoutElapsedState?.isActive ?? workoutManager.isWorkoutActive {
+            if workoutManager.hasActiveWorkoutPresentation {
                 ActiveWorkoutView()
                     .environmentObject(workoutManager)
             } else {
@@ -35,11 +35,13 @@ struct WorkoutView: View {
             }
         }
         .onAppear {
+            workoutManager.reconcilePresentation()
             workoutManager.reconcileRestTimer()
             workoutManager.reconcileWorkoutElapsedState()
         }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
+            workoutManager.reconcilePresentation()
             workoutManager.reconcileRestTimer()
             workoutManager.reconcileWorkoutElapsedState()
             workoutManager.requestRestTimerSnapshot()
@@ -176,6 +178,12 @@ struct ExerciseTab: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(.green)
+                        .disabled(
+                            !workoutManager.canRequestSetLog(
+                                setId: nextSet.setId,
+                                exerciseId: exercise.exerciseId
+                            )
+                        )
                     } else {
                         // All sets done for this exercise
                         HStack {
@@ -442,12 +450,12 @@ struct WaitingView: View {
                 .font(.system(size: 40))
                 .foregroundStyle(.secondary)
 
-            Text("Waiting for workout...")
+            Text("No active workout")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
 
-            Text("Start a workout from your iPhone")
+            Text("Open BradOS to see your schedule")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
                 .multilineTextAlignment(.center)

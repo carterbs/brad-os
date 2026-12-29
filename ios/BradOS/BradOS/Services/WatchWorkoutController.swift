@@ -60,7 +60,8 @@ class WatchWorkoutController: NSObject, ObservableObject {
     private var onWorkoutCompleted: ((Workout) -> Void)?
     private var startingWatchWorkoutId: String?
     private var restTimerSnapshotProvider: (() -> RestTimerSnapshot)?
-    private var applicationContextState = WorkoutApplicationContext.empty
+    var applicationContextState = WorkoutApplicationContext.empty
+    let watchPresentation: WatchWorkoutPresentationBridge
     private let applicationContextStorageKey = "brad_os_phone_watch_application_context"
     let workoutReadCoordinator = WorkoutReadCoordinator()
 
@@ -82,16 +83,20 @@ class WatchWorkoutController: NSObject, ObservableObject {
     init(
         defaults: UserDefaults,
         session: (any WatchWorkoutSession)?,
-        onWorkoutCompleted: ((Workout) -> Void)? = nil
+        onWorkoutCompleted: ((Workout) -> Void)? = nil,
+        watchPresentation: WatchWorkoutPresentationBridge? = nil
     ) {
         self.defaults = defaults
         wcSession = session
         self.onWorkoutCompleted = onWorkoutCompleted
+        self.watchPresentation = watchPresentation ?? WatchWorkoutPresentationBridge()
         super.init()
         if let data = defaults.data(forKey: applicationContextStorageKey),
            let storedState = try? JSONDecoder().decode(WorkoutApplicationContext.self, from: data) {
             applicationContextState = storedState
         }
+        applicationContextState = self.watchPresentation.syncScope(on: applicationContextState)
+        WatchSchedulePublicationHub.shared.receiver = self
     }
 
     // MARK: - WatchConnectivity Setup
@@ -311,6 +316,14 @@ class WatchWorkoutController: NSObject, ObservableObject {
             },
             elapsedState: elapsedState
         )
+        applicationContextState = watchPresentation.recordingActiveWorkout(
+            workout,
+            watchContext: activeWorkoutContext,
+            elapsed: elapsedState,
+            rest: applicationContextState.restTimerSnapshot,
+            in: applicationContextState
+        )
+        publishApplicationContext()
 
         syncActiveWorkout(startIfNeeded: !isWorkoutActive)
     }
@@ -368,6 +381,12 @@ class WatchWorkoutController: NSObject, ObservableObject {
            !elapsedState.isActive || elapsedState.workoutId != activeWorkoutContext?.workoutId {
             activeWorkoutContext = nil
         }
+        if status == .ended {
+            applicationContextState = watchPresentation.recordingTerminalWorkout(
+                workout,
+                in: applicationContextState
+            )
+        }
         publishApplicationContext()
         return applicationContextState.workoutElapsedState
     }
@@ -397,7 +416,41 @@ class WatchWorkoutController: NSObject, ObservableObject {
         })
     }
 
+    /// Build the reply for the Watch's application/rest recovery request.
+    /// The full exercise context is returned only when it matches the current active workout.
+    func makeRestTimerSyncReply() -> [String: Any] {
+        if let snapshot = restTimerSnapshotProvider?() {
+            applicationContextState = applicationContextState.applying(restTimerSnapshot: snapshot)
+        }
+        applicationContextState = watchPresentation.syncScope(on: applicationContextState)
+        guard let data = try? JSONEncoder().encode(applicationContextState) else {
+            return ["received": false]
+        }
+        defaults.set(data, forKey: applicationContextStorageKey)
+        var reply: [String: Any] = [WCMessageKey.applicationState: data]
+        if let context = currentMatchedActiveWorkoutContext(),
+           let contextData = try? JSONEncoder().encode(context) {
+            reply[WCMessageKey.workoutContext] = contextData
+        }
+        return reply
+    }
+
     // MARK: - Private Helpers
+
+    private func currentMatchedActiveWorkoutContext() -> WatchWorkoutContext? {
+        guard !applicationContextState.watchPresentationIsCleared,
+              let elapsed = applicationContextState.workoutElapsedState,
+              elapsed.isActive,
+              let context = activeWorkoutContext,
+              context.workoutId == elapsed.workoutId else { return nil }
+        if let active = applicationContextState.watchActiveSnapshot {
+            guard active.status == .active, active.workoutId == elapsed.workoutId else { return nil }
+        }
+        if let contextElapsed = context.elapsedState {
+            guard contextElapsed.isActive, contextElapsed.workoutId == elapsed.workoutId else { return nil }
+        }
+        return context
+    }
 
     private func sendMessageAsync(
         session: any WatchWorkoutSession,
@@ -429,7 +482,8 @@ class WatchWorkoutController: NSObject, ObservableObject {
         }
     }
 
-    private func publishApplicationContext() {
+    func publishApplicationContext() {
+        applicationContextState = watchPresentation.syncScope(on: applicationContextState)
         guard let data = try? JSONEncoder().encode(applicationContextState) else {
             DebugLogger.error(
                 "Failed to encode workout application context",
@@ -570,18 +624,15 @@ extension WatchWorkoutController: WCSessionDelegate {
                 return
             }
             if message["restTimerSyncRequest"] as? Bool == true {
-                if let snapshot = self.restTimerSnapshotProvider?() {
-                    self.applicationContextState = self.applicationContextState.applying(
-                        restTimerSnapshot: snapshot
-                    )
-                }
-                guard let data = try? JSONEncoder().encode(self.applicationContextState) else {
-                    replyHandler(["received": false])
+                let reply = self.makeRestTimerSyncReply()
+                if let received = reply["received"] as? Bool, !received {
+                    replyHandler(reply)
                     return
                 }
-                self.defaults.set(data, forKey: self.applicationContextStorageKey)
-                try? session.updateApplicationContext([WCMessageKey.applicationState: data])
-                replyHandler([WCMessageKey.applicationState: data])
+                if let data = reply[WCMessageKey.applicationState] as? Data {
+                    try? session.updateApplicationContext([WCMessageKey.applicationState: data])
+                }
+                replyHandler(reply)
                 self.syncActiveWorkout(startIfNeeded: !self.isWorkoutActive)
                 return
             }

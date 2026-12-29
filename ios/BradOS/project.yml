@@ -161,7 +161,10 @@ targets:
           - "*.entitlements"
       - path: BradOSCore/Sources/BradOSCore/Services/RestTimerState.swift
       - path: BradOSCore/Sources/BradOSCore/Services/WorkoutElapsedState.swift
+      - path: BradOSCore/Sources/BradOSCore/Services/WatchPresentation
       - path: BradOS/Shared/Telemetry
+    dependencies:
+      - target: BradOSWatchWidget
     buildToolPlugins:
       - plugin: SwiftLintBuildToolPlugin
         package: SwiftLintPlugins
@@ -191,6 +194,60 @@ targets:
           - workout-processing
         NSHealthShareUsageDescription: Brad OS reads your heart rate during workouts to display real-time metrics.
         NSHealthUpdateUsageDescription: Brad OS records workout sessions and calories burned to Apple Health.
+        CFBundleURLTypes:
+          - CFBundleURLName: com.bradcarter.brad-os.watchkitapp
+            CFBundleURLSchemes:
+              - brados
+
+  BradOSWatchWidget:
+    type: app-extension
+    platform: watchOS
+    sources:
+      - path: BradOSWatchWidget
+        excludes:
+          - "*.entitlements"
+      - path: BradOSWatch/WatchPresentationSymbols.swift
+      - path: BradOSWatch/WatchComplicationContent.swift
+      - path: BradOSWatch/WatchComplicationContentMapper.swift
+      - path: BradOSWatch/BradOSWatchComplicationSource.swift
+      - path: BradOSCore/Sources/BradOSCore/Services/WatchPresentation
+    buildToolPlugins:
+      - plugin: SwiftLintBuildToolPlugin
+        package: SwiftLintPlugins
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.bradcarter.brad-os.watchkitapp.widget
+        PRODUCT_NAME: "Brad OS Watch Widget"
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "2"
+        SWIFT_VERSION: "5.9"
+        WATCHOS_DEPLOYMENT_TARGET: "10.0"
+        TARGETED_DEVICE_FAMILY: "4"
+        CODE_SIGN_ENTITLEMENTS: BradOSWatchWidget/BradOSWatchWidget.entitlements
+        GENERATE_INFOPLIST_FILE: false
+        INFOPLIST_FILE: BradOSWatchWidget/Info.plist
+    info:
+      path: BradOSWatchWidget/Info.plist
+      properties:
+        CFBundleDisplayName: Brad OS Next & Resume
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+
+  BradOSWatchTests:
+    type: bundle.unit-test
+    platform: watchOS
+    sources:
+      - path: BradOSWatchTests
+    dependencies:
+      - target: BradOSWatch
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.bradcarter.brad-os.watchkitapp.tests
+        TARGETED_DEVICE_FAMILY: "4"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Brad OS Watch.app/Brad OS Watch"
+        BUNDLE_LOADER: "$(TEST_HOST)"
 
 schemes:
   BradOS:
@@ -200,6 +257,7 @@ schemes:
         BradOSTests: [test]
         BradOSWidget: all
         BradOSWatch: all
+        BradOSWatchWidget: all
     run:
       config: Debug
     test:
@@ -216,8 +274,13 @@ schemes:
     build:
       targets:
         BradOSWatch: all
+        BradOSWatchWidget: all
+        BradOSWatchTests: [test]
     run:
       config: Debug
+    test:
+      targets:
+        - name: BradOSWatchTests
     profile:
       config: Release
     analyze:
