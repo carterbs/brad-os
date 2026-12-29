@@ -11,9 +11,6 @@ struct ProfileView: View {
                     // Connections Section
                     connectionsSection
 
-                    // Health Section
-                    healthSection
-
                     // Settings Section
                     settingsSection
 
@@ -51,76 +48,15 @@ struct ProfileView: View {
                 }
                 .contentShape(Rectangle())
                 .buttonStyle(.plain)
-            }
-            .stereoListGroup()
-        }
-    }
-
-    // MARK: - Health Section
-
-    @ViewBuilder
-    private var healthSection: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
-            SectionHeader(title: "Health")
-
-            VStack(spacing: 0) {
-                NavigationLink(destination: WeightGoalView()) {
-                    SettingsRow(
-                        title: "Body Weight",
-                        subtitle: "Log entries and view trends",
-                        iconName: "scalemass.fill",
-                        iconColor: Theme.success
-                    ) {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundColor(Theme.textTertiary)
-                    }
-                }
-                .contentShape(Rectangle())
-                .buttonStyle(.plain)
 
                 Divider().background(Theme.divider)
 
-                NavigationLink(destination: HealthMetricHistoryView(.hrv)) {
+                NavigationLink(destination: HealthSyncView()) {
                     SettingsRow(
-                        title: "HRV History",
-                        subtitle: "Heart rate variability trends",
-                        iconName: "waveform.path.ecg",
+                        title: "Health Sync",
+                        subtitle: "Connect Apple Health and manage sync",
+                        iconName: "arrow.triangle.2.circlepath",
                         iconColor: Theme.interactivePrimary
-                    ) {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundColor(Theme.textTertiary)
-                    }
-                }
-                .contentShape(Rectangle())
-                .buttonStyle(.plain)
-
-                Divider().background(Theme.divider)
-
-                NavigationLink(destination: HealthMetricHistoryView(.rhr)) {
-                    SettingsRow(
-                        title: "RHR History",
-                        subtitle: "Resting heart rate trends",
-                        iconName: "heart.fill",
-                        iconColor: Theme.destructive
-                    ) {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundColor(Theme.textTertiary)
-                    }
-                }
-                .contentShape(Rectangle())
-                .buttonStyle(.plain)
-
-                Divider().background(Theme.divider)
-
-                NavigationLink(destination: SleepHistoryView()) {
-                    SettingsRow(
-                        title: "Sleep History",
-                        subtitle: "Sleep duration and stage trends",
-                        iconName: "bed.double.fill",
-                        iconColor: Theme.interactiveSecondary
                     ) {
                         Image(systemName: "chevron.right")
                             .font(.system(size: 14, weight: .semibold))
@@ -189,24 +125,6 @@ struct ProfileView: View {
                         subtitle: "Speak text aloud",
                         iconName: "waveform",
                         iconColor: Theme.interactiveSecondary
-                    ) {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundColor(Theme.textTertiary)
-                    }
-                }
-                .contentShape(Rectangle())
-                .buttonStyle(.plain)
-
-                Divider()
-                    .background(Theme.strokeSubtle)
-
-                NavigationLink(destination: HealthSyncView()) {
-                    SettingsRow(
-                        title: "Health Sync",
-                        subtitle: "Force sync HealthKit data",
-                        iconName: "arrow.triangle.2.circlepath",
-                        iconColor: Theme.interactivePrimary
                     ) {
                         Image(systemName: "chevron.right")
                             .font(.system(size: 14, weight: .semibold))

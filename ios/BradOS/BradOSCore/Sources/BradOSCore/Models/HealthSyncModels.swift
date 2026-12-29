@@ -22,7 +22,7 @@ public struct HRVSyncEntry: Encodable {
 }
 
 /// HRV history entry from the backend
-public struct HRVHistoryEntry: Codable, Identifiable {
+public struct HRVHistoryEntry: Codable, Identifiable, Sendable {
     public let id: String
     public let date: String       // YYYY-MM-DD
     public let avgMs: Double
@@ -52,7 +52,7 @@ public struct RHRSyncEntry: Encodable {
 }
 
 /// RHR history entry from the backend
-public struct RHRHistoryEntry: Codable, Identifiable {
+public struct RHRHistoryEntry: Codable, Identifiable, Sendable {
     public let id: String
     public let date: String       // YYYY-MM-DD
     public let avgBpm: Double
@@ -102,7 +102,7 @@ public struct SleepSyncEntry: Encodable {
 }
 
 /// Sleep history entry from the backend
-public struct SleepHistoryEntry: Codable, Identifiable {
+public struct SleepHistoryEntry: Codable, Identifiable, Sendable {
     public let id: String
     public let date: String       // YYYY-MM-DD
     public let totalSleepMinutes: Int

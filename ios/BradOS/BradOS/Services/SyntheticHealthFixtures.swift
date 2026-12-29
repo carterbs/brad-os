@@ -8,6 +8,15 @@ extension SyntheticFixtureStore {
         request: URLRequest
     ) throws -> (any Encodable)? {
         switch (method, path) {
+        case ("GET", "/health-sync/weight"):
+            return (0..<15).map { index in
+                let day = Calendar.current.date(byAdding: .day, value: -2 * index, to: Date()) ?? Date()
+                return WeightHistoryEntry(
+                    id: "synthetic-weight-\(index)",
+                    date: HealthHistoryDates.dayString(from: day, timeZone: .current),
+                    weightLbs: 175 + Double(index % 4) * 0.4 + Double(index) * 0.2
+                )
+            }
         case ("GET", "/health-sync/history/v1/status"):
             return historyStatus()
         case ("GET", "/health-sync/history/v1/daily-movement"):
