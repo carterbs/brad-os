@@ -209,6 +209,38 @@ describe('Health Sync history routes', () => {
     );
   });
 
+  it.each([
+    ['watch9,1', 200],
+    ['Watch9,1', 200],
+    ['legacy-revision', 200],
+    ['other9,1', 400],
+    ['watch9,1\n', 400],
+  ])('validates wrist temperature device revision %j', async (deviceRevision, status) => {
+    const overnightVitals = [{
+      wakeDate: '2026-03-08',
+      reportingTimeZone: 'America/New_York',
+      wristTemperatureCelsius: 35,
+      wristTemperatureDeviceRevision: deviceRevision,
+      reducerVersion: 'v1',
+      computedAt: '2026-03-09T04:00:00.000Z',
+    }];
+    const response = await request(healthSyncApp)
+      .post('/history/v1/batches')
+      .send(batchBody({ writes: { overnightVitals } }));
+
+    expect(response.status).toBe(status);
+    if (status === 200) {
+      expect(mockHistoryService.commitHealthHistoryBatch).toHaveBeenCalledWith(
+        SINGLE_OWNER_ID,
+        expect.objectContaining({
+          writes: { overnightVitals: [expect.objectContaining(overnightVitals[0])] },
+        })
+      );
+    } else {
+      expect(mockHistoryService.commitHealthHistoryBatch).not.toHaveBeenCalled();
+    }
+  });
+
   it('rejects impossible dates, non-UUIDs, wrong value units, and oversized batches', async () => {
     const impossibleDate = await request(healthSyncApp)
       .post('/history/v1/batches')
