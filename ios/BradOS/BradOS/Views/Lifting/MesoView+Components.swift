@@ -6,6 +6,8 @@ struct WeekCard: View {
     let week: WeekSummary
     let isActiveWeek: Bool
     let hasInProgressWorkout: Bool
+    let vacationSnapshot: VacationSnapshot?
+    let planningTimeZone: TimeZone
     @Binding var navigationPath: NavigationPath
 
     var body: some View {
@@ -81,9 +83,10 @@ struct WeekCard: View {
     @ViewBuilder
     private func workoutRow(_ workout: WorkoutSummary) -> some View {
         let canStart = canStartWorkout(workout)
+        let isPaused = isVacationPaused(workout)
         let isTappable = workout.status == .inProgress
             || workout.status == .completed
-            || (workout.status == .pending && canStart)
+            || (workout.status == .pending && (canStart || isPaused))
 
         HStack {
             Circle()
@@ -93,14 +96,18 @@ struct WeekCard: View {
             Text(workout.dayName)
                 .font(Theme.Font.subheadline)
                 .foregroundColor(
-                    workout.status == .pending && !canStart
+                    workout.status == .pending && !canStart && !isPaused
                         ? Theme.textSecondary
                         : Theme.textPrimary
                 )
 
             Spacer()
 
-            workoutStatusBadge(for: workout.status)
+            if isPaused {
+                VacationStatusBadge(text: "Paused", systemImage: "pause.circle", tone: .neutral)
+            } else {
+                workoutStatusBadge(for: workout.status)
+            }
 
             if isTappable {
                 Image(systemName: "chevron.right")
@@ -122,6 +129,14 @@ struct WeekCard: View {
     private func canStartWorkout(_ workout: WorkoutSummary) -> Bool {
         guard workout.status == .pending else { return true }
         return !hasInProgressWorkout
+    }
+
+    private func isVacationPaused(_ workout: WorkoutSummary) -> Bool {
+        guard let vacationSnapshot, vacationSnapshot.isValid, workout.status == .pending else {
+            return false
+        }
+        let date = VacationDates.planningDate(for: workout.scheduledDate, in: planningTimeZone)
+        return vacationSnapshot.isPaused(on: date, scope: .training)
     }
 
     private func statusColor(for status: WorkoutStatus) -> Color {

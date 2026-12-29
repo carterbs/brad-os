@@ -1,6 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { Meal } from '../shared.js';
-import { generateMealPlan, validatePlan } from './mealplan-generation.service.js';
+import {
+  generateMealPlan,
+  MealPlanningPausedError,
+  validatePlan,
+} from './mealplan-generation.service.js';
 
 // Helper to create a test meal
 let mealCounter = 0;
@@ -1146,5 +1150,63 @@ describe('Adult breakfast flag disabled', () => {
     vi.stubEnv('ADULT_BREAKFAST_ENABLED', 'false');
     expect(validatePlan(legacy, meals)).toContain('Adult breakfast is disabled');
     expect(validatePlan(legacy, meals)).toContain('Expected 21 slots, got 28');
+  });
+});
+
+describe('Vacation-aware dated generation', () => {
+  it('fills only eligible days in a partial away week while preserving full slot rules', () => {
+    const meals = createRealisticMealSet();
+    const awayDayIndices = [2, 3];
+
+    const plan = generateMealPlan(meals, undefined, awayDayIndices);
+
+    expect(plan).toHaveLength(20);
+    expect(new Set(plan.map((entry) => entry.day_index))).toEqual(new Set([0, 1, 4, 5, 6]));
+    expect(plan.some((entry) => awayDayIndices.includes(entry.day_index))).toBe(false);
+    expect(validatePlan(plan, meals, awayDayIndices)).toEqual([]);
+    expect(plan.filter((entry) => entry.day_index === 0)).toHaveLength(4);
+  });
+
+  it('does not invent a Friday eating-out slot when Friday is away', () => {
+    const meals = createRealisticMealSet();
+    const plan = generateMealPlan(meals, undefined, [4]);
+
+    expect(plan).toHaveLength(24);
+    expect(plan.some((entry) => entry.day_index === 4)).toBe(false);
+    expect(validatePlan(plan, meals, [4])).toEqual([]);
+  });
+
+  it('keeps prep-ahead capacity bounded to the actually planned eligible slots', () => {
+    const meals = createRealisticMealSet();
+    const mealMap = new Map(meals.map((meal) => [meal.id, meal]));
+    const plan = generateMealPlan(meals, undefined, [0, 6]);
+
+    for (const track of ['family', 'adult'] as const) {
+      const prepCount = plan.filter((entry) =>
+        entry.meal_track === track &&
+        entry.meal_id !== null &&
+        mealMap.get(entry.meal_id)?.prep_ahead === true
+      ).length;
+      expect(prepCount).toBeLessThanOrEqual(3);
+    }
+    expect(plan.some((entry) => entry.day_index === 0 || entry.day_index === 6)).toBe(false);
+  });
+
+  it('returns a typed paused error instead of creating an all-away blank plan', () => {
+    expect(() => generateMealPlan(createRealisticMealSet(), undefined, [0, 1, 2, 3, 4, 5, 6]))
+      .toThrow(MealPlanningPausedError);
+    expect(() => generateMealPlan(createRealisticMealSet(), undefined, [0, 1, 2, 3, 4, 5, 6]))
+      .toThrow('Meal planning paused for this week');
+  });
+
+  it('validates partial plans only against eligible days and rejects away-day entries', () => {
+    vi.stubEnv('ADULT_BREAKFAST_ENABLED', 'false');
+    const meals = createRealisticMealSet().filter((meal) => meal.audience !== 'adult');
+    const plan = generateMealPlan(meals, undefined, [1, 2]);
+
+    expect(validatePlan(plan, meals, [1, 2])).toEqual([]);
+    expect(validatePlan(plan, meals)).toContain('Expected 21 slots, got 15');
+    const fullPlan = generateMealPlan(meals);
+    expect(validatePlan(fullPlan, meals, [1])).toContain('Unexpected away-day entry for day 1');
   });
 });

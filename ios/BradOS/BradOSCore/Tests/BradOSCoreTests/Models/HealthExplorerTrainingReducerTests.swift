@@ -124,6 +124,18 @@ struct HealthExplorerTrainingReducerTests {
                 adherence: .excluded
             ),
             entry(
+                id: "paused-ride",
+                date: "2026-12-28",
+                kind: .ride,
+                status: .paused,
+                name: "Paused ride",
+                scheduledDate: "2026-12-28",
+                credit: 0,
+                minutes: 45,
+                planId: "vacation-ride",
+                adherence: .excluded
+            ),
+            entry(
                 id: "stretch-done",
                 date: "2026-12-29",
                 kind: .stretch,
@@ -146,6 +158,7 @@ struct HealthExplorerTrainingReducerTests {
         )
 
         let data = HealthExplorerTrainingReducer.reduce(snapshot)
+        #expect(data.days.flatMap(\.entries).contains { $0.status == .paused })
         #expect(data.summary?.currentStreak == 8)
         #expect(data.summary?.periodCompleted == 1)
         #expect(data.summary?.periodEligible == 2)

@@ -8,9 +8,16 @@ import type {
   MealPlanEntry,
   ConversationMessage,
   CritiqueContext,
+  MealPlanFinalizeOptions,
+  MealPlanPolicyTransactionGuard,
 } from '../shared.js';
 import { BaseRepository } from './base.repository.js';
-import { critiqueContextSchema, type Meal } from '../shared.js';
+import {
+  critiqueContextSchema,
+  MealPlanPolicyConflictError,
+  mealPlanWeekStartSchema,
+  type Meal,
+} from '../shared.js';
 import {
   isRecord,
   readBoolean,
@@ -29,9 +36,14 @@ export class MealPlanSessionRepository extends BaseRepository<
     super('meal_plan_sessions', db);
   }
 
-  async create(data: CreateMealPlanSessionDTO): Promise<MealPlanSession> {
+  async create(
+    data: CreateMealPlanSessionDTO,
+    policyGuard?: MealPlanPolicyTransactionGuard
+  ): Promise<MealPlanSession> {
     const timestamps = this.createTimestamps();
     const sessionData = {
+      ...(data.week_start === undefined ? {} : { week_start: data.week_start }),
+      ...(data.policy_revision === undefined ? {} : { policy_revision: data.policy_revision }),
       plan: data.plan,
       meals_snapshot: data.meals_snapshot,
       history: data.history,
@@ -39,7 +51,22 @@ export class MealPlanSessionRepository extends BaseRepository<
       ...timestamps,
     };
 
-    const docRef = await this.collection.add(sessionData);
+    if (policyGuard === undefined) {
+      const docRef = await this.collection.add(sessionData);
+      return {
+        id: docRef.id,
+        ...sessionData,
+      };
+    }
+
+    const docRef = this.collection.doc();
+    await this.db.runTransaction(async (transaction) => {
+      const currentRevision = await policyGuard.readRevision(transaction);
+      if (currentRevision !== policyGuard.expectedRevision) {
+        throw new MealPlanPolicyConflictError(currentRevision);
+      }
+      transaction.set(docRef, sessionData);
+    });
     const session: MealPlanSession = {
       id: docRef.id,
       ...sessionData,
@@ -257,8 +284,28 @@ export class MealPlanSessionRepository extends BaseRepository<
       history.push(parsedMessage);
     }
 
+    let weekStart: string | undefined;
+    if (data['week_start'] !== undefined && data['week_start'] !== null) {
+      const parsedWeekStart = mealPlanWeekStartSchema.safeParse(data['week_start']);
+      if (!parsedWeekStart.success) {
+        return null;
+      }
+      weekStart = parsedWeekStart.data;
+    }
+
+    let policyRevision: number | undefined;
+    if (data['policy_revision'] !== undefined && data['policy_revision'] !== null) {
+      const parsedRevision = readNumber(data, 'policy_revision');
+      if (parsedRevision === null || !Number.isInteger(parsedRevision) || parsedRevision < 0) {
+        return null;
+      }
+      policyRevision = parsedRevision;
+    }
+
     return {
       id,
+      ...(weekStart === undefined ? {} : { week_start: weekStart }),
+      ...(policyRevision === undefined ? {} : { policy_revision: policyRevision }),
       plan,
       meals_snapshot: mealsSnapshot,
       history,
@@ -297,6 +344,29 @@ export class MealPlanSessionRepository extends BaseRepository<
     return this.parseEntity(latest.id, data);
   }
 
+  async findLatestForWeek(weekStart: string): Promise<MealPlanSession | null> {
+    const snapshot = await this.collection.where('week_start', '==', weekStart).get();
+    let latest: MealPlanSession | null = null;
+    for (const doc of snapshot.docs) {
+      const data = doc.data();
+      if (!isRecord(data)) {
+        continue;
+      }
+      const session = this.parseEntity(doc.id, data);
+      if (session === null || session.week_start !== weekStart) {
+        continue;
+      }
+      if (
+        latest === null ||
+        session.created_at > latest.created_at ||
+        (session.created_at === latest.created_at && session.id > latest.id)
+      ) {
+        latest = session;
+      }
+    }
+    return latest;
+  }
+
   async appendHistory(sessionId: string, message: ConversationMessage): Promise<MealPlanSession | null> {
     const docRef = this.collection.doc(sessionId);
     return this.db.runTransaction(async (transaction) => {
@@ -332,6 +402,7 @@ export class MealPlanSessionRepository extends BaseRepository<
     assistantMessage: ConversationMessage,
     updatedPlan: MealPlanEntry[],
     expectedSession: MealPlanSession,
+    policyGuard?: MealPlanPolicyTransactionGuard,
   ): Promise<boolean> {
     const docRef = this.collection.doc(sessionId);
     return this.db.runTransaction(async (transaction) => {
@@ -341,6 +412,12 @@ export class MealPlanSessionRepository extends BaseRepository<
       // concurrent edits can share a timestamp and still invalidate the decision.
       if (current === null || !isDeepStrictEqual(current, expectedSession)) {
         return false;
+      }
+      if (policyGuard !== undefined) {
+        const currentRevision = await policyGuard.readRevision(transaction);
+        if (currentRevision !== policyGuard.expectedRevision) {
+          throw new MealPlanPolicyConflictError(currentRevision);
+        }
       }
       transaction.update(docRef, {
         history: [...current.history, userMessage, assistantMessage],
@@ -352,7 +429,12 @@ export class MealPlanSessionRepository extends BaseRepository<
     });
   }
 
-  async finalize(sessionId: string, expectedSession: MealPlanSession, activeMealIds?: ReadonlyArray<string>): Promise<MealPlanSession | null> {
+  async finalize(
+    sessionId: string,
+    expectedSession: MealPlanSession,
+    activeMealIds?: ReadonlyArray<string>,
+    options?: MealPlanFinalizeOptions
+  ): Promise<MealPlanSession | null> {
     const docRef = this.collection.doc(sessionId);
     return this.db.runTransaction(async (transaction) => {
       const snapshot = await transaction.get(docRef);
@@ -360,8 +442,21 @@ export class MealPlanSessionRepository extends BaseRepository<
       if (current === null || current.is_finalized || !isDeepStrictEqual(current, expectedSession)) {
         return null;
       }
+      if (options?.policyGuard !== undefined) {
+        const currentRevision = await options.policyGuard.readRevision(transaction);
+        if (currentRevision !== options.policyGuard.expectedRevision) {
+          throw new MealPlanPolicyConflictError(currentRevision);
+        }
+      }
       const meals = this.db.collection(getCollectionName('meals'));
-      const mealIds = [...new Set(current.plan.flatMap((entry) => entry.meal_id === null || (activeMealIds !== undefined && !activeMealIds.includes(entry.meal_id)) ? [] : [entry.meal_id]))];
+      const awayDays = new Set(options?.awayDayIndices ?? []);
+      const mealIds = [...new Set(current.plan.flatMap((entry) =>
+        entry.meal_id === null ||
+        awayDays.has(entry.day_index) ||
+        (activeMealIds !== undefined && !activeMealIds.includes(entry.meal_id))
+          ? []
+          : [entry.meal_id]
+      ))];
       const mealRefs = mealIds.map((id) => meals.doc(id));
       // Firestore requires every read before the first write. Including the meal
       // documents also makes concurrent recency changes retry this whole commit.

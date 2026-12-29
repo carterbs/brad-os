@@ -16,8 +16,10 @@ struct MealDayCard: View {
     }
 
     private var isInteractive: Bool {
-        viewModel.isSlotInteractive(entry)
+        viewModel.isSlotInteractive(entry) && !isAway
     }
+
+    private var isAway: Bool { viewModel.isAwayDay(entry.dayIndex) }
 
     private var isChanged: Bool {
         viewModel.changedSlots.contains(entry.id)
@@ -28,7 +30,8 @@ struct MealDayCard: View {
     }
 
     private var hasBadges: Bool {
-        viewModel.isPrepAheadForEntry(entry)
+        isAway
+            || viewModel.isPrepAheadForEntry(entry)
             || viewModel.effortForEntry(entry) != nil
             || action == .swap
     }
@@ -99,9 +102,20 @@ struct MealDayCard: View {
     }
 
     private var dayLabel: some View {
-        Text(dayNames[safe: entry.dayIndex] ?? "Day \(entry.dayIndex)")
-            .font(Theme.Font.caption)
-            .foregroundColor(Theme.textSecondary)
+        HStack(spacing: Theme.Spacing.space1) {
+            Text(dayNames[safe: entry.dayIndex] ?? "Day \(entry.dayIndex)")
+                .font(Theme.Font.caption)
+                .foregroundColor(Theme.textSecondary)
+            if isAway {
+                Text("Away")
+                    .font(Theme.Font.badge)
+                    .foregroundColor(Theme.neutral)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Theme.neutralFill)
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
+            }
+        }
     }
 
     @ViewBuilder
@@ -110,7 +124,7 @@ struct MealDayCard: View {
             let text = Text(mealName)
                 .font(Theme.Font.body)
                 .foregroundColor(isInteractive ? Theme.textPrimary : Theme.textSecondary)
-                .strikethrough(action == .remove, color: Theme.destructive)
+                .strikethrough(action == .remove && !isAway, color: Theme.destructive)
 
             if usesAccessibilityLayout {
                 text
@@ -129,16 +143,28 @@ struct MealDayCard: View {
 
     @ViewBuilder
     private var badgeGroup: some View {
-        // Prep-ahead badge
-        if viewModel.isPrepAheadForEntry(entry) {
-            Text("prep")
+        if isAway {
+            Label("Paused", systemImage: "pause.circle")
                 .font(Theme.Font.badge)
-                .foregroundColor(Theme.warning)
+                .foregroundColor(Theme.neutral)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
-                .background(Theme.warningFill)
+                .background(Theme.neutralFill)
                 .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
                 .fixedSize(horizontal: usesAccessibilityLayout, vertical: usesAccessibilityLayout)
+        } else {
+            // Prep-ahead badge
+            if viewModel.isPrepAheadForEntry(entry) {
+                let fallsDuringVacation = viewModel.isPrepFallsDuringVacation(for: entry)
+                Text(fallsDuringVacation ? "Prep falls during vacation" : "prep")
+                    .font(Theme.Font.badge)
+                    .foregroundColor(fallsDuringVacation ? Theme.textPrimary : Theme.warning)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(fallsDuringVacation ? Theme.infoFill : Theme.warningFill)
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
+                    .fixedSize(horizontal: usesAccessibilityLayout, vertical: usesAccessibilityLayout)
+            }
         }
 
         // Effort badge
@@ -157,7 +183,7 @@ struct MealDayCard: View {
         }
 
         // Action badge
-        if action == .swap {
+        if action == .swap && !isAway {
             Text("swap")
                 .font(Theme.Font.badge)
                 .foregroundColor(Theme.mealPlan)
@@ -172,6 +198,9 @@ struct MealDayCard: View {
     // MARK: - Visual States
 
     private var backgroundColor: Color {
+        if isAway {
+            return Theme.neutralFill
+        }
         if isChanged {
             return Theme.successFill
         }
@@ -186,6 +215,9 @@ struct MealDayCard: View {
     }
 
     private var borderColor: Color {
+        if isAway {
+            return Theme.strokeSubtle
+        }
         if isChanged {
             return Theme.success
         }

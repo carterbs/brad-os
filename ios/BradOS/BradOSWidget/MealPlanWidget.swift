@@ -14,7 +14,7 @@ struct MealPlanWidget: Widget {
                 }
         }
         .configurationDisplayName("Meal Plan")
-        .description("Today's breakfast, lunch, and dinner.")
+        .description("Today's meal plan or vacation pause.")
         .supportedFamilies([.systemMedium])
     }
 }

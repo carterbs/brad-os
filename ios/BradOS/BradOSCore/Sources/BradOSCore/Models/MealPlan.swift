@@ -145,6 +145,9 @@ public struct MealPlanSession: Identifiable, Codable, Hashable, Sendable {
     public let isFinalized: Bool
     public let createdAt: Date
     public let updatedAt: Date
+    public let weekStart: String?
+    public let policyRevision: Int?
+    public let awayDayIndices: [Int]?
 
     public enum CodingKeys: String, CodingKey {
         case id, plan, history
@@ -152,6 +155,9 @@ public struct MealPlanSession: Identifiable, Codable, Hashable, Sendable {
         case isFinalized = "is_finalized"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
+        case weekStart = "week_start"
+        case policyRevision = "policy_revision"
+        case awayDayIndices = "away_day_indices"
     }
 
     public init(
@@ -161,7 +167,10 @@ public struct MealPlanSession: Identifiable, Codable, Hashable, Sendable {
         history: [ConversationMessage],
         isFinalized: Bool,
         createdAt: Date,
-        updatedAt: Date
+        updatedAt: Date,
+        weekStart: String? = nil,
+        policyRevision: Int? = nil,
+        awayDayIndices: [Int]? = nil
     ) {
         self.id = id
         self.plan = plan
@@ -170,6 +179,9 @@ public struct MealPlanSession: Identifiable, Codable, Hashable, Sendable {
         self.isFinalized = isFinalized
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+        self.weekStart = weekStart.flatMap { MealPlanWeekDate.isValidMonday($0) ? $0 : nil }
+        self.policyRevision = policyRevision.flatMap { $0 >= 0 ? $0 : nil }
+        self.awayDayIndices = awayDayIndices.map(Self.normalizedAwayDayIndices)
     }
 
     public init(from decoder: Decoder) throws {
@@ -181,6 +193,12 @@ public struct MealPlanSession: Identifiable, Codable, Hashable, Sendable {
         isFinalized = try container.decode(Bool.self, forKey: .isFinalized)
         createdAt = try container.decode(Date.self, forKey: .createdAt)
         updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+        let rawWeekStart = try container.decodeIfPresent(String.self, forKey: .weekStart)
+        weekStart = rawWeekStart.flatMap { MealPlanWeekDate.isValidMonday($0) ? $0 : nil }
+        let rawPolicyRevision = try container.decodeIfPresent(Int.self, forKey: .policyRevision)
+        policyRevision = rawPolicyRevision.flatMap { $0 >= 0 ? $0 : nil }
+        let rawAwayDayIndices = try container.decodeIfPresent([Int].self, forKey: .awayDayIndices)
+        awayDayIndices = rawAwayDayIndices.map(Self.normalizedAwayDayIndices)
 
         let audienceByMealId = Dictionary(uniqueKeysWithValues: mealsSnapshot.map { ($0.id, $0.audience) })
         let normalizedPlan = decodedPlan.map { decodedEntry in
@@ -209,6 +227,29 @@ public struct MealPlanSession: Identifiable, Codable, Hashable, Sendable {
             normalizedPlan,
             audienceByMealId: audienceByMealId
         )
+    }
+
+    public func withWeekMetadata(
+        weekStart: String?,
+        policyRevision: Int? = nil,
+        awayDayIndices: [Int]? = nil
+    ) -> MealPlanSession {
+        MealPlanSession(
+            id: id,
+            plan: plan,
+            mealsSnapshot: mealsSnapshot,
+            history: history,
+            isFinalized: isFinalized,
+            createdAt: createdAt,
+            updatedAt: updatedAt,
+            weekStart: weekStart,
+            policyRevision: policyRevision ?? self.policyRevision,
+            awayDayIndices: awayDayIndices ?? self.awayDayIndices
+        )
+    }
+
+    private static func normalizedAwayDayIndices(_ indices: [Int]) -> [Int] {
+        Array(Set(indices.filter { (0...6).contains($0) })).sorted()
     }
 
     private static func repairLegacyBreakfastTracks(
@@ -263,15 +304,42 @@ private struct DecodedMealPlanEntry: Decodable {
 public struct GenerateMealPlanResponse: Codable, Sendable {
     public let sessionId: String
     public let plan: [MealPlanEntry]
+    public let weekStart: String?
+    public let policyRevision: Int?
+    public let awayDayIndices: [Int]?
 
     public enum CodingKeys: String, CodingKey {
         case sessionId = "session_id"
         case plan
+        case weekStart = "week_start"
+        case policyRevision = "policy_revision"
+        case awayDayIndices = "away_day_indices"
     }
 
-    public init(sessionId: String, plan: [MealPlanEntry]) {
+    public init(
+        sessionId: String,
+        plan: [MealPlanEntry],
+        weekStart: String? = nil,
+        policyRevision: Int? = nil,
+        awayDayIndices: [Int]? = nil
+    ) {
         self.sessionId = sessionId
         self.plan = plan
+        self.weekStart = weekStart.flatMap { MealPlanWeekDate.isValidMonday($0) ? $0 : nil }
+        self.policyRevision = policyRevision.flatMap { $0 >= 0 ? $0 : nil }
+        self.awayDayIndices = awayDayIndices.map { Array(Set($0.filter((0...6).contains))).sorted() }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        sessionId = try container.decode(String.self, forKey: .sessionId)
+        plan = try container.decode([MealPlanEntry].self, forKey: .plan)
+        let rawWeekStart = try container.decodeIfPresent(String.self, forKey: .weekStart)
+        weekStart = rawWeekStart.flatMap { MealPlanWeekDate.isValidMonday($0) ? $0 : nil }
+        let rawPolicyRevision = try container.decodeIfPresent(Int.self, forKey: .policyRevision)
+        policyRevision = rawPolicyRevision.flatMap { $0 >= 0 ? $0 : nil }
+        let rawAwayDayIndices = try container.decodeIfPresent([Int].self, forKey: .awayDayIndices)
+        awayDayIndices = rawAwayDayIndices.map { Array(Set($0.filter((0...6).contains))).sorted() }
     }
 }
 
@@ -281,26 +349,89 @@ public struct CritiqueMealPlanResponse: Codable, Sendable {
     public let explanation: String
     public let operations: [CritiqueOperation]
     public let errors: [String]
+    public let outcome: String?
+    public let weekStart: String?
+    public let policyRevision: Int?
+    public let awayDayIndices: [Int]?
+
+    public enum CodingKeys: String, CodingKey {
+        case plan, explanation, operations, errors, outcome
+        case weekStart = "week_start"
+        case policyRevision = "policy_revision"
+        case awayDayIndices = "away_day_indices"
+    }
 
     public init(
         plan: [MealPlanEntry],
         explanation: String,
         operations: [CritiqueOperation],
-        errors: [String]
+        errors: [String],
+        outcome: String? = nil,
+        weekStart: String? = nil,
+        policyRevision: Int? = nil,
+        awayDayIndices: [Int]? = nil
     ) {
         self.plan = plan
         self.explanation = explanation
         self.operations = operations
         self.errors = errors
+        self.outcome = outcome
+        self.weekStart = weekStart.flatMap { MealPlanWeekDate.isValidMonday($0) ? $0 : nil }
+        self.policyRevision = policyRevision.flatMap { $0 >= 0 ? $0 : nil }
+        self.awayDayIndices = awayDayIndices.map { Array(Set($0.filter((0...6).contains))).sorted() }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        plan = try container.decode([MealPlanEntry].self, forKey: .plan)
+        explanation = try container.decode(String.self, forKey: .explanation)
+        operations = try container.decode([CritiqueOperation].self, forKey: .operations)
+        errors = try container.decode([String].self, forKey: .errors)
+        outcome = try container.decodeIfPresent(String.self, forKey: .outcome)
+        let rawWeekStart = try container.decodeIfPresent(String.self, forKey: .weekStart)
+        weekStart = rawWeekStart.flatMap { MealPlanWeekDate.isValidMonday($0) ? $0 : nil }
+        let rawPolicyRevision = try container.decodeIfPresent(Int.self, forKey: .policyRevision)
+        policyRevision = rawPolicyRevision.flatMap { $0 >= 0 ? $0 : nil }
+        let rawAwayDayIndices = try container.decodeIfPresent([Int].self, forKey: .awayDayIndices)
+        awayDayIndices = rawAwayDayIndices.map { Array(Set($0.filter((0...6).contains))).sorted() }
     }
 }
 
 /// Response from POST /mealplans/:id/finalize
 public struct FinalizeMealPlanResponse: Codable, Sendable {
     public let finalized: Bool
+    public let weekStart: String?
+    public let policyRevision: Int?
+    public let awayDayIndices: [Int]?
 
-    public init(finalized: Bool) {
+    public enum CodingKeys: String, CodingKey {
+        case finalized
+        case weekStart = "week_start"
+        case policyRevision = "policy_revision"
+        case awayDayIndices = "away_day_indices"
+    }
+
+    public init(
+        finalized: Bool,
+        weekStart: String? = nil,
+        policyRevision: Int? = nil,
+        awayDayIndices: [Int]? = nil
+    ) {
         self.finalized = finalized
+        self.weekStart = weekStart.flatMap { MealPlanWeekDate.isValidMonday($0) ? $0 : nil }
+        self.policyRevision = policyRevision.flatMap { $0 >= 0 ? $0 : nil }
+        self.awayDayIndices = awayDayIndices.map { Array(Set($0.filter((0...6).contains))).sorted() }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        finalized = try container.decode(Bool.self, forKey: .finalized)
+        let rawWeekStart = try container.decodeIfPresent(String.self, forKey: .weekStart)
+        weekStart = rawWeekStart.flatMap { MealPlanWeekDate.isValidMonday($0) ? $0 : nil }
+        let rawPolicyRevision = try container.decodeIfPresent(Int.self, forKey: .policyRevision)
+        policyRevision = rawPolicyRevision.flatMap { $0 >= 0 ? $0 : nil }
+        let rawAwayDayIndices = try container.decodeIfPresent([Int].self, forKey: .awayDayIndices)
+        awayDayIndices = rawAwayDayIndices.map { Array(Set($0.filter((0...6).contains))).sorted() }
     }
 }
 
@@ -335,7 +466,10 @@ public extension MealPlanSession {
             ],
             isFinalized: false,
             createdAt: Date(),
-            updatedAt: Date()
+            updatedAt: Date(),
+            weekStart: MealPlanWeekDate.currentWeekStart(for: Date(), calendar: .current),
+            policyRevision: 0,
+            awayDayIndices: []
         )
     }()
 }

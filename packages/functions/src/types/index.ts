@@ -21,4 +21,6 @@ export * from './today-coach.js';
 export * from './shopping-list.js';
 export * from './strava-task.js';
 export * from './intervals-calendar.js';
+export * from './vacation.js';
+export * from './workout.js';
 export * from './telemetry.js';

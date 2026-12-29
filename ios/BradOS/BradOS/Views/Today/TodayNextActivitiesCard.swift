@@ -14,6 +14,10 @@ struct TodayNextActivitiesCard: View {
     let lastSuccessfulAt: Date?
     let statusMessage: String?
     let onWorkoutTap: (String) -> Void
+    var pausedWorkoutCount = 0
+    var pausedRideCount = 0
+    var onViewPausedPlans: (() -> Void)?
+    var vacationEmptyMessage: String?
 
     private var isCalendarReady: Bool {
         calendarStatus == .connected && !isCalendarStale
@@ -56,6 +60,12 @@ struct TodayNextActivitiesCard: View {
                     .font(Theme.Font.headline)
                     .foregroundStyle(Theme.textPrimary)
                     .accessibilityIdentifier("today.restDay")
+            } else if let vacationEmptyMessage {
+                Text(vacationEmptyMessage)
+                    .font(Theme.Font.entry)
+                    .foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("today.vacationNextStatus")
             } else if !isLoading {
                 Text("Next activity unavailable")
                     .font(Theme.Font.entry)
@@ -73,8 +83,25 @@ struct TodayNextActivitiesCard: View {
                     Text("Cached plan · Last confirmed \(relativeFreshness(lastSuccessfulAt))")
                         .font(Theme.Font.caption)
                         .foregroundStyle(Theme.textTertiary)
-                        .accessibilityIdentifier("today.intervalsFreshness")
+                    .accessibilityIdentifier("today.intervalsFreshness")
                 }
+            }
+
+            if pausedWorkoutCount + pausedRideCount > 0, let onViewPausedPlans {
+                Button(action: onViewPausedPlans) {
+                    HStack(spacing: Theme.Spacing.space1) {
+                        Text(pausedWorkoutCount > 0 ? "View paused lifts" : "View paused rides")
+                            .font(Theme.Font.button)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right")
+                            .font(.system(.caption2).weight(.semibold))
+                    }
+                    .foregroundStyle(Theme.interactivePrimary)
+                    .frame(minHeight: Theme.Dimensions.tapMin)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("today.viewPausedPlans")
+                .accessibilityHint("Paused plans stay available for deliberate review.")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

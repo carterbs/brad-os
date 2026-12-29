@@ -73,6 +73,7 @@ struct TrainingConsistencyView: View {
             Text("""
             Each lift or ride adds one. A missed session ends the streak. You have through the following day to train.
             Only resolved planned sessions count toward adherence. Stretching and meditation appear on your calendar.
+            Paused vacation plans have no streak effect; any activity you record still counts normally.
             """)
         }
         .task(id: range.rawValue + (anchor.map(dates.key) ?? "")) { await load() }
@@ -102,6 +103,11 @@ struct TrainingConsistencyView: View {
                 Text("\(data.completed) of \(data.resolved) completed")
                     .foregroundStyle(Theme.textSecondary).font(Theme.Font.caption)
                 if data.pending > 0 { Text(data.note).font(Theme.Font.caption) }
+                if let paused = data.paused, paused > 0 {
+                    Text("\(paused) paused for vacation")
+                        .font(Theme.Font.caption)
+                        .foregroundStyle(Theme.textSecondary)
+                }
             }
             .font(Theme.Font.subheadline)
             .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
@@ -166,7 +172,10 @@ struct TrainingConsistencyView: View {
                         )
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(dates.label(date, "EEEE, MMMM d") + ", " + entries.map { $0.kind.title + " " + $0.status }.joined(separator: ", "))
+                    .accessibilityLabel(
+                        dates.label(date, "EEEE, MMMM d") + ", "
+                            + entries.map { $0.kind.title + " " + $0.accessibilityStatus }.joined(separator: ", ")
+                    )
                     .accessibilityAddTraits(key == selection ? .isSelected : [])
                     .accessibilityIdentifier("training.day.\(key)")
                 }
@@ -185,6 +194,7 @@ struct TrainingConsistencyView: View {
         .foregroundStyle(Theme.textSecondary)
     }
 
+    @ViewBuilder
     private var legendItems: some View {
         ForEach(TrainingKind.allCases, id: \.self) { kind in
             HStack(spacing: 3) {
@@ -193,6 +203,11 @@ struct TrainingConsistencyView: View {
             }
             .fixedSize()
         }
+        HStack(spacing: 3) {
+            Image(systemName: "pause.circle").foregroundStyle(Theme.textSecondary)
+            Text("Paused")
+        }
+        .fixedSize()
     }
 
     private func totals(_ history: TrainingCalendar) -> some View {

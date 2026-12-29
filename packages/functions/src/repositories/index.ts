@@ -12,6 +12,7 @@ import { MeditationSessionRepository } from './meditationSession.repository.js';
 import { BarcodeRepository } from './barcode.repository.js';
 import { GuidedMeditationRepository } from './guided-meditation.repository.js';
 import { CyclingActivityRepository } from './cycling-activity.repository.js';
+import { VacationRepository } from './vacation.repository.js';
 
 export { BaseRepository } from './base.repository.js';
 export { ExerciseRepository } from './exercise.repository.js';
@@ -26,6 +27,7 @@ export { MeditationSessionRepository } from './meditationSession.repository.js';
 export { BarcodeRepository } from './barcode.repository.js';
 export { GuidedMeditationRepository } from './guided-meditation.repository.js';
 export { CyclingActivityRepository } from './cycling-activity.repository.js';
+export { VacationRepository } from './vacation.repository.js';
 export type { CyclingActivityUpdate, CompletedSetRow } from '../shared.js';
 
 // Singleton instances for use with the default database
@@ -41,6 +43,7 @@ let meditationSessionRepository: MeditationSessionRepository | null = null;
 let barcodeRepository: BarcodeRepository | null = null;
 let guidedMeditationRepository: GuidedMeditationRepository | null = null;
 let cyclingActivityRepository: CyclingActivityRepository | null = null;
+let vacationRepository: VacationRepository | null = null;
 
 // Reset all repository singletons (for testing)
 export function resetRepositories(): void {
@@ -56,6 +59,7 @@ export function resetRepositories(): void {
   barcodeRepository = null;
   guidedMeditationRepository = null;
   cyclingActivityRepository = null;
+  vacationRepository = null;
 }
 
 export function getExerciseRepository(): ExerciseRepository {
@@ -142,6 +146,13 @@ export function getCyclingActivityRepository(): CyclingActivityRepository {
   return cyclingActivityRepository;
 }
 
+export function getVacationRepository(): VacationRepository {
+  if (!vacationRepository) {
+    vacationRepository = new VacationRepository(getFirestoreDb());
+  }
+  return vacationRepository;
+}
+
 // Helper to create repositories with a custom database (useful for testing)
 export function createRepositories(db: Firestore): {
   exercise: ExerciseRepository;
@@ -156,6 +167,7 @@ export function createRepositories(db: Firestore): {
   barcode: BarcodeRepository;
   guidedMeditation: GuidedMeditationRepository;
   cyclingActivity: CyclingActivityRepository;
+  vacation: VacationRepository;
 } {
   return {
     exercise: new ExerciseRepository(db),
@@ -170,5 +182,6 @@ export function createRepositories(db: Firestore): {
     barcode: new BarcodeRepository(db),
     guidedMeditation: new GuidedMeditationRepository(db),
     cyclingActivity: new CyclingActivityRepository(db),
+    vacation: new VacationRepository(db),
   };
 }

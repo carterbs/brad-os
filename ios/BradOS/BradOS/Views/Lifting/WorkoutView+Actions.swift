@@ -55,7 +55,15 @@ extension WorkoutView {
 
         do {
             // Start the workout - this returns minimal workout data without exercises
-            _ = try await apiClient.startWorkout(id: workoutId)
+            if isVacationPaused {
+                _ = try await apiClient.startWorkout(
+                    id: workoutId,
+                    allowPaused: true,
+                    expectedVacationRevision: vacationPauseRevision
+                )
+            } else {
+                _ = try await apiClient.startWorkout(id: workoutId)
+            }
             guard coordinator.isCurrent(mutation) else { return }
             stateManager.initializeForWorkout(workoutId: workoutId)
             // Reload the full workout to get exercises
@@ -64,6 +72,7 @@ extension WorkoutView {
             recordWorkoutOutcome(.start, outcome: .success)
         } catch {
             guard coordinator.isCurrent(mutation) else { return }
+            startErrorMessage = error.localizedDescription
             recordWorkoutOutcome(.start, outcome: .error, error: error)
         }
     }

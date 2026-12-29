@@ -3,10 +3,12 @@ import BradOSCore
 
 /// Main meal plan view managing generation, critique, and finalization
 struct MealPlanView: View {
+    @State private var showNewPlanConfirmation = false
     @EnvironmentObject var appState: AppState
     @StateObject private var viewModel: MealPlanViewModel
     @State private var hasFinishedInitialLoad = false
     @State private var widgetDaySelection: MealPlanDaySelection?
+    @State private var isViewingSavedPlan = false
 
     init(apiClient: APIClientProtocol? = nil) {
         if let apiClient = apiClient {
@@ -19,37 +21,48 @@ struct MealPlanView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                stereoHeader
+            lifecycleModifiers(mealPlanContent)
+        }
+    }
 
-                ZStack {
-                    AppBackground()
+    private var mealPlanContent: some View {
+        VStack(spacing: 0) {
+            stereoHeader
 
-                    if viewModel.isLoading {
-                        loadingState
-                    } else if let session = viewModel.session {
-                        sessionContent(session)
-                    } else {
-                        emptyState
-                    }
+            ZStack {
+                AppBackground()
+
+                if viewModel.isLoading {
+                    loadingState
+                } else if let session = viewModel.session {
+                    sessionContent(session)
+                } else if viewModel.isMealPlanningPausedForCurrentWeek {
+                    pausedWeekState(session: nil)
+                } else {
+                    emptyState
                 }
             }
-            .toolbar(.hidden, for: .navigationBar)
-            .task {
-                await viewModel.loadExistingSession()
-                #if DEBUG
-                if ProcessInfo.processInfo.environment["BRAD_OS_FORCE_MEAL_PLAN_REFRESH"] == "1" {
-                    await viewModel.forceRefresh()
-                }
-                #endif
-                hasFinishedInitialLoad = true
-                if let delivery = appState.mealPlanWidgetRouteDelivery {
-                    applyMealPlanWidgetRoute(delivery)
-                }
-            }
+        }
+        .toolbar(.hidden, for: .navigationBar)
+    }
+
+    private func lifecycleModifiers<Content: View>(_ content: Content) -> some View {
+        content
+            .task { await loadMealPlan() }
             .onChange(of: appState.mealPlanWidgetRouteDelivery) { _, delivery in
                 guard hasFinishedInitialLoad, let delivery else { return }
                 applyMealPlanWidgetRoute(delivery)
+            }
+            .onChange(of: appState.vacationViewModel.snapshot?.revision) { _, _ in
+                reloadForVacationChange()
+            }
+            .onChange(of: appState.vacationViewModel.planningDate) { _, _ in
+                reloadForVacationChange()
+            }
+            .onChange(of: appState.mealPlanShowsSavedPlan) { _, showSavedPlan in
+                guard showSavedPlan else { return }
+                isViewingSavedPlan = true
+                appState.mealPlanShowsSavedPlan = false
             }
             .onChange(of: viewModel.error) { _, error in
                 guard error != nil else { return }
@@ -58,8 +71,38 @@ struct MealPlanView: View {
             .onReceive(NotificationCenter.default.publisher(for: MealPlanCacheService.scopeDidChangeNotification)) { _ in
                 viewModel.resetForScopeChange()
                 widgetDaySelection = nil
+                isViewingSavedPlan = false
             }
+            .onReceive(NotificationCenter.default.publisher(for: VacationCacheService.scopeDidChangeNotification)) { _ in
+                viewModel.updateVacationSnapshot(nil)
+                isViewingSavedPlan = false
+            }
+    }
+
+    private func loadMealPlan() async {
+        await appState.vacationViewModel.load()
+        viewModel.updateVacationSnapshot(appState.vacationViewModel.snapshot)
+        if appState.mealPlanShowsSavedPlan {
+            isViewingSavedPlan = true
+            appState.mealPlanShowsSavedPlan = false
         }
+        await viewModel.loadExistingSession()
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["BRAD_OS_FORCE_MEAL_PLAN_REFRESH"] == "1" {
+            await viewModel.forceRefresh()
+        }
+        #endif
+        hasFinishedInitialLoad = true
+        if let delivery = appState.mealPlanWidgetRouteDelivery {
+            applyMealPlanWidgetRoute(delivery)
+        }
+    }
+
+    private func reloadForVacationChange() {
+        guard hasFinishedInitialLoad else { return }
+        viewModel.updateVacationSnapshot(appState.vacationViewModel.snapshot)
+        isViewingSavedPlan = false
+        Task { await viewModel.loadExistingSession() }
     }
 
     private func recordMealPlanFailure() {
@@ -127,28 +170,7 @@ struct MealPlanView: View {
     private var emptyState: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
             Spacer()
-
-            HStack(spacing: Theme.Spacing.space3) {
-                Rectangle()
-                    .fill(Theme.interactivePrimary)
-                    .frame(width: 28, height: 3)
-
-                Text("FOOD FOR THE WEEK")
-                    .font(Theme.Font.badge)
-                    .tracking(1.2)
-                    .foregroundColor(Theme.textSecondary)
-            }
-
-            Text("Plan your meals")
-                .font(Theme.Font.screenTitle)
-                .foregroundColor(Theme.textPrimary)
-
-            Text(
-                "Generate a 7-day meal plan based on your saved meals. "
-                + "You can refine it with feedback before finalizing."
-            )
-                .font(Theme.Font.body)
-                .foregroundColor(Theme.textSecondary)
+            emptyStateHeader
 
             if viewModel.hasNoSavedData {
                 Text(viewModel.isOfflineWithoutSavedData
@@ -184,6 +206,36 @@ struct MealPlanView: View {
         .padding(Theme.Spacing.space5)
     }
 
+    private var emptyStateHeader: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
+            HStack(spacing: Theme.Spacing.space3) {
+                Rectangle()
+                    .fill(Theme.interactivePrimary)
+                    .frame(width: 28, height: 3)
+                Text("FOOD FOR THE WEEK")
+                    .font(Theme.Font.badge)
+                    .tracking(1.2)
+                    .foregroundColor(Theme.textSecondary)
+            }
+            Text("Plan your meals")
+                .font(Theme.Font.screenTitle)
+                .foregroundColor(Theme.textPrimary)
+            if viewModel.isCurrentDayAway {
+                VacationStatusBadge(
+                    text: VacationMealCopy.pausedTitle,
+                    systemImage: "pause.circle",
+                    tone: .neutral
+                )
+            }
+            Text(viewModel.isCurrentDayAway
+                ? "Today is away. A new plan will fill only eligible home days for this week."
+                : "Generate a 7-day meal plan based on your saved meals. "
+                    + "You can refine it with feedback before finalizing.")
+                .font(Theme.Font.body)
+                .foregroundColor(Theme.textSecondary)
+        }
+    }
+
     // MARK: - Loading State
 
     @ViewBuilder
@@ -204,7 +256,10 @@ struct MealPlanView: View {
 
     @ViewBuilder
     private func sessionContent(_ session: MealPlanSession) -> some View {
-        if session.isFinalized {
+        if (viewModel.isEntireWeekAway || viewModel.isMealPlanningPausedForCurrentWeek)
+            && !isViewingSavedPlan {
+            pausedWeekState(session: session)
+        } else if session.isFinalized {
             finalizedContent(session)
         } else if viewModel.isShowingCachedData {
             cachedDraftContent
@@ -220,20 +275,42 @@ struct MealPlanView: View {
         ScrollView {
             VStack(spacing: 20) {
                 cacheStatusBanner
-                finalizedBadge
+                if viewModel.isCurrentDayAway && !isViewingSavedPlan {
+                    pausedDayState(session: viewModel.session)
+                } else {
+                    if isViewingSavedPlan {
+                        archivedPlanHeader
+                    }
+                    if !viewModel.hasVerifiedWeek {
+                        VacationNoticeView(
+                            text: "Saved plan · week not verified. It is shown as saved assignments, not as a current-week plan.",
+                            systemImage: "clock.arrow.circlepath",
+                            tone: .warning
+                        )
+                    }
+                    finalizedBadge
 
-                TodayFocusView(
-                    plan: viewModel.visiblePlan,
-                    changedSlots: viewModel.changedSlots,
-                    prepAheadMealIds: viewModel.prepAheadMealIds,
-                    widgetSelection: widgetDaySelection,
-                    recipeCache: viewModel.recipeCache,
-                    planWeekStartDate: viewModel.cachedSnapshot?.weekStartDate
-                )
+                    TodayFocusView(
+                        plan: viewModel.visiblePlan,
+                        changedSlots: viewModel.changedSlots,
+                        prepAheadMealIds: viewModel.prepAheadMealIds,
+                        widgetSelection: widgetDaySelection,
+                        recipeCache: viewModel.recipeCache,
+                        planWeekStartDate: viewModel.verifiedSessionWeekStart,
+                        isCurrentWeekVerified: viewModel.isCurrentWeekVerified,
+                        awayDayIndices: viewModel.awayDayIndices,
+                        isArchivedPlan: isViewingSavedPlan,
+                        prepDuringVacationMealIds: viewModel.prepDuringVacationMealIds,
+                        onViewSavedPlan: viewSavedPlanAction,
+                        now: Date(),
+                        calendar: planningCalendar,
+                        locale: .current
+                    )
 
-                if !viewModel.isShowingCachedData {
-                    SaveToGroceryListButton(viewModel: viewModel)
-                    newPlanButton
+                    if !viewModel.isShowingCachedData, !isViewingSavedPlan {
+                        SaveToGroceryListButton(viewModel: viewModel)
+                        newPlanButton
+                    }
                 }
             }
             .padding(Theme.Spacing.space4)
@@ -246,14 +323,33 @@ struct MealPlanView: View {
         ScrollView {
             VStack(spacing: 20) {
                 cacheStatusBanner
-                TodayFocusView(
-                    plan: viewModel.visiblePlan,
-                    changedSlots: viewModel.changedSlots,
-                    prepAheadMealIds: viewModel.prepAheadMealIds,
-                    widgetSelection: widgetDaySelection,
-                    recipeCache: viewModel.recipeCache,
-                    planWeekStartDate: viewModel.cachedSnapshot?.weekStartDate
-                )
+                if !viewModel.hasVerifiedWeek {
+                    VacationNoticeView(
+                        text: "Saved plan · week not verified. It is shown as saved assignments, not as a current-week plan.",
+                        systemImage: "clock.arrow.circlepath",
+                        tone: .warning
+                    )
+                }
+                if viewModel.isCurrentDayAway || viewModel.isEntireWeekAway {
+                    pausedDayState(session: viewModel.session)
+                } else {
+                    TodayFocusView(
+                        plan: viewModel.visiblePlan,
+                        changedSlots: viewModel.changedSlots,
+                        prepAheadMealIds: viewModel.prepAheadMealIds,
+                        widgetSelection: widgetDaySelection,
+                        recipeCache: viewModel.recipeCache,
+                        planWeekStartDate: viewModel.verifiedSessionWeekStart,
+                        isCurrentWeekVerified: viewModel.isCurrentWeekVerified,
+                        awayDayIndices: viewModel.awayDayIndices,
+                        isArchivedPlan: false,
+                        prepDuringVacationMealIds: viewModel.prepDuringVacationMealIds,
+                        onViewSavedPlan: viewSavedPlanAction,
+                        now: Date(),
+                        calendar: planningCalendar,
+                        locale: .current
+                    )
+                }
             }
             .padding(Theme.Spacing.space4)
             .padding(.bottom, Theme.Spacing.space7)
@@ -264,12 +360,7 @@ struct MealPlanView: View {
     private var cacheStatusBanner: some View {
         if viewModel.isShowingCachedData, let snapshot = viewModel.cachedSnapshot {
             VStack(alignment: .leading, spacing: Theme.Spacing.space1) {
-                Label(
-                    viewModel.snapshotIsForCurrentWeek
-                        ? "Saved copy · last verified \(formatted(snapshot.verifiedAt))"
-                        : "Saved week of \(formattedWeek(snapshot.weekStartDate)) · no saved plan for this week",
-                    systemImage: "clock.arrow.circlepath"
-                )
+                Label(cacheStatusText(snapshot), systemImage: "clock.arrow.circlepath")
                 .font(Theme.Font.caption)
                 .foregroundColor(Theme.textSecondary)
 
@@ -287,12 +378,115 @@ struct MealPlanView: View {
             .accessibilityIdentifier("meal-plan-cache-status")
         }
     }
+}
 
-    private func formatted(_ date: Date) -> String {
+extension MealPlanView {
+    fileprivate var planningCalendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = viewModel.planningTimeZone
+        calendar.locale = .current
+        calendar.firstWeekday = 2
+        return calendar
+    }
+
+    fileprivate var viewSavedPlanAction: (() -> Void)? {
+        guard viewModel.session?.isFinalized == true else { return nil }
+        return { isViewingSavedPlan = true }
+    }
+
+    fileprivate func cacheStatusText(_ snapshot: MealPlanCacheSnapshot) -> String {
+        if !viewModel.hasVerifiedWeek {
+            return "Saved plan · week not verified"
+        }
+        if viewModel.snapshotIsForCurrentWeek {
+            return "Saved copy · last verified \(formatted(snapshot.verifiedAt))"
+        }
+        return "Saved week of \(formattedWeek(snapshot.weekStartDate)) · no saved plan for this week"
+    }
+
+    @ViewBuilder
+    fileprivate func pausedDayState(session: MealPlanSession?) -> some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
+            VacationStatusBadge(
+                text: VacationMealCopy.pausedTitle,
+                systemImage: "pause.circle",
+                tone: .neutral
+            )
+            Text(session?.isFinalized == true
+                ? "Meal planning is paused today. Saved assignments stay unchanged and are not suggested now."
+                : "Meal planning is paused today. Normal meal planning resumes after vacation.")
+                .font(Theme.Font.subheadline)
+                .foregroundColor(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if session?.isFinalized == true {
+                Button(VacationMealCopy.savedPlanButton) {
+                    isViewingSavedPlan = true
+                }
+                .buttonStyle(SecondaryButtonStyle())
+                .frame(maxWidth: .infinity)
+                .accessibilityIdentifier("meal-plan-viewSavedPlan")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(Theme.Spacing.space4)
+        .background(Theme.Background.surface)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.lg, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.CornerRadius.lg, style: .continuous)
+                .stroke(Theme.strokeSubtle, lineWidth: 1)
+        )
+        .accessibilityIdentifier("meal-plan-paused-today")
+    }
+
+    @ViewBuilder
+    fileprivate func pausedWeekState(session: MealPlanSession?) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
+                VacationStatusBadge(
+                    text: VacationMealCopy.allAwayTitle,
+                    systemImage: "pause.circle",
+                    tone: .neutral
+                )
+                Text("No meals will be suggested for away dates. Normal meal planning resumes after vacation.")
+                    .font(Theme.Font.subheadline)
+                    .foregroundColor(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if session?.isFinalized == true {
+                    Button(VacationMealCopy.savedPlanButton) {
+                        isViewingSavedPlan = true
+                    }
+                    .buttonStyle(SecondaryButtonStyle())
+                    .frame(maxWidth: .infinity)
+                    .accessibilityIdentifier("meal-plan-viewSavedPlan")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(Theme.Spacing.space5)
+        }
+        .accessibilityIdentifier("meal-plan-paused-week")
+    }
+
+    fileprivate var archivedPlanHeader: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.space2) {
+            VacationStatusBadge(
+                text: VacationMealCopy.savedPlanLabel,
+                systemImage: "archivebox",
+                tone: .neutral
+            )
+            Button("Hide saved plan") {
+                isViewingSavedPlan = false
+            }
+            .buttonStyle(SecondaryButtonStyle())
+            .accessibilityIdentifier("meal-plan-hideSavedPlan")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    fileprivate func formatted(_ date: Date) -> String {
         DateFormatter.localizedString(from: date, dateStyle: .medium, timeStyle: .short)
     }
 
-    private func formattedWeek(_ date: String?) -> String {
+    fileprivate func formattedWeek(_ date: String?) -> String {
         guard let date, MealPlanWeekDate.isValidMonday(date) else { return "an earlier week" }
         let formatter = DateFormatter()
         formatter.calendar = Calendar(identifier: .gregorian)
@@ -307,7 +501,7 @@ struct MealPlanView: View {
     // MARK: - Finalized Badge
 
     @ViewBuilder
-    private var finalizedBadge: some View {
+    fileprivate var finalizedBadge: some View {
         HStack(spacing: Theme.Spacing.space2) {
             Image(systemName: "checkmark.seal.fill")
                 .font(.system(.caption))
@@ -328,10 +522,8 @@ struct MealPlanView: View {
 
     // MARK: - New Plan Button
 
-    @State private var showNewPlanConfirmation = false
-
     @ViewBuilder
-    private var newPlanButton: some View {
+    fileprivate var newPlanButton: some View {
         Button(action: {
             showNewPlanConfirmation = true
         }, label: {
@@ -353,7 +545,7 @@ struct MealPlanView: View {
         }
     }
 
-    private func applyMealPlanWidgetRoute(_ delivery: MealPlanWidgetRouteDelivery) {
+    fileprivate func applyMealPlanWidgetRoute(_ delivery: MealPlanWidgetRouteDelivery) {
         widgetDaySelection = MealPlanDaySelection(
             deliveryId: delivery.id,
             dayIndex: delivery.selectedDayIndex(in: viewModel.session),
@@ -365,14 +557,14 @@ struct MealPlanView: View {
 
 #Preview("Meal Plan - Empty") {
     MealPlanView(apiClient: MockAPIClient.empty)
-        .environmentObject(AppState())
+        .environmentObject(AppState(vacationViewModel: VacationViewModel(apiClient: MockAPIClient.empty)))
         .preferredColorScheme(.light)
         .background(AppBackground().ignoresSafeArea())
 }
 
 #Preview("Meal Plan - With Session") {
     MealPlanView(apiClient: MockAPIClient())
-        .environmentObject(AppState())
+        .environmentObject(AppState(vacationViewModel: VacationViewModel(apiClient: MockAPIClient())))
         .preferredColorScheme(.light)
         .background(AppBackground().ignoresSafeArea())
 }

@@ -13,6 +13,11 @@ import {
 } from '../repositories/index.js';
 import { MesocycleService } from './mesocycle.service.js';
 import { getFirestoreDb } from '../firebase.js';
+import {
+  offsetCalendarDay,
+  readVacationSnapshot,
+  trainingPauseForDate,
+} from './vacation.service.js';
 import type {
   LiftingWorkoutSummary,
   LiftingScheduleContext,
@@ -119,16 +124,11 @@ export async function buildLiftingContext(timezoneOffset: number): Promise<Lifti
 export async function buildLiftingSchedule(): Promise<LiftingScheduleContext> {
   const workoutRepo = getWorkoutRepository();
   const planDayRepo = getPlanDayRepository();
+  const vacation = await readVacationSnapshot();
 
-  const now = new Date();
-  const yesterday = new Date(now);
-  yesterday.setDate(now.getDate() - 1);
-  const tomorrow = new Date(now);
-  tomorrow.setDate(now.getDate() + 1);
-
-  const todayStr = formatDate(now);
-  const yesterdayStr = formatDate(yesterday);
-  const tomorrowStr = formatDate(tomorrow);
+  const todayStr = vacation.planningDate;
+  const yesterdayStr = offsetCalendarDay(todayStr, -1);
+  const tomorrowStr = offsetCalendarDay(todayStr, 1);
 
   async function getWorkoutInfo(workout: Workout): Promise<{ name: string; isLowerBody: boolean }> {
     if (workout.plan_day_id) {
@@ -149,7 +149,9 @@ export async function buildLiftingSchedule(): Promise<LiftingScheduleContext> {
 
   const todayWorkouts = await workoutRepo.findByDate(todayStr);
   const todayPlanned = todayWorkouts.filter(
-    (w) => w.status === 'pending' || w.status === 'in_progress'
+    (w) =>
+      w.status === 'in_progress' ||
+      (w.status === 'pending' && trainingPauseForDate(vacation, todayStr) === null)
   );
   let todayResult: LiftingScheduleContext['today'] = { planned: false };
   if (todayPlanned.length > 0 && todayPlanned[0]) {
@@ -158,7 +160,9 @@ export async function buildLiftingSchedule(): Promise<LiftingScheduleContext> {
   }
 
   const tomorrowWorkouts = await workoutRepo.findByDate(tomorrowStr);
-  const tomorrowPlanned = tomorrowWorkouts.filter((w) => w.status === 'pending');
+  const tomorrowPlanned = tomorrowWorkouts.filter(
+    (w) => w.status === 'pending' && trainingPauseForDate(vacation, tomorrowStr) === null
+  );
   let tomorrowResult: LiftingScheduleContext['tomorrow'] = { planned: false };
   if (tomorrowPlanned.length > 0 && tomorrowPlanned[0]) {
     const info = await getWorkoutInfo(tomorrowPlanned[0]);

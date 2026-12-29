@@ -309,6 +309,102 @@ describe('WorkoutRepository', () => {
 
       expect(result).toBeNull();
     });
+
+    it('skips excluded paused pending rows and still prefers an in-progress continuation', async () => {
+      const repository = new WorkoutRepository(mockDb as Firestore);
+      const paused = { mesocycle_id: 'meso-1', plan_day_id: 'pd-1', week_number: 1, scheduled_date: '2024-01-15', status: 'pending', started_at: null, completed_at: null };
+      const eligible = { mesocycle_id: 'meso-1', plan_day_id: 'pd-1', week_number: 2, scheduled_date: '2024-01-22', status: 'pending', started_at: null, completed_at: null };
+      const active = { mesocycle_id: 'meso-1', plan_day_id: 'pd-1', week_number: 3, scheduled_date: '2024-01-29', status: 'in_progress', started_at: '2024-01-29T10:00:00Z', completed_at: null };
+      const pendingQuery = createMockQuery(createMockQuerySnapshot([
+        { id: 'paused', data: paused },
+        { id: 'eligible', data: eligible },
+      ]));
+      const inProgressQuery = createMockQuery(createMockQuerySnapshot([{ id: 'active', data: active }]));
+      (mockCollection.where as ReturnType<typeof vi.fn>)
+        .mockReturnValueOnce(pendingQuery)
+        .mockReturnValueOnce(inProgressQuery);
+
+      const result = await repository.findNextPending({ exclude: (workout) => workout.id === 'paused' });
+
+      expect(result?.id).toBe('active');
+    });
+
+    it('selects the next unpaused pending row when no continuation exists', async () => {
+      const repository = new WorkoutRepository(mockDb as Firestore);
+      const paused = { mesocycle_id: 'meso-1', plan_day_id: 'pd-1', week_number: 1, scheduled_date: '2024-01-15', status: 'pending', started_at: null, completed_at: null };
+      const eligible = { mesocycle_id: 'meso-1', plan_day_id: 'pd-1', week_number: 2, scheduled_date: '2024-01-22', status: 'pending', started_at: null, completed_at: null };
+      const pendingQuery = createMockQuery(createMockQuerySnapshot([
+        { id: 'paused', data: paused },
+        { id: 'eligible', data: eligible },
+      ]));
+      const inProgressQuery = createMockQuery(createMockQuerySnapshot([]));
+      (mockCollection.where as ReturnType<typeof vi.fn>)
+        .mockReturnValueOnce(pendingQuery)
+        .mockReturnValueOnce(inProgressQuery);
+
+      const result = await repository.findNextPending({ exclude: (workout) => workout.id === 'paused' });
+
+      expect(result?.id).toBe('eligible');
+    });
+  });
+
+  describe('startAtomically', () => {
+    it('rechecks through the transaction guard before updating the workout', async () => {
+      const repository = new WorkoutRepository(mockDb as Firestore);
+      const update = vi.fn();
+      const transaction = {
+        get: vi.fn().mockResolvedValue(createMockDoc('workout-1', {
+          mesocycle_id: 'meso-1',
+          plan_day_id: 'pd-1',
+          week_number: 1,
+          scheduled_date: '2024-01-15',
+          status: 'pending',
+          started_at: null,
+          completed_at: null,
+        })),
+        update,
+      };
+      mockDb.runTransaction = vi.fn(async (callback: (tx: typeof transaction) => Promise<unknown>) =>
+        callback(transaction)
+      ) as unknown as Firestore['runTransaction'];
+      const guard = vi.fn().mockResolvedValue(undefined);
+
+      const result = await repository.startAtomically('workout-1', '2024-01-15T10:00:00.000Z', guard);
+
+      expect(guard).toHaveBeenCalledOnce();
+      expect(update).toHaveBeenCalledWith(expect.anything(), {
+        status: 'in_progress',
+        started_at: '2024-01-15T10:00:00.000Z',
+      });
+      expect(result).toMatchObject({ status: 'in_progress', started_at: '2024-01-15T10:00:00.000Z' });
+    });
+
+    it('does not write when the transaction guard rejects a race', async () => {
+      const repository = new WorkoutRepository(mockDb as Firestore);
+      const update = vi.fn();
+      const transaction = {
+        get: vi.fn().mockResolvedValue(createMockDoc('workout-1', {
+          mesocycle_id: 'meso-1',
+          plan_day_id: 'pd-1',
+          week_number: 1,
+          scheduled_date: '2024-01-15',
+          status: 'pending',
+          started_at: null,
+          completed_at: null,
+        })),
+        update,
+      };
+      mockDb.runTransaction = vi.fn(async (callback: (tx: typeof transaction) => Promise<unknown>) =>
+        callback(transaction)
+      ) as unknown as Firestore['runTransaction'];
+
+      await expect(
+        repository.startAtomically('workout-1', '2024-01-15T10:00:00.000Z', async () => {
+          throw new Error('policy changed');
+        })
+      ).rejects.toThrow('policy changed');
+      expect(update).not.toHaveBeenCalled();
+    });
   });
 
   describe('findAll', () => {

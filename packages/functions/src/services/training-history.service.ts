@@ -25,11 +25,16 @@ import {
   offsetDay,
   matchRides,
 } from './training.service.js';
+import {
+  planningDateInZone,
+  readVacationProjectionContext,
+} from './vacation.service.js';
 
 const owner = 'default-user';
 async function rideData(
   db: Firestore,
-  user: string
+  user: string,
+  timeZone?: string
 ): Promise<{ plans: TrainingPlan[]; sessions: Session[] }> {
   const [history, stored, rides] = await Promise.all([
     new TrainingRepository(db).history(user),
@@ -65,7 +70,7 @@ async function rideData(
       id,
       kind: 'ride',
       name: r.name ?? 'Ride',
-      date: dayAt(new Date(r.date)),
+      date: dayAt(new Date(r.date), timeZone),
       time: r.date,
       minutes: r.durationMinutes,
     });
@@ -103,9 +108,18 @@ export async function autoLink(
   user: string,
   events: IntervalsPlannedRide[]
 ): Promise<IntervalsPlannedRide[]> {
-  if (!events.some((e) => e.date <= dayAt(new Date()))) return events;
-  const { plans, sessions } = await rideData(getFirestoreDb(), user);
-  const matches = matchRides(plans, sessions);
+  const now = new Date();
+  const db = getFirestoreDb();
+  const vacation = await readVacationProjectionContext({ db, userId: user, now });
+  const timeZone = vacation.snapshot.planningTimeZone;
+  if (!events.some((e) => e.date <= dayAt(now, timeZone))) return events;
+  const { plans, sessions } = await rideData(db, user, timeZone);
+  const matches = matchRides(
+    plans,
+    sessions,
+    vacation.snapshot,
+    vacation.activatedAtByWindow
+  );
   return events.map((event) => {
     const activity = matches.get(event.providerId);
     return activity === undefined
@@ -116,7 +130,8 @@ export async function autoLink(
 
 async function recovery(
   db: Firestore,
-  range: { from: string; to: string }
+  range: { from: string; to: string },
+  timeZone?: string
 ): Promise<Session[]> {
   const bounds = [offsetDay(range.from, -1), offsetDay(range.to, 1)] as const;
   const [stretches, meditations] = await Promise.all([
@@ -130,7 +145,7 @@ async function recovery(
         kind: 'stretch',
         name: 'Stretching',
         time: x.completedAt,
-        date: dayAt(new Date(x.completedAt)),
+        date: dayAt(new Date(x.completedAt), timeZone),
         minutes: Math.round(x.totalDurationSeconds / 60),
       })
     ),
@@ -140,7 +155,7 @@ async function recovery(
         kind: 'meditation',
         name: 'Meditation',
         time: x.completedAt,
-        date: dayAt(new Date(x.completedAt)),
+        date: dayAt(new Date(x.completedAt), timeZone),
         minutes: Math.round(x.actualDurationSeconds / 60),
       })
     ),
@@ -153,20 +168,22 @@ export async function readTraining(range?: {
 }): Promise<TrainingHistory> {
   const db = getFirestoreDb();
   const now = new Date();
+  const vacation = await readVacationProjectionContext({ db, userId: owner, now });
+  const timeZone = vacation.snapshot.planningTimeZone;
   const [workouts, cycles, days, { plans, sessions }, verifiedThrough, other] =
     await Promise.all([
       new WorkoutRepository(db).findAll(),
       new MesocycleRepository(db).findAll(),
       new PlanDayRepository(db).findAll(),
-      rideData(db, owner),
+      rideData(db, owner, timeZone),
       new TrainingRepository(db).verifiedThrough(),
-      range ? recovery(db, range) : [],
+      range ? recovery(db, range, timeZone) : [],
     ]);
   const names = new Map(days.map((d) => [d.id, d.name]));
   const cancelled = new Map(
     cycles
       .filter((c) => c.status === 'cancelled')
-      .map((c) => [c.id, dayAt(new Date(c.updated_at))])
+      .map((c) => [c.id, dayAt(new Date(c.updated_at), timeZone)])
   );
   for (const w of workouts) {
     const stop = cancelled.get(w.mesocycle_id);
@@ -177,6 +194,7 @@ export async function readTraining(range?: {
       name: w.plan_day_snapshot?.name ?? names.get(w.plan_day_id) ?? 'Lift',
       date: w.scheduled_date.slice(0, 10),
       skipped: w.status === 'skipped',
+      ...(w.started_at === null ? {} : { startedAt: w.started_at }),
     };
     plans.push(plan);
     if (w.status !== 'completed') continue;
@@ -191,15 +209,18 @@ export async function readTraining(range?: {
       name: plan.name,
       time: time ?? undefined,
       minutes,
-      date: time ? dayAt(new Date(time)) : plan.date,
+      date: time ? dayAt(new Date(time), timeZone) : plan.date,
     });
   }
   const history = calculateTraining({
     plans,
     sessions,
-    today: dayAt(now),
-    closedThrough: deadline(now),
+    today: planningDateInZone(now, timeZone),
+    closedThrough: deadline(now, timeZone),
     verifiedThrough,
+    vacation: vacation.snapshot,
+    vacationActivations: vacation.activatedAtByWindow,
+    timeZone,
   });
   for (const item of other)
     history.entries.push({

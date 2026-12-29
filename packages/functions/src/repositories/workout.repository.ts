@@ -1,6 +1,6 @@
 import { ConflictError, NotFoundError } from '../types/errors.js';
 import { planDaySnapshotSchema } from '../schemas/workout.schema.js';
-import type { Firestore } from 'firebase-admin/firestore';
+import type { Firestore, Transaction } from 'firebase-admin/firestore';
 import type {
   Workout,
   CreateWorkoutDTO,
@@ -142,6 +142,21 @@ export class WorkoutRepository extends BaseRepository<
     });
   }
 
+  async startAtomically(
+    id: string,
+    startedAt: string,
+    guard: (transaction: Transaction, workout: Workout) => Promise<void>
+  ): Promise<Workout> {
+    const ref = this.collection.doc(id);
+    return this.db.runTransaction(async (transaction) => {
+      const workout = this.docToEntity(await transaction.get(ref));
+      if (workout === null) throw new NotFoundError('Workout', id);
+      await guard(transaction, workout);
+      transaction.update(ref, { status: 'in_progress', started_at: startedAt });
+      return { ...workout, status: 'in_progress', started_at: startedAt };
+    });
+  }
+
   async findByMesocycleId(mesocycleId: string): Promise<Workout[]> {
     const snapshot = await this.collection
       .where('mesocycle_id', '==', mesocycleId)
@@ -236,11 +251,13 @@ export class WorkoutRepository extends BaseRepository<
     return this.parseEntity(doc.id, data);
   }
 
-  async findNextPending(): Promise<Workout | null> {
+  async findNextPending(
+    options: { exclude?: (workout: Workout) => boolean } = {}
+  ): Promise<Workout | null> {
     const pendingSnapshot = await this.collection
       .where('status', '==', 'pending')
       .orderBy('scheduled_date')
-      .limit(1)
+      .limit(100)
       .get();
 
     const inProgressSnapshot = await this.collection
@@ -249,40 +266,31 @@ export class WorkoutRepository extends BaseRepository<
       .limit(1)
       .get();
 
-    const candidates: Workout[] = [];
-
-    if (!pendingSnapshot.empty) {
-      const doc = pendingSnapshot.docs[0];
-      if (doc !== undefined) {
-        const data = doc.data();
-        if (isRecord(data)) {
-          const parsed = this.parseEntity(doc.id, data);
-          if (parsed !== null) {
-            candidates.push(parsed);
-          }
-        }
+    let pending: Workout | null = null;
+    for (const doc of pendingSnapshot.docs) {
+      const data = doc.data();
+      if (!isRecord(data)) continue;
+      const parsed = this.parseEntity(doc.id, data);
+      if (parsed !== null && options.exclude?.(parsed) !== true) {
+        pending = parsed;
+        break;
       }
     }
+
+    let inProgress: Workout | null = null;
 
     if (!inProgressSnapshot.empty) {
       const doc = inProgressSnapshot.docs[0];
       if (doc !== undefined) {
         const data = doc.data();
         if (isRecord(data)) {
-          const parsed = this.parseEntity(doc.id, data);
-          if (parsed !== null) {
-            candidates.push(parsed);
-          }
+          inProgress = this.parseEntity(doc.id, data);
         }
       }
     }
 
-    if (candidates.length === 0) {
-      return null;
-    }
-
-    candidates.sort((a, b) => a.scheduled_date.localeCompare(b.scheduled_date));
-    return candidates[0] ?? null;
+    if (inProgress !== null) return inProgress;
+    return pending;
   }
 
   async findAll(): Promise<Workout[]> {

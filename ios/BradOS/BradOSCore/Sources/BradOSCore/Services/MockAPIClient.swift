@@ -40,6 +40,7 @@ public final class MockAPIClient: APIClientProtocol, @unchecked Sendable {
     public var mockLatestMealPlanSession: MealPlanSession?
     public var mockGenerateResponse: GenerateMealPlanResponse?
     public var mockCritiqueResponse: CritiqueMealPlanResponse?
+    var vacationMockState = MockVacationMockState()
     public var mockHRVHistory: [HRVHistoryEntry] = []
     public var mockRHRHistory: [RHRHistoryEntry] = []
     public var mockSleepHistory: [SleepHistoryEntry] = []

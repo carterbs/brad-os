@@ -61,6 +61,7 @@ export type WorkoutStatus = 'pending' | 'in_progress' | 'completed' | 'skipped';
 
 export interface Workout {
   plan_day_snapshot?: import('../schemas/workout.schema.js').PlanDaySnapshot;
+  vacation_pause?: import('./vacation.js').WorkoutVacationPause;
   duration_weeks?: number;
   id: string;
   mesocycle_id: string;
@@ -262,4 +263,3 @@ export interface Barcode extends BaseEntity {
   color: string;
   sort_order: number;
 }
-

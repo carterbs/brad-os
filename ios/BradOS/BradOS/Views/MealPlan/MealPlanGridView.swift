@@ -5,6 +5,8 @@ import BradOSCore
 struct MealPlanGridView: View {
     let plan: [MealPlanEntry]
     let changedSlots: Set<String>
+    var awayDayIndices: Set<Int> = []
+    var isArchivedPlan = false
 
     private let dayNames = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 
@@ -14,7 +16,9 @@ struct MealPlanGridView: View {
                 DayCard(
                     dayName: dayNames[dayIndex],
                     entries: entriesForDay(dayIndex),
-                    changedSlots: changedSlots
+                    changedSlots: changedSlots,
+                    isAway: awayDayIndices.contains(dayIndex),
+                    isArchivedPlan: isArchivedPlan
                 )
             }
         }
@@ -31,25 +35,50 @@ private struct DayCard: View {
     let dayName: String
     let entries: [MealPlanEntry]
     let changedSlots: Set<String>
+    let isAway: Bool
+    let isArchivedPlan: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             // Day header
-            Text(dayName)
-                .font(Theme.Font.headline)
-                .foregroundColor(Theme.interactivePrimary)
-                .padding(.horizontal, Theme.Spacing.space4)
-                .padding(.top, Theme.Spacing.space2)
-                .padding(.bottom, Theme.Spacing.space1)
+            HStack(spacing: Theme.Spacing.space2) {
+                Text(dayName)
+                    .font(Theme.Font.headline)
+                    .foregroundColor(isAway ? Theme.textSecondary : Theme.interactivePrimary)
+
+                if isAway {
+                    Label("Away", systemImage: "pause.circle")
+                        .font(Theme.Font.badge)
+                        .foregroundColor(Theme.textSecondary)
+                }
+
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, Theme.Spacing.space4)
+            .padding(.top, Theme.Spacing.space2)
+            .padding(.bottom, Theme.Spacing.space1)
 
             // Meal rows
-            if entries.isEmpty {
+            if isAway && !isArchivedPlan {
+                Text(VacationMealCopy.pausedTitle)
+                    .font(Theme.Font.subheadline)
+                    .foregroundColor(Theme.textSecondary)
+                    .padding(.horizontal, Theme.Spacing.space4)
+                    .padding(.vertical, Theme.Spacing.space3)
+            } else if entries.isEmpty {
                 Text("No meals planned")
                     .font(Theme.Font.caption)
                     .foregroundColor(Theme.textSecondary)
                     .padding(.horizontal, Theme.Spacing.space4)
                     .padding(.vertical, Theme.Spacing.space2)
             } else {
+                if isAway {
+                    Text(VacationMealCopy.savedPlanLabel)
+                        .font(Theme.Font.caption)
+                        .foregroundColor(Theme.textSecondary)
+                        .padding(.horizontal, Theme.Spacing.space4)
+                        .padding(.vertical, Theme.Spacing.space2)
+                }
                 ForEach(entries) { entry in
                     MealRow(entry: entry, isHighlighted: changedSlots.contains(entry.id))
                 }

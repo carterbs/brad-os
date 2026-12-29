@@ -33,6 +33,17 @@ vi.mock('./repositories/meal.repository.js', () => ({
   MealRepository: vi.fn(() => mealRepository),
 }));
 
+vi.mock('./services/vacation.service.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./services/vacation.service.js')>()),
+  readVacationSnapshot: vi.fn(async () => ({
+    revision: 0,
+    planningDate: '2026-09-21',
+    planningTimeZone: 'America/New_York',
+    verifiedAt: '2026-09-21T12:00:00.000Z',
+    windows: [],
+  })),
+}));
+
 vi.mock('./repositories/mealplan-session.repository.js', () => ({
   MealPlanSessionRepository: vi.fn(() => mealPlanSessionRepository),
 }));

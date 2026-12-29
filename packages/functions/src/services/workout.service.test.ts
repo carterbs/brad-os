@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { Firestore } from 'firebase-admin/firestore';
+import type { VacationSnapshot } from '../types/vacation.js';
 import { WorkoutService } from './workout.service.js';
 import { WorkoutRepository } from '../repositories/workout.repository.js';
 import { WorkoutSetRepository } from '../repositories/workout-set.repository.js';
@@ -33,6 +34,10 @@ describe('WorkoutService', () => {
   let mockPlanDayRepo: ReturnType<typeof createMockPlanDayRepository>;
   let mockPlanDayExerciseRepo: ReturnType<typeof createMockPlanDayExerciseRepository>;
   let mockExerciseRepo: ReturnType<typeof createMockExerciseRepository>;
+  let currentVacation: VacationSnapshot;
+  let readVacation: () => Promise<VacationSnapshot>;
+  let vacationReads = 0;
+  const fixedNow = new Date('2026-12-24T15:00:00.000Z');
 
   // Shared default overrides matching original inline factory/fixture defaults
   const workoutDefaults = {
@@ -90,6 +95,18 @@ describe('WorkoutService', () => {
   });
 
   beforeEach(() => {
+    currentVacation = {
+      revision: 0,
+      planningDate: '2026-12-24',
+      planningTimeZone: 'America/New_York',
+      verifiedAt: fixedNow.toISOString(),
+      windows: [],
+    };
+    vacationReads = 0;
+    readVacation = async () => {
+      vacationReads += 1;
+      return currentVacation;
+    };
 
     mockWorkoutRepo = createMockWorkoutRepository();
     mockWorkoutSetRepo = createMockWorkoutSetRepository();
@@ -104,7 +121,10 @@ describe('WorkoutService', () => {
     vi.mocked(PlanDayExerciseRepository).mockImplementation(() => mockPlanDayExerciseRepo as unknown as PlanDayExerciseRepository);
     vi.mocked(ExerciseRepository).mockImplementation(() => mockExerciseRepo as unknown as ExerciseRepository);
 
-    service = new WorkoutService({} as Firestore);
+    service = new WorkoutService({} as Firestore, {
+      now: () => fixedNow,
+      readVacation,
+    });
   });
 
   describe('getById', () => {
@@ -247,6 +267,52 @@ describe('WorkoutService', () => {
       expect(result?.id).toBe('workout-in-progress');
       expect(result?.status).toBe('in_progress');
       expect(mockWorkoutRepo.findByDate).not.toHaveBeenCalled();
+      expect(vacationReads).toBe(0);
+    });
+
+    it('excludes paused pending work from the default today selection', async () => {
+      const pausedWorkout = createWorkout({ ...workoutDefaults, id: 'paused-today', scheduled_date: '2026-12-24' });
+      currentVacation = {
+        ...currentVacation,
+        revision: 4,
+        windows: [
+          {
+            id: 'vacation-1',
+            startDate: '2026-12-24',
+            lastAwayDate: '2026-12-26',
+            scopes: ['training'],
+          },
+        ],
+      };
+      mockWorkoutRepo.findByStatus.mockResolvedValue([]);
+      mockWorkoutRepo.findByDate.mockResolvedValue([pausedWorkout]);
+
+      const result = await service.getTodaysWorkout('2026-12-24');
+
+      expect(result).toBeNull();
+      expect(mockWorkoutRepo.findByDate).not.toHaveBeenCalled();
+    });
+
+    it('uses the verified planning date instead of a client local date while a policy exists', async () => {
+      currentVacation = {
+        ...currentVacation,
+        revision: 5,
+        planningDate: '2026-12-24',
+        windows: [
+          {
+            id: 'vacation-5',
+            startDate: '2026-12-24',
+            lastAwayDate: '2026-12-26',
+            scopes: ['training'],
+          },
+        ],
+      };
+      mockWorkoutRepo.findByStatus.mockResolvedValue([]);
+
+      const result = await service.getTodaysWorkout('2026-12-27');
+
+      expect(result).toBeNull();
+      expect(mockWorkoutRepo.findByDate).not.toHaveBeenCalled();
     });
   });
 
@@ -263,6 +329,38 @@ describe('WorkoutService', () => {
       const result = await service.getScheduledWorkouts('2026-12-24', '2026-12-25');
 
       expect(result.map(({ id }) => id)).toEqual(['today', 'tomorrow']);
+    });
+
+    it('keeps paused pending candidates visible with explicit pause metadata', async () => {
+      const paused = createWorkout({ ...workoutDefaults, id: 'paused', scheduled_date: '2026-12-24' });
+      currentVacation = {
+        ...currentVacation,
+        revision: 5,
+        windows: [
+          {
+            id: 'vacation-2',
+            startDate: '2026-12-24',
+            lastAwayDate: '2026-12-26',
+            scopes: ['training'],
+          },
+        ],
+      };
+      mockWorkoutRepo.findByStatus
+        .mockResolvedValueOnce([paused])
+        .mockResolvedValueOnce([]);
+
+      const result = await service.getScheduledWorkouts('2026-12-24', '2026-12-26');
+
+      expect(result).toHaveLength(1);
+      expect(result[0]).toMatchObject({
+        id: 'paused',
+        status: 'pending',
+        vacation_pause: {
+          windowId: 'vacation-2',
+          revision: 5,
+          scope: 'training',
+        },
+      });
     });
 
     it('rejects impossible schedule boundaries', async () => {
@@ -320,15 +418,16 @@ describe('WorkoutService', () => {
       mockWorkoutRepo.findById.mockResolvedValue(workout);
       mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue([]);
       mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([]);
-      mockWorkoutRepo.update.mockResolvedValue(updatedWorkout);
+      mockWorkoutRepo.startAtomically.mockResolvedValue(updatedWorkout);
 
       const result = await service.start('workout-1');
 
       expect(result.status).toBe('in_progress');
-      expect(mockWorkoutRepo.update).toHaveBeenCalledWith('workout-1', expect.objectContaining({
-        status: 'in_progress',
-        started_at: expect.any(String) as unknown as string,
-      }));
+      expect(mockWorkoutRepo.startAtomically).toHaveBeenCalledWith(
+        'workout-1',
+        expect.any(String) as unknown as string,
+        expect.any(Function) as unknown as () => Promise<void>
+      );
     });
 
     it('should set started_at timestamp when starting', async () => {
@@ -342,17 +441,15 @@ describe('WorkoutService', () => {
       mockWorkoutRepo.findById.mockResolvedValue(workout);
       mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue([]);
       mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([]);
-      mockWorkoutRepo.update.mockResolvedValue(updatedWorkout);
+      mockWorkoutRepo.startAtomically.mockResolvedValue(updatedWorkout);
 
       await service.start('workout-1');
 
-      const updateCalls = mockWorkoutRepo.update.mock.calls as [string, { started_at?: string }][];
+      const updateCalls = mockWorkoutRepo.startAtomically.mock.calls as [string, string, () => Promise<void>][];
       expect(updateCalls.length).toBeGreaterThan(0);
       const firstCall = updateCalls[0];
       if (!firstCall) throw new Error('Expected first call');
-      const updateData = firstCall[1];
-      expect(updateData).toHaveProperty('started_at');
-      expect(typeof updateData.started_at).toBe('string');
+      expect(typeof firstCall[1]).toBe('string');
     });
 
     it('should apply dynamic progression to pending sets', async () => {
@@ -386,12 +483,12 @@ describe('WorkoutService', () => {
         .mockResolvedValueOnce(currentSets);
       mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([mockPlanDayExercise]);
       mockExerciseRepo.findById.mockResolvedValue(mockExercise);
-      mockWorkoutRepo.update.mockResolvedValue(updatedWorkout);
+      mockWorkoutRepo.startAtomically.mockResolvedValue(updatedWorkout);
       mockWorkoutSetRepo.update.mockResolvedValue(currentSets[0]);
 
       await service.start('workout-1');
 
-      expect(mockWorkoutRepo.update).toHaveBeenCalled();
+      expect(mockWorkoutRepo.startAtomically).toHaveBeenCalled();
     });
 
     it('should throw error if update fails', async () => {
@@ -400,11 +497,93 @@ describe('WorkoutService', () => {
       mockWorkoutRepo.findById.mockResolvedValue(workout);
       mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue([]);
       mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([]);
-      mockWorkoutRepo.update.mockResolvedValue(null);
+      mockWorkoutRepo.startAtomically.mockResolvedValue(null);
 
       await expect(service.start('workout-1')).rejects.toThrow(
         'Failed to update workout with id workout-1'
       );
+    });
+
+    it('requires explicit opt-in for an exact paused workout on the planning date', async () => {
+      const pausedWorkout = createWorkout({
+        ...workoutDefaults,
+        scheduled_date: '2026-12-24',
+      });
+      currentVacation = {
+        ...currentVacation,
+        revision: 7,
+        windows: [
+          { id: 'vacation-3', startDate: '2026-12-24', lastAwayDate: '2026-12-26', scopes: ['training'] },
+        ],
+      };
+      mockWorkoutRepo.findById.mockResolvedValue(pausedWorkout);
+
+      await expect(service.start('workout-1')).rejects.toMatchObject({
+        statusCode: 409,
+        details: { currentRevision: 7 },
+      });
+      expect(mockWorkoutRepo.startAtomically).not.toHaveBeenCalled();
+
+      mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue([]);
+      mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([]);
+      mockWorkoutRepo.startAtomically.mockResolvedValue({
+        ...pausedWorkout,
+        status: 'in_progress',
+        started_at: fixedNow.toISOString(),
+      });
+      const result = await service.start('workout-1', {
+        allowPaused: true,
+        expectedVacationRevision: 7,
+      });
+      expect(result.status).toBe('in_progress');
+      expect(mockWorkoutRepo.startAtomically).toHaveBeenCalledOnce();
+    });
+
+    it('rejects starting a future workout even with paused opt-in', async () => {
+      const futureWorkout = createWorkout({ ...workoutDefaults, scheduled_date: '2026-12-25' });
+      currentVacation = {
+        ...currentVacation,
+        revision: 2,
+        windows: [
+          { id: 'vacation-4', startDate: '2026-12-25', lastAwayDate: '2026-12-27', scopes: ['training'] },
+        ],
+      };
+      mockWorkoutRepo.findById.mockResolvedValue(futureWorkout);
+
+      await expect(service.start('workout-1', { allowPaused: true })).rejects.toMatchObject({
+        statusCode: 409,
+      });
+      expect(mockWorkoutRepo.startAtomically).not.toHaveBeenCalled();
+    });
+
+    it('rechecks the vacation revision inside the start transaction', async () => {
+      const workout = createWorkout({ ...workoutDefaults, scheduled_date: '2026-12-24' });
+      mockWorkoutRepo.findById.mockResolvedValue(workout);
+      mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue([]);
+      mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([]);
+      mockWorkoutRepo.startAtomically.mockImplementation(
+        async (
+          _id: string,
+          _startedAt: string,
+          guard: (transaction: unknown, current: typeof workout) => Promise<void>
+        ) => {
+          currentVacation = {
+            ...currentVacation,
+            revision: 8,
+            windows: [
+              { id: 'vacation-race', startDate: '2026-12-24', lastAwayDate: '2026-12-25', scopes: ['training'] },
+            ],
+          };
+          await guard({}, workout);
+          return workout;
+        }
+      );
+
+      await expect(service.start('workout-1')).rejects.toMatchObject({
+        statusCode: 409,
+        details: { currentRevision: 8 },
+      });
+      expect(mockWorkoutRepo.startAtomically).toHaveBeenCalledOnce();
     });
   });
 

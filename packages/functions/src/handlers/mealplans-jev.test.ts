@@ -150,6 +150,16 @@ vi.mock('../services/mealplan-recency.service.js', () => ({
   reconcileMealLastPlannedForPlanChange: vi.fn(),
 }));
 
+vi.mock('../services/vacation.service.js', async () => {
+  const actual = await vi.importActual<
+    typeof import('../services/vacation.service.js')
+  >('../services/vacation.service.js');
+  return {
+    ...actual,
+    readVacationSnapshot: vi.fn(),
+  };
+});
+
 import { mealplansApp } from './mealplans.js';
 import {
   getUniquePlannedMealIds,
@@ -157,6 +167,7 @@ import {
   reconcileMealLastPlanned,
   reconcileMealLastPlannedForPlanChange,
 } from '../services/mealplan-recency.service.js';
+import { readVacationSnapshot } from '../services/vacation.service.js';
 
 const mockGetUniquePlannedMealIds = vi.mocked(getUniquePlannedMealIds);
 const mockMarkPlanMealsLastPlanned = vi.mocked(markPlanMealsLastPlanned);
@@ -164,6 +175,7 @@ const mockReconcileMealLastPlanned = vi.mocked(reconcileMealLastPlanned);
 const mockReconcileMealLastPlannedForPlanChange = vi.mocked(
   reconcileMealLastPlannedForPlanChange
 );
+const mockReadVacationSnapshot = vi.mocked(readVacationSnapshot);
 const mockFetch = vi.fn();
 
 let persistedSession = createDraftSession();
@@ -183,6 +195,13 @@ function expectNoUnrelatedMealPlanCalls(): void {
 describe('mealplans Jev API flow', () => {
   beforeEach(() => {
     mockFetch.mockReset();
+    mockReadVacationSnapshot.mockResolvedValue({
+      revision: 0,
+      planningDate: '2026-09-21',
+      planningTimeZone: 'America/New_York',
+      verifiedAt: '2026-09-21T12:00:00.000Z',
+      windows: [],
+    });
     persistedSession = createDraftSession();
     mockSessionRepo.findById.mockImplementation(
       (id: string): Promise<MealPlanSession | null> =>
@@ -251,7 +270,15 @@ describe('mealplans Jev API flow', () => {
     const getResponse = await request(mealplansApp).get('/session-jev');
     const getBody = getResponse.body as ApiResponse<MealPlanSession>;
     expect(getResponse.status).toBe(200);
-    expect(getBody).toEqual({ success: true, data: { ...persistedSession, feature_flags: { adult_breakfast_enabled: false } } });
+    expect(getBody).toEqual({
+      success: true,
+      data: {
+        ...persistedSession,
+        feature_flags: { adult_breakfast_enabled: false },
+        policy_revision: 0,
+        away_day_indices: [],
+      },
+    });
     expect(persistedSession.is_finalized).toBe(false);
     expect(persistedSession.history).toHaveLength(2);
 

@@ -65,6 +65,12 @@ pub struct MealPlanEntry {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MealPlanSession {
     pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub week_start: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy_revision: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub away_day_indices: Option<Vec<u8>>,
     pub plan: Vec<MealPlanEntry>,
     pub meals_snapshot: Vec<Meal>,
     pub history: Vec<ConversationMessage>,
@@ -103,6 +109,12 @@ pub struct CritiqueResult {
     pub errors: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outcome: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub week_start: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy_revision: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub away_day_indices: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -113,6 +125,12 @@ pub struct ReviseResult {
     pub errors: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outcome: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub week_start: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy_revision: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub away_day_indices: Option<Vec<u8>>,
     pub recency_reconciled: bool,
 }
 
@@ -120,11 +138,23 @@ pub struct ReviseResult {
 pub struct GenerateResult {
     pub session_id: String,
     pub plan: Vec<MealPlanEntry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub week_start: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy_revision: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub away_day_indices: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FinalizeResult {
     pub finalized: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub week_start: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy_revision: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub away_day_indices: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

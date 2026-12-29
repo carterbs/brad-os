@@ -1,6 +1,11 @@
 import { z } from 'zod';
+import { mealPlanWeekStartSchema } from './mealplan-week.schema.js';
+
+export * from './mealplan-week.schema.js';
+
 const mealTypeSchema = z.enum(['breakfast', 'lunch', 'dinner']);
 export const mealTrackSchema = z.enum(['family', 'adult']);
+const policyRevisionSchema = z.number().int().nonnegative();
 
 export const mealPlanEntrySchema = z.object({
   day_index: z.number().int().min(0).max(6),
@@ -48,6 +53,8 @@ const mealSchema = z.object({
 
 export const mealPlanSessionSchema = z.object({
   id: z.string(),
+  week_start: mealPlanWeekStartSchema.optional(),
+  policy_revision: policyRevisionSchema.optional(),
   plan: z.array(mealPlanEntrySchema),
   meals_snapshot: z.array(mealSchema),
   history: z.array(conversationMessageSchema),
@@ -57,6 +64,8 @@ export const mealPlanSessionSchema = z.object({
 }).strict();
 
 export const createMealPlanSessionSchema = z.object({
+  week_start: mealPlanWeekStartSchema.optional(),
+  policy_revision: policyRevisionSchema.optional(),
   plan: z.array(mealPlanEntrySchema),
   meals_snapshot: z.array(mealSchema),
   history: z.array(conversationMessageSchema),
@@ -78,7 +87,31 @@ export const applyOperationsResultSchema = z.object({
 export const critiqueInputSchema = z.object({
   critique: z.string().min(1).max(2000),
   context: critiqueContextSchema.optional(),
+  policy_revision: policyRevisionSchema.optional(),
 }).strict();
+
+export const generateMealPlanInputSchema = z
+  .object({
+    week_start: mealPlanWeekStartSchema.optional(),
+    policy_revision: policyRevisionSchema.optional(),
+  })
+  .strict()
+  .optional()
+  .default({});
+
+export const mealPlanSessionQuerySchema = z
+  .object({
+    week_start: mealPlanWeekStartSchema.optional(),
+  })
+  .strict();
+
+export const finalizeMealPlanInputSchema = z
+  .object({
+    policy_revision: policyRevisionSchema.optional(),
+  })
+  .strict()
+  .optional()
+  .default({});
 
 export const critiqueOutcomeSchema = z.enum([
   'applied',
@@ -87,6 +120,7 @@ export const critiqueOutcomeSchema = z.enum([
   'insufficient_evidence',
   'infeasible',
   'validation_failed',
+  'paused',
 ]);
 
 export const critiqueResponseSchema = z.object({

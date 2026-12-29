@@ -1,7 +1,16 @@
-import { expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import { autoLink, readTraining } from './training-history.service.js';
-const mocks = vi.hoisted(() => ({ history: vi.fn(), rides: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  history: vi.fn(),
+  rides: vi.fn(),
+  workouts: vi.fn(),
+  vacation: vi.fn(),
+}));
 vi.mock('../firebase.js', () => ({ getFirestoreDb: () => ({}) }));
+vi.mock('./vacation.service.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./vacation.service.js')>();
+  return { ...actual, readVacationProjectionContext: mocks.vacation };
+});
 vi.mock('../repositories/training.repository.js', () => ({
   TrainingRepository: class {
     history = mocks.history;
@@ -18,8 +27,11 @@ vi.mock('../repositories/index.js', () => {
     findAll = async () => [];
     findInDateRange = async () => [];
   }
+  class Workouts extends Empty {
+    findAll = mocks.workouts;
+  }
   return {
-    WorkoutRepository: Empty,
+    WorkoutRepository: Workouts,
     MesocycleRepository: Empty,
     PlanDayRepository: Empty,
     StretchSessionRepository: Empty,
@@ -28,6 +40,21 @@ vi.mock('../repositories/index.js', () => {
       findAllByUser = mocks.rides;
     },
   };
+});
+beforeEach(() => {
+  mocks.workouts.mockReset();
+  mocks.workouts.mockResolvedValue([]);
+  mocks.vacation.mockReset();
+  mocks.vacation.mockResolvedValue({
+    snapshot: {
+      revision: 0,
+      planningDate: '2026-12-29',
+      planningTimeZone: 'America/New_York',
+      verifiedAt: '2026-12-29T15:00:00.000Z',
+      windows: [],
+    },
+    activatedAtByWindow: {},
+  });
 });
 it('links a stored ride to exactly the same event on Today and in history', async () => {
   const events = [
@@ -80,4 +107,115 @@ it('credits a repeated Strava ID once, ignores empty recordings and preserves di
     'ride-e',
   ]);
   expect(history.summary.current).toBe(3);
+});
+
+it('projects pending native lifts inside a persisted vacation as paused', async () => {
+  mocks.history.mockResolvedValue([]);
+  mocks.rides.mockResolvedValue([]);
+  mocks.workouts.mockResolvedValue([
+    {
+      id: 'away-lift',
+      mesocycle_id: 'meso',
+      plan_day_id: 'day',
+      week_number: 2,
+      scheduled_date: '2025-06-24',
+      status: 'pending',
+      started_at: null,
+      completed_at: null,
+    },
+  ]);
+  mocks.vacation.mockResolvedValue({
+    snapshot: {
+      revision: 5,
+      planningDate: '2026-12-29',
+      planningTimeZone: 'America/New_York',
+      verifiedAt: '2026-12-29T15:00:00.000Z',
+      windows: [
+        {
+          id: 'vacation-5',
+          startDate: '2025-06-20',
+          lastAwayDate: '2025-06-27',
+          scopes: ['training'],
+        },
+      ],
+    },
+    activatedAtByWindow: { 'vacation-5': '2025-06-20T04:00:00.000Z' },
+  });
+
+  const history = await readTraining();
+  expect(history.entries).toMatchObject([
+    {
+      id: 'plan-lift-away-lift',
+      status: 'paused',
+      credit: 0,
+      adherence: 'excluded',
+      vacationPause: { windowId: 'vacation-5', revision: 5, scope: 'training' },
+    },
+  ]);
+  expect(history.summary).toMatchObject({ paused: 1, pending: 0, percent: null });
+});
+
+it('auto-links eligible unpaused rides before leaving a paused ride unmatched', async () => {
+  mocks.history.mockResolvedValue([
+    { providerId: 'eligible', date: '2025-06-23', title: 'Threshold', activityType: 'Ride' },
+    { providerId: 'paused', date: '2025-06-24', title: 'Threshold', activityType: 'Ride' },
+  ]);
+  mocks.rides.mockResolvedValue([
+    { id: 'local', date: '2025-06-24T15:00:00.000Z', name: 'Threshold', durationMinutes: 45 },
+  ]);
+  mocks.vacation.mockResolvedValue({
+    snapshot: {
+      revision: 2,
+      planningDate: '2026-12-29',
+      planningTimeZone: 'America/New_York',
+      verifiedAt: '2026-12-29T15:00:00.000Z',
+      windows: [
+        {
+          id: 'vacation-2',
+          startDate: '2025-06-24',
+          lastAwayDate: '2025-06-27',
+          scopes: ['training'],
+        },
+      ],
+    },
+    activatedAtByWindow: { 'vacation-2': '2025-06-24T04:00:00.000Z' },
+  });
+
+  const linked = await autoLink('default-user', [
+    { providerId: 'eligible', date: '2025-06-23', title: 'Threshold', activityType: 'Ride' },
+    { providerId: 'paused', date: '2025-06-24', title: 'Threshold', activityType: 'Ride' },
+  ]);
+  expect(linked).toEqual([
+    expect.objectContaining({ providerId: 'eligible', confirmedActivityId: 'local' }),
+    expect.not.objectContaining({ confirmedActivityId: expect.anything() }),
+  ]);
+});
+
+it('derives activity civil dates in the stored planning time zone', async () => {
+  mocks.history.mockResolvedValue([]);
+  mocks.rides.mockResolvedValue([
+    {
+      id: 'late-ride',
+      date: '2026-06-24T05:30:00.000Z',
+      name: 'Late ride',
+      durationMinutes: 30,
+    },
+  ]);
+  mocks.vacation.mockResolvedValue({
+    snapshot: {
+      revision: 3,
+      planningDate: '2026-06-24',
+      planningTimeZone: 'America/Los_Angeles',
+      verifiedAt: '2026-06-24T15:00:00.000Z',
+      windows: [],
+    },
+    activatedAtByWindow: {},
+  });
+
+  const history = await readTraining();
+
+  expect(
+    history.entries.find((entry) => entry.id === 'ride-late-ride')?.date
+  ).toBe('2026-06-23');
+  expect(history.summary.timeZone).toBe('America/Los_Angeles');
 });

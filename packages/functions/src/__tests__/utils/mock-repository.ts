@@ -60,6 +60,7 @@ export interface MockWorkoutRepository extends MockBaseRepository {
   findNextPending: MockFn;
   findCompletedInDateRange: MockFn;
   findByCompletedAtRange: MockFn;
+  startAtomically: MockFn;
 }
 
 export function createMockWorkoutRepository(): MockWorkoutRepository {
@@ -76,6 +77,7 @@ export function createMockWorkoutRepository(): MockWorkoutRepository {
     findNextPending: vi.fn(),
     findCompletedInDateRange: vi.fn(),
     findByCompletedAtRange: vi.fn(),
+    startAtomically: vi.fn(),
   };
 }
 
@@ -313,6 +315,7 @@ export function createMockBarcodeRepository(): MockBarcodeRepository {
 
 export interface MockMealPlanSessionRepository extends MockBaseRepository {
   findLatest: MockFn;
+  findLatestForWeek: MockFn;
   appendHistory: MockFn;
   updatePlan: MockFn;
   applyCritiqueUpdates: MockFn;
@@ -325,6 +328,7 @@ export function createMockMealPlanSessionRepository(): MockMealPlanSessionReposi
     findById: vi.fn(),
     findAll: vi.fn(),
     findLatest: vi.fn(),
+    findLatestForWeek: vi.fn(),
     update: vi.fn(),
     delete: vi.fn(),
     appendHistory: vi.fn(),

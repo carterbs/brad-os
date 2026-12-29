@@ -20,6 +20,7 @@ import { cyclingApp } from './handlers/cycling.js';
 import { stravaWebhookApp } from './handlers/strava-webhook.js';
 import { todayCoachApp } from './handlers/today-coach.js';
 import { healthSyncApp } from './handlers/health-sync.js';
+import { vacationsApp } from './handlers/vacations.js';
 
 export interface ApiRouteMount {
   routePath: string;
@@ -84,6 +85,7 @@ export const API_ROUTE_MOUNTS = [
     handlerFile: 'health-sync',
     app: healthSyncApp,
   },
+  { routePath: 'vacations', handlerFile: 'vacations', app: vacationsApp },
 ] as const satisfies readonly ApiRouteMount[];
 
 export function createApiRouter(): express.Router {

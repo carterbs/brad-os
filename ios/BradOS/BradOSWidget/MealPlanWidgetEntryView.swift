@@ -6,11 +6,30 @@ struct MealPlanWidgetEntryView: View {
     let entry: MealPlanWidgetEntry
 
     var body: some View {
-        if entry.isEmpty {
+        if entry.isMealPlanningPaused {
+            pausedState
+        } else if entry.isEmpty {
             emptyState
         } else {
             mealContent
         }
+    }
+
+    private var pausedState: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "pause.circle.fill")
+                .font(.title2)
+                .foregroundColor(ExtensionThemeColors.highlight)
+            Text("Meal planning paused")
+                .font(.headline)
+                .foregroundColor(ExtensionThemeColors.textPrimary)
+            Text(entry.hasSavedPlan ? "Open Meals to view saved plan" : "Open Meals to plan your week")
+                .font(.caption)
+                .foregroundColor(ExtensionThemeColors.textSecondary)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .widgetURL(destinationURL)
     }
 
     private var mealContent: some View {

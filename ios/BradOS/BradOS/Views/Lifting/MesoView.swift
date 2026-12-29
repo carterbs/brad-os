@@ -5,6 +5,7 @@ import BradOSCore
 struct MesoView: View {
     @Binding var navigationPath: NavigationPath
     @Environment(\.apiClient) private var apiClient
+    @EnvironmentObject private var appState: AppState
 
     // Data state
     @State private var activeMesocycle: Mesocycle?
@@ -46,6 +47,9 @@ struct MesoView: View {
                 .presentationDragIndicator(.visible)
         }
         .task {
+            if appState.vacationViewModel.snapshot == nil {
+                await appState.vacationViewModel.load()
+            }
             await loadMesocycleData()
         }
         .refreshable {
@@ -87,9 +91,15 @@ struct MesoView: View {
             } else if let error = error {
                 errorCard(error)
             } else if let meso = activeMesocycle {
-                ActiveMesocycleCard(mesocycle: meso, navigationPath: $navigationPath, onRefresh: {
-                    Task { await loadMesocycleData() }
-                })
+                ActiveMesocycleCard(
+                    mesocycle: meso,
+                    navigationPath: $navigationPath,
+                    vacationSnapshot: appState.vacationViewModel.snapshot,
+                    planningTimeZone: appState.vacationViewModel.planningTimeZone,
+                    onRefresh: {
+                        Task { await loadMesocycleData() }
+                    }
+                )
             } else {
                 noActiveMesocycleCard
             }
@@ -180,6 +190,8 @@ struct MesoView: View {
 struct ActiveMesocycleCard: View {
     let mesocycle: Mesocycle
     @Binding var navigationPath: NavigationPath
+    let vacationSnapshot: VacationSnapshot?
+    let planningTimeZone: TimeZone
     let onRefresh: () -> Void
     @Environment(\.apiClient) private var apiClient
 
@@ -199,9 +211,19 @@ struct ActiveMesocycleCard: View {
         guard let weeks = mesocycle.weeks else { return nil }
         return weeks.first(where: { week in
             week.workouts.contains(where: {
-                $0.status != .completed && $0.status != .skipped
+                $0.status != .completed
+                    && $0.status != .skipped
+                    && !isVacationPaused($0)
             })
         })?.weekNumber
+    }
+
+    private func isVacationPaused(_ workout: WorkoutSummary) -> Bool {
+        guard let vacationSnapshot, vacationSnapshot.isValid, workout.status == .pending else {
+            return false
+        }
+        let date = VacationDates.planningDate(for: workout.scheduledDate, in: planningTimeZone)
+        return vacationSnapshot.isPaused(on: date, scope: .training)
     }
 
     var body: some View {
@@ -216,6 +238,8 @@ struct ActiveMesocycleCard: View {
                         week: week,
                         isActiveWeek: week.weekNumber == activeWeekNumber,
                         hasInProgressWorkout: hasAnyInProgressWorkout,
+                        vacationSnapshot: vacationSnapshot,
+                        planningTimeZone: planningTimeZone,
                         navigationPath: $navigationPath
                     )
                 }

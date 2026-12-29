@@ -9,8 +9,11 @@ public class DashboardViewModel: ObservableObject {
     private var workoutRequestID = 0
     private var scheduleRequestID = 0
     private var intervalsRequestID = 0
-    private var scheduleWindowStart: String?
-    private static let mealPlanSessionIdKey = "mealPlanSessionId"
+    var vacationRequestID = 0
+    var mealPlanRequestID = 0
+    var scheduleWindowStart: String?
+    var terminalWorkoutStatuses: [String: WorkoutStatus] = [:]
+    static let mealPlanSessionIdKey = "mealPlanSessionId"
 
     // MARK: - Published State
 
@@ -18,9 +21,9 @@ public class DashboardViewModel: ObservableObject {
     @Published public private(set) var activitiesError: APIError?
     @Published public private(set) var isLoadingActivities = false
     @Published public var workout: Workout?
-    @Published public private(set) var scheduledWorkouts: [Workout] = []
+    @Published public internal(set) var scheduledWorkouts: [Workout] = []
     @Published public private(set) var scheduleError: APIError?
-    @Published public private(set) var intervalsPlan: IntervalsPlannedRidesResponse?
+    @Published public internal(set) var intervalsPlan: IntervalsPlannedRidesResponse?
     @Published public private(set) var intervalsPlanError: APIError?
     @Published public private(set) var rideConfirmationError: APIError?
     @Published public var latestStretchSession: StretchSession?
@@ -28,9 +31,20 @@ public class DashboardViewModel: ObservableObject {
     @Published public var todayMeals: [MealPlanEntry] = []
     @Published public var prepAheadMealIds: Set<String> = []
     @Published public var prepAheadMeals: [MealPlanEntry] = []
-    @Published public private(set) var cachedMealPlanSnapshot: MealPlanCacheSnapshot?
-    @Published public private(set) var isShowingCachedMealPlan = false
-    @Published public private(set) var cachedMealPlanIsForCurrentWeek = true
+    @Published public var prepFallsDuringVacationMealIds: Set<String> = []
+    @Published public internal(set) var cachedMealPlanSnapshot: MealPlanCacheSnapshot?
+    @Published public internal(set) var isShowingCachedMealPlan = false
+    @Published public internal(set) var cachedMealPlanIsForCurrentWeek = true
+    @Published public internal(set) var cachedMealPlanWeekIsVerified = false
+    @Published public internal(set) var isTodayMealPlanAway = false
+    @Published public internal(set) var vacationSnapshot: VacationSnapshot?
+    @Published public internal(set) var vacationSnapshotError: APIError?
+    @Published public internal(set) var isShowingCachedVacationSnapshot = false
+    @Published public internal(set) var isVacationSnapshotStale = false
+    @Published public internal(set) var vacationState: VacationState
+    @Published public internal(set) var planningDate: String
+    @Published public internal(set) var planningTimeZone: TimeZone
+    @Published public internal(set) var planningCalendar: Calendar
     @Published public private(set) var todayDate: Date
 
     // Independent loading states for each card
@@ -39,7 +53,7 @@ public class DashboardViewModel: ObservableObject {
     @Published public private(set) var isLoadingIntervalsPlan = false
     @Published public var isLoadingStretch = false
     @Published public var isLoadingMeditation = false
-    @Published public var isLoadingMealPlan = false
+    @Published public internal(set) var isLoadingMealPlan = false
 
     // Combined loading state for pull-to-refresh
     @Published public var isLoading = false
@@ -54,10 +68,11 @@ public class DashboardViewModel: ObservableObject {
 
     // MARK: - Dependencies
 
-    private let featureFlags: MealPlanFeatureFlags
-    private let apiClient: APIClientProtocol
-    private let cacheService: MealPlanCacheServiceProtocol
-    private let userDefaults: UserDefaultsProtocol
+    let featureFlags: MealPlanFeatureFlags
+    let apiClient: APIClientProtocol
+    let cacheService: MealPlanCacheServiceProtocol
+    let vacationCacheService: VacationCacheServiceProtocol?
+    let userDefaults: UserDefaultsProtocol
     public let calendar: Calendar
     public let locale: Locale
 
@@ -70,15 +85,25 @@ public class DashboardViewModel: ObservableObject {
         featureFlags: MealPlanFeatureFlags = .current,
         calendar: Calendar = .current,
         locale: Locale = .current,
-        todayDate: Date = Date()
+        todayDate: Date = Date(),
+        vacationCacheService: VacationCacheServiceProtocol? = nil
     ) {
         self.featureFlags = featureFlags
         self.apiClient = apiClient
         self.cacheService = cacheService
+        self.vacationCacheService = vacationCacheService
         self.userDefaults = userDefaults
         self.calendar = calendar
         self.locale = locale
         self.todayDate = todayDate
+        let initialContext = VacationPlanningContext(instant: todayDate, snapshot: nil, fallbackCalendar: calendar)
+        self.planningDate = initialContext.planningDate
+        self.planningTimeZone = initialContext.planningTimeZone
+        self.planningCalendar = initialContext.planningCalendar
+        self.vacationState = .unknown(
+            planningDate: initialContext.planningDate,
+            planningTimeZone: initialContext.planningTimeZoneIdentifier
+        )
     }
 
     // MARK: - Data Loading
@@ -87,8 +112,10 @@ public class DashboardViewModel: ObservableObject {
     /// Each source keeps an independent loading and failure state.
     public func loadDashboard(date: Date = Date(), forceRefreshIntervals: Bool = false) async {
         todayDate = date
-        let startDate = localDateString(for: date)
-        let endDate = scheduleWindowEnd(for: date)
+        await loadVacationSnapshot()
+        updatePlanningContext(for: date)
+        let startDate = planningDate
+        let endDate = scheduleWindowEndForPlanning(startDate: startDate)
         if scheduleWindowStart != startDate {
             scheduledWorkouts = []
             intervalsPlan = nil
@@ -127,17 +154,17 @@ public class DashboardViewModel: ObservableObject {
     }
 
     public func refreshIntervalsPlan() async {
-        let startDate = localDateString(for: todayDate)
+        let startDate = planningDate
         await loadIntervalsPlannedRides(
             startDate: startDate,
-            endDate: scheduleWindowEnd(for: todayDate),
+            endDate: scheduleWindowEndForPlanning(startDate: startDate),
             forceRefresh: true
         )
     }
 
     public func confirmPlannedRide(providerId: String, activityId: String) async throws {
-        let startDate = localDateString(for: todayDate)
-        let endDate = scheduleWindowEnd(for: todayDate)
+        let startDate = planningDate
+        let endDate = scheduleWindowEndForPlanning(startDate: startDate)
         do {
             let confirmed = try await apiClient.confirmIntervalsPlannedRide(
                 providerId: providerId,
@@ -164,7 +191,7 @@ public class DashboardViewModel: ObservableObject {
 
     /// Refresh just the workout data
     public func refreshWorkout() async {
-        await loadTodaysWorkout(localDate: localDateString(for: todayDate))
+        await loadTodaysWorkout(localDate: planningDate)
     }
 
     /// Refresh just the stretch data
@@ -180,6 +207,7 @@ public class DashboardViewModel: ObservableObject {
     /// Refresh meal plan data, optionally bypassing cache
     public func refreshMealPlan(forceRefresh: Bool = false, date: Date = Date()) async {
         todayDate = date
+        updatePlanningContext(for: date)
         await loadMealPlan(at: date, forceRefresh: forceRefresh)
     }
 
@@ -198,17 +226,12 @@ public class DashboardViewModel: ObservableObject {
         }
         do {
             let data = try await apiClient.getCalendarData(
-                year: calendar.component(.year, from: now),
-                month: calendar.component(.month, from: now),
-                timezoneOffset: calendar.timeZone.secondsFromGMT(for: now) / 60
+                year: planningCalendar.component(.year, from: now),
+                month: planningCalendar.component(.month, from: now),
+                timezoneOffset: planningTimeZone.secondsFromGMT(for: now) / 60
             )
             guard requestID == activitiesRequestID else { return }
-            let formatter = DateFormatter()
-            formatter.calendar = calendar
-            formatter.timeZone = calendar.timeZone
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.dateFormat = "yyyy-MM-dd"
-            todayActivities = (data.days[formatter.string(from: now)]?.activities ?? [])
+            todayActivities = (data.days[planningDate]?.activities ?? [])
                 .sorted { ($0.date, $0.id) < ($1.date, $1.id) }
             activitiesDate = now
             activitiesError = nil
@@ -234,6 +257,13 @@ public class DashboardViewModel: ObservableObject {
         do {
             let loadedWorkout = try await apiClient.getTodaysWorkout(localDate: localDate)
             guard requestID == workoutRequestID else { return }
+            if let loadedWorkout, isTerminalWorkoutStatus(loadedWorkout.status) {
+                terminalWorkoutStatuses[loadedWorkout.id] = loadedWorkout.status
+            }
+            if let loadedWorkout, terminalWorkoutStatuses[loadedWorkout.id] != nil,
+               !isTerminalWorkoutStatus(loadedWorkout.status), loadedWorkout.status != .inProgress {
+                return
+            }
             workout = loadedWorkout
             workoutError = nil
         } catch let apiError as APIError {
@@ -260,9 +290,14 @@ public class DashboardViewModel: ObservableObject {
             guard requestID == scheduleRequestID else { return }
             scheduledWorkouts = loaded
                 .filter { $0.status == .pending || $0.status == .inProgress }
+                .filter { !isTerminalWorkoutStatus($0.status) || $0.status == .inProgress }
+                .filter { terminalWorkoutStatuses[$0.id] == nil || $0.status == .inProgress }
                 .sorted { localDateString(for: $0.scheduledDate) == localDateString(for: $1.scheduledDate)
                     ? $0.id < $1.id
                     : localDateString(for: $0.scheduledDate) < localDateString(for: $1.scheduledDate) }
+            for item in loaded where isTerminalWorkoutStatus(item.status) {
+                terminalWorkoutStatuses[item.id] = item.status
+            }
             scheduleError = nil
         } catch let apiError as APIError {
             guard requestID == scheduleRequestID else { return }
@@ -335,106 +370,17 @@ public class DashboardViewModel: ObservableObject {
         }
     }
 
-    private func loadMealPlan(at now: Date, forceRefresh: Bool = false) async {
-        isLoadingMealPlan = true
-        defer { isLoadingMealPlan = false }
-        let scopeToken = cacheService.currentScopeToken()
-
-        // Check disk cache first
-        if !forceRefresh, let cached = cacheService.getCachedSnapshot(), cached.session.isFinalized,
-           cacheService.isCurrentScope(token: cached.generationToken) {
-            populateMealPlan(from: cached, at: now, isCached: true)
-            return
-        }
-        let currentSnapshot = cachedMealPlanSnapshot ?? (forceRefresh ? cacheService.getCachedSnapshot() : nil)
-        if forceRefresh, let cached = currentSnapshot, cached.session.isFinalized,
-           cacheService.isCurrentScope(token: cached.generationToken) {
-            populateMealPlan(from: cached, at: now, isCached: true)
-        }
-
-        // Fall through to API
-        do {
-            let session = try await apiClient.getLatestMealPlanSession()
-            guard cacheService.isCurrentScope(token: scopeToken) else { return }
-            if let session = session, session.isFinalized {
-                let verifiedAt = Date()
-                let weekStartDate = MealPlanWeekDate.currentWeekStart(for: now, calendar: calendar)
-                let snapshot = MealPlanCacheSnapshot(
-                    session: session,
-                    verifiedAt: verifiedAt,
-                    weekStartDate: weekStartDate,
-                    generationToken: cacheService.currentScopeToken()
-                )
-                cacheService.cache(session, verifiedAt: verifiedAt, weekStartDate: weekStartDate)
-                populateMealPlan(from: snapshot, at: now, isCached: false)
-            } else {
-                clearCurrentWeekMeals()
-                cachedMealPlanSnapshot = nil
-                isShowingCachedMealPlan = false
-            }
-        } catch {
-            guard cacheService.isCurrentScope(token: scopeToken) else { return }
-            // Meal plan loading is best-effort; don't set an error
-            if cachedMealPlanSnapshot == nil {
-                clearCurrentWeekMeals()
-            }
-        }
-    }
-
-    private func populateMealPlan(from snapshot: MealPlanCacheSnapshot, at now: Date, isCached: Bool) {
-        let session = snapshot.session
-        cachedMealPlanSnapshot = snapshot
-        isShowingCachedMealPlan = isCached
-        cachedMealPlanIsForCurrentWeek = snapshot.weekStartDate.map {
-            MealPlanWeekDate.isCurrentWeek($0, at: now, calendar: calendar)
-        } ?? true
-        guard cachedMealPlanIsForCurrentWeek else {
-            clearCurrentWeekMeals()
-            return
-        }
-        let dateContext = MealPlanDateContext(instant: now, calendar: calendar, locale: locale)
-        let todayDayIndex = dateContext.dayIndex
-        let ids = Self.extractPrepAheadIds(from: session)
-        let plan = featureFlags.visibleEntries(in: session.plan)
-        todayMeals = dateContext.visibleEntries(
-            on: todayDayIndex,
-            from: session.plan,
-            featureFlags: featureFlags
-        )
-        prepAheadMealIds = ids
-        prepAheadMeals = plan
-            .filter { $0.dayIndex != todayDayIndex }
-            .filter { entry in
-                guard let mealId = entry.mealId else { return false }
-                return ids.contains(mealId)
-            }
-            .sorted {
-                if $0.dayIndex != $1.dayIndex {
-                    return $0.dayIndex < $1.dayIndex
-                }
-                return $0.slotSortOrder < $1.slotSortOrder
-            }
-    }
-
     /// Clears in-memory Today data after an installation or API-environment reset.
     public func resetMealPlanForScopeChange() {
+        mealPlanRequestID += 1
         cachedMealPlanSnapshot = nil
         isShowingCachedMealPlan = false
         cachedMealPlanIsForCurrentWeek = true
+        cachedMealPlanWeekIsVerified = false
+        isTodayMealPlanAway = false
         clearCurrentWeekMeals()
         userDefaults.removeObject(forKey: Self.mealPlanSessionIdKey)
         isLoadingMealPlan = false
-    }
-
-    private func clearCurrentWeekMeals() {
-        todayMeals = []
-        prepAheadMealIds = []
-        prepAheadMeals = []
-    }
-
-    /// Extract meal IDs that are prep-ahead from a session's meals snapshot
-    private static func extractPrepAheadIds(from session: MealPlanSession) -> Set<String> {
-        Set(session.mealsSnapshot.filter { $0.prepAhead }.map { $0.id })
     }
 
     /// Convert the calendar weekday to the Monday-first meal plan slot index.
@@ -449,9 +395,15 @@ public class DashboardViewModel: ObservableObject {
         guard let workoutId = workout?.id else {
             throw APIError.validation("No workout to start")
         }
+        if let workout, isWorkoutPaused(workout) {
+            throw APIError(code: .conflict, message: "Workout is paused for vacation; confirm Train anyway to start.", statusCode: 409)
+        }
 
         do {
-            workout = try await apiClient.startWorkout(id: workoutId)
+            let started = try await apiClient.startWorkout(id: workoutId)
+            workoutRequestID += 1
+            scheduleRequestID += 1
+            workout = started
         } catch let apiError as APIError {
             error = apiError
             throw apiError
@@ -469,7 +421,11 @@ public class DashboardViewModel: ObservableObject {
         }
 
         do {
-            workout = try await apiClient.skipWorkout(id: workoutId)
+            let skipped = try await apiClient.skipWorkout(id: workoutId)
+            workoutRequestID += 1
+            scheduleRequestID += 1
+            terminalWorkoutStatuses[skipped.id] = .skipped
+            workout = skipped
         } catch let apiError as APIError {
             error = apiError
             throw apiError
@@ -487,7 +443,8 @@ public class DashboardViewModel: ObservableObject {
     }
 
     public var canStartWorkout: Bool {
-        workout?.status == .pending
+        guard let workout, workout.status == .pending else { return false }
+        return !isWorkoutPaused(workout)
     }
 
     public var canContinueWorkout: Bool {
@@ -496,20 +453,20 @@ public class DashboardViewModel: ObservableObject {
 
     /// The first date to show in Today: continuation first, then the earliest outstanding date.
     public var nextScheduleDate: String? {
-        let today = localDateString(for: todayDate)
+        let today = planningDate
         if workout?.status == .inProgress { return today }
-        let workoutDates = outstandingWorkouts
+        let workoutDates = eligibleOutstandingWorkouts()
             .map { localDateString(for: $0.scheduledDate) }
             .filter { $0 >= today }
         let rideDates = (intervalsPlan?.events ?? [])
-            .filter { $0.confirmedActivityId == nil && $0.date >= today }
+            .filter { $0.confirmedActivityId == nil && $0.date >= today && !isRidePaused($0) }
             .map(\.date)
         return (workoutDates + rideDates).min()
     }
 
     public var nextScheduleWorkouts: [Workout] {
         guard let nextDate = nextScheduleDate else { return [] }
-        var workouts = outstandingWorkouts.filter { localDateString(for: $0.scheduledDate) == nextDate }
+        var workouts = eligibleOutstandingWorkouts().filter { localDateString(for: $0.scheduledDate) == nextDate }
         if workout?.status == .inProgress, let current = workout {
             workouts.append(current)
         }
@@ -525,11 +482,12 @@ public class DashboardViewModel: ObservableObject {
     public var nextScheduleRides: [IntervalsPlannedRide] {
         guard let nextDate = nextScheduleDate else { return [] }
         return (intervalsPlan?.events ?? [])
-            .filter { $0.date == nextDate && $0.confirmedActivityId == nil }
+            .filter { $0.date == nextDate && $0.confirmedActivityId == nil && !isRidePaused($0) }
             .sorted { $0.providerId < $1.providerId }
     }
 
     public var showsRestToday: Bool {
+        guard !vacationState.isActive else { return false }
         guard
             !isLoadingWorkout,
             !isLoadingSchedule,
@@ -542,24 +500,25 @@ public class DashboardViewModel: ObservableObject {
             intervalsPlan.status == .connected,
             !intervalsPlan.isStale
         else { return false }
-        let today = localDateString(for: todayDate)
-        let hasLift = outstandingWorkouts.contains { localDateString(for: $0.scheduledDate) == today }
+        let today = planningDate
+        let hasLift = eligibleOutstandingWorkouts().contains { localDateString(for: $0.scheduledDate) == today }
             || workout?.status == .inProgress
-        let hasRide = intervalsPlan.events.contains { $0.date == today && $0.confirmedActivityId == nil }
+        let hasRide = intervalsPlan.events.contains {
+            $0.date == today && $0.confirmedActivityId == nil && !isRidePaused($0)
+        }
         let hasCompletedLiftOrRide = todayActivities.contains { $0.type == .workout || $0.type == .cycling }
         return !hasLift && !hasRide && !hasCompletedLiftOrRide
     }
 
     public func scheduleDateLabel(_ date: String) -> String {
-        let today = localDateString(for: todayDate)
+        let today = planningDate
         if date == today { return "Today" }
-        let tomorrow = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: todayDate))
-            .map { localDateString(for: $0) }
+        let tomorrow = VacationDates.offset(today, by: 1)
         if date == tomorrow { return "Tomorrow" }
         guard let localDate = dateFromLocalDateString(date) else { return date }
         let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.timeZone = calendar.timeZone
+        formatter.calendar = planningCalendar
+        formatter.timeZone = planningTimeZone
         formatter.locale = locale
         formatter.setLocalizedDateFormatFromTemplate("EEEE, MMM d")
         return formatter.string(from: localDate)
@@ -581,16 +540,20 @@ public class DashboardViewModel: ObservableObject {
         return nil
     }
 
-    private var outstandingWorkouts: [Workout] {
-        var workouts = scheduledWorkouts.filter { $0.status == .pending || $0.status == .inProgress }
-        if let workout, workout.status == .pending || workout.status == .inProgress {
-            workouts.append(workout)
+    public var vacationStatusMessage: String? {
+        if vacationSnapshot != nil {
+            if isVacationSnapshotStale || isShowingCachedVacationSnapshot {
+                return "Showing saved vacation policy. Refresh to confirm current status."
+            }
+            return nil
         }
-        var seen = Set<String>()
-        return workouts.filter { seen.insert($0.id).inserted }
+        if vacationSnapshotError != nil {
+            return "Vacation status is unavailable. Regular plans are shown."
+        }
+        return nil
     }
 
-    private func localDateString(for date: Date) -> String {
+    func localDateString(for date: Date) -> String {
         let formatter = DateFormatter()
         formatter.calendar = calendar
         formatter.timeZone = calendar.timeZone
@@ -599,15 +562,10 @@ public class DashboardViewModel: ObservableObject {
         return formatter.string(from: date)
     }
 
-    private func scheduleWindowEnd(for date: Date) -> String {
-        let endDate = calendar.date(byAdding: .day, value: 13, to: calendar.startOfDay(for: date)) ?? date
-        return localDateString(for: endDate)
-    }
-
     private func dateFromLocalDateString(_ value: String) -> Date? {
         let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.timeZone = calendar.timeZone
+        formatter.calendar = planningCalendar
+        formatter.timeZone = planningTimeZone
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd"
         return formatter.date(from: value)
@@ -636,52 +594,5 @@ public class DashboardViewModel: ObservableObject {
             formatter.unitsStyle = .short
             return formatter.localizedString(for: date, relativeTo: Date())
         }
-    }
-}
-
-// MARK: - Preview Support
-
-public extension DashboardViewModel {
-    /// Create a view model with mock data for previews
-    static var preview: DashboardViewModel {
-        let viewModel = DashboardViewModel(apiClient: MockAPIClient())
-        viewModel.workout = Workout.mockTodayWorkout
-        viewModel.latestStretchSession = StretchSession.mockRecentSession
-        viewModel.latestMeditationSession = MeditationSession.mockRecentSession
-        viewModel.todayMeals = [
-            MealPlanEntry(dayIndex: 0, mealType: .breakfast, mealId: "m1", mealName: "Scrambled Eggs"),
-            MealPlanEntry(dayIndex: 0, mealTrack: .adult, mealType: .breakfast, mealId: "m4", mealName: "Protein Oats"),
-            MealPlanEntry(dayIndex: 0, mealType: .lunch, mealId: "m2", mealName: "Chicken Caesar Salad"),
-            MealPlanEntry(dayIndex: 0, mealType: .dinner, mealId: "m3", mealName: "Salmon with Rice"),
-        ]
-        return viewModel
-    }
-
-    /// Create a view model simulating loading state for all cards
-    static var loading: DashboardViewModel {
-        let viewModel = DashboardViewModel(apiClient: MockAPIClient.withDelay(2.0))
-        viewModel.isLoading = true
-        viewModel.isLoadingWorkout = true
-        viewModel.isLoadingStretch = true
-        viewModel.isLoadingMeditation = true
-        return viewModel
-    }
-
-    /// Create a view model simulating error state
-    static var error: DashboardViewModel {
-        let viewModel = DashboardViewModel(apiClient: MockAPIClient.failing())
-        let networkError = APIError.network(NSError(domain: "", code: -1, userInfo: [
-            NSLocalizedDescriptionKey: "Unable to connect to server"
-        ]))
-        viewModel.error = networkError
-        viewModel.workoutError = networkError
-        viewModel.stretchError = networkError
-        viewModel.meditationError = networkError
-        return viewModel
-    }
-
-    /// Create a view model with no data (rest day)
-    static var empty: DashboardViewModel {
-        DashboardViewModel(apiClient: MockAPIClient.empty)
     }
 }

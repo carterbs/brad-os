@@ -1,4 +1,5 @@
 import Foundation
+import BradOSCore
 
 /// Successful API response wrapper
 struct APIResponse<T: Decodable>: Decodable {
@@ -13,6 +14,18 @@ struct APIErrorResponse: Decodable {
 struct APIErrorDetail: Decodable {
     let code: String
     let message: String
+    let details: APIErrorDetails?
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        code = try container.decode(String.self, forKey: .code)
+        message = try container.decode(String.self, forKey: .message)
+        details = try? container.decodeIfPresent(APIErrorDetails.self, forKey: .details)
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case code, message, details
+    }
 }
 
 /// Type-erased Codable for arbitrary JSON details

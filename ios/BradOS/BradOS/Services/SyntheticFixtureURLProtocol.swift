@@ -56,12 +56,14 @@ final class SyntheticFixtureStore: @unchecked Sendable {
     private let lock = NSLock()
     private var workout: Workout
     private var mealSession: MealPlanSession
+    var vacationSnapshot: VacationSnapshot
     var cyclingSyncStatus: CyclingSyncStatus
     private var previousSessionFailuresRemaining = 0
 
     private init() {
         workout = Self.makeWorkout()
         mealSession = Self.makeMealSession()
+        vacationSnapshot = Self.makeVacationSnapshot()
         cyclingSyncStatus = Self.makeCyclingSyncStatus()
     }
 
@@ -83,6 +85,9 @@ final class SyntheticFixtureStore: @unchecked Sendable {
         }
         if path.hasPrefix("/mealplans/") {
             return try mealPlanResponse(method: method, path: path, request: request)
+        }
+        if path.hasPrefix("/vacations") {
+            return try vacationResponse(method: method, path: path, request: request)
         }
         if path.hasPrefix("/health-sync/") {
             return try healthResponse(method: method, path: path, request: request)
@@ -121,7 +126,12 @@ final class SyntheticFixtureStore: @unchecked Sendable {
             return try swapMeal(request: request)
         case ("POST", "/mealplans/\(Self.sessionID)/finalize"):
             mealSession = Self.copy(mealSession, isFinalized: true)
-            return FinalizeMealPlanResponse(finalized: true)
+            return FinalizeMealPlanResponse(
+                finalized: true,
+                weekStart: mealSession.weekStart,
+                policyRevision: 0,
+                awayDayIndices: []
+            )
         default:
             throw URLError(.unsupportedURL)
         }
@@ -179,6 +189,7 @@ final class SyntheticFixtureStore: @unchecked Sendable {
         defer { lock.unlock() }
         workout = Self.makeWorkout()
         mealSession = Self.makeMealSession()
+        vacationSnapshot = Self.makeVacationSnapshot()
         cyclingSyncStatus = Self.makeCyclingSyncStatus()
         previousSessionFailuresRemaining = 0
     }
@@ -299,7 +310,10 @@ final class SyntheticFixtureStore: @unchecked Sendable {
             plan: plan,
             explanation: "Swapped \(previousName) for Lentil Tomato Pasta.",
             operations: [operation],
-            errors: []
+            errors: [],
+            weekStart: mealSession.weekStart,
+            policyRevision: 0,
+            awayDayIndices: []
         )
     }
 
@@ -307,23 +321,6 @@ final class SyntheticFixtureStore: @unchecked Sendable {
         if critique.contains("breakfast") { return .breakfast }
         if critique.contains("lunch") { return .lunch }
         return .dinner
-    }
-
-    private static func requestBody(for request: URLRequest) -> Data? {
-        if let body = request.httpBody { return body }
-        guard let stream = request.httpBodyStream else { return nil }
-        stream.open()
-        defer { stream.close() }
-
-        var body = Data()
-        var buffer = [UInt8](repeating: 0, count: 1_024)
-        while stream.hasBytesAvailable {
-            let count = stream.read(&buffer, maxLength: buffer.count)
-            guard count >= 0 else { return nil }
-            guard count > 0 else { break }
-            body.append(buffer, count: count)
-        }
-        return body.isEmpty ? nil : body
     }
 
     private static func apiPath(_ path: String) -> String {
@@ -455,7 +452,10 @@ extension SyntheticFixtureStore {
             history: [],
             isFinalized: false,
             createdAt: now,
-            updatedAt: now
+            updatedAt: now,
+            weekStart: MealPlanWeekDate.currentWeekStart(for: now, calendar: .current),
+            policyRevision: 0,
+            awayDayIndices: []
         )
     }
 
@@ -493,7 +493,10 @@ extension SyntheticFixtureStore {
             history: history ?? session.history,
             isFinalized: isFinalized,
             createdAt: session.createdAt,
-            updatedAt: updatedAt ?? session.updatedAt
+            updatedAt: updatedAt ?? session.updatedAt,
+            weekStart: session.weekStart,
+            policyRevision: session.policyRevision,
+            awayDayIndices: session.awayDayIndices
         )
     }
 

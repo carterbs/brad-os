@@ -22,6 +22,68 @@ extension TrainingKind {
     }
 }
 
+extension TrainingEntry {
+    var isPaused: Bool { status == "paused" }
+
+    var accessibilityStatus: String {
+        isPaused ? "paused for vacation" : status
+    }
+}
+
+enum TrainingDaySymbolState: Equatable {
+    case missed
+    case pending
+    case paused(hasActual: Bool)
+    case fulfilled
+    case completed
+    case planned
+    case empty
+
+    init(entries: [TrainingEntry]) {
+        if entries.contains(where: { $0.status == "missed" }) {
+            self = .missed
+        } else if entries.contains(where: { $0.status == "pending" }) {
+            self = .pending
+        } else if entries.contains(where: \.isPaused) {
+            self = .paused(hasActual: entries.contains(where: { $0.status == "completed" }))
+        } else if entries.contains(where: { $0.status == "fulfilled" }) {
+            self = .fulfilled
+        } else if entries.contains(where: { $0.status == "planned" }) {
+            self = .planned
+        } else if entries.isEmpty {
+            self = .empty
+        } else {
+            self = .completed
+        }
+    }
+}
+
+enum TrainingDayDetailPresentation {
+    static func effect(for entries: [TrainingEntry]) -> String {
+        if entries.contains(where: { $0.status == "missed" }) { return "Streak ended" }
+        if entries.contains(where: { $0.status == "pending" }) { return "Pending" }
+        let credit = entries.reduce(0) { $0 + $1.credit }
+        if credit > 0 { return "+\(credit) to streak" }
+        if entries.contains(where: \.isPaused) { return "Vacation · no streak effect" }
+        if entries.contains(where: { $0.status == "planned" }) { return "Scheduled" }
+        return "Streak unchanged"
+    }
+
+    static func subtitle(for entry: TrainingEntry) -> String {
+        var parts: [String] = []
+        if entry.isPaused {
+            parts.append("Paused for vacation")
+        } else if entry.status != "completed" {
+            parts.append(entry.reason)
+        } else if entry.credit > 0 {
+            parts.append(entry.scheduledDate == nil ? "Extra " + entry.kind.rawValue : entry.kind.title)
+            if let date = entry.scheduledDate, date != entry.date { parts.append("For \(date)") }
+        }
+        if let minutes = entry.minutes { parts.append("\(minutes) min") }
+        return parts.joined(separator: " · ")
+    }
+}
+
 struct TrainingDayCell: View {
     let number: String
     let entries: [TrainingEntry]
@@ -50,22 +112,31 @@ struct TrainingDayCell: View {
 
     private func symbol(_ kind: TrainingKind) -> some View {
         let items = entries.filter { $0.kind == kind }
+        let state = TrainingDaySymbolState(entries: items)
         return ZStack {
-            if items.contains(where: { $0.status == "missed" }) {
+            switch state {
+            case .missed:
                 Image(systemName: "xmark").foregroundStyle(Theme.textPrimary)
-            } else if items.contains(where: { $0.status == "pending" }) {
+            case .pending:
                 Image(systemName: "clock").foregroundStyle(Theme.interactivePrimary)
-            } else if let item = items.first {
-                if item.status == "planned" {
-                    RoundedRectangle(cornerRadius: 4)
-                        .strokeBorder(Theme.textSecondary, style: StrokeStyle(lineWidth: 1, dash: [2]))
-                    Image(systemName: kind.symbol).font(.system(size: 9)).foregroundStyle(Theme.textSecondary)
-                } else if item.status == "fulfilled" {
-                    Image(systemName: "arrow.right").foregroundStyle(Theme.interactivePrimary)
-                } else {
+            case .paused(let hasActual):
+                if hasActual {
                     Image(systemName: kind.symbol)
                         .resizable().scaledToFit().foregroundStyle(kind.color)
+                } else {
+                    Image(systemName: "pause.circle").foregroundStyle(Theme.textSecondary)
                 }
+            case .fulfilled:
+                Image(systemName: "arrow.right").foregroundStyle(Theme.interactivePrimary)
+            case .planned:
+                RoundedRectangle(cornerRadius: 4)
+                    .strokeBorder(Theme.textSecondary, style: StrokeStyle(lineWidth: 1, dash: [2]))
+                Image(systemName: kind.symbol).font(.system(size: 9)).foregroundStyle(Theme.textSecondary)
+            case .completed:
+                Image(systemName: kind.symbol)
+                    .resizable().scaledToFit().foregroundStyle(kind.color)
+            case .empty:
+                EmptyView()
             }
         }
         .font(.system(size: 13, weight: .semibold))
@@ -76,6 +147,15 @@ struct TrainingDayCell: View {
                     .foregroundStyle(Theme.textPrimary).background(Theme.Background.surface)
             }
         }
+        .overlay(alignment: .bottomLeading) {
+            if case .paused(let hasActual) = state {
+                if hasActual {
+                    Image(systemName: "pause.fill")
+                        .font(.system(size: 7, weight: .bold))
+                        .foregroundStyle(Theme.textSecondary)
+                }
+            }
+        }
     }
 }
 
@@ -84,14 +164,7 @@ struct TrainingDayDetail: View {
     let entries: [TrainingEntry]
     let timeZone: String
 
-    private var effect: String {
-        if entries.contains(where: { $0.status == "missed" }) { return "Streak ended" }
-        if entries.contains(where: { $0.status == "pending" }) { return "Pending" }
-        let credit = entries.reduce(0) { $0 + $1.credit }
-        if credit > 0 { return "+\(credit) to streak" }
-        if entries.contains(where: { $0.status == "planned" }) { return "Scheduled" }
-        return "Streak unchanged"
-    }
+    private var effect: String { TrainingDayDetailPresentation.effect(for: entries) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space3) {
@@ -128,7 +201,8 @@ struct TrainingDayDetail: View {
             Image(systemName: item.kind.symbol).foregroundStyle(item.kind.color).frame(width: 24)
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.name).font(Theme.Font.headline)
-                Text(subtitle(item)).font(Theme.Font.caption).foregroundStyle(Theme.textSecondary)
+                Text(TrainingDayDetailPresentation.subtitle(for: item))
+                    .font(Theme.Font.caption).foregroundStyle(Theme.textSecondary)
             }
             Spacer(minLength: 0)
             if item.credit > 0 {
@@ -136,17 +210,5 @@ struct TrainingDayDetail: View {
             }
         }
         .accessibilityElement(children: .combine)
-    }
-
-    private func subtitle(_ entry: TrainingEntry) -> String {
-        var parts: [String] = []
-        if entry.status != "completed" {
-            parts.append(entry.reason)
-        } else if entry.credit > 0 {
-            parts.append(entry.scheduledDate == nil ? "Extra " + entry.kind.rawValue : entry.kind.title)
-            if let date = entry.scheduledDate, date != entry.date { parts.append("For \(date)") }
-        }
-        if let minutes = entry.minutes { parts.append("\(minutes) min") }
-        return parts.joined(separator: " · ")
     }
 }

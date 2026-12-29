@@ -220,6 +220,153 @@ fn saved_plan_reads_compact_without_losing_state_or_changing_default_output() {
 }
 
 #[test]
+fn dated_mealplan_reads_and_generation_preserve_week_policy_and_away_metadata() {
+    let session = serde_json::json!({
+        "id": "dated", "plan": [], "history": [], "meals_snapshot": [],
+        "is_finalized": true, "created_at": "created", "updated_at": "updated",
+        "week_start": "2027-01-18", "policy_revision": 5,
+        "feature_flags": {"adult_breakfast_enabled": true},
+        "away_day_indices": [1, 2]
+    });
+    let (url, server) = spawn_json_server(vec![
+        serde_json::json!({"success": true, "data": session}).to_string(),
+    ]);
+    let output = brados_bin()
+        .args([
+            "mealplan",
+            "latest",
+            "--week-start",
+            "2027-01-18",
+            "--compact",
+        ])
+        .env("BRADOS_APPCHECK_TOKEN", "test-token")
+        .env("BRADOS_API_URL", url)
+        .output()
+        .unwrap();
+    let requests = server.join().unwrap();
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["week_start"], "2027-01-18");
+    assert_eq!(result["policy_revision"], 5);
+    assert_eq!(result["away_day_indices"], serde_json::json!([1, 2]));
+    assert_eq!(requests[0].path, "/mealplans/latest?week_start=2027-01-18");
+
+    let generated = serde_json::json!({
+        "session_id": "dated", "plan": [],
+        "week_start": "2027-01-18", "policy_revision": 5,
+        "away_day_indices": [0, 1], "feature_flags": {"adult_breakfast_enabled": true}
+    });
+    let (url, server) = spawn_json_server(vec![
+        serde_json::json!({"success": true, "data": generated}).to_string(),
+    ]);
+    let output = brados_bin()
+        .args([
+            "mealplan",
+            "generate",
+            "--week-start",
+            "2027-01-18",
+            "--policy-revision",
+            "5",
+        ])
+        .env("BRADOS_APPCHECK_TOKEN", "test-token")
+        .env("BRADOS_API_URL", url)
+        .output()
+        .unwrap();
+    let requests = server.join().unwrap();
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["session_id"], "dated");
+    assert_eq!(result["policy_revision"], 5);
+    assert_eq!(result["away_day_indices"], serde_json::json!([0, 1]));
+    assert_eq!(requests[0].path, "/mealplans/generate");
+    assert_eq!(
+        requests[0].body,
+        serde_json::json!({"week_start": "2027-01-18", "policy_revision": 5})
+    );
+}
+
+#[test]
+fn mealplan_mutations_send_policy_revision_only_when_requested() {
+    for action in ["critique", "revise"] {
+        let response = serde_json::json!({"success": true, "data": {
+            "plan": [], "explanation": "Paused", "operations": [], "errors": [],
+            "outcome": "paused", "policy_revision": 9, "away_day_indices": [1],
+            "recency_reconciled": false
+        }})
+        .to_string();
+        let (url, server) = spawn_json_server(vec![response]);
+        let output = brados_bin()
+            .args([
+                "mealplan",
+                action,
+                "sess_dated",
+                "Adjust Tuesday",
+                "--policy-revision",
+                "9",
+            ])
+            .env("BRADOS_APPCHECK_TOKEN", "test-token")
+            .env("BRADOS_API_URL", url)
+            .output()
+            .unwrap();
+        let requests = server.join().unwrap();
+        assert!(output.status.success(), "{:?}", output.stderr);
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["outcome"], "paused");
+        assert_eq!(result["policy_revision"], 9);
+        assert_eq!(result["away_day_indices"], serde_json::json!([1]));
+        assert_eq!(
+            requests[0].body,
+            serde_json::json!({"critique": "Adjust Tuesday", "policy_revision": 9})
+        );
+    }
+
+    let (url, server) = spawn_json_server(vec![serde_json::json!({
+        "success": true,
+        "data": {"finalized": true, "week_start": "2027-01-18", "policy_revision": 9, "away_day_indices": [1]}
+    })
+    .to_string()]);
+    let output = brados_bin()
+        .args([
+            "mealplan",
+            "finalize",
+            "sess_dated",
+            "--policy-revision",
+            "9",
+        ])
+        .env("BRADOS_APPCHECK_TOKEN", "test-token")
+        .env("BRADOS_API_URL", url)
+        .output()
+        .unwrap();
+    let requests = server.join().unwrap();
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["finalized"], true);
+    assert_eq!(result["policy_revision"], 9);
+    assert_eq!(requests[0].body, serde_json::json!({"policy_revision": 9}));
+}
+
+#[test]
+fn mealplan_cli_rejects_non_monday_week_before_http() {
+    for args in [
+        vec!["mealplan", "latest", "--week-start", "2027-01-19"],
+        vec!["mealplan", "generate", "--week-start", "2027-01-19"],
+    ] {
+        let output = brados_bin()
+            .args(args)
+            .env("BRADOS_APPCHECK_TOKEN", "test-token")
+            .env("BRADOS_API_URL", "http://127.0.0.1:1")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let stderr: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert!(stderr["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Monday"));
+    }
+}
+
+#[test]
 fn missing_appcheck_token_exits_one_with_json_error() {
     let output = brados_bin()
         .args(["meals", "list"])
@@ -810,6 +957,51 @@ fn training_reads_return_server_values() {
         let requests = server.join().unwrap();
         assert_eq!(requests[0].path, path);
     }
+}
+
+#[test]
+fn training_reads_preserve_paused_vacation_projection_fields() {
+    let response = serde_json::json!({
+        "success": true,
+        "data": {
+            "current": 4,
+            "revision": "late",
+            "policy_revision": 12,
+            "calendar": [{
+                "date": "2027-01-18",
+                "status": "paused",
+                "reason": "vacation",
+                "credit": 0,
+                "adherence": "excluded"
+            }]
+        }
+    })
+    .to_string();
+    let (url, server) = spawn_json_server(vec![response.clone(), response]);
+    for args in [
+        vec!["training", "consistency"],
+        vec![
+            "training",
+            "calendar",
+            "--from",
+            "2027-01-18",
+            "--to",
+            "2027-01-24",
+        ],
+    ] {
+        let output = brados_bin()
+            .args(args)
+            .env("BRADOS_API_URL", &url)
+            .env("BRADOS_APPCHECK_TOKEN", "test")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output.stderr);
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["policy_revision"], 12);
+        assert_eq!(result["calendar"][0]["status"], "paused");
+        assert_eq!(result["calendar"][0]["adherence"], "excluded");
+    }
+    assert_eq!(server.join().unwrap().len(), 2);
 }
 
 #[test]

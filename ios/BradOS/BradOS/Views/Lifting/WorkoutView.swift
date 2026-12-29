@@ -86,6 +86,7 @@ struct WorkoutView: View {
     @State var showingCompleteAlert = false
     @State var showingSkipAlert = false
     @State var showingStretchPrompt = false
+    @State var startErrorMessage: String?
 
     // Local edit state (set ID -> edited values)
     var localSetEdits: [String: SetEditState] {
@@ -255,6 +256,11 @@ struct WorkoutView: View {
             }
         }
         .task {
+            if appState.vacationViewModel.snapshot == nil {
+                await appState.vacationViewModel.load()
+            }
+        }
+        .task {
             restTimer.reconcile(forWorkoutId: workoutId)
             await loadWorkout()
         }
@@ -307,8 +313,21 @@ struct WorkoutView: View {
         } message: {
             Text("Stretching after a workout helps with recovery. Start a stretch session?")
         }
+        .alert(
+            "Couldn’t start workout",
+            isPresented: Binding(
+                get: { startErrorMessage != nil },
+                set: { if !$0 { startErrorMessage = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(startErrorMessage ?? "Try again.")
+        }
     }
+}
 
+extension WorkoutView {
     // MARK: - Content Views
 
     var loadingContent: some View {
@@ -363,6 +382,10 @@ struct WorkoutView: View {
         VStack(spacing: Theme.Spacing.space6) {
             // Header
             workoutHeader(workout)
+
+            if isVacationPaused {
+                vacationPauseNotice
+            }
 
             // Watch not connected hint
             if watchWorkoutController.isWatchPairedButUnreachable {

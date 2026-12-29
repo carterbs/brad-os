@@ -11,6 +11,20 @@ import { CalendarService } from './calendar.service.js';
 import { createRepositories } from '../repositories/index.js';
 import { IntervalsCalendarService } from './intervals-calendar.service.js';
 
+export {
+  isPaused,
+  mealWeekMask,
+  mutateVacation,
+  previewVacationChange,
+  readVacationProjectionContext,
+  readVacationSnapshot,
+  readVacationSnapshotInTransaction,
+  trainingEligibility,
+  trainingPauseForDate,
+  vacationPauseForDate,
+  vacationPhase,
+} from './vacation.service.js';
+
 export { MesocycleService } from './mesocycle.service.js';
 export { WorkoutSetService } from './workout-set.service.js';
 export { WorkoutService } from './workout.service.js';

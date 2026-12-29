@@ -74,10 +74,18 @@ struct TrainingStreakRow: View {
     }
 
     private var note: some View {
-        Text(failed ? "Unavailable" : summary?.note ?? "…")
+        Text(noteText)
             .font(Theme.Font.tab)
             .foregroundStyle(Theme.textSecondary)
             .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var noteText: String {
+        if failed { return "Unavailable" }
+        guard let summary else { return "…" }
+        if !summary.note.isEmpty { return summary.note }
+        if let paused = summary.paused, paused > 0 { return "\(paused) paused" }
+        return summary.note
     }
 
     private var chevron: some View {

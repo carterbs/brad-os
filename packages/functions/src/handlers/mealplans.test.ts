@@ -1,23 +1,59 @@
 import '../__tests__/supertest-loopback.setup.js';
+/*
+ * Dated meal plan + vacation HTTP contract (locked by tests below):
+ *
+ * POST /mealplans/generate
+ *   request:  { week_start?: "YYYY-MM-DD" (Monday), policy_revision?: integer }
+ *   success:  { session_id, week_start, policy_revision, away_day_indices,
+ *               feature_flags, plan }
+ *   422 MEAL_PLANNING_PAUSED when all seven dates are away; no session or recency write.
+ *   400 WEEK_IN_PAST when the requested Monday precedes the current planning week.
+ *   409 VACATION_POLICY_CONFLICT when the supplied or transactional policy revision is stale.
+ *
+ * GET /mealplans/latest?week_start=YYYY-MM-DD
+ *   Exact dated lookup. Legacy sessions without week_start are never returned for a
+ *   dated query and are never date-guessed when read by session ID.
+ *   data: session fields + { week_start?, policy_revision, away_day_indices, feature_flags }
+ *
+ * POST /mealplans/:sessionId/critique and /revise
+ *   request:  { critique, context?, policy_revision? }
+ *   200 data adds { week_start?, policy_revision, away_day_indices }. Operations
+ *   targeting an away date return outcome "paused" with the saved plan unchanged.
+ *   A fully away dated week returns outcome "paused" without calling the provider.
+ *   409 VACATION_POLICY_CONFLICT when the policy revision is stale or changed atomically.
+ *
+ * POST /mealplans/:sessionId/finalize
+ *   request:  { policy_revision? }
+ *   success:  { finalized: true, week_start?, policy_revision, away_day_indices }
+ *   422 MEAL_PLANNING_PAUSED when every date in the dated week is away.
+ *   Reward/recency applies only to active meals on eligible (non-away) dates.
+ */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import request from 'supertest';
-import type {
-  MealPlanSession,
-  MealPlanEntry,
-  CritiqueOperation,
+import {
+  MealPlanPolicyConflictError,
+  type MealPlanSession,
+  type MealPlanEntry,
+  type CritiqueOperation,
+  type VacationSnapshot,
 } from '../shared.js';
 import {
   type ApiResponse,
   createMeal,
   createMealPlanSession,
   createMealPlanEntry,
+  createMockIngredientRepository,
   createMockMealRepository,
   createMockMealPlanSessionRepository,
+  createMockRecipeRepository,
 } from '../__tests__/utils/index.js';
 
 interface GenerateResponse {
   session_id: string;
   plan: MealPlanEntry[];
+  week_start?: string;
+  policy_revision: number;
+  away_day_indices: number[];
 }
 
 interface CritiqueResponseData {
@@ -26,6 +62,9 @@ interface CritiqueResponseData {
   operations: CritiqueOperation[];
   errors: string[];
   outcome?: string;
+  week_start?: string;
+  policy_revision: number;
+  away_day_indices: number[];
 }
 
 interface ReviseResponseData extends CritiqueResponseData {
@@ -34,6 +73,9 @@ interface ReviseResponseData extends CritiqueResponseData {
 
 interface FinalizeResponseData {
   finalized: boolean;
+  week_start?: string;
+  policy_revision: number;
+  away_day_indices: number[];
 }
 
 interface DeleteResponseData {
@@ -56,6 +98,8 @@ vi.mock('../middleware/app-check.js', () => ({
 // Mock the repositories
 const mockMealRepo = createMockMealRepository();
 const mockSessionRepo = createMockMealPlanSessionRepository();
+const mockRecipeRepo = createMockRecipeRepository();
+const mockIngredientRepo = createMockIngredientRepository();
 
 vi.mock('../repositories/meal.repository.js', () => ({
   MealRepository: vi.fn().mockImplementation(() => mockMealRepo),
@@ -64,6 +108,24 @@ vi.mock('../repositories/meal.repository.js', () => ({
 vi.mock('../repositories/mealplan-session.repository.js', () => ({
   MealPlanSessionRepository: vi.fn().mockImplementation(() => mockSessionRepo),
 }));
+
+vi.mock('../repositories/recipe.repository.js', () => ({
+  RecipeRepository: vi.fn().mockImplementation(() => mockRecipeRepo),
+}));
+
+vi.mock('../repositories/ingredient.repository.js', () => ({
+  IngredientRepository: vi.fn().mockImplementation(() => mockIngredientRepo),
+}));
+
+vi.mock('../services/vacation.service.js', async () => {
+  const actual = await vi.importActual<
+    typeof import('../services/vacation.service.js')
+  >('../services/vacation.service.js');
+  return {
+    ...actual,
+    readVacationSnapshot: vi.fn(),
+  };
+});
 
 // Mock the generation service
 vi.mock('../services/mealplan-generation.service.js', async () => {
@@ -102,25 +164,46 @@ vi.mock('../services/mealplan-recency.service.js', () => ({
   reconcileMealLastPlannedForPlanChange: vi.fn(),
 }));
 
+vi.mock('../services/shopping-list.service.js', () => ({
+  buildShoppingList: vi.fn(),
+}));
+
 import { mealplansApp } from './mealplans.js';
 import { generateMealPlan } from '../services/mealplan-generation.service.js';
 import { processCritique } from '../services/mealplan-critique.service.js';
 import { applyOperations } from '../services/mealplan-operations.service.js';
+import { buildShoppingList } from '../services/shopping-list.service.js';
 import { AppError } from '../middleware/error-handler.js';
 import {
   markPlanMealsLastPlanned,
   reconcileMealLastPlanned,
   reconcileMealLastPlannedForPlanChange,
 } from '../services/mealplan-recency.service.js';
+import { readVacationSnapshot } from '../services/vacation.service.js';
 
 const mockGenerateMealPlan = vi.mocked(generateMealPlan);
 const mockProcessCritique = vi.mocked(processCritique);
 const mockApplyOperations = vi.mocked(applyOperations);
+const mockBuildShoppingList = vi.mocked(buildShoppingList);
 const mockMarkPlanMealsLastPlanned = vi.mocked(markPlanMealsLastPlanned);
 const mockReconcileMealLastPlanned = vi.mocked(reconcileMealLastPlanned);
 const mockReconcileMealLastPlannedForPlanChange = vi.mocked(
   reconcileMealLastPlannedForPlanChange
 );
+const mockReadVacationSnapshot = vi.mocked(readVacationSnapshot);
+
+function createVacationSnapshot(
+  overrides: Partial<VacationSnapshot> = {}
+): VacationSnapshot {
+  return {
+    revision: 2,
+    planningDate: '2026-09-21',
+    planningTimeZone: 'America/New_York',
+    verifiedAt: '2026-09-21T12:00:00.000Z',
+    windows: [],
+    ...overrides,
+  };
+}
 
 // Helper to create test data
 function createTestMeals(): import('../shared.js').Meal[] {
@@ -207,7 +290,15 @@ describe('Mealplans Handler', () => {
       mockSessionRepo.finalize.mockResolvedValue({ ...session, is_finalized: true });
       const response = await request(mealplansApp).post('/session-1/finalize').send();
       expect(response.status).toBe(200);
-      expect(mockSessionRepo.finalize).toHaveBeenCalledWith('session-1', session, ['kid']);
+      expect(mockSessionRepo.finalize).toHaveBeenCalledWith(
+        'session-1',
+        session,
+        ['kid'],
+        expect.objectContaining({
+          awayDayIndices: [],
+          policyGuard: expect.objectContaining({ expectedRevision: 2 }),
+        })
+      );
       expect(session.plan).toEqual([kid, adult]);
     });
     it.each(['critique', 'revise'])('preserves disabled saved assignments on %s', async (endpoint) => {
@@ -231,6 +322,7 @@ describe('Mealplans Handler', () => {
   });
   beforeEach(() => {
     vi.stubEnv('ADULT_BREAKFAST_ENABLED', 'true');
+    mockReadVacationSnapshot.mockResolvedValue(createVacationSnapshot());
     mockSessionRepo.applyCritiqueUpdates.mockResolvedValue(true);
     mockSessionRepo.finalize.mockResolvedValue(null);
   });
@@ -256,7 +348,7 @@ describe('Mealplans Handler', () => {
       expect(body.data?.session_id).toBe('session-1');
       expect(body.data?.plan).toEqual(plan);
       expect(mockMealRepo.findAll).toHaveBeenCalledTimes(1);
-      expect(mockGenerateMealPlan).toHaveBeenCalledWith(meals);
+      expect(mockGenerateMealPlan).toHaveBeenCalledWith(meals, undefined, []);
     });
 
     it('should return 422 when insufficient meals', async () => {
@@ -287,7 +379,15 @@ describe('Mealplans Handler', () => {
       const response = await request(mealplansApp).get('/latest');
 
       expect(response.status).toBe(200);
-      expect(response.body).toEqual({ success: true, data: { ...latest, feature_flags: { adult_breakfast_enabled: true } } });
+      expect(response.body).toEqual({
+        success: true,
+        data: {
+          ...latest,
+          feature_flags: { adult_breakfast_enabled: true },
+          policy_revision: 2,
+          away_day_indices: [],
+        },
+      });
       expect(mockSessionRepo.findLatest).toHaveBeenCalledTimes(1);
       expect(mockSessionRepo.findAll).not.toHaveBeenCalled();
     });
@@ -313,7 +413,12 @@ describe('Mealplans Handler', () => {
       expect(response.status).toBe(200);
       expect(response.body).toEqual({
         success: true,
-        data: { ...session, feature_flags: { adult_breakfast_enabled: true } },
+        data: {
+          ...session,
+          feature_flags: { adult_breakfast_enabled: true },
+          policy_revision: 2,
+          away_day_indices: [],
+        },
       });
       expect(mockSessionRepo.findById).toHaveBeenCalledWith('session-1');
     });
@@ -535,7 +640,8 @@ describe('Mealplans Handler', () => {
         { role: 'user', content: 'Something different' },
         { role: 'assistant', content: 'Which day?', operations: [] },
         session.plan,
-        session
+        session,
+        expect.objectContaining({ expectedRevision: 2 })
       );
       expect(mockReconcileMealLastPlannedForPlanChange).not.toHaveBeenCalled();
       expect(mockSessionRepo.update).not.toHaveBeenCalled();
@@ -605,7 +711,8 @@ describe('Mealplans Handler', () => {
         { role: 'user', content: 'Remove Monday dinner' },
         { role: 'assistant', content: 'Removed Monday dinner.', operations, previous_assignments: session.plan.filter((entry) => entry.meal_type === 'dinner') },
         updatedPlan,
-        session
+        session,
+        expect.objectContaining({ expectedRevision: 2 })
       );
       expect(mockReconcileMealLastPlannedForPlanChange).toHaveBeenCalledWith({
         previousPlan: session.plan,
@@ -707,7 +814,14 @@ describe('Mealplans Handler', () => {
       expect(response.status).toBe(200);
       expect(body.data?.outcome).toBe('clarification_required');
       expect(mockProcessCritique).toHaveBeenCalledWith(session, 'Change dinner', 'test-typesafe-key', context);
-      expect(mockSessionRepo.applyCritiqueUpdates).toHaveBeenCalledWith('session-1', { role: 'user', content: 'Change dinner', context }, expect.anything(), session.plan, session);
+      expect(mockSessionRepo.applyCritiqueUpdates).toHaveBeenCalledWith(
+        'session-1',
+        { role: 'user', content: 'Change dinner', context },
+        expect.anything(),
+        session.plan,
+        session,
+        expect.objectContaining({ expectedRevision: 2 })
+      );
     });
 
     it('stores original assignments for applied edits without treating every displacement as dislike', async () => {
@@ -722,7 +836,7 @@ describe('Mealplans Handler', () => {
       expect(mockSessionRepo.applyCritiqueUpdates).toHaveBeenCalledWith('session-1', { role: 'user', content: 'Dinner out Monday; remove dinner' }, {
         role: 'assistant', content: 'Cleared dinner for your reservation', operations,
         previous_assignments: session.plan.filter((entry) => entry.meal_type === 'dinner'),
-      }, updatedPlan, session);
+      }, updatedPlan, session, expect.objectContaining({ expectedRevision: 2 }));
     });
 
     it('returns 409 and avoids recency writes if the loaded session became stale', async () => {
@@ -782,7 +896,15 @@ describe('Mealplans Handler', () => {
       expect(body.data?.finalized).toBe(true);
 
       expect(mockMarkPlanMealsLastPlanned).not.toHaveBeenCalled();
-      expect(mockSessionRepo.finalize).toHaveBeenCalledWith('session-1', session, [...new Set(session.plan.flatMap((entry) => entry.meal_id === null ? [] : [entry.meal_id]))]);
+      expect(mockSessionRepo.finalize).toHaveBeenCalledWith(
+        'session-1',
+        session,
+        [...new Set(session.plan.flatMap((entry) => entry.meal_id === null ? [] : [entry.meal_id]))],
+        expect.objectContaining({
+          awayDayIndices: [],
+          policyGuard: expect.objectContaining({ expectedRevision: 2 }),
+        })
+      );
       expect(mockSessionRepo.update).not.toHaveBeenCalled();
     });
 
@@ -814,7 +936,15 @@ describe('Mealplans Handler', () => {
         .send();
 
       expect(response.status).toBe(200);
-      expect(mockSessionRepo.finalize).toHaveBeenCalledWith('session-1', session, [...new Set(session.plan.flatMap((entry) => entry.meal_id === null ? [] : [entry.meal_id]))]);
+      expect(mockSessionRepo.finalize).toHaveBeenCalledWith(
+        'session-1',
+        session,
+        [...new Set(session.plan.flatMap((entry) => entry.meal_id === null ? [] : [entry.meal_id]))],
+        expect.objectContaining({
+          awayDayIndices: [],
+          policyGuard: expect.objectContaining({ expectedRevision: 2 }),
+        })
+      );
       expect(mockMarkPlanMealsLastPlanned).not.toHaveBeenCalled();
     });
 
@@ -853,7 +983,15 @@ describe('Mealplans Handler', () => {
       const body = response.body as ApiResponse;
       expect(response.status).toBe(409);
       expect(body.error?.code).toBe('SESSION_CONFLICT');
-      expect(mockSessionRepo.finalize).toHaveBeenCalledWith('session-1', session, [...new Set(session.plan.flatMap((entry) => entry.meal_id === null ? [] : [entry.meal_id]))]);
+      expect(mockSessionRepo.finalize).toHaveBeenCalledWith(
+        'session-1',
+        session,
+        [...new Set(session.plan.flatMap((entry) => entry.meal_id === null ? [] : [entry.meal_id]))],
+        expect.objectContaining({
+          awayDayIndices: [],
+          policyGuard: expect.objectContaining({ expectedRevision: 2 }),
+        })
+      );
       expect(mockMarkPlanMealsLastPlanned).not.toHaveBeenCalled();
       expect(mockSessionRepo.update).not.toHaveBeenCalled();
     });
@@ -865,6 +1003,577 @@ describe('Mealplans Handler', () => {
       expect(response.status).toBe(500);
       expect(mockMarkPlanMealsLastPlanned).not.toHaveBeenCalled();
       expect(mockSessionRepo.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('dated meal plan identity and vacation policy', () => {
+    it('defaults generation to the Monday of the authoritative planning date and records the policy revision', async () => {
+      const meals = createTestMeals();
+      const plan = createTestPlan();
+      mockReadVacationSnapshot.mockResolvedValue(
+        createVacationSnapshot({ revision: 5, planningDate: '2026-09-23' })
+      );
+      mockMealRepo.findAll.mockResolvedValue(meals);
+      mockGenerateMealPlan.mockReturnValue(plan);
+      mockSessionRepo.create.mockImplementation(async (data) =>
+        createTestSession({
+          ...data,
+          id: 'session-1',
+          created_at: '2026-09-23T12:00:00.000Z',
+          updated_at: '2026-09-23T12:00:00.000Z',
+        })
+      );
+
+      const response = await request(mealplansApp).post('/generate').send();
+
+      const body = response.body as ApiResponse<GenerateResponse>;
+      expect(response.status).toBe(201);
+      expect(body.data).toEqual(
+        expect.objectContaining({
+          session_id: 'session-1',
+          week_start: '2026-09-21',
+          policy_revision: 5,
+          away_day_indices: [],
+        })
+      );
+      expect(mockGenerateMealPlan).toHaveBeenCalledWith(meals, undefined, []);
+      expect(mockSessionRepo.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          week_start: '2026-09-21',
+          policy_revision: 5,
+        }),
+        expect.objectContaining({ expectedRevision: 5 })
+      );
+    });
+
+    it('masks meals-scoped away dates before generation while ignoring training-only windows', async () => {
+      const meals = createTestMeals();
+      const plan = createTestPlan();
+      mockReadVacationSnapshot.mockResolvedValue(
+        createVacationSnapshot({
+          revision: 6,
+          planningDate: '2026-09-21',
+          windows: [
+            {
+              id: 'training-only',
+              startDate: '2026-09-21',
+              lastAwayDate: '2026-09-27',
+              scopes: ['training'],
+            },
+            {
+              id: 'meal-trip',
+              startDate: '2026-09-23',
+              lastAwayDate: '2026-09-24',
+              scopes: ['meals'],
+            },
+          ],
+        })
+      );
+      mockMealRepo.findAll.mockResolvedValue(meals);
+      mockGenerateMealPlan.mockReturnValue(plan);
+      mockSessionRepo.create.mockImplementation(async (data) =>
+        createTestSession({ ...data, id: 'session-1' })
+      );
+
+      const response = await request(mealplansApp)
+        .post('/generate')
+        .send({ week_start: '2026-09-21', policy_revision: 6 });
+
+      const body = response.body as ApiResponse<GenerateResponse>;
+      expect(response.status).toBe(201);
+      expect(mockGenerateMealPlan).toHaveBeenCalledWith(meals, undefined, [2, 3]);
+      expect(body.data?.away_day_indices).toEqual([2, 3]);
+      expect(body.data?.policy_revision).toBe(6);
+      expect(mockSessionRepo.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          week_start: '2026-09-21',
+          policy_revision: 6,
+        }),
+        expect.objectContaining({ expectedRevision: 6 })
+      );
+    });
+
+    it('returns a typed paused response for an all-away week without generating or creating a session', async () => {
+      mockReadVacationSnapshot.mockResolvedValue(
+        createVacationSnapshot({
+          revision: 6,
+          planningDate: '2026-09-21',
+          windows: [
+            {
+              id: 'meal-trip',
+              startDate: '2026-09-21',
+              lastAwayDate: '2026-09-27',
+              scopes: ['meals'],
+            },
+          ],
+        })
+      );
+
+      const response = await request(mealplansApp)
+        .post('/generate')
+        .send({ week_start: '2026-09-21', policy_revision: 6 });
+
+      const body = response.body as ApiResponse;
+      expect(response.status).toBe(422);
+      expect(body.error?.code).toBe('MEAL_PLANNING_PAUSED');
+      expect(body.error?.message).toBe('Meal planning paused for this week');
+      expect(body.error?.details).toEqual({
+        week_start: '2026-09-21',
+        policy_revision: 6,
+        away_day_indices: [0, 1, 2, 3, 4, 5, 6],
+      });
+      expect(mockGenerateMealPlan).not.toHaveBeenCalled();
+      expect(mockSessionRepo.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects a stale policy revision before generation', async () => {
+      mockReadVacationSnapshot.mockResolvedValue(
+        createVacationSnapshot({ revision: 7, planningDate: '2026-09-21' })
+      );
+
+      const response = await request(mealplansApp)
+        .post('/generate')
+        .send({ week_start: '2026-09-21', policy_revision: 6 });
+
+      const body = response.body as ApiResponse;
+      expect(response.status).toBe(409);
+      expect(body.error?.code).toBe('VACATION_POLICY_CONFLICT');
+      expect(body.error?.details).toEqual(
+        expect.objectContaining({ policy_revision: 7 })
+      );
+      expect(mockMealRepo.findAll).not.toHaveBeenCalled();
+      expect(mockSessionRepo.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects a transaction race where the policy changes during session creation', async () => {
+      mockReadVacationSnapshot.mockResolvedValue(
+        createVacationSnapshot({ revision: 8, planningDate: '2026-09-21' })
+      );
+      mockMealRepo.findAll.mockResolvedValue(createTestMeals());
+      mockGenerateMealPlan.mockReturnValue(createTestPlan());
+      mockSessionRepo.create.mockRejectedValue(new MealPlanPolicyConflictError());
+
+      const response = await request(mealplansApp)
+        .post('/generate')
+        .send({ week_start: '2026-09-21', policy_revision: 8 });
+
+      const body = response.body as ApiResponse;
+      expect(response.status).toBe(409);
+      expect(body.error?.code).toBe('VACATION_POLICY_CONFLICT');
+      expect(body.error?.details).toEqual(
+        expect.objectContaining({ policy_revision: 8 })
+      );
+    });
+
+    it('rejects non-Monday and already-ended weeks', async () => {
+      mockReadVacationSnapshot.mockResolvedValue(
+        createVacationSnapshot({ revision: 2, planningDate: '2026-09-28' })
+      );
+
+      const past = await request(mealplansApp)
+        .post('/generate')
+        .send({ week_start: '2026-09-21', policy_revision: 2 });
+      const nonMonday = await request(mealplansApp)
+        .post('/generate')
+        .send({ week_start: '2026-09-29', policy_revision: 2 });
+
+      expect(past.status).toBe(400);
+      expect((past.body as ApiResponse).error?.code).toBe('WEEK_IN_PAST');
+      expect(nonMonday.status).toBe(400);
+      expect((nonMonday.body as ApiResponse).error?.code).toBe('VALIDATION_ERROR');
+      expect(mockGenerateMealPlan).not.toHaveBeenCalled();
+    });
+
+    it('uses exact dated lookup for latest and returns the week mask', async () => {
+      const dated = createTestSession({ week_start: '2026-09-21' });
+      mockReadVacationSnapshot.mockResolvedValue(
+        createVacationSnapshot({
+          revision: 6,
+          planningDate: '2026-09-24',
+          windows: [
+            {
+              id: 'meal-trip',
+              startDate: '2026-09-22',
+              lastAwayDate: '2026-09-23',
+              scopes: ['meals'],
+            },
+          ],
+        })
+      );
+      mockSessionRepo.findLatestForWeek.mockResolvedValue(dated);
+
+      const response = await request(mealplansApp).get(
+        '/latest?week_start=2026-09-21'
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockSessionRepo.findLatestForWeek).toHaveBeenCalledWith('2026-09-21');
+      expect(mockSessionRepo.findLatest).not.toHaveBeenCalled();
+      expect(response.body).toEqual({
+        success: true,
+        data: {
+          ...dated,
+          feature_flags: { adult_breakfast_enabled: true },
+          policy_revision: 6,
+          away_day_indices: [1, 2],
+        },
+      });
+    });
+
+    it('returns no dated session when only a legacy latest exists and rejects a non-Monday query', async () => {
+      mockSessionRepo.findLatestForWeek.mockResolvedValue(createTestSession());
+
+      const dated = await request(mealplansApp).get(
+        '/latest?week_start=2026-09-21'
+      );
+      const invalid = await request(mealplansApp).get(
+        '/latest?week_start=2026-09-22'
+      );
+
+      expect(dated.status).toBe(200);
+      expect(dated.body).toEqual({ success: true, data: null });
+      expect(invalid.status).toBe(400);
+      expect(mockSessionRepo.findLatest).not.toHaveBeenCalled();
+    });
+
+    it('never date-guesses a legacy session read by id', async () => {
+      const legacy = createTestSession();
+      mockReadVacationSnapshot.mockResolvedValue(
+        createVacationSnapshot({
+          revision: 6,
+          planningDate: '2026-09-23',
+          windows: [
+            {
+              id: 'meal-trip',
+              startDate: '2026-09-22',
+              lastAwayDate: '2026-09-27',
+              scopes: ['meals'],
+            },
+          ],
+        })
+      );
+      mockSessionRepo.findById.mockResolvedValue(legacy);
+
+      const response = await request(mealplansApp).get('/session-1');
+
+      const body = response.body as ApiResponse<MealPlanSession & {
+        policy_revision: number;
+        away_day_indices: number[];
+        week_start?: string;
+      }>;
+      expect(response.status).toBe(200);
+      expect(body.data?.week_start).toBeUndefined();
+      expect(body.data?.away_day_indices).toEqual([]);
+      expect(body.data?.policy_revision).toBe(6);
+    });
+
+    it.each(['critique', 'revise'])(
+      '%s rejects a stale policy revision before invoking the provider',
+      async (endpoint) => {
+        vi.stubEnv('TYPESAFE_API_KEY', 'test-typesafe-key');
+        mockReadVacationSnapshot.mockResolvedValue(
+          createVacationSnapshot({ revision: 9, planningDate: '2026-09-23' })
+        );
+        mockSessionRepo.findById.mockResolvedValue(
+          createTestSession({
+            is_finalized: endpoint === 'revise',
+            week_start: '2026-09-21',
+          })
+        );
+
+        const response = await request(mealplansApp)
+          .post(`/session-1/${endpoint}`)
+          .send({ critique: 'Change Monday dinner', policy_revision: 8 });
+
+        const body = response.body as ApiResponse;
+        expect(response.status).toBe(409);
+        expect(body.error?.code).toBe('VACATION_POLICY_CONFLICT');
+        expect(body.error?.details).toEqual(
+          expect.objectContaining({ policy_revision: 9 })
+        );
+        expect(mockProcessCritique).not.toHaveBeenCalled();
+        expect(mockSessionRepo.applyCritiqueUpdates).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each(['critique', 'revise'])(
+      '%s maps a transactional policy race to 409 without recency writes',
+      async (endpoint) => {
+        vi.stubEnv('TYPESAFE_API_KEY', 'test-typesafe-key');
+        const session = createTestSession({
+          is_finalized: endpoint === 'revise',
+          week_start: '2026-09-21',
+        });
+        mockSessionRepo.findById.mockResolvedValue(session);
+        mockProcessCritique.mockResolvedValue({
+          explanation: 'Updated dinner.',
+          operations: [],
+          outcome: 'applied',
+        });
+        mockApplyOperations.mockReturnValue({ updatedPlan: session.plan, errors: [] });
+        mockSessionRepo.applyCritiqueUpdates.mockRejectedValue(
+          new MealPlanPolicyConflictError()
+        );
+
+        const response = await request(mealplansApp)
+          .post(`/session-1/${endpoint}`)
+          .send({ critique: 'Update dinner', policy_revision: 2 });
+
+        const body = response.body as ApiResponse;
+        expect(response.status).toBe(409);
+        expect(body.error?.code).toBe('VACATION_POLICY_CONFLICT');
+        expect(mockReconcileMealLastPlannedForPlanChange).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each(['critique', 'revise'])(
+      '%s reports an away-day operation as paused without filling or persisting it',
+      async (endpoint) => {
+        vi.stubEnv('TYPESAFE_API_KEY', 'test-typesafe-key');
+        const session = createTestSession({
+          is_finalized: endpoint === 'revise',
+          week_start: '2026-09-21',
+        });
+        mockReadVacationSnapshot.mockResolvedValue(
+          createVacationSnapshot({
+            revision: 6,
+            planningDate: '2026-09-22',
+            windows: [
+              {
+                id: 'meal-trip',
+                startDate: '2026-09-22',
+                lastAwayDate: '2026-09-22',
+                scopes: ['meals'],
+              },
+            ],
+          })
+        );
+        mockSessionRepo.findById.mockResolvedValue(session);
+        mockProcessCritique.mockResolvedValue({
+          explanation: 'Tried to replace Tuesday dinner.',
+          operations: [
+            {
+              day_index: 1,
+              meal_track: 'family',
+              meal_type: 'dinner',
+              new_meal_id: 'meal-2',
+            },
+          ],
+          outcome: 'applied',
+        });
+
+        const response = await request(mealplansApp)
+          .post(`/session-1/${endpoint}`)
+          .send({ critique: 'Replace Tuesday dinner' });
+
+        const body = response.body as ApiResponse<CritiqueResponseData>;
+        expect(response.status).toBe(200);
+        expect(body.data?.outcome).toBe('paused');
+        expect(body.data?.away_day_indices).toEqual([1]);
+        expect(body.data?.policy_revision).toBe(6);
+        expect(body.data?.plan).toEqual(session.plan);
+        expect(body.data?.errors).toEqual([]);
+        expect(body.data?.explanation).toContain('paused');
+        expect(mockApplyOperations).not.toHaveBeenCalled();
+        expect(mockSessionRepo.applyCritiqueUpdates).not.toHaveBeenCalled();
+        expect(mockReconcileMealLastPlannedForPlanChange).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each(['critique', 'revise'])(
+      '%s returns paused for a fully away week before calling the provider',
+      async (endpoint) => {
+        vi.stubEnv('TYPESAFE_API_KEY', 'test-typesafe-key');
+        const session = createTestSession({
+          is_finalized: endpoint === 'revise',
+          week_start: '2026-09-21',
+        });
+        mockReadVacationSnapshot.mockResolvedValue(
+          createVacationSnapshot({
+            revision: 6,
+            planningDate: '2026-09-23',
+            windows: [
+              {
+                id: 'meal-week',
+                startDate: '2026-09-21',
+                lastAwayDate: '2026-09-27',
+                scopes: ['meals'],
+              },
+            ],
+          })
+        );
+        mockSessionRepo.findById.mockResolvedValue(session);
+
+        const response = await request(mealplansApp)
+          .post(`/session-1/${endpoint}`)
+          .send({ critique: 'Plan something for this week' });
+
+        const body = response.body as ApiResponse<CritiqueResponseData>;
+        expect(response.status).toBe(200);
+        expect(body.data?.outcome).toBe('paused');
+        expect(body.data?.plan).toEqual(session.plan);
+        expect(body.data?.away_day_indices).toEqual([0, 1, 2, 3, 4, 5, 6]);
+        expect(body.data?.policy_revision).toBe(6);
+        expect(mockProcessCritique).not.toHaveBeenCalled();
+        expect(mockSessionRepo.applyCritiqueUpdates).not.toHaveBeenCalled();
+      }
+    );
+
+    it('rejects a stale finalize policy revision and a transactional policy race without recency writes', async () => {
+      const session = createTestSession({ week_start: '2026-09-21' });
+      mockReadVacationSnapshot.mockResolvedValue(
+        createVacationSnapshot({ revision: 7, planningDate: '2026-09-23' })
+      );
+      mockSessionRepo.findById.mockResolvedValue(session);
+
+      const stale = await request(mealplansApp)
+        .post('/session-1/finalize')
+        .send({ policy_revision: 6 });
+      expect(stale.status).toBe(409);
+      expect((stale.body as ApiResponse).error?.code).toBe('VACATION_POLICY_CONFLICT');
+      expect(mockSessionRepo.finalize).not.toHaveBeenCalled();
+
+      mockSessionRepo.finalize.mockRejectedValueOnce(
+        new MealPlanPolicyConflictError()
+      );
+      const raced = await request(mealplansApp)
+        .post('/session-1/finalize')
+        .send({ policy_revision: 7 });
+      expect(raced.status).toBe(409);
+      expect((raced.body as ApiResponse).error?.code).toBe('VACATION_POLICY_CONFLICT');
+      expect(mockMarkPlanMealsLastPlanned).not.toHaveBeenCalled();
+    });
+
+    it('passes the week mask and policy guard to atomic finalization', async () => {
+      const session = createTestSession({
+        week_start: '2026-09-21',
+        plan: [
+          createMealPlanEntry({ day_index: 0, meal_id: 'away', meal_name: 'Away dinner' }),
+          createMealPlanEntry({ day_index: 2, meal_id: 'home', meal_name: 'Home dinner' }),
+        ],
+      });
+      const finalized = { ...session, is_finalized: true };
+      mockReadVacationSnapshot.mockResolvedValue(
+        createVacationSnapshot({
+          revision: 9,
+          planningDate: '2026-09-21',
+          windows: [
+            {
+              id: 'meal-trip',
+              startDate: '2026-09-21',
+              lastAwayDate: '2026-09-21',
+              scopes: ['meals'],
+            },
+          ],
+        })
+      );
+      mockSessionRepo.findById.mockResolvedValue(session);
+      mockSessionRepo.finalize.mockResolvedValue(finalized);
+
+      const response = await request(mealplansApp)
+        .post('/session-1/finalize')
+        .send({ policy_revision: 9 });
+
+      const body = response.body as ApiResponse<FinalizeResponseData>;
+      expect(response.status).toBe(200);
+      expect(body.data).toEqual({
+        finalized: true,
+        week_start: '2026-09-21',
+        policy_revision: 9,
+        away_day_indices: [0],
+      });
+      expect(mockSessionRepo.finalize).toHaveBeenCalledWith(
+        'session-1',
+        session,
+        ['away', 'home'],
+        expect.objectContaining({
+          awayDayIndices: [0],
+          policyGuard: expect.objectContaining({ expectedRevision: 9 }),
+        })
+      );
+      expect(mockMarkPlanMealsLastPlanned).not.toHaveBeenCalled();
+    });
+
+    it('rejects finalization when every date in the dated week is away', async () => {
+      const session = createTestSession({ week_start: '2026-09-21' });
+      mockReadVacationSnapshot.mockResolvedValue(
+        createVacationSnapshot({
+          revision: 6,
+          planningDate: '2026-09-23',
+          windows: [
+            {
+              id: 'meal-week',
+              startDate: '2026-09-21',
+              lastAwayDate: '2026-09-27',
+              scopes: ['meals'],
+            },
+          ],
+        })
+      );
+      mockSessionRepo.findById.mockResolvedValue(session);
+
+      const response = await request(mealplansApp)
+        .post('/session-1/finalize')
+        .send({ policy_revision: 6 });
+
+      const body = response.body as ApiResponse;
+      expect(response.status).toBe(422);
+      expect(body.error?.code).toBe('MEAL_PLANNING_PAUSED');
+      expect(body.error?.message).toBe('Meal planning paused for this week');
+      expect(mockSessionRepo.finalize).not.toHaveBeenCalled();
+      expect(mockMarkPlanMealsLastPlanned).not.toHaveBeenCalled();
+    });
+
+    it('derives a shopping list only from eligible dates while preserving the saved plan', async () => {
+      const away = createMealPlanEntry({
+        day_index: 0,
+        meal_id: 'away-meal',
+        meal_name: 'Away dinner',
+      });
+      const home = createMealPlanEntry({
+        day_index: 2,
+        meal_id: 'home-meal',
+        meal_name: 'Home dinner',
+      });
+      const session = createTestSession({
+        week_start: '2026-09-21',
+        plan: [away, home],
+      });
+      mockReadVacationSnapshot.mockResolvedValue(
+        createVacationSnapshot({
+          revision: 6,
+          planningDate: '2026-09-21',
+          windows: [
+            {
+              id: 'meal-trip',
+              startDate: '2026-09-21',
+              lastAwayDate: '2026-09-21',
+              scopes: ['meals'],
+            },
+          ],
+        })
+      );
+      mockSessionRepo.findById.mockResolvedValue(session);
+      mockRecipeRepo.findAll.mockResolvedValue([]);
+      mockIngredientRepo.findAll.mockResolvedValue([]);
+      mockBuildShoppingList.mockReturnValue({ sections: [] });
+
+      const response = await request(mealplansApp).get('/session-1/shopping-list');
+
+      expect(response.status).toBe(200);
+      expect(mockBuildShoppingList).toHaveBeenCalledWith([home], [], []);
+      expect(response.body).toEqual({
+        success: true,
+        data: {
+          session_id: 'session-1',
+          week_start: '2026-09-21',
+          policy_revision: 6,
+          away_day_indices: [0],
+          plan_scope: 'eligible_dates',
+          sections: [],
+        },
+      });
+      expect(session.plan).toEqual([away, home]);
     });
   });
 
@@ -936,7 +1645,15 @@ describe('Mealplans Handler', () => {
 
       expect(deleteResponse.status).toBe(200);
       expect(latestResponse.status).toBe(200);
-      expect(latestResponse.body).toEqual({ success: true, data: { ...older, feature_flags: { adult_breakfast_enabled: true } } });
+      expect(latestResponse.body).toEqual({
+        success: true,
+        data: {
+          ...older,
+          feature_flags: { adult_breakfast_enabled: true },
+          policy_revision: 2,
+          away_day_indices: [],
+        },
+      });
     });
 
     it('should make latest return null after deleting the only draft session', async () => {

@@ -154,6 +154,10 @@ struct BradOSApp: App {
                             await ServiceFactory.meditationAPIService.uploadPendingSessions()
                         }
                     }
+                    appState.vacationViewModel.startPlanningDateMonitor()
+                    Task {
+                        await appState.vacationViewModel.load()
+                    }
                 }
                 .onOpenURL { url in
                     handleDeepLink(url)
@@ -173,6 +177,25 @@ struct BradOSApp: App {
                     )
                 ) { _ in
                     appState.clearMealPlanWidgetRoute()
+                }
+                .onReceive(
+                    NotificationCenter.default.publisher(
+                        for: VacationCacheService.cacheDidChangeNotification
+                    )
+                ) { _ in
+                    if !SyntheticQAConfiguration.isEnabled {
+                        WidgetCenter.shared.reloadAllTimelines()
+                    }
+                }
+                .onReceive(
+                    NotificationCenter.default.publisher(
+                        for: VacationCacheService.scopeDidChangeNotification
+                    )
+                ) { _ in
+                    appState.vacationViewModel.resetForScopeChange()
+                    Task {
+                        await appState.vacationViewModel.load(forceRefresh: true)
+                    }
                 }
                 .onChange(of: scenePhase) { _, newPhase in
                     handleScenePhaseChange(from: newPhase)
@@ -216,6 +239,9 @@ struct BradOSApp: App {
         case .active:
             restTimerManager.handleSceneActive()
             watchWorkoutController.sendRestTimerSnapshot(restTimerManager.latestSnapshot)
+            Task {
+                await appState.vacationViewModel.refreshForForeground()
+            }
             // App came to foreground - sync if needed
             if !SyntheticQAConfiguration.isEnabled {
                 Task {
@@ -248,8 +274,10 @@ class AppState: ObservableObject {
     @Published var isShowingStretch: Bool = false
     @Published var isShowingMeditation: Bool = false
     @Published var isShowingMealPlan: Bool = false
+    @Published var mealPlanShowsSavedPlan: Bool = false
     @Published var liftingNavigationPath = NavigationPath()
     @Published private(set) var mealPlanWidgetRouteDelivery: MealPlanWidgetRouteDelivery?
+    let vacationViewModel: VacationViewModel
 
     private let mealPlanCacheService: MealPlanCacheServiceProtocol
 
@@ -257,8 +285,12 @@ class AppState: ObservableObject {
     @Published var selectedWorkoutId: String?
     @Published private(set) var workoutRouteRevision: UInt64 = 0
 
-    init(mealPlanCacheService: MealPlanCacheServiceProtocol? = nil) {
+    init(
+        mealPlanCacheService: MealPlanCacheServiceProtocol? = nil,
+        vacationViewModel: VacationViewModel? = nil
+    ) {
         self.mealPlanCacheService = mealPlanCacheService ?? ServiceFactory.mealPlanCacheService
+        self.vacationViewModel = vacationViewModel ?? ViewModelFactory.makeVacationViewModel()
         let savedWorkoutId = SyntheticQAConfiguration.isEnabled
             ? nil
             : WorkoutStateManager().loadState()?.workoutId
@@ -312,6 +344,7 @@ class AppState: ObservableObject {
             return
         }
         clearContextNavigation()
+        mealPlanShowsSavedPlan = false
         selectedTab = .meals
         let now = Date()
         let todayDayIndex = MealPlanDateContext(
@@ -348,6 +381,7 @@ class AppState: ObservableObject {
         isShowingStretch = false
         isShowingMeditation = false
         isShowingMealPlan = false
+        mealPlanShowsSavedPlan = false
     }
 
     func consumeMealPlanWidgetRouteDelivery(id: UUID) {
