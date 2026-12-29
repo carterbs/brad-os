@@ -19,6 +19,10 @@ For credential-free Linux development, see [Codex Cloud setup](docs/guides/codex
 
 Never say an implementation is done, complete, finished, or ready to merge while any requested or relevant build has errors. Resolve the errors and rerun the build until it passes. If an external prerequisite prevents a passing build, clearly report the work as blocked, name the exact prerequisite, and do not use completion language.
 
+## TestFlight releases
+
+Advance the user-visible app version on every new TestFlight deployment. By default, increment the patch version from the highest uploaded iOS version in App Store Connect and start at build 1. Follow the [internal TestFlight release guide](docs/guides/internal-testflight-and-vm-qa.md).
+
 ## Dev Tooling Language Preference
 
 - Use Rust for non-trivial dev tooling and orchestration (validation, lint runners, repo scanners, CI helpers, migration helpers, and stateful orchestration flows).
