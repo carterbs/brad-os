@@ -139,6 +139,11 @@ struct WorkoutView: View {
                         emptyContent
                     }
                 }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if hasBottomControls {
+                        bottomControls
+                    }
+                }
                 .sheet(isPresented: $showingExerciseOrderEditor) {
                     if let workout, let exercises = workout.exercises {
                         WorkoutExerciseOrderEditor(exercises: exercises) { exerciseIds in
@@ -155,29 +160,6 @@ struct WorkoutView: View {
                         .presentationDetents([.large])
                         .presentationDragIndicator(.visible)
                     }
-                }
-            }
-
-            // Floating action buttons at bottom
-            if let workout = workout {
-                VStack {
-                    Spacer()
-                    floatingActionButtons(workout)
-                }
-            }
-
-            // Rest Timer Bar (compact, above floating buttons)
-            if restTimer.isActive(forWorkoutId: workoutId) && !showingTimerOverlay {
-                VStack {
-                    Spacer()
-                    RestTimerBar(
-                        elapsedSeconds: restTimer.elapsedSeconds,
-                        targetSeconds: restTimer.targetSeconds,
-                        isComplete: restTimer.isComplete,
-                        onTap: { showingTimerOverlay = true },
-                        onDismiss: { dismissRestTimer() }
-                    )
-                    .padding(.bottom, workout?.status == .inProgress || workout?.status == .pending ? 80 : 0)
                 }
             }
 
@@ -225,7 +207,7 @@ struct WorkoutView: View {
         .onDisappear {
             endWorkoutPresentation()
         }
-        .background(AuroraBackground().ignoresSafeArea())
+        .background(AppBackground().ignoresSafeArea())
         .navigationTitle(workout?.planDayName ?? "Workout")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -334,7 +316,7 @@ struct WorkoutView: View {
             ProgressView()
                 .scaleEffect(1.5)
             Text("Loading workout...")
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
         }
         .frame(maxWidth: .infinity, minHeight: 300)
@@ -347,11 +329,11 @@ struct WorkoutView: View {
                 .foregroundColor(Theme.destructive)
 
             Text("Failed to load workout")
-                .font(.headline)
+                .font(Theme.Font.headline)
                 .foregroundColor(Theme.textPrimary)
 
             Text(error.localizedDescription)
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
                 .multilineTextAlignment(.center)
 
@@ -371,7 +353,7 @@ struct WorkoutView: View {
                 .foregroundColor(Theme.textSecondary)
 
             Text("Workout not found")
-                .font(.headline)
+                .font(Theme.Font.headline)
                 .foregroundColor(Theme.textPrimary)
         }
         .frame(maxWidth: .infinity, minHeight: 300)
@@ -386,9 +368,9 @@ struct WorkoutView: View {
             if watchWorkoutController.isWatchPairedButUnreachable {
                 HStack(spacing: 6) {
                     Image(systemName: "applewatch.slash")
-                        .font(.caption2)
+                        .font(.system(.caption2))
                     Text("Apple Watch not connected")
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                 }
                 .foregroundColor(Theme.textTertiary)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -401,24 +383,6 @@ struct WorkoutView: View {
             }
         }
         .padding(Theme.Spacing.space4)
-        .padding(.bottom, bottomPadding(for: workout))
-    }
-
-    /// Calculate bottom padding based on floating UI elements
-    func bottomPadding(for workout: Workout) -> CGFloat {
-        var padding: CGFloat = 0
-
-        // Add space for floating action buttons (button height + padding + safe area)
-        if workout.status == .pending || workout.status == .inProgress {
-            padding += 120
-        }
-
-        // Add space for rest timer bar
-        if restTimer.isActive(forWorkoutId: workoutId) {
-            padding += 80
-        }
-
-        return padding
     }
 
     // MARK: - Header
@@ -429,24 +393,22 @@ struct WorkoutView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(workout.planDayName ?? "Workout")
-                        .font(.title2)
-                        .fontWeight(.bold)
+                        .font(Theme.Font.title2)
                         .foregroundColor(Theme.textPrimary)
 
                     // Show today's date if workout is in progress, otherwise scheduled date
                     Text(formattedDate(workout.status == .inProgress ? Date() : workout.scheduledDate))
-                        .font(.subheadline)
+                        .font(Theme.Font.subheadline)
                         .foregroundColor(Theme.textSecondary)
                 }
 
                 if watchWorkoutController.isWorkoutActive && watchWorkoutController.currentHeartRate > 0 {
                     HStack(spacing: 4) {
                         Image(systemName: "heart.fill")
-                            .font(.caption)
-                            .foregroundColor(.red)
+                            .font(.system(.caption))
+                            .foregroundColor(Theme.destructive)
                         Text("\(Int(watchWorkoutController.currentHeartRate))")
-                            .font(.subheadline)
-                            .fontWeight(.semibold)
+                            .font(Theme.Font.headline)
                             .foregroundColor(Theme.textPrimary)
                             .monospacedDigit()
                             .contentTransition(.numericText())
@@ -459,12 +421,16 @@ struct WorkoutView: View {
             }
 
             if workout.weekNumber == (workout.durationWeeks ?? 7) {
-                GenericBadge(text: "Deload Week", color: Theme.warning)
+                GenericBadge(text: "Deload Week", color: Theme.warning, fill: Theme.warningFill)
             } else {
-                GenericBadge(text: "Week \(workout.weekNumber)", color: Theme.interactivePrimary)
+                GenericBadge(
+                    text: "Week \(workout.weekNumber)",
+                    color: Theme.interactivePrimary,
+                    fill: Theme.infoFill
+                )
             }
         }
-        .daymarkSection(padding: Theme.Spacing.space4)
+        .stereoSection(padding: Theme.Spacing.space4)
     }
 
     func formattedDate(_ date: Date) -> String {
@@ -484,6 +450,46 @@ struct WorkoutView: View {
     }
 
     // MARK: - Floating Action Buttons
+
+    private var shouldShowRestTimerBar: Bool {
+        restTimer.isActive(forWorkoutId: workoutId) && !showingTimerOverlay
+    }
+
+    private var shouldShowActionButtons: Bool {
+        guard let workout else { return false }
+        return workout.status == .pending || workout.status == .inProgress
+    }
+
+    private var hasBottomControls: Bool {
+        shouldShowRestTimerBar || shouldShowActionButtons
+    }
+
+    @ViewBuilder
+    var bottomControls: some View {
+        VStack(spacing: Theme.Spacing.space4) {
+            if shouldShowRestTimerBar {
+                RestTimerBar(
+                    elapsedSeconds: restTimer.elapsedSeconds,
+                    targetSeconds: restTimer.targetSeconds,
+                    isComplete: restTimer.isComplete,
+                    onTap: { showingTimerOverlay = true },
+                    onDismiss: { dismissRestTimer() }
+                )
+            }
+
+            if let workout, shouldShowActionButtons {
+                floatingActionButtons(workout)
+            }
+        }
+        .padding(.vertical, Theme.Spacing.space4)
+        .frame(maxWidth: .infinity)
+        .background(Theme.Background.base.ignoresSafeArea(edges: .bottom))
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(Theme.divider)
+                .frame(height: 1)
+        }
+    }
 
     @ViewBuilder
     func floatingActionButtons(_ workout: Workout) -> some View {

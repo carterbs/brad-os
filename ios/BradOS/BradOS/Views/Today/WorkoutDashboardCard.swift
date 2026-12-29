@@ -106,26 +106,26 @@ struct WorkoutDashboardCard: View {
 
     private var loadingState: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
-            cardHeader(iconColor: Theme.lifting)
+            cardHeader
 
             Text("Loading workout...")
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
         }
-        .daymarkSection()
+        .stereoSection()
     }
 
     // MARK: - No Workout State
 
     private var noWorkoutState: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
-            cardHeader(iconColor: Theme.textSecondary)
+            cardHeader
 
             Text("No workout scheduled for today.")
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
         }
-        .daymarkSection()
+        .stereoSection()
     }
 
     // MARK: - Workout Content
@@ -135,9 +135,8 @@ struct WorkoutDashboardCard: View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
             // Header with badge
             HStack {
-                cardHeaderIcon(color: Theme.lifting)
                 Text("Lifting")
-                    .font(.title3)
+                    .font(Theme.Font.section)
                     .foregroundColor(Theme.textPrimary)
                 Spacer()
                 statusBadge(for: workout.status)
@@ -146,12 +145,11 @@ struct WorkoutDashboardCard: View {
             // Plan day name and details
             VStack(alignment: .leading, spacing: Theme.Spacing.space1) {
                 Text(workout.planDayName ?? "Workout")
-                    .font(.title3)
-                    .fontWeight(.medium)
+                    .font(Theme.Font.headline)
                     .foregroundColor(Theme.textPrimary)
 
                 Text("Week \(workout.weekNumber) \u{2022} \(exerciseCount(workout)) exercises")
-                    .font(.subheadline)
+                    .font(Theme.Font.subheadline)
                     .foregroundColor(Theme.textSecondary)
                     .monospacedDigit()
             }
@@ -160,7 +158,7 @@ struct WorkoutDashboardCard: View {
             if workout.status == .inProgress {
                 let progress = workoutProgress(workout)
                 Text("Progress: \(progress.completed)/\(progress.total) sets")
-                    .font(.subheadline)
+                    .font(Theme.Font.subheadline)
                     .foregroundColor(Theme.textSecondary)
                     .monospacedDigit()
             }
@@ -168,29 +166,18 @@ struct WorkoutDashboardCard: View {
             // Action link
             actionLink(for: workout.status)
         }
-        .daymarkSection()
-        .auroraGlow(Theme.lifting)
+        .stereoSection()
     }
 
     // MARK: - Card Header
 
-    private func cardHeader(iconColor: Color) -> some View {
+    private var cardHeader: some View {
         HStack {
-            cardHeaderIcon(color: iconColor)
             Text("Lifting")
-                .font(.title3)
+                .font(Theme.Font.section)
                 .foregroundColor(Theme.textPrimary)
             Spacer()
         }
-    }
-
-    private func cardHeaderIcon(color: Color) -> some View {
-        Image(systemName: "dumbbell.fill")
-            .font(.system(size: Theme.Typography.cardHeaderIcon))
-            .foregroundColor(color)
-            .frame(width: Theme.Dimensions.iconFrameMD, height: Theme.Dimensions.iconFrameMD)
-            .background(color.opacity(0.12))
-            .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
     }
 
     // MARK: - Helpers
@@ -200,26 +187,26 @@ struct WorkoutDashboardCard: View {
         let config = badgeConfig(for: status)
         if let label = WorkoutDashboardCardState(status: status).badgeLabel {
             Text(label)
-                .font(.caption)
-                .fontWeight(.medium)
+                .font(Theme.Font.badge)
                 .padding(.horizontal, Theme.Spacing.space2)
                 .padding(.vertical, Theme.Spacing.space1)
-                .background(config.color.opacity(0.2))
+                .frame(minHeight: 24)
+                .background(config.fill)
                 .foregroundColor(config.foregroundColor)
                 .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
         }
     }
 
-    private func badgeConfig(for status: WorkoutStatus) -> (color: Color, foregroundColor: Color) {
+    private func badgeConfig(for status: WorkoutStatus) -> (fill: Color, foregroundColor: Color) {
         switch status {
         case .pending:
-            return (Theme.neutral, Theme.textSecondary)
+            return (Theme.infoFill, Theme.info)
         case .inProgress:
-            return (Theme.warning, Theme.textSecondary)
+            return (Theme.warningFill, Theme.warning)
         case .completed:
-            return (Theme.success, Theme.textSecondary)
+            return (Theme.successFill, Theme.success)
         case .skipped:
-            return (Theme.neutral, Theme.textSecondary)
+            return (Theme.neutralFill, Theme.neutral)
         }
     }
 
@@ -228,17 +215,14 @@ struct WorkoutDashboardCard: View {
         if let actionLabel = WorkoutDashboardCardState(status: status).actionLabel {
             HStack(spacing: Theme.Spacing.space2) {
                 Text(actionLabel)
-                    .font(.callout.weight(.semibold))
+                    .font(Theme.Font.button)
                     .fixedSize(horizontal: false, vertical: true)
                 Image(systemName: "arrow.right")
-                    .font(.caption.weight(.semibold))
+                    .font(.system(.caption2).weight(.semibold))
             }
             .foregroundColor(Theme.interactivePrimary)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, Theme.Spacing.space3)
-            .padding(.vertical, Theme.Spacing.space2)
-            .background(Theme.interactivePrimary.opacity(status == .pending ? 0.14 : 0.08))
-            .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
+            .frame(minHeight: Theme.Dimensions.tapMin)
         }
     }
 
@@ -263,7 +247,7 @@ struct WorkoutDashboardCard: View {
         onTap: {}
     )
     .padding()
-    .background(AuroraBackground().ignoresSafeArea())
+    .background(AppBackground().ignoresSafeArea())
     .preferredColorScheme(.light)
 }
 
@@ -274,7 +258,7 @@ struct WorkoutDashboardCard: View {
         onTap: {}
     )
     .padding()
-    .background(AuroraBackground().ignoresSafeArea())
+    .background(AppBackground().ignoresSafeArea())
     .preferredColorScheme(.light)
 }
 
@@ -285,7 +269,7 @@ struct WorkoutDashboardCard: View {
         onTap: {}
     )
     .padding()
-    .background(AuroraBackground().ignoresSafeArea())
+    .background(AppBackground().ignoresSafeArea())
     .preferredColorScheme(.light)
 }
 
@@ -298,7 +282,7 @@ struct WorkoutDashboardCard: View {
         onTap: {}
     )
     .padding()
-    .background(AuroraBackground().ignoresSafeArea())
+    .background(AppBackground().ignoresSafeArea())
     .preferredColorScheme(.light)
 }
 
@@ -311,6 +295,6 @@ struct WorkoutDashboardCard: View {
         onTap: {}
     )
     .padding()
-    .background(AuroraBackground().ignoresSafeArea())
+    .background(AppBackground().ignoresSafeArea())
     .preferredColorScheme(.light)
 }

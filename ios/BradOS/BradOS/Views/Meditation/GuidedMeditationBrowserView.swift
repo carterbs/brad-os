@@ -34,7 +34,7 @@ struct GuidedMeditationBrowserView: View {
                 ProgressView()
                     .tint(Theme.meditation)
                 Text("Loading meditations...")
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.textSecondary)
                     .padding(.top, Theme.Spacing.space2)
                 Spacer()
@@ -42,13 +42,13 @@ struct GuidedMeditationBrowserView: View {
                 Spacer()
                 VStack(spacing: Theme.Spacing.space4) {
                     Image(systemName: "exclamationmark.triangle")
-                        .font(.largeTitle)
+                        .font(.system(.largeTitle))
                         .foregroundColor(Theme.warning)
                     Text("Failed to load meditations")
-                        .font(.headline)
+                        .font(Theme.Font.headline)
                         .foregroundColor(Theme.textPrimary)
                     Text(error.localizedDescription)
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                         .foregroundColor(Theme.textSecondary)
                         .multilineTextAlignment(.center)
                     Button("Retry") {
@@ -62,17 +62,15 @@ struct GuidedMeditationBrowserView: View {
                 // Title area
                 VStack(spacing: Theme.Spacing.space2) {
                     Text("Reactivity Series")
-                        .font(.title2)
-                        .fontWeight(.bold)
+                        .font(Theme.Font.title2)
                         .foregroundColor(Theme.textPrimary)
                     Text("14 guided meditations for parents")
-                        .font(.subheadline)
+                        .font(Theme.Font.subheadline)
                         .foregroundColor(Theme.textSecondary)
 
                     if !completedScriptIds.isEmpty {
                         Text("\(completedScriptIds.count)/\(service.scripts.count) completed")
-                            .font(.caption)
-                            .fontWeight(.medium)
+                            .font(Theme.Font.caption)
                             .foregroundColor(Theme.meditation)
                             .padding(.top, 2)
                     }
@@ -90,26 +88,24 @@ struct GuidedMeditationBrowserView: View {
                                     // Order number or checkmark
                                     if isCompleted {
                                         Image(systemName: "checkmark.circle.fill")
-                                            .font(.title3)
+                                            .font(.system(.title3))
                                             .foregroundColor(Theme.success)
                                             .frame(width: 32)
                                     } else {
-                                        Text("\(index + 1)")
-                                            .font(.title3)
-                                            .fontWeight(.bold)
-                                            .foregroundColor(Theme.meditation.opacity(0.6))
+                            Text("\(index + 1)")
+                                .font(Theme.Font.section)
+                                .foregroundColor(Theme.meditation)
                                             .frame(width: 32)
                                     }
 
                                     // Title and subtitle
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(script.title)
-                                            .font(.subheadline)
-                                            .fontWeight(.medium)
+                                            .font(Theme.Font.subheadline)
                                             .foregroundColor(Theme.textPrimary)
                                             .lineLimit(1)
                                         Text(script.subtitle)
-                                            .font(.caption)
+                                            .font(Theme.Font.caption)
                                             .foregroundColor(Theme.textSecondary)
                                             .lineLimit(2)
                                     }
@@ -118,19 +114,18 @@ struct GuidedMeditationBrowserView: View {
 
                                     // Duration badge
                                     Text(script.formattedDuration)
-                                        .font(.caption2)
-                                        .fontWeight(.medium)
+                                        .font(Theme.Font.caption)
                                         .foregroundColor(Theme.textSecondary)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 4)
-                                        .background(Theme.meditation.opacity(0.1))
-                                        .clipShape(Capsule())
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Theme.Background.deep)
+                                .clipShape(Capsule())
 
                                     Image(systemName: "chevron.right")
-                                        .font(.caption)
+                                        .font(.system(.caption))
                                         .foregroundColor(Theme.textSecondary)
                                 }
-                                .daymarkSection()
+                                .stereoSection()
                             })
                             .buttonStyle(PlainButtonStyle())
                         }

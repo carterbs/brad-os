@@ -9,14 +9,14 @@ private struct LiveActivityColors {
     let accent: Color
 
     static let lockScreen = Self(
-        primary: ThemeColors.textPrimary,
-        secondary: ThemeColors.textSecondary,
-        accent: ThemeColors.lifting
+        primary: ExtensionThemeColors.textPrimary,
+        secondary: ExtensionThemeColors.textSecondary,
+        accent: ExtensionThemeColors.lifting
     )
     static let island = Self(
-        primary: ThemeColors.bgSurface,
-        secondary: ThemeColors.bgDeep,
-        accent: ThemeColors.success
+        primary: ExtensionThemeColors.bgSurface,
+        secondary: ExtensionThemeColors.bgDeep,
+        accent: ExtensionThemeColors.success
     )
 }
 
@@ -24,8 +24,8 @@ struct LiftingLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: LiftingWorkoutActivityAttributes.self) { context in
             LiftingLiveActivityLockScreen(context: context)
-                .activityBackgroundTint(ThemeColors.bgSurface)
-                .activitySystemActionForegroundColor(ThemeColors.textPrimary)
+                .activityBackgroundTint(ExtensionThemeColors.bgSurface)
+                .activitySystemActionForegroundColor(ExtensionThemeColors.textPrimary)
                 .widgetURL(LiftingWorkoutActivityRoute.url(workoutId: context.attributes.workoutId))
         } dynamicIsland: { context in
             DynamicIsland {
@@ -71,11 +71,11 @@ private struct LiftingLiveActivityLockScreen: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 7) {
                 Image(systemName: "dumbbell.fill")
-                    .foregroundStyle(ThemeColors.lifting)
+                    .foregroundStyle(ExtensionThemeColors.lifting)
                 Text("LIFTING")
                     .font(.caption.weight(.bold))
                     .tracking(1)
-                    .foregroundStyle(ThemeColors.textSecondary)
+                    .foregroundStyle(ExtensionThemeColors.textSecondary)
                 Spacer(minLength: 8)
                 elapsedTime(context.attributes.startedAt, colors: .lockScreen)
             }
@@ -83,7 +83,7 @@ private struct LiftingLiveActivityLockScreen: View {
             if context.state.freshness == .unavailable {
                 Text("Workout status unavailable")
                     .font(.headline)
-                    .foregroundStyle(ThemeColors.textPrimary)
+                    .foregroundStyle(ExtensionThemeColors.textPrimary)
             } else if LiftingLiveActivityStateReducer.displayedStatus(
                 for: context.state,
                 at: date,
@@ -91,7 +91,7 @@ private struct LiftingLiveActivityLockScreen: View {
             ) == nil {
                 Text("Workout status needs refresh")
                     .font(.headline)
-                    .foregroundStyle(ThemeColors.textPrimary)
+                    .foregroundStyle(ExtensionThemeColors.textPrimary)
             } else {
                 exerciseAndTarget(context.state, colors: .lockScreen)
                 restCountdown(context, at: date, colors: .lockScreen)

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UIKit
 import BradOSCore
 @testable import Brad_OS
 
@@ -107,5 +108,39 @@ struct WorkoutSetComparisonTests {
             scheduledDate: Date(timeIntervalSince1970: 1_799_900_000),
             sets: [PreviousExerciseSet(setNumber: 1, status: .completed, actualWeight: 112.5, actualReps: 8)]
         )
+    }
+}
+
+@Suite("Stereo design tokens")
+struct StereoDesignTokensTests {
+    @Test("Avenir Next faces and component geometry match the Stereo reference")
+    func typefacesAndGeometryMatchDesign() {
+        #expect(UIFont(name: "AvenirNext-Medium", size: 68) != nil)
+        #expect(UIFont(name: "AvenirNext-Bold", size: 34) != nil)
+        #expect(UIFont(name: "AvenirNext-DemiBold", size: 24) != nil)
+
+        #expect(Theme.Dimensions.pageInset == 20)
+        #expect(Theme.Dimensions.tapMin == 44)
+        #expect(Theme.Dimensions.buttonHeight == 48)
+        #expect(Theme.Dimensions.inputHeight == 52)
+        #expect(Theme.Dimensions.listRowMinHeight == 56)
+        #expect(Theme.Dimensions.tabBarHeight == 64)
+        #expect(Theme.Dimensions.selectionDot == 6)
+        #expect(Theme.CornerRadius.lg == 15)
+        #expect(Theme.CornerRadius.md == 12)
+    }
+
+    @Test("rest tuner keeps the specified interval and marker geometry")
+    func restTunerGeometryMatchesDesign() {
+        #expect(Theme.Tuner.intervals == 50)
+        #expect(Theme.Tuner.majorEvery == 5)
+        #expect(Theme.Tuner.majorHeight == 22)
+        #expect(Theme.Tuner.minorHeight == 11)
+        #expect(Theme.Tuner.stroke == 1.5)
+        #expect(Theme.Tuner.markerWidth == 4)
+        #expect(Theme.Tuner.markerHeight == 28)
+        #expect(Theme.Tuner.compactIntervals == 20)
+        #expect(Theme.Tuner.compactHeight == 12)
+        #expect(Theme.Tuner.compactMarkerWidth == 3)
     }
 }

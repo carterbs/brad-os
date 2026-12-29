@@ -36,8 +36,7 @@ private struct DayCard: View {
         VStack(alignment: .leading, spacing: 0) {
             // Day header
             Text(dayName)
-                .font(.headline)
-                .fontWeight(.semibold)
+                .font(Theme.Font.headline)
                 .foregroundColor(Theme.interactivePrimary)
                 .padding(.horizontal, Theme.Spacing.space4)
                 .padding(.top, Theme.Spacing.space2)
@@ -46,7 +45,7 @@ private struct DayCard: View {
             // Meal rows
             if entries.isEmpty {
                 Text("No meals planned")
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.textSecondary)
                     .padding(.horizontal, Theme.Spacing.space4)
                     .padding(.vertical, Theme.Spacing.space2)
@@ -56,7 +55,7 @@ private struct DayCard: View {
                 }
             }
         }
-        .daymarkListGroup()
+        .stereoListGroup()
     }
 }
 
@@ -69,25 +68,25 @@ private struct MealRow: View {
         HStack(spacing: Theme.Spacing.space2) {
             // Meal type icon
             Image(systemName: mealTypeIcon)
-                .font(.caption)
+                .font(.system(.caption))
                 .foregroundColor(Theme.textSecondary)
                 .frame(width: 20)
 
             // Meal type label
             Text(entry.displayLabel)
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .foregroundColor(Theme.textSecondary)
                 .frame(minWidth: 48, alignment: .leading)
 
             // Meal name
             if let mealName = entry.mealName {
                 Text(mealName)
-                    .font(.body)
+                    .font(Theme.Font.body)
                     .foregroundColor(Theme.textPrimary)
                     .lineLimit(2)
             } else {
                 Text("\u{2014}")
-                    .font(.body)
+                    .font(Theme.Font.body)
                     .foregroundColor(Theme.textSecondary)
             }
 
@@ -97,7 +96,7 @@ private struct MealRow: View {
         .padding(.vertical, Theme.Spacing.space3)
         .background(
             isHighlighted
-                ? Theme.success.opacity(0.3)
+                ? Theme.successFill
                 : Color.clear
         )
         .animation(.easeInOut(duration: 0.5), value: isHighlighted)
@@ -125,6 +124,6 @@ private struct MealRow: View {
         )
         .padding()
     }
-    .background(AuroraBackground().ignoresSafeArea())
-    .preferredColorScheme(.dark)
+    .background(AppBackground().ignoresSafeArea())
+    .preferredColorScheme(.light)
 }

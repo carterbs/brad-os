@@ -2,19 +2,22 @@
 
 A personal operating system for tracking wellness and fitness. Built as a learning project that I actually use daily. Currently focused on workouts, stretching, meditation, and meal planning—will expand as needed.
 
-## Screenshots
+## Design
+
+The iPhone app uses the Stereo light visual system with a cool flat canvas, restrained inset surfaces, Avenir Next typography, text-only navigation, and a small orange selection marker. See the [Stereo visual system](docs/design/stereo.md) and [design tokens](docs/design/stereo.tokens.json).
 
 <p align="center">
-  <img src="docs/health.png" width="30%" alt="Health activities and metrics with synthetic sample data" />
-  <img src="docs/meal-plan.png" width="30%" alt="Weekly meal plan with synthetic sample meals" />
-  <img src="docs/lifting.png" width="30%" alt="Synthetic lifting plan and weekly schedule" />
+  <img src="docs/screenshots/stereo/today.png" width="30%" alt="Today with a synthetic workout and Recovery unavailable" />
+  <img src="docs/screenshots/stereo/health.png" width="30%" alt="Health activities and metrics" />
+  <img src="docs/screenshots/stereo/meals.png" width="30%" alt="Editable Dinner meal plan" />
 </p>
 <p align="center">
-  <img src="docs/stretching.png" width="30%" alt="Stretch setup with region and duration controls" />
-  <img src="docs/profile.png" width="30%" alt="Profile health and settings links" />
+  <img src="docs/screenshots/stereo/profile.png" width="30%" alt="Profile" />
+  <img src="docs/screenshots/stereo/lifting.png" width="30%" alt="Editable Bench Press sets in a synthetic lifting workout" />
+  <img src="docs/screenshots/stereo/rest.png" width="30%" alt="Expanded rest countdown" />
 </p>
 
-Captured from the native iOS app in a disposable simulator with synthetic data. Today is deferred; see the [screenshot capture guide](docs/guides/ios-screenshot-capture.md) for the baseline and repeatable setup.
+Captured in the iOS Simulator with synthetic data. See the [screenshot capture guide](docs/guides/ios-screenshot-capture.md) for repeatable setup.
 
 ## Features
 

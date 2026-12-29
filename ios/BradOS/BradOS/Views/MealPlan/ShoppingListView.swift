@@ -31,7 +31,7 @@ struct ShoppingListView: View {
                 .foregroundColor(Theme.textSecondary)
 
             Text("Generate a meal plan to see your shopping list")
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, Theme.Spacing.space6)
@@ -49,25 +49,24 @@ struct ShoppingListView: View {
             // Section header
             HStack {
                 Text(section.name)
-                    .font(.subheadline)
-                    .fontWeight(.bold)
+                    .font(Theme.Font.headline)
                     .foregroundColor(Theme.textPrimary)
 
                 Spacer()
 
                 Text("\(section.items.count)")
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .monospacedDigit()
                     .foregroundColor(Theme.textSecondary)
                     .padding(.horizontal, Theme.Spacing.space2)
                     .padding(.vertical, 2)
-                    .background(Theme.mealPlan.opacity(0.12))
+                    .background(Theme.Background.deep)
                     .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
             }
 
             if section.isPantryStaples {
                 Text("(you may already have these)")
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.textSecondary)
                     .italic()
             }
@@ -75,12 +74,12 @@ struct ShoppingListView: View {
             // Items
             ForEach(section.items) { item in
                 Text(item.displayText)
-                    .font(.subheadline)
+                    .font(Theme.Font.subheadline)
                     .foregroundColor(Theme.textPrimary)
                     .padding(.leading, Theme.Spacing.space1)
             }
         }
-        .daymarkSection(padding: Theme.Spacing.space4)
+        .stereoSection(padding: Theme.Spacing.space4)
     }
 
     // MARK: - Save to Grocery List Button
@@ -115,8 +114,7 @@ struct SaveToGroceryListButton: View {
                         Text("Save to Grocery List")
                     }
                 }
-                .font(.subheadline)
-                .fontWeight(.semibold)
+                .font(Theme.Font.headline)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, Theme.Spacing.space2)
             })
@@ -125,7 +123,7 @@ struct SaveToGroceryListButton: View {
 
             if let errorMsg = viewModel.remindersError {
                 Text(errorMsg)
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.destructive)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, Theme.Spacing.space4)
@@ -136,12 +134,12 @@ struct SaveToGroceryListButton: View {
 
 #Preview("Shopping List") {
     ZStack {
-        AuroraBackground()
+        AppBackground()
 
         ScrollView {
             ShoppingListView(viewModel: .preview)
                 .padding(Theme.Spacing.space4)
         }
     }
-    .preferredColorScheme(.dark)
+    .preferredColorScheme(.light)
 }

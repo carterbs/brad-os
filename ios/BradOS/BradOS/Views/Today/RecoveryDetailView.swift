@@ -18,7 +18,7 @@ struct RecoveryDetailView: View {
                 }
                 .padding(Theme.Spacing.space5)
             }
-            .background(AuroraBackground().ignoresSafeArea())
+            .background(AppBackground().ignoresSafeArea())
             .navigationTitle("Recovery")
             .navigationBarTitleDisplayMode(.large)
             .toolbarBackground(.hidden, for: .navigationBar)
@@ -39,31 +39,14 @@ struct RecoveryDetailView: View {
     // MARK: - Hero Section
 
     private var heroSection: some View {
-        VStack(spacing: Theme.Spacing.space3) {
-            // Score ring
-            ZStack {
-                Circle()
-                    .stroke(Theme.divider, lineWidth: 8)
-                    .frame(width: 120, height: 120)
-
-                Circle()
-                    .trim(from: 0, to: Double(recovery.score) / 100.0)
-                    .stroke(
-                        stateColor,
-                        style: StrokeStyle(lineWidth: 8, lineCap: .round)
-                    )
-                    .frame(width: 120, height: 120)
-                    .rotationEffect(.degrees(-90))
-
-                VStack(spacing: 2) {
-                    Text("\(recovery.score)")
-                        .font(.system(size: 40, weight: .bold))
-                        .monospacedDigit()
-                        .foregroundColor(stateColor)
-                    Text("/100")
-                        .font(.subheadline)
-                        .foregroundColor(Theme.textSecondary)
-                }
+        VStack(alignment: .leading, spacing: Theme.Spacing.space3) {
+            HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.space2) {
+                Text("\(recovery.score)")
+                    .font(Theme.Font.score)
+                    .foregroundColor(stateColor)
+                Text("/100")
+                    .font(Theme.Font.detail)
+                    .foregroundColor(Theme.onPanel)
             }
 
             // State badge
@@ -72,22 +55,21 @@ struct RecoveryDetailView: View {
                     .fill(stateColor)
                     .frame(width: Theme.Dimensions.dotMD, height: Theme.Dimensions.dotMD)
                 Text(recovery.state.displayName)
-                    .font(.callout)
-                    .fontWeight(.semibold)
+                    .font(Theme.Font.badge)
             }
             .padding(.horizontal, Theme.Spacing.space3)
             .padding(.vertical, Theme.Spacing.space2)
-            .background(stateColor.opacity(0.2))
+            .background(stateFill)
             .foregroundColor(stateColor)
             .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
 
             // Date
             Text(recovery.date, style: .date)
-                .font(.subheadline)
-                .foregroundColor(Theme.textTertiary)
+                .font(Theme.Font.detail)
+                .foregroundColor(Theme.onPanel)
         }
-        .frame(maxWidth: .infinity)
-        .daymarkSection(padding: Theme.Spacing.space4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .stereoPanel(padding: Theme.Spacing.space5)
     }
 
     // MARK: - Score Breakdown
@@ -95,8 +77,7 @@ struct RecoveryDetailView: View {
     private var scoreBreakdown: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space3) {
             Text("Score Breakdown")
-                .font(.title3)
-                .fontWeight(.semibold)
+                .font(Theme.Font.section)
                 .foregroundColor(Theme.textPrimary)
 
             scoreComponent(
@@ -120,7 +101,7 @@ struct RecoveryDetailView: View {
                 color: Theme.interactiveSecondary
             )
         }
-        .daymarkSection(padding: Theme.Spacing.space4)
+        .stereoSection(padding: Theme.Spacing.space4)
     }
 
     private func scoreComponent(label: String, weight: String, icon: String, color: Color) -> some View {
@@ -129,19 +110,15 @@ struct RecoveryDetailView: View {
                 .font(.system(size: Theme.Typography.listRowIcon))
                 .foregroundColor(color)
                 .frame(width: Theme.Dimensions.iconFrameMD, height: Theme.Dimensions.iconFrameMD)
-                .background(color.opacity(0.12))
-                .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
 
             Text(label)
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textPrimary)
 
             Spacer()
 
             Text(weight)
-                .font(.subheadline)
-                .fontWeight(.medium)
-                .monospacedDigit()
+                .font(Theme.Font.entry)
                 .foregroundColor(Theme.textSecondary)
         }
     }
@@ -151,8 +128,7 @@ struct RecoveryDetailView: View {
     private var metricsSection: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space3) {
             Text("Metrics")
-                .font(.title3)
-                .fontWeight(.semibold)
+                .font(Theme.Font.section)
                 .foregroundColor(Theme.textPrimary)
 
             // HRV
@@ -201,13 +177,13 @@ struct RecoveryDetailView: View {
 
                     VStack(alignment: .leading, spacing: Theme.Spacing.space1) {
                         Text("Sleep")
-                            .font(.subheadline)
+                            .font(Theme.Font.subheadline)
                             .foregroundStyle(Theme.textPrimary)
                         Text(String(
                             format: "%.1f hrs · %.0f%% efficiency",
                             recovery.sleepHours, recovery.sleepEfficiency
                         ))
-                            .font(.caption)
+                            .font(Theme.Font.caption)
                             .monospacedDigit()
                             .foregroundStyle(Theme.textSecondary)
                     }
@@ -221,7 +197,7 @@ struct RecoveryDetailView: View {
             }
             .buttonStyle(.plain)
         }
-        .daymarkListGroup()
+        .stereoListGroup()
     }
 
     struct MetricDetailConfig {
@@ -244,7 +220,7 @@ struct RecoveryDetailView: View {
                     .frame(width: Theme.Dimensions.iconFrameSM)
 
                 Text(config.label)
-                    .font(.subheadline)
+                    .font(Theme.Font.subheadline)
                     .foregroundColor(Theme.textSecondary)
 
                 if config.showChevron {
@@ -257,8 +233,7 @@ struct RecoveryDetailView: View {
 
             HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.space3) {
                 Text(config.value)
-                    .font(.system(size: 28, weight: .bold))
-                    .monospacedDigit()
+                    .font(Theme.Font.title2)
                     .foregroundColor(Theme.textPrimary)
 
                 Spacer()
@@ -267,7 +242,7 @@ struct RecoveryDetailView: View {
                     trendBadge(config.trend, isPercentage: config.isPercentage, positiveIsGood: config.positiveIsGood)
 
                     Text(config.trendLabel)
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                         .foregroundColor(Theme.textTertiary)
                 }
             }
@@ -285,14 +260,13 @@ struct RecoveryDetailView: View {
             Image(systemName: isPositive ? "arrow.up.right" : "arrow.down.right")
                 .font(.system(size: 11, weight: .semibold))
             Text((isPositive ? "+" : "-") + format)
-                .font(.caption)
-                .fontWeight(.medium)
+                .font(Theme.Font.caption)
                 .monospacedDigit()
         }
         .foregroundColor(color)
         .padding(.horizontal, Theme.Spacing.space2)
         .padding(.vertical, Theme.Spacing.space1)
-        .background(color.opacity(0.12))
+        .background(isGood ? Theme.successFill : Theme.dangerFill)
         .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
     }
 }
@@ -314,7 +288,7 @@ struct RecoveryDetailView: View {
             state: .ready
         )
     )
-    .preferredColorScheme(.dark)
+    .preferredColorScheme(.light)
 }
 
 #Preview("Moderate") {
@@ -332,7 +306,7 @@ struct RecoveryDetailView: View {
             state: .moderate
         )
     )
-    .preferredColorScheme(.dark)
+    .preferredColorScheme(.light)
 }
 
 #Preview("Recover") {
@@ -350,5 +324,5 @@ struct RecoveryDetailView: View {
             state: .recover
         )
     )
-    .preferredColorScheme(.dark)
+    .preferredColorScheme(.light)
 }

@@ -7,25 +7,19 @@ struct EmptyStateView: View {
     let message: String
     var buttonTitle: String?
     var buttonAction: (() -> Void)?
-    var glowColor: Color?
 
     var body: some View {
         VStack(spacing: Theme.Spacing.space4) {
             Image(systemName: iconName)
                 .font(.system(size: 56, weight: .regular))
                 .foregroundColor(Theme.textTertiary)
-                .auroraGlow(
-                    glowColor ?? Theme.interactivePrimary,
-                    intensity: .secondary,
-                    offset: CGPoint(x: -10, y: -10)
-                )
 
             Text(title)
-                .font(.system(size: 20, weight: .semibold))
+                .font(Theme.Font.section)
                 .foregroundColor(Theme.textPrimary)
 
             Text(message)
-                .font(.callout)
+                .font(Theme.Font.callout)
                 .foregroundColor(Theme.textSecondary)
                 .multilineTextAlignment(.center)
 
@@ -33,7 +27,7 @@ struct EmptyStateView: View {
                 Button(action: buttonAction) {
                     Text(buttonTitle)
                 }
-                .buttonStyle(GlassPrimaryButtonStyle())
+                .buttonStyle(PrimaryButtonStyle())
                 .padding(.top, Theme.Spacing.space2)
             }
         }
@@ -49,6 +43,6 @@ struct EmptyStateView: View {
         buttonTitle: "Start Mesocycle"
     ) {}
     .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .background(AuroraBackground().ignoresSafeArea())
-    .preferredColorScheme(.dark)
+    .background(AppBackground().ignoresSafeArea())
+    .preferredColorScheme(.light)
 }

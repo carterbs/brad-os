@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Full-screen rest timer overlay with circular progress indicator
+/// Expanded Stereo rest timer with an elapsed-position tuner.
 struct RestTimerOverlay: View {
     let elapsedSeconds: Int
     let targetSeconds: Int
@@ -9,122 +9,105 @@ struct RestTimerOverlay: View {
 
     var body: some View {
         ZStack {
-            // Scrim background
             Theme.scrimStandard
                 .ignoresSafeArea()
 
-            VStack(spacing: Theme.Spacing.space7) {
-                Spacer()
-
-                // Circular progress indicator
-                ZStack {
-                    // Background circle
-                    Circle()
-                        .stroke(Theme.divider, lineWidth: 12)
-                        .frame(width: Theme.Dimensions.timerCircle, height: Theme.Dimensions.timerCircle)
-
-                    // Progress arc
-                    Circle()
-                        .trim(from: 0, to: progress)
-                        .stroke(
-                            progressColor,
-                            style: StrokeStyle(lineWidth: 12, lineCap: .round)
+            GeometryReader { geometry in
+                ScrollView {
+                    timerPanel
+                        .padding(.horizontal, Theme.Dimensions.pageInset)
+                        .padding(.vertical, Theme.Spacing.space5)
+                        .frame(
+                            maxWidth: .infinity,
+                            minHeight: geometry.size.height,
+                            alignment: .center
                         )
-                        .frame(width: Theme.Dimensions.timerCircle, height: Theme.Dimensions.timerCircle)
-                        .rotationEffect(.degrees(-90))
-                        .animation(.easeInOut(duration: 0.3), value: progress)
-
-                    // Center content
-                    VStack(spacing: Theme.Spacing.space1) {
-                        Text(timeString)
-                            .font(.system(size: 34, weight: .bold))
-                            .monospacedDigit()
-                            .foregroundColor(isComplete ? Theme.success : Theme.textPrimary)
-
-                        Text(statusText)
-                            .font(.subheadline)
-                            .fontWeight(.medium)
-                            .foregroundColor(isComplete ? Theme.success : Theme.textSecondary)
-                    }
                 }
-
-                // Status indicator
-                if isComplete {
-                    HStack(spacing: Theme.Spacing.space2) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.title2)
-                        Text("Ready for Next Set")
-                            .font(.headline)
-                    }
-                    .foregroundColor(Theme.success)
-                    .padding(.top, Theme.Spacing.space4)
-                }
-
-                Spacer()
-
-                // Dismiss button — glass secondary style
-                Button(action: onDismiss) {
-                    HStack {
-                        Image(systemName: "xmark")
-                        Text("Dismiss")
-                    }
-                }
-                .buttonStyle(GlassSecondaryButtonStyle())
-                .padding(.bottom, Theme.Spacing.space7)
+                .scrollIndicators(.hidden)
+                .scrollBounceBehavior(.basedOnSize)
             }
         }
         .transition(.opacity)
     }
 
-    // MARK: - Computed Properties
+    private var timerPanel: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
+            Text(timeString)
+                .font(Theme.Font.timer)
+                .foregroundColor(timeColor)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .accessibilityLabel(accessibilityTime)
 
-    private var progress: Double {
-        guard targetSeconds > 0 else { return 0 }
-        if isComplete {
-            return 1.0
+            RestTimerScale(progress: progress, isCompact: false)
+                .animation(.easeInOut(duration: 0.3), value: progress)
+
+            Text(statusText)
+                .font(Theme.Font.detail)
+                .foregroundColor(isComplete ? Theme.success : (isWarning ? Theme.warning : Theme.onPanel))
+
+            if isComplete {
+                HStack(spacing: Theme.Spacing.space2) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(.body))
+                    Text("Ready for Next Set")
+                        .font(Theme.Font.headline)
+                }
+                .foregroundColor(Theme.success)
+            }
+
+            Button(action: onDismiss) {
+                HStack(spacing: Theme.Spacing.space2) {
+                    Image(systemName: "xmark")
+                    Text("Dismiss")
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(SecondaryButtonStyle())
         }
-        return min(1.0, Double(elapsedSeconds) / Double(targetSeconds))
+        .padding(Theme.Spacing.space6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.Background.panel)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.lg, style: .continuous))
     }
 
-    private var progressColor: Color {
-        if isComplete {
-            return Theme.success
-        } else if progress > 0.75 {
-            return Theme.warning
-        } else {
-            return Theme.interactivePrimary
-        }
+    private var progress: Double {
+        presentation.progress
     }
 
     private var timeString: String {
-        let displaySeconds: Int
-        let prefix: String
+        presentation.timeString
+    }
 
-        if isComplete {
-            // Show overtime (how long past the target)
-            displaySeconds = elapsedSeconds - targetSeconds
-            prefix = "+"
-        } else {
-            // Show countdown
-            displaySeconds = max(0, targetSeconds - elapsedSeconds)
-            prefix = ""
-        }
-
-        let minutes = displaySeconds / 60
-        let seconds = displaySeconds % 60
-        return "\(prefix)\(minutes):\(String(format: "%02d", seconds))"
+    private var accessibilityTime: String {
+        presentation.accessibilityTime
     }
 
     private var statusText: String {
+        presentation.statusText
+    }
+
+    private var isWarning: Bool {
+        presentation.isWarning
+    }
+
+    private var timeColor: Color {
         if isComplete {
-            return "Rest Complete!"
-        } else {
-            return "Resting..."
+            return Theme.success
         }
+        return isWarning ? Theme.warning : Theme.textPrimary
+    }
+
+    private var presentation: RestTimerPresentation {
+        RestTimerPresentation(
+            elapsedSeconds: elapsedSeconds,
+            targetSeconds: targetSeconds,
+            isComplete: isComplete
+        )
     }
 }
 
-/// Compact rest timer bar for bottom of screen
+/// Compact Stereo rest bar pinned above workout controls.
 struct RestTimerBar: View {
     let elapsedSeconds: Int
     let targetSeconds: Int
@@ -134,73 +117,121 @@ struct RestTimerBar: View {
 
     var body: some View {
         Button(action: onTap) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Rest Timer")
-                        .font(.caption)
-                        .foregroundColor(Theme.textSecondary)
+            VStack(alignment: .leading, spacing: Theme.Spacing.space2) {
+                HStack(alignment: .center, spacing: Theme.Spacing.space3) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Rest Timer")
+                            .font(Theme.Font.caption)
+                            .foregroundColor(Theme.textSecondary)
 
-                    Text(timeString)
-                        .font(.title2)
-                        .fontWeight(.bold)
-                        .foregroundColor(isComplete ? Theme.success : Theme.textPrimary)
-                        .monospacedDigit()
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.space2) {
+                                timerText
+                                if isComplete {
+                                    readyLabel
+                                }
+                            }
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                timerText
+                                if isComplete {
+                                    readyLabel
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(minLength: 0)
+
+                    Button(action: onDismiss) {
+                        Image(systemName: "xmark")
+                            .font(.system(.subheadline))
+                            .foregroundColor(Theme.textSecondary)
+                            .frame(minWidth: Theme.Dimensions.tapMin, minHeight: Theme.Dimensions.tapMin)
+                    }
+                    .accessibilityLabel("Dismiss rest timer")
                 }
 
-                Spacer()
-
-                if isComplete {
-                    Text("Ready!")
-                        .font(.subheadline)
-                        .fontWeight(.semibold)
-                        .foregroundColor(Theme.success)
-                }
-
-                // Progress ring
-                ZStack {
-                    Circle()
-                        .stroke(Theme.divider, lineWidth: 3)
-                        .frame(width: Theme.Dimensions.progressRing, height: Theme.Dimensions.progressRing)
-
-                    Circle()
-                        .trim(from: 0, to: progress)
-                        .stroke(
-                            isComplete ? Theme.success : Theme.interactivePrimary,
-                            style: StrokeStyle(lineWidth: 3, lineCap: .round)
-                        )
-                        .frame(width: Theme.Dimensions.progressRing, height: Theme.Dimensions.progressRing)
-                        .rotationEffect(.degrees(-90))
-                }
-
-                Button(action: onDismiss) {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.title2)
-                        .foregroundColor(Theme.textSecondary)
-                }
-                .padding(.leading, Theme.Spacing.space2)
+                RestTimerScale(progress: progress, isCompact: true)
             }
-            .glassCard(.elevated, radius: Theme.CornerRadius.md)
+            .padding(Theme.Spacing.space4)
+            .background(Theme.Background.surface)
+            .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous)
-                    .stroke(isComplete ? Theme.success : Theme.interactivePrimary, lineWidth: 1)
+                    .stroke(Theme.controlEdge, lineWidth: 1)
             )
         }
         .buttonStyle(PlainButtonStyle())
-        .padding(.horizontal, Theme.Spacing.space4)
-        .shadow(color: Theme.Shadow.smColor, radius: Theme.Shadow.smBlur, y: Theme.Shadow.smY)
+        .padding(.horizontal, Theme.Dimensions.pageInset)
+    }
+
+    private var timerText: some View {
+        Text(timeString)
+            .font(Theme.Font.timerCompact)
+            .foregroundColor(timeColor)
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+            .accessibilityLabel(accessibilityTime)
+    }
+
+    private var readyLabel: some View {
+        Text("Ready!")
+            .font(Theme.Font.detail)
+            .foregroundColor(Theme.success)
     }
 
     private var progress: Double {
-        guard targetSeconds > 0 else { return 0 }
-        return min(1.0, Double(elapsedSeconds) / Double(targetSeconds))
+        presentation.progress
     }
 
     private var timeString: String {
+        presentation.timeString
+    }
+
+    private var accessibilityTime: String {
+        presentation.accessibilityTime
+    }
+
+    private var timeColor: Color {
+        if isComplete {
+            return Theme.success
+        }
+        return presentation.isWarning ? Theme.warning : Theme.textPrimary
+    }
+
+    private var presentation: RestTimerPresentation {
+        RestTimerPresentation(
+            elapsedSeconds: elapsedSeconds,
+            targetSeconds: targetSeconds,
+            isComplete: isComplete
+        )
+    }
+}
+
+struct RestTimerPresentation: Equatable {
+    let elapsedSeconds: Int
+    let targetSeconds: Int
+    let isComplete: Bool
+
+    var progress: Double {
+        guard targetSeconds > 0 else { return 0 }
+        if isComplete {
+            return 1
+        }
+        return min(1, max(0, Double(elapsedSeconds) / Double(targetSeconds)))
+    }
+
+    var isWarning: Bool {
+        !isComplete && progress > 0.75
+    }
+
+    var timeString: String {
         let displaySeconds: Int
         let prefix: String
 
         if isComplete {
-            displaySeconds = elapsedSeconds - targetSeconds
+            displaySeconds = max(0, elapsedSeconds - targetSeconds)
             prefix = "+"
         } else {
             displaySeconds = max(0, targetSeconds - elapsedSeconds)
@@ -210,6 +241,62 @@ struct RestTimerBar: View {
         let minutes = displaySeconds / 60
         let seconds = displaySeconds % 60
         return "\(prefix)\(minutes):\(String(format: "%02d", seconds))"
+    }
+
+    var accessibilityTime: String {
+        isComplete ? "\(timeString) overtime" : "\(timeString) remaining"
+    }
+
+    var statusText: String {
+        isComplete ? "Rest Complete!" : "Resting..."
+    }
+}
+
+private struct RestTimerScale: View {
+    let progress: Double
+    let isCompact: Bool
+
+    var body: some View {
+        Canvas { context, size in
+            drawTicks(context: &context, size: size)
+            drawMarker(context: &context, size: size)
+        }
+        .frame(height: isCompact ? Theme.Tuner.compactHeight : Theme.Tuner.height)
+        .accessibilityHidden(true)
+    }
+
+    private func drawTicks(context: inout GraphicsContext, size: CGSize) {
+        let intervalCount = isCompact ? Theme.Tuner.compactIntervals : Theme.Tuner.intervals
+        let usableWidth = max(0, size.width - 4)
+        let majorHeight = isCompact ? Theme.Tuner.compactMajorHeight : Theme.Tuner.majorHeight
+        let minorHeight = isCompact ? Theme.Tuner.compactMinorHeight : Theme.Tuner.minorHeight
+
+        for index in 0...intervalCount {
+            let x = 2 + usableWidth * CGFloat(index) / CGFloat(intervalCount)
+            let isMajor = index % Theme.Tuner.majorEvery == 0
+            var tick = Path()
+            tick.move(to: CGPoint(x: x, y: 0))
+            tick.addLine(to: CGPoint(x: x, y: isMajor ? majorHeight : minorHeight))
+            context.stroke(
+                tick,
+                with: .color(isMajor ? Theme.interactivePrimary : Theme.interactivePrimary.opacity(0.72)),
+                lineWidth: Theme.Tuner.stroke
+            )
+        }
+    }
+
+    private func drawMarker(context: inout GraphicsContext, size: CGSize) {
+        let usableWidth = max(0, size.width - 4)
+        let markerWidth = isCompact ? Theme.Tuner.compactMarkerWidth : Theme.Tuner.markerWidth
+        let markerHeight = isCompact ? Theme.Tuner.compactMarkerHeight : Theme.Tuner.markerHeight - 1
+        let clampedProgress = min(1, max(0, progress))
+        let centerX = 2 + usableWidth * CGFloat(clampedProgress)
+        let markerX = min(max(centerX - markerWidth / 2, 0), max(0, size.width - markerWidth))
+        let markerRect = CGRect(x: markerX, y: 0.5, width: markerWidth, height: markerHeight)
+        let marker = Path(roundedRect: markerRect, cornerRadius: 1.5)
+
+        context.fill(marker, with: .color(Theme.marker))
+        context.stroke(marker, with: .color(Theme.markerEdge), lineWidth: 1)
     }
 }
 
@@ -220,6 +307,7 @@ struct RestTimerBar: View {
         isComplete: false,
         onDismiss: {}
     )
+    .preferredColorScheme(.light)
 }
 
 #Preview("Overlay - Complete") {
@@ -229,6 +317,7 @@ struct RestTimerBar: View {
         isComplete: true,
         onDismiss: {}
     )
+    .preferredColorScheme(.light)
 }
 
 #Preview("Bar - Counting") {
@@ -242,7 +331,8 @@ struct RestTimerBar: View {
             onDismiss: {}
         )
     }
-    .background(AuroraBackground().ignoresSafeArea())
+    .background(AppBackground().ignoresSafeArea())
+    .preferredColorScheme(.light)
 }
 
 #Preview("Bar - Complete") {
@@ -256,5 +346,6 @@ struct RestTimerBar: View {
             onDismiss: {}
         )
     }
-    .background(AuroraBackground().ignoresSafeArea())
+    .background(AppBackground().ignoresSafeArea())
+    .preferredColorScheme(.light)
 }

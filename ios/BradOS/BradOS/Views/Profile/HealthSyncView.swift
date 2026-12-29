@@ -52,7 +52,7 @@ struct HealthSyncView: View {
             }
             .padding(Theme.Spacing.space5)
         }
-        .background(AuroraBackground().ignoresSafeArea())
+        .background(AppBackground().ignoresSafeArea())
         .navigationTitle("Health Sync")
         .navigationBarTitleDisplayMode(.large)
         .toolbarBackground(.hidden, for: .navigationBar)

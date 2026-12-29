@@ -51,15 +51,14 @@ struct BarcodeScannerSheet: View {
     private var unavailableMessage: some View {
         VStack(spacing: Theme.Spacing.space4) {
             Image(systemName: "camera.slash")
-                .font(.largeTitle)
+                .font(.system(.largeTitle))
                 .foregroundColor(Theme.textSecondary)
             Text("Camera scanning is unavailable. You can enter the barcode manually.")
-                .font(.body)
+                .font(Theme.Font.body)
                 .foregroundColor(Theme.textPrimary)
                 .multilineTextAlignment(.center)
             Button("Continue Manually") { dismiss() }
-                .buttonStyle(.borderedProminent)
-                .tint(Theme.interactivePrimary)
+                .buttonStyle(PrimaryButtonStyle())
         }
         .padding(Theme.Spacing.space6)
     }

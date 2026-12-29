@@ -11,21 +11,21 @@ extension HealthView {
 
             if let message = healthHistoryViewModel.unavailableMessage {
                 Text(message)
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.textSecondary)
                     .padding(Theme.Spacing.space4)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .daymarkListGroup()
+                    .stereoListGroup()
             } else if healthHistoryViewModel.isLoading && healthHistoryViewModel.dailyMovement.isEmpty {
                 VStack(spacing: 0) {
                     RecentActivityRowPlaceholder()
                 }
-                .daymarkListGroup()
+                .stereoListGroup()
             } else {
                 let recent = healthHistoryViewModel.recentMovementDays(count: 7)
                 VStack(alignment: .leading, spacing: Theme.Spacing.space3) {
                     Text("Reporting time zone: \(healthHistoryViewModel.reportingTimeZone.identifier)")
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                         .foregroundColor(Theme.textTertiary)
                     VStack(spacing: 0) {
                         ForEach(Array(recent.enumerated()), id: \.offset) { index, entry in
@@ -35,11 +35,11 @@ extension HealthView {
                             movementRow(entry)
                         }
                     }
-                    .daymarkListGroup()
+                    .stereoListGroup()
                     NavigationLink(destination: DailyMovementHistoryView()) {
                         HStack {
                             Text("View 30-day movement")
-                                .font(.subheadline)
+                                .font(Theme.Font.subheadline)
                                 .foregroundColor(Theme.interactivePrimary)
                             Spacer()
                             Image(systemName: "chevron.right")
@@ -60,29 +60,26 @@ extension HealthView {
                 .font(.system(size: Theme.Typography.iconSM, weight: .medium))
                 .foregroundColor(Theme.interactivePrimary)
                 .frame(width: 36, height: 36)
-                .background(Theme.interactivePrimary.opacity(0.12))
-                .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(movementDayLabel(entry.date))
-                    .font(.subheadline)
-                    .fontWeight(.medium)
+                    .font(Theme.Font.subheadline)
                     .foregroundColor(Theme.textPrimary)
                 if let record = entry.record {
                     Text("Steps: \(record.steps.map { String($0) } ?? "—") · Walked: \(record.walkingMinutes.map { String(format: "%.1f min", $0) } ?? "—")")
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                         .foregroundColor(Theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
                     Text("No readable data")
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                         .foregroundColor(Theme.textTertiary)
                 }
             }
             Spacer()
             if let coverage = entry.record?.coverage, coverage != .full {
                 Text(coverage == .none ? "Gap" : "Partial")
-                    .font(.caption2)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.textTertiary)
             }
         }
@@ -127,11 +124,10 @@ extension HealthView {
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(weekRangeLabel)
-                            .font(.subheadline)
-                            .fontWeight(.semibold)
+                            .font(Theme.Font.headline)
                             .foregroundColor(Theme.textPrimary)
                         Text("Total recorded duration: \(formattedDuration(totalDuration))")
-                            .font(.caption)
+                            .font(Theme.Font.caption)
                             .foregroundColor(Theme.textSecondary)
                     }
                     Spacer()
@@ -151,12 +147,12 @@ extension HealthView {
 
                 if weekActivities.isEmpty {
                     Text("No recorded activities this week")
-                        .font(.subheadline)
+                        .font(Theme.Font.subheadline)
                         .foregroundColor(Theme.textSecondary)
                         .padding(Theme.Spacing.space4)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .frame(minHeight: Theme.Dimensions.listRowMinHeight)
-                        .daymarkListGroup()
+                        .stereoListGroup()
                 } else {
                     VStack(spacing: 0) {
                         ForEach(Array(weekActivities.enumerated()), id: \.offset) { index, activity in
@@ -166,7 +162,7 @@ extension HealthView {
                             reconciledActivityRow(activity)
                         }
                     }
-                    .daymarkListGroup()
+                    .stereoListGroup()
                 }
             }
         }
@@ -187,37 +183,34 @@ extension HealthView {
                 .font(.system(size: Theme.Typography.iconSM, weight: .medium))
                 .foregroundColor(Theme.interactiveSecondary)
                 .frame(width: 36, height: 36)
-                .background(Theme.interactiveSecondary.opacity(0.12))
-                .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: Theme.Spacing.space2) {
                     Text(activity.title)
-                        .font(.subheadline)
-                        .fontWeight(.medium)
+                        .font(Theme.Font.subheadline)
                         .foregroundColor(Theme.textPrimary)
                     if activity.isMatched {
                         Text("Matched")
-                            .font(.caption2)
+                            .font(Theme.Font.caption)
                             .foregroundColor(Theme.success)
                     }
                     if activity.isAmbiguous {
                         Text("Possible duplicate")
-                            .font(.caption2)
+                            .font(Theme.Font.caption)
                             .foregroundColor(Theme.warning)
                     }
                 }
                 Text(activityDetail(activity))
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Text(activity.sourceLabel)
-                    .font(.caption2)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.textTertiary)
             }
             Spacer()
             Text(activity.date.formatted(.dateTime.weekday(.abbreviated)))
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .foregroundColor(Theme.textTertiary)
         }
         .padding(Theme.Spacing.space4)

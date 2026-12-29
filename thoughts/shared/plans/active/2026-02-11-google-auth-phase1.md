@@ -281,7 +281,7 @@ enum AuthError: Error, LocalizedError {
 
 ### New: `ios/BradOS/BradOS/Views/Auth/SignInView.swift`
 
-- Aurora glass background
+- Stereo light canvas background (`AppBackground`) using the shared `Theme` system ([stereo visual system](../../../../docs/design/stereo.md))
 - App logo/title
 - "Sign in with Google" button
 - `#if DEBUG && targetEnvironment(simulator)` → additional "Debug Sign-In" button

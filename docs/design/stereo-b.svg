@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-label="BradOS B with an orange dot">
+<rect width="1024" height="1024" fill="#263E56"/>
+<path fill="#D1E3F0" fill-rule="evenodd" d="M226 244Q226 190 280 190H488C610 190 691 260 691 366C691 421 668 467 621 495C685 521 720 574 720 644C720 755 636 834 506 834H280Q226 834 226 780ZM341 294V451H481C542 451 577 420 577 371C577 322 543 294 481 294ZM341 551V730H501C566 730 604 698 604 639C604 583 563 551 497 551Z"/>
+<circle cx="798" cy="763" r="71" fill="#FF633D"/>
+</svg>

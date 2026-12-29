@@ -80,18 +80,17 @@ struct PreviousOnlySetRow: View {
     var body: some View {
         HStack(spacing: Theme.Spacing.space1) {
             Text("\(set.setNumber)")
-                .font(.caption)
-                .fontWeight(.medium)
+                .font(Theme.Font.caption)
                 .monospacedDigit()
-                .frame(width: 40)
+                .frame(width: Theme.Dimensions.setNumberWidth)
                 .frame(minHeight: Theme.Dimensions.inputHeight)
 
             Text(set.comparisonText)
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .foregroundColor(Theme.textSecondary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(width: 84)
+                .frame(width: Theme.Dimensions.previousWidth)
                 .accessibilityLabel("Set \(set.setNumber) previous: \(set.comparisonText)")
 
             Text("—")
@@ -101,7 +100,7 @@ struct PreviousOnlySetRow: View {
                 .frame(maxWidth: .infinity, minHeight: Theme.Dimensions.inputHeight)
                 .accessibilityLabel("No current reps for set \(set.setNumber)")
             Spacer()
-                .frame(width: 44)
+                .frame(width: Theme.Dimensions.actionWidth)
         }
         .foregroundColor(Theme.textTertiary)
     }
@@ -133,13 +132,13 @@ struct PreviousExerciseSessionSheet: View {
                 VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
                     if let session {
                         Text(session.sessionDate.formatted(date: .long, time: .omitted))
-                            .font(.subheadline)
+                            .font(Theme.Font.subheadline)
                             .foregroundColor(Theme.textSecondary)
                             .accessibilityIdentifier("previous-session-date")
 
                         if state.isUnavailable {
                             Text("Refresh failed. Showing the saved comparison from this session.")
-                                .font(.subheadline)
+                                .font(Theme.Font.subheadline)
                                 .foregroundColor(Theme.textSecondary)
                         }
 
@@ -157,7 +156,7 @@ struct PreviousExerciseSessionSheet: View {
                         )
                         Button("Try again", action: onRetry)
                             .buttonStyle(SecondaryButtonStyle())
-                            .frame(minHeight: 44)
+                            .frame(minHeight: Theme.Dimensions.tapMin)
                     } else {
                         ContentUnavailableView(
                             "No previous logged sets",
@@ -175,7 +174,7 @@ struct PreviousExerciseSessionSheet: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
-                        .frame(minWidth: 44, minHeight: 44)
+                        .frame(minWidth: Theme.Dimensions.tapMin, minHeight: Theme.Dimensions.tapMin)
                 }
             }
         }
@@ -190,7 +189,7 @@ struct PreviousExerciseSessionSheet: View {
 
         return VStack(alignment: .leading, spacing: Theme.Spacing.space2) {
             Text("Set \(number)")
-                .font(.headline)
+                .font(Theme.Font.headline)
                 .foregroundColor(Theme.textPrimary)
             HStack(alignment: .top, spacing: Theme.Spacing.space4) {
                 valueColumn(title: "Previous (lbs × reps)", value: previous)
@@ -207,10 +206,10 @@ struct PreviousExerciseSessionSheet: View {
     private func valueColumn(title: String, value: String) -> some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space1) {
             Text(title)
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .foregroundColor(Theme.textSecondary)
             Text(value)
-                .font(.body)
+                .font(Theme.Font.body)
                 .foregroundColor(Theme.textPrimary)
                 .monospacedDigit()
                 .fixedSize(horizontal: false, vertical: true)
@@ -250,7 +249,7 @@ extension ExerciseCard {
         } label: {
             HStack(alignment: .top, spacing: Theme.Spacing.space2) {
                 Text(disclosureSummary)
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.textSecondary)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
@@ -259,12 +258,12 @@ extension ExerciseCard {
                 Spacer(minLength: 0)
 
                 Image(systemName: dynamicTypeSize.isAccessibilitySize ? "arrow.up.right.and.arrow.down.left" : (isComparisonExpanded ? "chevron.up" : "chevron.down"))
-                    .font(.caption.weight(.semibold))
+                    .font(.system(.caption2).weight(.semibold))
                     .foregroundColor(Theme.interactivePrimary)
                     .padding(.top, 2)
             }
             .contentShape(Rectangle())
-            .frame(minHeight: 44, alignment: .leading)
+            .frame(minHeight: Theme.Dimensions.tapMin, alignment: .leading)
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("previous-session-disclosure-\(exercise.exerciseId)")
@@ -286,21 +285,21 @@ extension ExerciseCard {
 
             HStack(spacing: showsPreviousColumn ? Theme.Spacing.space1 : Theme.Spacing.space2) {
                 Text("Set")
-                    .frame(width: 40)
+                    .frame(width: Theme.Dimensions.setNumberWidth)
                 if showsPreviousColumn {
                     Text("Previous\n(lbs × reps)")
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
-                        .frame(width: 84)
+                        .frame(width: Theme.Dimensions.previousWidth)
                 }
                 Text("Weight")
                     .frame(maxWidth: .infinity, minHeight: 32)
                 Text("Reps")
                     .frame(maxWidth: .infinity, minHeight: 32)
                 Text("")
-                    .frame(width: 44)
+                    .frame(width: Theme.Dimensions.actionWidth)
             }
-            .font(.caption)
+            .font(Theme.Font.caption)
             .foregroundColor(Theme.textSecondary)
 
             if !exercise.warmupSets.isEmpty {
@@ -378,39 +377,39 @@ extension ExerciseCard {
         if let session = validPreviousSession {
             VStack(alignment: .leading, spacing: Theme.Spacing.space1) {
                 Text("Previous session · \(session.sessionDate.formatted(date: .abbreviated, time: .omitted))")
-                    .font(.subheadline.weight(.semibold))
+                    .font(Theme.Font.headline)
                     .foregroundColor(Theme.textPrimary)
                     .accessibilityIdentifier("previous-session-date")
                 if previousSessionState.isUnavailable {
                     Text("Refresh failed; showing the saved comparison from this session.")
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                         .foregroundColor(Theme.textSecondary)
                 } else if previousSessionState.isLoading {
                     Text("Refreshing saved comparison…")
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                         .foregroundColor(Theme.textSecondary)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         } else if previousSessionState.isLoading {
             Text("Loading last logged sets…")
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .foregroundColor(Theme.textSecondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
         } else if previousSessionState.isUnavailable {
             VStack(alignment: .leading, spacing: Theme.Spacing.space1) {
                 Text("Comparison unavailable.")
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.textSecondary)
                 Button("Try again", action: onRetryPreviousSession)
-                    .font(.caption.weight(.semibold))
+                    .font(Theme.Font.badge)
                     .foregroundColor(Theme.interactivePrimary)
-                    .frame(minHeight: 44)
+                    .frame(minHeight: Theme.Dimensions.tapMin)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         } else {
             Text("No prior logged sets for this exercise.")
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .foregroundColor(Theme.textSecondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }

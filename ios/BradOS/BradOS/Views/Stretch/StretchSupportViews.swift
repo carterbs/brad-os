@@ -19,14 +19,13 @@ struct AppReturnWaitView: View {
                 .foregroundColor(Theme.stretch)
 
             Text(hasSpotify ? "Opening Spotify..." : "Get Ready!")
-                .font(.title2)
-                .fontWeight(.semibold)
+                .font(Theme.Font.title2)
                 .foregroundColor(Theme.textPrimary)
 
             Text(hasSpotify
                 ? "Come back here when your music is playing"
                 : "Switch away to start your music, then come back")
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal)
@@ -70,8 +69,7 @@ struct StretchPreparationView: View {
                 .foregroundColor(Theme.stretch)
 
             Text("Preparing Audio...")
-                .font(.title3)
-                .fontWeight(.semibold)
+                .font(Theme.Font.section)
                 .foregroundColor(Theme.textPrimary)
 
             VStack(spacing: Theme.Spacing.space2) {
@@ -80,14 +78,14 @@ struct StretchPreparationView: View {
                     .padding(.horizontal, Theme.Spacing.space7)
 
                 Text("\(Int(audioPreparer.progress * 100))%")
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.textSecondary)
                     .monospacedDigit()
             }
 
             if audioPreparer.error != nil {
                 Text("Some audio could not be prepared. The session will continue without those cues.")
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.warning)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal)

@@ -11,6 +11,8 @@ allowed-tools: Read, Edit, Write, Glob, Grep, Bash(cd * && xcodegen *), Bash(xco
 
 This skill creates a new health metric history view following the exact pattern used by HRV, RHR, and Sleep history views.
 
+Use the current Stereo visual system in [docs/design/stereo.md](../../../docs/design/stereo.md) and the semantic roles exposed by `Theme`, including `AppBackground` and `Theme.Font`. Do not add a parallel theme system.
+
 ## Architecture Overview
 
 Every metric history page has three parts:
@@ -62,10 +64,10 @@ ios/BradOS/BradOS/Views/History/HistoryView.swift
 - `FilterChip(title:, color:, isSelected:, action:)` — range picker chip. The `color` param defaults to `Theme.interactivePrimary`; pass a custom color for non-default accents.
 
 ```
-ios/BradOS/BradOS/Components/GlassCard.swift
+ios/BradOS/BradOS/Theme/Theme.swift
 ```
 
-- `.glassCard()` / `.glassCard(.card, padding: 0)` view modifier
+- `stereoSection`, `stereoListGroup`, and `stereoPanel` view modifiers
 
 ## Step 1: Create the ViewModel
 
@@ -199,7 +201,7 @@ struct {Metric}HistoryView: View {
             }
             .padding(Theme.Spacing.space5)
         }
-        .background(AuroraBackground().ignoresSafeArea())
+        .background(AppBackground().ignoresSafeArea())
         .navigationTitle("{Metric} History")
         .navigationBarTitleDisplayMode(.large)
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -225,7 +227,7 @@ private var loadingState: some View {
         ProgressView()
             .tint(Theme.textSecondary)
         Text("Loading {metric} data...")
-            .font(.subheadline)
+            .font(Theme.Font.subheadline)
             .foregroundStyle(Theme.textSecondary)
     }
     .frame(maxWidth: .infinity)
@@ -236,9 +238,9 @@ private var loadingState: some View {
 #### Current Value Section
 
 - `SectionHeader(title: "Current {Metric}")` or `"Last Night"` for sleep-like metrics
-- HStack with SF Symbol icon, large value (34pt bold rounded, `.monospacedDigit()`), unit label
+- HStack with SF Symbol icon, large value (`Theme.Font.title`, `.monospacedDigit()`), unit label
 - Empty state with dimmed icon + "No {metric} data"
-- Wrapped in `.glassCard(.card, padding: 0)`
+- Value row uses `.stereoListGroup()`
 
 #### Trend Chart
 
@@ -256,7 +258,7 @@ private var loadingState: some View {
   - `.frame(height: 200)`
 - Drag gesture overlay for selection (clear rectangle, DragGesture, `chart.value(atX:)`)
 - Legend: Daily dot + 7-Day Avg line
-- Entire chart section wrapped in `.glassCard()`
+- Entire chart section wrapped in `.stereoSection()`
 
 #### Nearest Point Helper
 
@@ -275,7 +277,6 @@ private func nearestPoint(to date: Date) -> HealthMetricChartPoint? {
     NavigationStack {
         {Metric}HistoryView()
     }
-    .preferredColorScheme(.dark)
 }
 ```
 
@@ -283,7 +284,7 @@ private func nearestPoint(to date: Date) -> HealthMetricChartPoint? {
 
 Add these only when the metric has richer data:
 
-- **Stage/component breakdown** (like Sleep's deep/core/REM) — list of rows with colored icons, labels, and 7-day average values in a `.glassCard(.card, padding: 0)` with dividers
+- **Stage/component breakdown** (like Sleep's deep/core/REM) — list of rows with colored icons, labels, and 7-day average values in a `.stereoListGroup()` with dividers
 - **Summary stats card** — average values over 7 days
 
 ## Step 3: Wire Up Navigation
@@ -300,7 +301,7 @@ NavigationLink(destination: {Metric}HistoryView()) {
         title: "{Metric} History",
         subtitle: "{Description of trends}",
         iconName: "{sf.symbol.name}",
-        iconColor: {Theme.accentColor}
+        iconColor: {Theme.interactivePrimary}
     ) {
         Image(systemName: "chevron.right")
             .font(.system(size: 14, weight: .semibold))
@@ -355,4 +356,4 @@ Before considering the task complete:
 - [ ] NavigationLink added to `RecoveryDetailView.swift` (if applicable)
 - [ ] XcodeGen regenerated (`cd ios/BradOS && xcodegen generate`)
 - [ ] Build succeeds with no errors
-- [ ] Aurora Glass design system followed (use `/aurora-glass` skill if unsure)
+- [ ] Stereo visual system followed (see `docs/design/stereo.md`) and current semantic `Theme` roles used

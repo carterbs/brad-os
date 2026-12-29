@@ -43,7 +43,7 @@ struct PlansView: View {
             }
             .padding(Theme.Spacing.space4)
         }
-        .background(AuroraBackground().ignoresSafeArea())
+        .background(AppBackground().ignoresSafeArea())
         .navigationTitle("Plans")
         .navigationBarTitleDisplayMode(.large)
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -100,7 +100,7 @@ struct PlanCard: View {
             VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
                 HStack {
                     Text(plan.name)
-                        .font(.headline)
+                        .font(Theme.Font.headline)
                         .foregroundColor(Theme.textPrimary)
 
                     Spacer()
@@ -113,7 +113,7 @@ struct PlanCard: View {
                     Label("\(plan.durationWeeks) weeks", systemImage: "calendar")
                     Label("\(plan.days?.count ?? 0) days/week", systemImage: "repeat")
                 }
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .foregroundColor(Theme.textSecondary)
                 .monospacedDigit()
 
@@ -125,25 +125,25 @@ struct PlanCard: View {
                         ForEach(days.prefix(3)) { day in
                             HStack {
                                 Text(day.dayOfWeekName)
-                                    .font(.caption)
+                                    .font(Theme.Font.caption)
                                     .foregroundColor(Theme.textSecondary)
                                     .frame(width: 80, alignment: .leading)
 
                                 Text(day.name)
-                                    .font(.caption)
+                                    .font(Theme.Font.caption)
                                     .foregroundColor(Theme.textPrimary)
                             }
                         }
 
                         if days.count > 3 {
                             Text("+\(days.count - 3) more days")
-                                .font(.caption)
+                                .font(Theme.Font.caption)
                                 .foregroundColor(Theme.interactivePrimary)
                         }
                     }
                 }
             }
-            .daymarkSection(padding: Theme.Spacing.space4)
+            .stereoSection(padding: Theme.Spacing.space4)
         }
         .buttonStyle(PlainButtonStyle())
     }
@@ -191,7 +191,7 @@ struct PlanDetailView: View {
                 .padding(Theme.Spacing.space4)
             }
         }
-        .background(AuroraBackground().ignoresSafeArea())
+        .background(AppBackground().ignoresSafeArea())
         .navigationTitle(plan?.name ?? "Plan")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -275,7 +275,7 @@ struct PlanDetailView: View {
     private func planInfoSection(_ plan: Plan) -> some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
             Text("Plan Details")
-                .font(.headline)
+                .font(Theme.Font.headline)
                 .foregroundColor(Theme.textPrimary)
 
             HStack(spacing: Theme.Spacing.space6) {
@@ -286,7 +286,7 @@ struct PlanDetailView: View {
                 statColumn(value: "\(totalExercises)", label: "exercises")
             }
             .frame(maxWidth: .infinity)
-            .daymarkListGroup()
+            .stereoListGroup()
         }
     }
 
@@ -294,12 +294,11 @@ struct PlanDetailView: View {
     private func statColumn(value: String, label: String) -> some View {
         VStack {
             Text(value)
-                .font(.title)
-                .fontWeight(.bold)
+                .font(Theme.Font.title)
                 .foregroundColor(Theme.interactivePrimary)
                 .monospacedDigit()
             Text(label)
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .foregroundColor(Theme.textSecondary)
         }
     }
@@ -329,10 +328,10 @@ struct PlanDetailView: View {
                     Image(systemName: "info.circle")
                     Text("A mesocycle is already active for this plan.")
                 }
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
                 .frame(maxWidth: .infinity)
-                .daymarkSection(padding: Theme.Spacing.space4)
+                .stereoSection(padding: Theme.Spacing.space4)
             } else {
                 Button(
                     action: { /* Start mesocycle with this plan */ },
@@ -355,6 +354,6 @@ struct PlanDetailView: View {
         PlansView(navigationPath: .constant(NavigationPath()))
     }
     .environment(\.apiClient, MockAPIClient())
-    .preferredColorScheme(.dark)
-    .background(AuroraBackground().ignoresSafeArea())
+    .preferredColorScheme(.light)
+    .background(AppBackground().ignoresSafeArea())
 }

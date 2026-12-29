@@ -25,10 +25,10 @@ struct MealPlanWidgetEntryView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(entry.dayName)
                         .font(.subheadline.weight(.semibold))
-                        .foregroundColor(ThemeColors.textPrimary)
+                        .foregroundColor(ExtensionThemeColors.textPrimary)
                     Text("FOOD FOR TODAY")
                         .font(.caption2.weight(.bold))
-                        .foregroundColor(ThemeColors.textSecondary)
+                        .foregroundColor(ExtensionThemeColors.textSecondary)
                 }
 
                 Spacer(minLength: 0)
@@ -79,10 +79,10 @@ struct MealPlanWidgetEntryView: View {
             VStack(alignment: .leading, spacing: 0) {
                 Text(slot.label.uppercased())
                     .font(.caption2.weight(.bold))
-                    .foregroundColor(ThemeColors.textSecondary)
+                    .foregroundColor(ExtensionThemeColors.textSecondary)
                 Text(slot.meal?.mealName ?? "\u{2014}")
                     .font(.caption.weight(.medium))
-                    .foregroundColor(slot.meal?.mealName != nil ? ThemeColors.textPrimary : ThemeColors.textSecondary)
+                    .foregroundColor(slot.meal?.mealName != nil ? ExtensionThemeColors.textPrimary : ExtensionThemeColors.textSecondary)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -101,10 +101,10 @@ struct MealPlanWidgetEntryView: View {
                 .foregroundColor(mealPlanColor)
             Text("No Meal Plan")
                 .font(.headline)
-                .foregroundColor(ThemeColors.textPrimary)
+                .foregroundColor(ExtensionThemeColors.textPrimary)
             Text("Open app to generate")
                 .font(.caption)
-                .foregroundColor(ThemeColors.textSecondary)
+                .foregroundColor(ExtensionThemeColors.textSecondary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .widgetURL(destinationURL)
@@ -115,7 +115,7 @@ struct MealPlanWidgetEntryView: View {
     }
 
     private var mealPlanColor: Color {
-        ThemeColors.mealPlan
+        ExtensionThemeColors.mealPlan
     }
 }
 

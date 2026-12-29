@@ -1,8 +1,8 @@
 import SwiftUI
 import BradOSCore
 
-/// Filter chip button — Aurora Glass spec
-/// H:32pt, pill radius, glass fills with stroke
+/// Filter chip button using Stereo selection and divider tokens.
+/// H:32pt, pill radius, Stereo fills with stroke
 struct FilterChip: View {
     let title: String
     let isSelected: Bool
@@ -11,14 +11,13 @@ struct FilterChip: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.footnote)
-                .fontWeight(.medium)
+                .font(Theme.Font.footnote)
                 .foregroundColor(isSelected ? Theme.interactivePrimary : Theme.textSecondary)
                 .padding(.horizontal, Theme.Spacing.space3)
                 .frame(height: 32)
                 .background(
                     isSelected
-                        ? Theme.interactivePrimary.opacity(0.14)
+                        ? Theme.infoFill
                         : Theme.Background.surface
                 )
                 .clipShape(Capsule(style: .continuous))
@@ -26,7 +25,7 @@ struct FilterChip: View {
                     Capsule(style: .continuous)
                         .stroke(
                             isSelected
-                            ? Theme.interactivePrimary.opacity(0.50)
+                            ? Theme.interactivePrimary
                             : Theme.divider,
                             lineWidth: 1
                         )
@@ -48,7 +47,7 @@ struct MonthCalendarView: View {
 
     var body: some View {
         VStack(spacing: Theme.Spacing.space4) {
-            // Month Navigation — Glass L1 container
+            // Month navigation with Stereo hairlines
             HStack {
                 Button {
                     viewModel.previousMonth()
@@ -60,7 +59,7 @@ struct MonthCalendarView: View {
                 Spacer()
 
                 Text(monthYearString)
-                    .font(.headline)
+                    .font(Theme.Font.headline)
                     .monospacedDigit()
                     .foregroundColor(Theme.textPrimary)
 
@@ -75,14 +74,13 @@ struct MonthCalendarView: View {
             }
             .padding(.horizontal, Theme.Spacing.space2)
             .padding(.vertical, Theme.Spacing.space2)
-            .daymarkListGroup()
+            .stereoListGroup()
 
             // Days of Week Header
             HStack {
                 ForEach(daysOfWeek, id: \.self) { day in
                     Text(day)
-                        .font(.caption)
-                        .fontWeight(.medium)
+                        .font(Theme.Font.caption)
                         .foregroundColor(Theme.textSecondary)
                         .frame(maxWidth: .infinity)
                 }
@@ -91,7 +89,7 @@ struct MonthCalendarView: View {
             // Calendar Grid
             calendarGrid
         }
-        .daymarkSection()
+        .stereoSection()
     }
 
     @ViewBuilder
@@ -179,7 +177,7 @@ struct CalendarDayCell: View {
         Button(action: action) {
             VStack(spacing: 2) {
                 Text("\(calendar.component(.day, from: date))")
-                    .font(.subheadline)
+                    .font(Theme.Font.subheadline)
                     .monospacedDigit()
                     .fontWeight(isToday ? .bold : .regular)
                     .foregroundColor(textColor)
@@ -206,28 +204,22 @@ struct CalendarDayCell: View {
                     style: .continuous
                 )
             )
-            .shadow(
-                color: isToday && !isSelected
-                    ? Theme.interactivePrimary.opacity(0.35)
-                    : Color.clear,
-                radius: 8, x: 0, y: 2
-            )
         }
         .buttonStyle(PlainButtonStyle())
     }
 
     private func dotColor(for type: ActivityType) -> Color {
         if isSelected && type.color == Theme.interactivePrimary {
-            return Color.white
+            return Theme.textOnAccent
         }
         return type.color
     }
 
     private var textColor: Color {
         if isSelected {
-            return Color.white
+            return Theme.textOnAccent
         } else if isToday {
-            return Color.white
+            return Theme.textOnAccent
         } else {
             return Theme.textPrimary
         }
@@ -284,7 +276,7 @@ struct DayDetailSheet: View {
                 }
                 .padding(Theme.Spacing.space4)
             }
-            .background(AuroraBackground().ignoresSafeArea())
+            .background(AppBackground().ignoresSafeArea())
             .navigationTitle(formattedDate)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)

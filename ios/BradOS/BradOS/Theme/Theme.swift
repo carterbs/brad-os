@@ -1,15 +1,17 @@
 import SwiftUI
+import UIKit
 import BradOSCore
 
-// MARK: - Daymark Design System
-// A light, structured system with solid surfaces and semantic color accents.
+// MARK: - Stereo Design System
+// A cool, flat iPhone system built on shared Stereo tokens.
 
 struct Theme {
-    // MARK: - Background Colors (from shared ThemeColors)
+    // MARK: - Background Colors
     struct Background {
         static let deep = ThemeColors.bgDeep
         static let base = ThemeColors.bgBase
         static let surface = ThemeColors.bgSurface
+        static let panel = ThemeColors.panel
         static let highlight = ThemeColors.highlight
     }
 
@@ -17,75 +19,132 @@ struct Theme {
     static let textPrimary = ThemeColors.textPrimary
     static let textSecondary = ThemeColors.textSecondary
     static let textTertiary = ThemeColors.textTertiary
+    static let onPanel = ThemeColors.onPanel
     static let decorativeMuted = ThemeColors.decorativeMuted
-    static let textDisabled = Color(hex: "AAA69F")
-    static let textOnAccent = Color.white
+    static let textDisabled = ThemeColors.textDisabled
+    static let textOnAccent = ThemeColors.onAction
 
     // MARK: - Strokes & Dividers
     static let strokeSubtle = ThemeColors.divider
-    static let strokeMedium = Color(hex: "CBC1B4")
+    static let strokeMedium = ThemeColors.controlEdge
     static let divider = ThemeColors.divider
+    static let controlEdge = ThemeColors.controlEdge
 
     // MARK: - Interactive Colors
-    static let interactivePrimary = ThemeColors.highlight
-    // Muted gold gives sleep data its own identity while remaining readable on ivory.
-    static let interactiveSecondary = Color(hex: "896829")
+    static let interactivePrimary = ThemeColors.action
+    static let interactiveSecondary = ThemeColors.meditation
+    static let marker = ThemeColors.marker
+    static let markerEdge = ThemeColors.markerEdge
 
-    // MARK: - Activity Colors (from shared ThemeColors)
+    // MARK: - Activity Colors
     static let lifting = ThemeColors.lifting
     static let stretch = ThemeColors.stretch
     static let meditation = ThemeColors.meditation
     static let mealPlan = ThemeColors.mealPlan
     static let cycling = ThemeColors.cycling
 
-    // MARK: - Status Colors
+    // MARK: - Semantic Colors
     static let success = ThemeColors.success
-    // Warning copy appears directly on the light canvas, so this must carry text contrast.
-    static let warning = Color(hex: "935D18")
-    static let destructive = Color(hex: "FB7185")
-    static let info = Color(hex: "60A5FA")
-    // Neutral status labels are text, so they use the readable secondary role.
-    static let neutral = ThemeColors.textSecondary
+    static let successFill = ThemeColors.successFill
+    static let warning = ThemeColors.warning
+    static let warningFill = ThemeColors.warningFill
+    static let destructive = ThemeColors.danger
+    static let dangerFill = ThemeColors.dangerFill
+    static let info = ThemeColors.info
+    static let infoFill = ThemeColors.infoFill
+    static let neutral = ThemeColors.neutral
+    static let neutralFill = ThemeColors.neutralFill
 
     // MARK: - Scrims
-    static let scrimStandard = Color.black.opacity(0.18)
+    static let scrim = ThemeColors.scrim
+    static let scrimStandard = ThemeColors.scrim.opacity(0.18)
 
     // MARK: - Typography
     struct Typography {
-        // Icon sizes
-        static let iconXS: CGFloat = 12
         static let iconSM: CGFloat = 16
         static let iconMD: CGFloat = 20
         static let iconLG: CGFloat = 22
         static let iconXL: CGFloat = 40
         static let iconXXL: CGFloat = 48
 
-        // Named sizes for clarity
-        static let tabBarIcon: CGFloat = 22
         static let cardHeaderIcon: CGFloat = 20
-        static let activityGridIcon: CGFloat = 40
         static let listRowIcon: CGFloat = 16
+    }
+
+    struct Font {
+        private static func avenir(
+            _ name: String,
+            size: CGFloat,
+            relativeTo style: SwiftUI.Font.TextStyle
+        ) -> SwiftUI.Font {
+            SwiftUI.Font.custom(name, size: size, relativeTo: style)
+        }
+
+        static let timer = avenir("AvenirNext-Medium", size: 68, relativeTo: .largeTitle).monospacedDigit()
+        static let score = avenir("AvenirNext-Medium", size: 60, relativeTo: .largeTitle).monospacedDigit()
+        static let screenTitle = avenir("AvenirNext-Bold", size: 34, relativeTo: .largeTitle)
+        static let timerCompact = avenir("AvenirNext-DemiBold", size: 24, relativeTo: .title2).monospacedDigit()
+        static let section = avenir("AvenirNext-DemiBold", size: 20, relativeTo: .title3)
+        static let body = avenir("AvenirNext-Regular", size: 17, relativeTo: .body)
+        static let button = avenir("AvenirNext-DemiBold", size: 17, relativeTo: .headline)
+        static let entry = avenir("AvenirNext-Medium", size: 17, relativeTo: .body).monospacedDigit()
+        static let detail = avenir("AvenirNext-Medium", size: 15, relativeTo: .subheadline)
+        static let tab = avenir("AvenirNext-Medium", size: 14, relativeTo: .footnote)
+        static let tabActive = avenir("AvenirNext-Bold", size: 14, relativeTo: .footnote)
+        static let caption = avenir("AvenirNext-Medium", size: 13, relativeTo: .caption)
+        static let badge = avenir("AvenirNext-DemiBold", size: 12, relativeTo: .caption2)
+
+        // Semantic aliases for system text styles used throughout the app.
+        static let largeTitle = screenTitle
+        static let title = screenTitle
+        static let title2 = timerCompact
+        static let headline = button
+        static let callout = detail
+        static let subheadline = detail
+        static let footnote = tab
     }
 
     // MARK: - Dimensions
     struct Dimensions {
+        static let pageInset: CGFloat = 20
+        static let groupInset: CGFloat = 16
         static let dotSM: CGFloat = 5
         static let dotMD: CGFloat = 6
+        static let selectionDot: CGFloat = 6
         static let iconFrameSM: CGFloat = 20
         static let iconFrameMD: CGFloat = 32
-        static let iconFrameLG: CGFloat = 52
         static let circleButtonSM: CGFloat = 56
         static let circleButtonMD: CGFloat = 80
-        static let timerCircle: CGFloat = 220
-        static let progressRing: CGFloat = 36
         static let buttonHeight: CGFloat = 48
         static let inputHeight: CGFloat = 52
         static let listRowMinHeight: CGFloat = 56
         static let tabBarHeight: CGFloat = 64
         static let progressBarHeight: CGFloat = 4
+        static let tapMin: CGFloat = 44
+        static let setNumberWidth: CGFloat = 40
+        static let previousWidth: CGFloat = 84
+        static let actionWidth: CGFloat = 44
     }
 
-    // MARK: - Spacing (4pt grid)
+    struct Tuner {
+        static let intervals = 50
+        static let majorEvery = 5
+        static let majorHeight: CGFloat = 22
+        static let minorHeight: CGFloat = 11
+        static let stroke: CGFloat = 1.5
+        static let markerWidth: CGFloat = 4
+        static let markerHeight: CGFloat = 28
+        static let height: CGFloat = 28
+
+        static let compactIntervals = 20
+        static let compactHeight: CGFloat = 12
+        static let compactMajorHeight: CGFloat = 10
+        static let compactMinorHeight: CGFloat = 6
+        static let compactMarkerWidth: CGFloat = 3
+        static let compactMarkerHeight: CGFloat = 11
+    }
+
+    // MARK: - Spacing
     struct Spacing {
         static let space1: CGFloat = 4
         static let space2: CGFloat = 8
@@ -101,92 +160,80 @@ struct Theme {
     struct CornerRadius {
         static let sm: CGFloat = 8
         static let md: CGFloat = 12
-        static let lg: CGFloat = 16
+        static let lg: CGFloat = 15
         static let xl: CGFloat = 20
         static let xxl: CGFloat = 28
-    }
-
-    // MARK: - Shadows (rare — only for overlays)
-    struct Shadow {
-        static let smY: CGFloat = 4
-        static let smBlur: CGFloat = 12
-        static let smColor = Color.black.opacity(0.25)
     }
 
     // MARK: - Motion
     struct Motion {
         static let micro: Double = 0.12
+        static let pressScale: CGFloat = 0.98
         static let standardSpring = Animation.spring(response: 0.32, dampingFraction: 0.86)
     }
+
+    // MARK: - UIKit Navigation Typography
+    static func configureAppearance() {
+        let titleFont = scaledFont("AvenirNext-DemiBold", size: 17, relativeTo: .headline)
+        let largeTitleFont = scaledFont("AvenirNext-Bold", size: 34, relativeTo: .largeTitle)
+        let actionFont = scaledFont("AvenirNext-DemiBold", size: 17, relativeTo: .headline)
+        let appearance = UINavigationBarAppearance()
+
+        appearance.configureWithOpaqueBackground()
+        appearance.backgroundColor = UIColor(Theme.Background.base)
+        appearance.shadowColor = UIColor(Theme.divider)
+        appearance.titleTextAttributes = [
+            .font: titleFont,
+            .foregroundColor: UIColor(Theme.textPrimary),
+        ]
+        appearance.largeTitleTextAttributes = [
+            .font: largeTitleFont,
+            .foregroundColor: UIColor(Theme.textPrimary),
+        ]
+
+        let navigationBar = UINavigationBar.appearance()
+        navigationBar.standardAppearance = appearance
+        navigationBar.compactAppearance = appearance
+        navigationBar.scrollEdgeAppearance = appearance
+        navigationBar.tintColor = UIColor(Theme.interactivePrimary)
+        navigationBar.titleTextAttributes = [
+            .font: titleFont,
+            .foregroundColor: UIColor(Theme.textPrimary),
+        ]
+        navigationBar.largeTitleTextAttributes = [
+            .font: largeTitleFont,
+            .foregroundColor: UIColor(Theme.textPrimary),
+        ]
+        UIBarButtonItem.appearance().setTitleTextAttributes(
+            [.font: actionFont, .foregroundColor: UIColor(Theme.interactivePrimary)],
+            for: .normal
+        )
+    }
+
+    private static func scaledFont(
+        _ name: String,
+        size: CGFloat,
+        relativeTo textStyle: UIFont.TextStyle
+    ) -> UIFont {
+        let base = UIFont(name: name, size: size) ?? UIFont.preferredFont(forTextStyle: textStyle)
+        return UIFontMetrics(forTextStyle: textStyle).scaledFont(for: base)
+    }
 }
 
-// MARK: - Glass Level
-enum GlassLevel {
-    case card       // L1
-    case elevated   // L2
-    case chrome     // L3
-    case overlay    // L4
+// MARK: - Shared Surface Modifiers
 
-    var material: Material {
-        switch self {
-        case .card, .elevated, .chrome, .overlay: return .regularMaterial
-        }
-    }
-
-    /// White tint opacity applied on top of material blur
-    var fillOpacity: Double {
-        switch self {
-        case .card, .elevated, .overlay: return 1
-        case .chrome: return 0.98
-        }
-    }
-
-    var strokeColor: Color {
-        switch self {
-        case .card: return Theme.strokeSubtle
-        case .elevated, .chrome, .overlay: return Theme.strokeMedium
-        }
-    }
-
-    var defaultRadius: CGFloat {
-        switch self {
-        case .card: return Theme.CornerRadius.lg
-        case .elevated: return Theme.CornerRadius.lg
-        case .chrome: return Theme.CornerRadius.xxl
-        case .overlay: return Theme.CornerRadius.xl
-        }
-    }
-}
-
-// MARK: - Daymark surface modifier
-struct GlassCardModifier: ViewModifier {
-    let level: GlassLevel
-    let radius: CGFloat?
-    let padding: CGFloat?
-
-    init(level: GlassLevel = .card, radius: CGFloat? = nil, padding: CGFloat? = nil) {
-        self.level = level
-        self.radius = radius
-        self.padding = padding
-    }
-
-    private var cornerRadius: CGFloat { radius ?? level.defaultRadius }
-    private var cardPadding: CGFloat { padding ?? Theme.Spacing.space4 }
+struct StereoPanelModifier: ViewModifier {
+    let padding: CGFloat
 
     func body(content: Content) -> some View {
         content
-            .padding(cardPadding)
-            .background(Theme.Background.surface.opacity(level.fillOpacity))
-            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .stroke(level.strokeColor, lineWidth: 1)
-            )
+            .padding(padding)
+            .background(Theme.Background.panel)
+            .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.lg, style: .continuous))
     }
 }
 
-/// Daymark's dashboard layout is composed of editorial sections instead of floating cards.
-struct DaymarkSectionModifier: ViewModifier {
+struct StereoSectionModifier: ViewModifier {
     let padding: CGFloat
 
     func body(content: Content) -> some View {
@@ -201,8 +248,7 @@ struct DaymarkSectionModifier: ViewModifier {
     }
 }
 
-/// A compact editorial list bounded by hairlines instead of a raised container.
-struct DaymarkListGroupModifier: ViewModifier {
+struct StereoListGroupModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -219,126 +265,92 @@ struct DaymarkListGroupModifier: ViewModifier {
     }
 }
 
-// MARK: - Compatibility modifier
-struct AuroraGlowModifier: ViewModifier {
-    let color: Color
-    let intensity: AuroraIntensity
-    let offset: CGPoint
-
-    enum AuroraIntensity {
-        case primary   // 0.18 opacity, 48pt blur
-        case secondary // 0.12 opacity, 32pt blur
-        case ambient   // 0.07 opacity, 90pt blur (background blobs)
-
-        var opacity: Double {
-            switch self {
-            case .primary: return 0.18
-            case .secondary: return 0.12
-            case .ambient: return 0.07
-            }
-        }
-
-        var blurRadius: CGFloat {
-            switch self {
-            case .primary: return 48
-            case .secondary: return 32
-            case .ambient: return 90
-            }
-        }
-
-        var diameter: CGFloat {
-            switch self {
-            case .primary: return 100
-            case .secondary: return 70
-            case .ambient: return 300
-            }
-        }
+struct StereoFieldModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .font(Theme.Font.entry)
+            .foregroundColor(Theme.textPrimary)
+            .padding(.horizontal, Theme.Spacing.space3)
+            .padding(.vertical, Theme.Spacing.space2)
+            .frame(minHeight: Theme.Dimensions.inputHeight, alignment: .leading)
+            .background(Theme.Background.surface)
+            .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous)
+                    .stroke(Theme.controlEdge, lineWidth: 1)
+            )
     }
-
-    func body(content: Content) -> some View { content }
 }
 
-// MARK: - Daymark background view
-struct AuroraBackground: View {
+struct StereoFormModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .scrollContentBackground(.hidden)
+            .background(AppBackground())
+            .tint(Theme.interactivePrimary)
+    }
+}
+
+// MARK: - Background
+
+struct AppBackground: View {
     var body: some View {
         Theme.Background.base.ignoresSafeArea()
     }
 }
 
-// MARK: - View Modifiers
-
 // MARK: - Button Styles
 
-/// Daymark primary button with a softened highlight fill.
-struct GlassPrimaryButtonStyle: ButtonStyle {
+struct PrimaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Theme.CornerRadius.lg, style: .continuous)
         configuration.label
-            .font(.headline)
+            .font(Theme.Font.button)
             .foregroundColor(Theme.textOnAccent)
-            .frame(height: Theme.Dimensions.buttonHeight)
+            .frame(minHeight: Theme.Dimensions.buttonHeight)
             .padding(.horizontal, Theme.Spacing.space4)
             .background(Theme.interactivePrimary)
             .clipShape(shape)
-            .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
+            .opacity(configuration.isPressed ? 0.86 : 1)
+            .scaleEffect(configuration.isPressed ? Theme.Motion.pressScale : 1)
             .animation(.easeInOut(duration: Theme.Motion.micro), value: configuration.isPressed)
     }
 }
 
-/// Daymark secondary button with a quiet rule.
-struct GlassSecondaryButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.headline)
-            .foregroundColor(Theme.textPrimary)
-            .frame(height: Theme.Dimensions.buttonHeight)
-            .padding(.horizontal, Theme.Spacing.space4)
-            .background(Theme.Background.surface)
-            .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous)
-                    .stroke(Theme.strokeMedium, lineWidth: 1)
-            )
-            .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
-            .animation(.easeInOut(duration: Theme.Motion.micro), value: configuration.isPressed)
-    }
-}
-
-/// Destructive button: H:48pt, stroke destructive@55%, fill destructive@14%
-struct DestructiveButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.headline)
-            .foregroundColor(Theme.destructive)
-            .frame(height: Theme.Dimensions.buttonHeight)
-            .padding(.horizontal, Theme.Spacing.space4)
-            .background(Theme.destructive.opacity(0.14))
-            .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous)
-                    .stroke(Theme.destructive.opacity(configuration.isPressed ? 0.59 : 0.55), lineWidth: 1)
-            )
-            .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
-            .animation(.easeInOut(duration: Theme.Motion.micro), value: configuration.isPressed)
-    }
-}
-
-/// Primary button (legacy name, now wraps Glass Primary)
-struct PrimaryButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        GlassPrimaryButtonStyle().makeBody(configuration: configuration)
-    }
-}
-
-/// Secondary button (legacy name, now wraps Glass Secondary)
 struct SecondaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        GlassSecondaryButtonStyle().makeBody(configuration: configuration)
+        let shape = RoundedRectangle(cornerRadius: Theme.CornerRadius.lg, style: .continuous)
+        configuration.label
+            .font(Theme.Font.button)
+            .foregroundColor(Theme.textPrimary)
+            .frame(minHeight: Theme.Dimensions.buttonHeight)
+            .padding(.horizontal, Theme.Spacing.space4)
+            .background(Theme.Background.surface)
+            .clipShape(shape)
+            .overlay(shape.stroke(Theme.strokeMedium, lineWidth: 1))
+            .opacity(configuration.isPressed ? 0.86 : 1)
+            .scaleEffect(configuration.isPressed ? Theme.Motion.pressScale : 1)
+            .animation(.easeInOut(duration: Theme.Motion.micro), value: configuration.isPressed)
     }
 }
 
-/// Daymark circle button for secondary actions (56pt)
-struct GlassCircleButtonStyle: ButtonStyle {
+struct DestructiveButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.CornerRadius.lg, style: .continuous)
+        configuration.label
+            .font(Theme.Font.button)
+            .foregroundColor(Theme.destructive)
+            .frame(minHeight: Theme.Dimensions.buttonHeight)
+            .padding(.horizontal, Theme.Spacing.space4)
+            .background(Theme.dangerFill)
+            .clipShape(shape)
+            .opacity(configuration.isPressed ? 0.86 : 1)
+            .scaleEffect(configuration.isPressed ? Theme.Motion.pressScale : 1)
+            .animation(.easeInOut(duration: Theme.Motion.micro), value: configuration.isPressed)
+    }
+}
+
+struct StereoCircleButtonStyle: ButtonStyle {
     let size: CGFloat
 
     init(size: CGFloat = Theme.Dimensions.circleButtonSM) {
@@ -349,17 +361,14 @@ struct GlassCircleButtonStyle: ButtonStyle {
         configuration.label
             .frame(width: size, height: size)
             .background(Theme.Background.surface, in: Circle())
-            .overlay(
-                Circle()
-                    .stroke(Theme.strokeMedium, lineWidth: 1)
-            )
-            .scaleEffect(configuration.isPressed ? 0.95 : 1.0)
+            .overlay(Circle().stroke(Theme.strokeMedium, lineWidth: 1))
+            .opacity(configuration.isPressed ? 0.86 : 1)
+            .scaleEffect(configuration.isPressed ? Theme.Motion.pressScale : 1)
             .animation(.easeInOut(duration: Theme.Motion.micro), value: configuration.isPressed)
     }
 }
 
-/// Daymark circle button with semantic color tint for primary actions (80pt)
-struct GlassPrimaryCircleButtonStyle: ButtonStyle {
+struct StereoPrimaryCircleButtonStyle: ButtonStyle {
     let size: CGFloat
     let color: Color
 
@@ -371,41 +380,33 @@ struct GlassPrimaryCircleButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .frame(width: size, height: size)
-            .background(
-                Circle()
-                    .fill(configuration.isPressed ? color.opacity(0.20) : color.opacity(0.14))
-            )
-            .overlay(
-                Circle()
-                    .stroke(color.opacity(configuration.isPressed ? 0.45 : 0.35), lineWidth: 1)
-            )
-            .scaleEffect(configuration.isPressed ? 0.95 : 1.0)
+            .background(color, in: Circle())
+            .opacity(configuration.isPressed ? 0.86 : 1)
+            .scaleEffect(configuration.isPressed ? Theme.Motion.pressScale : 1)
             .animation(.easeInOut(duration: Theme.Motion.micro), value: configuration.isPressed)
     }
 }
 
 // MARK: - View Extensions
+
 extension View {
-    /// Apply glass card at a specific level
-    func glassCard(_ level: GlassLevel = .card, radius: CGFloat? = nil, padding: CGFloat? = nil) -> some View {
-        modifier(GlassCardModifier(level: level, radius: radius, padding: padding))
+    func stereoPanel(padding: CGFloat = Theme.Spacing.space5) -> some View {
+        modifier(StereoPanelModifier(padding: padding))
     }
 
-    /// Apply the flat, rule-separated Daymark treatment used on dashboard surfaces.
-    func daymarkSection(padding: CGFloat = Theme.Spacing.space5) -> some View {
-        modifier(DaymarkSectionModifier(padding: padding))
+    func stereoSection(padding: CGFloat = Theme.Spacing.space5) -> some View {
+        modifier(StereoSectionModifier(padding: padding))
     }
 
-    func daymarkListGroup() -> some View {
-        modifier(DaymarkListGroupModifier())
+    func stereoListGroup() -> some View {
+        modifier(StereoListGroupModifier())
     }
 
-    /// Add aurora glow behind the view
-    func auroraGlow(
-        _ color: Color,
-        intensity: AuroraGlowModifier.AuroraIntensity = .primary,
-        offset: CGPoint = CGPoint(x: -20, y: -15)
-    ) -> some View {
-        modifier(AuroraGlowModifier(color: color, intensity: intensity, offset: offset))
+    func stereoField() -> some View {
+        modifier(StereoFieldModifier())
+    }
+
+    func stereoFormChrome() -> some View {
+        modifier(StereoFormModifier())
     }
 }

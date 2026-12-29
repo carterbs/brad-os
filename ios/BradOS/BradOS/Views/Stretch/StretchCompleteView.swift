@@ -28,8 +28,7 @@ struct StretchCompleteView: View {
                             .accessibilityHidden(true)
 
                         Text("Great Stretch!")
-                            .font(.largeTitle)
-                            .fontWeight(.bold)
+                            .font(Theme.Font.largeTitle)
                             .foregroundColor(Theme.textPrimary)
                             .opacity(showSuccessAnimation ? 1.0 : 0.0)
                     }
@@ -42,7 +41,7 @@ struct StretchCompleteView: View {
                     }
                     .padding(.top, Theme.Spacing.space7)
 
-                    // Stats -- 2-column grid, Glass L1
+                    // Stats -- 2-column grid
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: Theme.Spacing.space3) {
                         StatCard(
                             icon: "clock",
@@ -104,7 +103,7 @@ struct StretchCompleteView: View {
     private var stretchBreakdownSection: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space2) {
             Text("Session Details")
-                .font(.headline)
+                .font(Theme.Font.headline)
                 .foregroundColor(Theme.textPrimary)
                 .padding(.bottom, Theme.Spacing.space1)
 
@@ -116,18 +115,18 @@ struct StretchCompleteView: View {
                         .accessibilityHidden(true)
 
                     Text(completed.stretchName)
-                        .font(.subheadline)
+                        .font(Theme.Font.subheadline)
                         .foregroundColor(Theme.textPrimary)
 
                     Spacer()
 
                     if completed.skippedSegments == 2 {
                         Text("Skipped")
-                            .font(.caption)
+                            .font(Theme.Font.caption)
                             .foregroundColor(Theme.neutral)
                     } else if completed.skippedSegments == 1 {
                         Text("Partial")
-                            .font(.caption)
+                            .font(Theme.Font.caption)
                             .foregroundColor(Theme.warning)
                     } else {
                         Image(systemName: "checkmark.circle.fill")
@@ -140,7 +139,7 @@ struct StretchCompleteView: View {
                 .accessibilityLabel(stretchAccessibilityLabel(for: completed))
             }
         }
-        .daymarkSection()
+        .stereoSection()
     }
 
     // MARK: - Sync Status
@@ -152,22 +151,22 @@ struct StretchCompleteView: View {
                 ProgressView()
                     .tint(Theme.stretch)
                 Text("Saving session...")
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.textSecondary)
             } else if let error = saveError {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundColor(Theme.warning)
                 Text(error)
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.warning)
                 Button("Retry", action: onRetrySync)
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.interactivePrimary)
             } else {
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundColor(Theme.stretch)
                 Text("Session saved")
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.textSecondary)
             }
         }
@@ -218,7 +217,7 @@ struct StretchCompleteView: View {
     }
 }
 
-/// Stat card for completion view -- Glass L1, icon 18pt, display value monospacedDigit, footnote label
+/// Stat card for completion view with a Stereo hairline and tabular value.
 struct StatCard: View {
     let icon: String
     let value: String
@@ -232,17 +231,16 @@ struct StatCard: View {
                 .foregroundColor(valueColor)
 
             Text(value)
-                .font(.title2)
-                .fontWeight(.semibold)
+                .font(Theme.Font.title2)
                 .foregroundColor(valueColor)
                 .monospacedDigit()
 
             Text(label)
-                .font(.footnote)
+                .font(Theme.Font.footnote)
                 .foregroundColor(Theme.textSecondary)
         }
         .frame(maxWidth: .infinity)
-        .daymarkSection()
+        .stereoSection()
     }
 }
 
@@ -255,12 +253,11 @@ struct StatRow: View {
     var body: some View {
         HStack {
             Text(label)
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
             Spacer()
             Text(value)
-                .font(.subheadline)
-                .fontWeight(.semibold)
+                .font(Theme.Font.headline)
                 .foregroundColor(valueColor)
         }
     }

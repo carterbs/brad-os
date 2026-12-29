@@ -46,7 +46,7 @@ struct CritiqueInputView: View {
         HStack {
             Spacer(minLength: 40)
             Text(text)
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textOnAccent)
                 .padding(.horizontal, Theme.Spacing.space4)
                 .padding(.vertical, Theme.Spacing.space2)
@@ -59,7 +59,7 @@ struct CritiqueInputView: View {
     private func assistantBubble(_ text: String) -> some View {
         HStack {
             Text(text)
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textPrimary)
                 .padding(.horizontal, Theme.Spacing.space4)
                 .padding(.vertical, Theme.Spacing.space2)
@@ -75,15 +75,7 @@ struct CritiqueInputView: View {
     private var inputRow: some View {
         HStack(spacing: Theme.Spacing.space2) {
             TextField("Ask to swap meals, adjust effort...", text: $viewModel.critiqueText)
-                .textFieldStyle(.plain)
-                .padding(Theme.Spacing.space2)
-                .frame(height: Theme.Dimensions.inputHeight)
-                .background(Theme.Background.surface)
-                .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous)
-                        .stroke(Theme.strokeSubtle, lineWidth: 1)
-                )
+                .modifier(StereoFieldModifier())
                 .submitLabel(.send)
                 .onSubmit {
                     sendCritique()
@@ -96,10 +88,10 @@ struct CritiqueInputView: View {
                             .tint(Theme.textOnAccent)
                     } else {
                         Image(systemName: "arrow.up.circle.fill")
-                            .font(.title2)
+                            .font(.system(.title2))
                     }
                 }
-                .frame(width: 36, height: 36)
+                .frame(width: Theme.Dimensions.tapMin, height: Theme.Dimensions.tapMin)
             }
             .disabled(
                 viewModel.isSending
@@ -125,6 +117,6 @@ struct CritiqueInputView: View {
         CritiqueInputView(viewModel: .preview)
     }
     .padding()
-    .background(AuroraBackground().ignoresSafeArea())
-    .preferredColorScheme(.dark)
+    .background(AppBackground().ignoresSafeArea())
+    .preferredColorScheme(.light)
 }

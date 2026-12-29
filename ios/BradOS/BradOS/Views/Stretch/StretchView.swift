@@ -28,7 +28,7 @@ struct StretchView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                AuroraBackground()
+                AppBackground()
 
                 switch sessionManager.status {
                 case .idle:
@@ -287,6 +287,6 @@ struct StretchView: View {
 #Preview {
     StretchView()
         .environmentObject(AppState())
-        .background(AuroraBackground().ignoresSafeArea())
-        .preferredColorScheme(.dark)
+        .background(AppBackground().ignoresSafeArea())
+        .preferredColorScheme(.light)
 }

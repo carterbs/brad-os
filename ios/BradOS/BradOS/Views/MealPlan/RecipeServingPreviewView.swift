@@ -45,7 +45,7 @@ struct RecipeServingPreviewView: View {
             ProgressView()
                 .tint(Theme.mealPlan)
             Text("Loading recipe ingredients...")
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -58,15 +58,15 @@ struct RecipeServingPreviewView: View {
 
                 if recipe.ingredients.isEmpty {
                     Text("No ingredients are saved for this recipe.")
-                        .font(.subheadline)
+                        .font(Theme.Font.subheadline)
                         .foregroundColor(Theme.textSecondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(Theme.Spacing.space4)
-                        .daymarkSection()
+                        .stereoSection()
                 } else {
                     VStack(alignment: .leading, spacing: Theme.Spacing.space3) {
                         Text("Ingredients")
-                            .font(.headline)
+                            .font(Theme.Font.headline)
                             .foregroundColor(Theme.textPrimary)
 
                         ForEach(recipe.ingredients.indices, id: \.self) { index in
@@ -78,53 +78,53 @@ struct RecipeServingPreviewView: View {
                         }
                     }
                     .padding(Theme.Spacing.space4)
-                    .daymarkSection()
+                    .stereoSection()
                 }
             }
             .padding(Theme.Spacing.space4)
             .padding(.bottom, Theme.Spacing.space7)
         }
-        .background(AuroraBackground())
+        .background(AppBackground())
     }
 
     private var servingControls: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space3) {
             Text("Adjust servings")
-                .font(.headline)
+                .font(Theme.Font.headline)
                 .foregroundColor(Theme.textPrimary)
 
             Text("The recipe has no saved serving count. Start with an assumption of 4 servings.")
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .foregroundColor(Theme.textSecondary)
 
             Stepper(value: $preview.sourceServingCount, in: 1...20) {
                 Text("Source servings (assumed): \(preview.sourceServingCount)")
-                    .font(.subheadline.weight(.medium))
+                    .font(Theme.Font.entry)
                     .foregroundColor(Theme.textPrimary)
             }
             .accessibilityIdentifier("recipeSourceServings")
 
             Stepper(value: $preview.servingCount, in: 1...20) {
                 Text("Preview servings: \(preview.servingCount)")
-                    .font(.subheadline.weight(.medium))
+                    .font(Theme.Font.entry)
                     .foregroundColor(Theme.textPrimary)
             }
             .accessibilityIdentifier("recipePreviewServings")
         }
         .padding(Theme.Spacing.space4)
-        .daymarkSection()
+        .stereoSection()
     }
 
     private func ingredientRow(_ recipeIngredient: RecipeIngredient) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.space3) {
             Text(recipeCache.ingredient(byId: recipeIngredient.ingredientId)?.name ?? "Ingredient unavailable")
-                .font(.body)
+                .font(Theme.Font.body)
                 .foregroundColor(Theme.textPrimary)
 
             Spacer(minLength: Theme.Spacing.space2)
 
             Text(amountLabel(for: recipeIngredient))
-                .font(.subheadline.weight(.medium))
+                .font(Theme.Font.entry)
                 .foregroundColor(Theme.textSecondary)
                 .multilineTextAlignment(.trailing)
         }
@@ -134,17 +134,17 @@ struct RecipeServingPreviewView: View {
     private var unavailableState: some View {
         VStack(spacing: Theme.Spacing.space3) {
             Image(systemName: "fork.knife.circle")
-                .font(.largeTitle)
+                .font(.system(.largeTitle))
                 .foregroundColor(Theme.textTertiary)
 
             Text(recipeCache.error == nil ? "Recipe unavailable" : "Recipe ingredients couldn't be loaded")
-                .font(.headline)
+                .font(Theme.Font.headline)
                 .foregroundColor(Theme.textPrimary)
 
             Text(recipeCache.error == nil
                 ? "There is no saved recipe for this meal."
                 : "Check your connection and try loading the recipe again.")
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
                 .multilineTextAlignment(.center)
 

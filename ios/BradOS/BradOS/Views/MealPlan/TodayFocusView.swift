@@ -89,8 +89,7 @@ struct TodayFocusView: View {
             onMealTap: { selectedMeal = $0 }
         )
         .frame(maxWidth: .infinity, alignment: .leading)
-        .daymarkSection()
-        .auroraGlow(Theme.mealPlan, intensity: .primary)
+        .stereoSection()
         .animation(.easeInOut(duration: 0.25), value: selectedDayIndex)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("meal-plan-focused-day")
@@ -147,8 +146,7 @@ struct TodayFocusView: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(dayNames[dayIndex])
-                    .font(.caption)
-                    .fontWeight(.semibold)
+                    .font(Theme.Font.badge)
                     .foregroundColor(isSelected ? Theme.mealPlan : Theme.textPrimary)
                 if marksToday {
                     Circle()
@@ -159,7 +157,7 @@ struct TodayFocusView: View {
 
             ForEach(entries) { entry in
                 Text(entry.mealName ?? "\u{2014}")
-                    .font(.system(size: 10))
+                    .font(Theme.Font.badge)
                     .foregroundColor(Theme.textSecondary)
                     .lineLimit(1)
             }
@@ -167,17 +165,12 @@ struct TodayFocusView: View {
         .frame(width: 90, alignment: .leading)
         .frame(minHeight: 72)
         .padding(Theme.Spacing.space2)
-        .background(
-            isSelected
-                ? AnyShapeStyle(.ultraThinMaterial)
-                : AnyShapeStyle(Color.clear)
-        )
-        .background(isSelected ? Theme.mealPlan.opacity(0.15) : Theme.Background.surface)
+        .background(isSelected ? Theme.Background.panel : Theme.Background.surface)
         .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.lg, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: Theme.CornerRadius.lg, style: .continuous)
                 .stroke(
-                    isSelected ? Theme.mealPlan.opacity(0.5) : Theme.strokeSubtle,
+                    isSelected ? Theme.interactivePrimary : Theme.strokeSubtle,
                     lineWidth: 1
                 )
         )
@@ -249,6 +242,6 @@ struct TodayFocusSelectionState {
         )
         .padding()
     }
-    .background(AuroraBackground().ignoresSafeArea())
-    .preferredColorScheme(.dark)
+    .background(AppBackground().ignoresSafeArea())
+    .preferredColorScheme(.light)
 }

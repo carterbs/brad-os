@@ -9,8 +9,7 @@ extension RecoveryDetailView {
     var sleepSection: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space3) {
             Text("Sleep")
-                .font(.title3)
-                .fontWeight(.semibold)
+                .font(Theme.Font.section)
                 .foregroundColor(Theme.textPrimary)
 
             HStack(spacing: Theme.Spacing.space4) {
@@ -33,23 +32,21 @@ extension RecoveryDetailView {
 
             sleepBar
         }
-        .daymarkSection()
+        .stereoSection()
     }
 
     func sleepStat(value: String, unit: String, label: String) -> some View {
         VStack(spacing: Theme.Spacing.space1) {
             HStack(alignment: .firstTextBaseline, spacing: 2) {
                 Text(value)
-                    .font(.title2)
-                    .fontWeight(.bold)
-                    .monospacedDigit()
+                    .font(Theme.Font.title2)
                     .foregroundColor(Theme.textPrimary)
                 Text(unit)
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.textSecondary)
             }
             Text(label)
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .foregroundColor(Theme.textTertiary)
         }
         .frame(maxWidth: .infinity)
@@ -91,7 +88,7 @@ extension RecoveryDetailView {
                 .fill(color)
                 .frame(width: Theme.Dimensions.dotSM, height: Theme.Dimensions.dotSM)
             Text(label)
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .foregroundColor(Theme.textTertiary)
         }
     }
@@ -105,23 +102,18 @@ extension RecoveryDetailView {
                     .font(.system(size: Theme.Typography.cardHeaderIcon))
                     .foregroundColor(stateColor)
                     .frame(width: Theme.Dimensions.iconFrameMD, height: Theme.Dimensions.iconFrameMD)
-                    .background(stateColor.opacity(0.12))
-                    .clipShape(
-                        RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous)
-                    )
 
                 Text("Recommendation")
-                    .font(.title3)
-                    .fontWeight(.semibold)
+                    .font(Theme.Font.section)
                     .foregroundColor(Theme.textPrimary)
             }
 
             Text(recommendationText)
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .daymarkSection()
+        .stereoSection()
     }
 
     // MARK: - Helpers
@@ -131,6 +123,14 @@ extension RecoveryDetailView {
         case .ready: return Theme.success
         case .moderate: return Theme.warning
         case .recover: return Theme.destructive
+        }
+    }
+
+    var stateFill: Color {
+        switch recovery.state {
+        case .ready: return Theme.successFill
+        case .moderate: return Theme.warningFill
+        case .recover: return Theme.dangerFill
         }
     }
 

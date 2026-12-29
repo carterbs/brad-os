@@ -21,6 +21,7 @@ struct BradOSApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        Theme.configureAppearance()
         ServiceFactory.activateMealPlanCacheScope {
             if !SyntheticQAConfiguration.isEnabled {
                 WidgetCenter.shared.reloadAllTimelines()
@@ -123,6 +124,7 @@ struct BradOSApp: App {
                 .environmentObject(restTimerManager)
                 .environmentObject(liftingLiveActivityCoordinator)
                 .environment(\.apiClient, APIClient.shared)
+                .tint(Theme.interactivePrimary)
                 .preferredColorScheme(.light)
                 .onAppear {
                     RestTimerManager.configureNotificationHandling(for: restTimerManager)

@@ -2,6 +2,8 @@ import SwiftUI
 import BradOSCore
 
 struct TodayNextActivitiesCard: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     let dateLabel: String?
     let workouts: [Workout]
     let rides: [IntervalsPlannedRide]
@@ -17,15 +19,19 @@ struct TodayNextActivitiesCard: View {
         calendarStatus == .connected && !isCalendarStale
     }
 
+    private var usesAccessibilityLayout: Bool {
+        dynamicTypeSize.isAccessibilitySize
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space3) {
             Text("Next")
-                .font(.title3)
+                .font(Theme.Font.section)
                 .foregroundStyle(Theme.textPrimary)
 
             if isRestToday && dateLabel != "Today" {
                 Label("Rest today", systemImage: "moon.zzz")
-                    .font(.subheadline.weight(.medium))
+                    .font(Theme.Font.entry)
                     .foregroundStyle(Theme.textSecondary)
                     .accessibilityIdentifier("today.restDay")
             }
@@ -35,7 +41,7 @@ struct TodayNextActivitiesCard: View {
                     .accessibilityIdentifier("today.nextLoading")
             } else if let dateLabel {
                 Text(dateLabel)
-                    .font(.headline)
+                    .font(Theme.Font.headline)
                     .foregroundStyle(Theme.textSecondary)
                     .accessibilityIdentifier("today.nextDate")
 
@@ -47,98 +53,213 @@ struct TodayNextActivitiesCard: View {
                 }
             } else if isRestToday {
                 Label("Rest", systemImage: "moon.zzz")
-                    .font(.headline)
+                    .font(Theme.Font.headline)
                     .foregroundStyle(Theme.textPrimary)
                     .accessibilityIdentifier("today.restDay")
             } else if !isLoading {
                 Text("Next activity unavailable")
-                    .font(.subheadline.weight(.medium))
+                    .font(Theme.Font.entry)
                     .foregroundStyle(Theme.textSecondary)
                     .accessibilityIdentifier("today.nextUnavailable")
             }
 
             if let statusMessage {
                 Text(statusMessage)
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundStyle(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("today.intervalsStatus")
                 if isCalendarStale, let lastSuccessfulAt {
                     Text("Cached plan · Last confirmed \(relativeFreshness(lastSuccessfulAt))")
-                        .font(.caption2)
+                        .font(Theme.Font.caption)
                         .foregroundStyle(Theme.textTertiary)
                         .accessibilityIdentifier("today.intervalsFreshness")
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .daymarkSection()
+        .stereoSection()
     }
 
     @ViewBuilder
     private func workoutRow(_ workout: Workout) -> some View {
         let isContinuation = workout.status == .inProgress
         let isDueToday = dateLabel == "Today"
+        if usesAccessibilityLayout {
+            accessibilityWorkoutRow(
+                workout,
+                isContinuation: isContinuation,
+                isDueToday: isDueToday
+            )
+            .accessibilityIdentifier("today.nextWorkout.\(workout.id)")
+        } else {
+            standardWorkoutRow(
+                workout,
+                isContinuation: isContinuation,
+                isDueToday: isDueToday
+            )
+            .accessibilityIdentifier("today.nextWorkout.\(workout.id)")
+        }
+    }
+
+    private func standardWorkoutRow(
+        _ workout: Workout,
+        isContinuation: Bool,
+        isDueToday: Bool
+    ) -> some View {
         HStack(alignment: .top, spacing: Theme.Spacing.space3) {
-            Image(systemName: "dumbbell.fill")
-                .foregroundStyle(Theme.lifting)
-                .frame(width: Theme.Dimensions.iconFrameSM)
+            activityIcon("dumbbell.fill", color: Theme.lifting)
             VStack(alignment: .leading, spacing: Theme.Spacing.space1) {
-                Text(workout.planDayName ?? "Lifting")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.textPrimary)
-                Text(isContinuation ? "In progress · Week \(workout.weekNumber)" : "Week \(workout.weekNumber)")
-                    .font(.caption)
-                    .foregroundStyle(Theme.textSecondary)
-                if isContinuation || isDueToday {
-                    Button(isContinuation ? "Continue" : "Open workout") {
-                        onWorkoutTap(workout.id)
-                    }
-                    .font(.callout.weight(.semibold))
-                    .foregroundStyle(Theme.interactivePrimary)
-                    .accessibilityIdentifier("today.openWorkout.\(workout.id)")
-                } else {
-                    Text("Scheduled")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(Theme.textSecondary)
-                        .accessibilityIdentifier("today.futureWorkout.\(workout.id)")
-                }
+                workoutTitle(workout)
+                workoutProgress(workout, isContinuation: isContinuation)
+                workoutAction(
+                    workout,
+                    isContinuation: isContinuation,
+                    isDueToday: isDueToday
+                )
             }
             Spacer(minLength: 0)
-            Text(isContinuation ? "In Progress" : "Lifting")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(isContinuation ? Theme.warning : Theme.textSecondary)
+            workoutStatus(isContinuation: isContinuation)
         }
-        .accessibilityIdentifier("today.nextWorkout.\(workout.id)")
+    }
+
+    private func accessibilityWorkoutRow(
+        _ workout: Workout,
+        isContinuation: Bool,
+        isDueToday: Bool
+    ) -> some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.space2) {
+            HStack(alignment: .top, spacing: Theme.Spacing.space3) {
+                activityIcon("dumbbell.fill", color: Theme.lifting)
+                workoutTitle(workout)
+            }
+            workoutProgress(workout, isContinuation: isContinuation)
+            workoutAction(
+                workout,
+                isContinuation: isContinuation,
+                isDueToday: isDueToday
+            )
+            workoutStatus(isContinuation: isContinuation)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func workoutTitle(_ workout: Workout) -> some View {
+        Text(workout.planDayName ?? "Lifting")
+            .font(Theme.Font.headline)
+            .foregroundStyle(Theme.textPrimary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func workoutProgress(_ workout: Workout, isContinuation: Bool) -> some View {
+        Text(isContinuation ? "In progress · Week \(workout.weekNumber)" : "Week \(workout.weekNumber)")
+            .font(Theme.Font.caption)
+            .foregroundStyle(Theme.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private func workoutAction(
+        _ workout: Workout,
+        isContinuation: Bool,
+        isDueToday: Bool
+    ) -> some View {
+        if isContinuation || isDueToday {
+            Button(isContinuation ? "Continue" : "Open workout") {
+                onWorkoutTap(workout.id)
+            }
+            .font(Theme.Font.button)
+            .foregroundStyle(Theme.interactivePrimary)
+            .accessibilityIdentifier("today.openWorkout.\(workout.id)")
+        } else {
+            Text("Scheduled")
+                .font(Theme.Font.caption)
+                .foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("today.futureWorkout.\(workout.id)")
+        }
+    }
+
+    private func workoutStatus(isContinuation: Bool) -> some View {
+        Text(isContinuation ? "In Progress" : "Lifting")
+            .font(Theme.Font.caption)
+            .foregroundStyle(isContinuation ? Theme.warning : Theme.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder
     private func rideRow(_ ride: IntervalsPlannedRide) -> some View {
+        if usesAccessibilityLayout {
+            accessibilityRideRow(ride)
+                .accessibilityIdentifier("today.nextRide.\(ride.providerId)")
+        } else {
+            standardRideRow(ride)
+                .accessibilityIdentifier("today.nextRide.\(ride.providerId)")
+        }
+    }
+
+    private func standardRideRow(_ ride: IntervalsPlannedRide) -> some View {
         HStack(alignment: .top, spacing: Theme.Spacing.space3) {
-            Image(systemName: "figure.outdoor.cycle")
-                .foregroundStyle(Theme.cycling)
-                .frame(width: Theme.Dimensions.iconFrameSM)
+            activityIcon("figure.outdoor.cycle", color: Theme.cycling)
             VStack(alignment: .leading, spacing: Theme.Spacing.space1) {
-                Text(ride.title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.textPrimary)
-                Text(rideDuration(ride))
-                    .font(.caption)
-                    .foregroundStyle(Theme.textSecondary)
-                if dateLabel == "Today" {
-                    if isCalendarReady {
-                        Text("Waiting for ride to sync")
-                            .font(.caption)
-                            .foregroundStyle(Theme.textSecondary)
-                    }
-                }
+                rideTitle(ride)
+                rideDurationText(ride)
+                rideSyncMessage
             }
             Spacer(minLength: 0)
-            Text("Planned")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(Theme.textSecondary)
+            rideStatus
         }
-        .accessibilityIdentifier("today.nextRide.\(ride.providerId)")
+    }
+
+    private func accessibilityRideRow(_ ride: IntervalsPlannedRide) -> some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.space2) {
+            HStack(alignment: .top, spacing: Theme.Spacing.space3) {
+                activityIcon("figure.outdoor.cycle", color: Theme.cycling)
+                rideTitle(ride)
+            }
+            rideDurationText(ride)
+            rideSyncMessage
+            rideStatus
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func activityIcon(_ systemName: String, color: Color) -> some View {
+        Image(systemName: systemName)
+            .font(.system(size: Theme.Typography.listRowIcon, weight: .medium))
+            .foregroundStyle(color)
+            .frame(width: Theme.Dimensions.iconFrameSM)
+    }
+
+    private func rideTitle(_ ride: IntervalsPlannedRide) -> some View {
+        Text(ride.title)
+            .font(Theme.Font.headline)
+            .foregroundStyle(Theme.textPrimary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func rideDurationText(_ ride: IntervalsPlannedRide) -> some View {
+        Text(rideDuration(ride))
+            .font(Theme.Font.caption)
+            .foregroundStyle(Theme.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private var rideSyncMessage: some View {
+        if dateLabel == "Today", isCalendarReady {
+            Text("Waiting for ride to sync")
+                .font(Theme.Font.caption)
+                .foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var rideStatus: some View {
+        Text("Planned")
+            .font(Theme.Font.caption)
+            .foregroundStyle(Theme.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private func rideDuration(_ ride: IntervalsPlannedRide) -> String {

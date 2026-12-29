@@ -1,0 +1,61 @@
+{
+  "name": "BradOS Stereo",
+  "version": "1.0",
+  "scope": "iPhone presentation only. Use current production behavior. No feature changes.",
+  "baseline": "carterbs/brad-os@d0707f55531cea00cf4b83912735f929471cab64",
+  "colorSpace": "sRGB",
+  "colors": {
+    "canvas":"#F1F4F7", "inset":"#FFFFFF", "deep":"#E5EDF3", "panel":"#D1E3F0",
+    "ink":"#263E56", "secondary":"#475E73", "muted":"#53687B", "onPanel":"#415B73",
+    "action":"#395E80", "onAction":"#FFFFFF", "marker":"#FF633D", "markerEdge":"#A6391A",
+    "divider":"#CED9E2", "controlEdge":"#637C92", "decorative":"#93A8BB",
+    "success":"#215F56", "successFill":"#D4E9E6", "warning":"#784408", "warningFill":"#FFEACB",
+    "danger":"#993449", "dangerFill":"#FCE1E6", "info":"#305A82", "infoFill":"#DFEBF7",
+    "neutral":"#42586D", "neutralFill":"#DFE7EE", "scrim":"#132638",
+    "lifting":"#395E80", "stretch":"#2A635F", "meditation":"#5C517D", "mealPlan":"#325777", "cycling":"#83442D"
+  },
+  "themeColors": {
+    "bgBase":"canvas", "bgDeep":"deep", "bgSurface":"inset", "ink":"ink", "textPrimary":"ink",
+    "textSecondary":"secondary", "mutedInk":"secondary", "textTertiary":"muted", "decorativeMuted":"decorative",
+    "highlight":"action", "divider":"divider", "success":"success", "lifting":"lifting", "stretch":"stretch",
+    "meditation":"meditation", "mealPlan":"mealPlan", "cycling":"cycling"
+  },
+  "theme": {
+    "Background.base":"canvas", "Background.deep":"deep", "Background.surface":"inset", "Background.highlight":"action",
+    "textPrimary":"ink", "textSecondary":"secondary", "textTertiary":"muted", "textDisabled":"muted",
+    "decorativeMuted":"decorative", "textOnAccent":"onAction", "strokeSubtle":"divider", "strokeMedium":"controlEdge",
+    "divider":"divider", "interactivePrimary":"action", "interactiveSecondary":"meditation",
+    "success":"success", "warning":"warning", "destructive":"danger", "info":"info", "neutral":"neutral",
+    "lifting":"lifting", "stretch":"stretch", "meditation":"meditation", "mealPlan":"mealPlan", "cycling":"cycling"
+  },
+  "newVisualRoles":["panel","onPanel","marker","markerEdge","successFill","warningFill","dangerFill","infoFill","neutralFill"],
+  "family":"Avenir Next",
+  "fallback":"system",
+  "type": {
+    "timer":{"face":"AvenirNext-Medium","size":68,"relativeTo":"largeTitle","tabular":true},
+    "score":{"face":"AvenirNext-Medium","size":60,"relativeTo":"largeTitle","tabular":true},
+    "title":{"face":"AvenirNext-Bold","size":34,"relativeTo":"largeTitle"},
+    "timerCompact":{"face":"AvenirNext-DemiBold","size":24,"relativeTo":"title2","tabular":true},
+    "section":{"face":"AvenirNext-DemiBold","size":20,"relativeTo":"title3"},
+    "body":{"face":"AvenirNext-Regular","size":17,"relativeTo":"body"},
+    "button":{"face":"AvenirNext-DemiBold","size":17,"relativeTo":"headline"},
+    "entry":{"face":"AvenirNext-Medium","size":17,"relativeTo":"body","tabular":true},
+    "detail":{"face":"AvenirNext-Medium","size":15,"relativeTo":"subheadline"},
+    "tab":{"face":"AvenirNext-Medium","size":14,"relativeTo":"footnote"},
+    "tabActive":{"face":"AvenirNext-Bold","size":14,"relativeTo":"footnote"},
+    "caption":{"face":"AvenirNext-Medium","size":13,"relativeTo":"caption"},
+    "badge":{"face":"AvenirNext-DemiBold","size":12,"relativeTo":"caption2"}
+  },
+  "unit":"pt",
+  "space":[4,8,12,16,20,24,32,40],
+  "radius":{"sm":8,"md":12,"lg":15,"xl":20,"xxl":28},
+  "dimensions":{"pageInset":20,"groupInset":16,"rule":1,"tabBarHeight":64,"selectionDot":6,"tapMin":44,"buttonHeight":48,"inputHeight":52,"listRowMinHeight":56,"setNumberWidth":40,"previousWidth":84,"actionWidth":44,"progressBarHeight":4},
+  "tuner":{"intervals":50,"majorEvery":5,"majorHeight":22,"minorHeight":11,"stroke":1.5,"markerWidth":4,"markerHeight":28,"compactIntervals":20,"compactHeight":12,"compactMarkerWidth":3},
+  "appearance":{"mode":"light","scrimOpacity":0.18,"primaryRadius":"lg","fieldRadius":"md","panelRadius":"lg","chipRadius":"sm"},
+  "unchangedMotion":{"pressScale":0.98,"pressSeconds":0.12,"springResponse":0.32,"springDamping":0.86},
+  "contrast": {
+    "normalMin":4.5, "shapeMin":3,
+    "textOn":{"canvas":["ink","secondary","muted","action","success","warning","danger","info","neutral","lifting","stretch","meditation","mealPlan","cycling"],"inset":["ink","secondary","muted","action","success","warning","danger","info","neutral"],"deep":["ink","secondary","muted","action"],"panel":["ink","onPanel","action","success","warning","danger","info"],"action":["onAction"],"success":["onAction"],"danger":["onAction"],"successFill":["success","ink","secondary"],"warningFill":["warning","ink","secondary"],"dangerFill":["danger","ink","secondary"],"neutralFill":["neutral","ink","secondary"],"infoFill":["info","ink","secondary"]},
+    "shapeOn":{"canvas":["controlEdge","action","markerEdge"],"inset":["controlEdge","action","markerEdge"],"panel":["controlEdge","action","markerEdge"],"ink":["marker"]}
+  }
+}

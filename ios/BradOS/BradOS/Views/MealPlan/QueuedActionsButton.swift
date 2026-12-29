@@ -13,26 +13,24 @@ struct QueuedActionsButton: View {
                 HStack(spacing: Theme.Spacing.space2) {
                     if viewModel.isSending {
                         ProgressView()
-                            .tint(Theme.textPrimary)
+                            .tint(Theme.textOnAccent)
                     } else {
                         Image(systemName: "paperplane.fill")
-                            .font(.subheadline)
+                            .font(.system(.subheadline))
                     }
                     Text(buttonLabel)
-                        .font(.subheadline)
-                        .fontWeight(.semibold)
+                        .font(Theme.Font.button)
 
                     // Badge dot
                     Circle()
-                        .fill(Theme.mealPlan)
+                        .fill(Theme.textOnAccent)
                         .frame(width: Theme.Dimensions.dotMD, height: Theme.Dimensions.dotMD)
                 }
-                .foregroundColor(Theme.textPrimary)
+                .foregroundColor(Theme.textOnAccent)
                 .padding(.horizontal, Theme.Spacing.space6)
                 .padding(.vertical, Theme.Spacing.space2 + 2)
-                .background(Theme.mealPlan.opacity(0.15))
+                .background(Theme.interactivePrimary)
                 .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.xl, style: .continuous))
-                .shadow(color: Theme.mealPlan.opacity(0.25), radius: 8, y: 4)
             })
             .disabled(viewModel.isSending)
             .transition(.scale.combined(with: .opacity))
@@ -60,6 +58,6 @@ struct QueuedActionsButton: View {
     // but the button won't show without actions queued
     QueuedActionsButton(viewModel: vm)
         .padding()
-        .background(AuroraBackground().ignoresSafeArea())
-        .preferredColorScheme(.dark)
+        .background(AppBackground().ignoresSafeArea())
+        .preferredColorScheme(.light)
 }

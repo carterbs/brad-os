@@ -34,11 +34,10 @@ extension WeightGoalView {
                    let nearest = nearestPoint(to: selectedDate) {
                     HStack(spacing: Theme.Spacing.space2) {
                         Text(nearest.date, format: .dateTime.month(.abbreviated).day())
-                            .font(.caption)
+                            .font(Theme.Font.caption)
                             .foregroundStyle(Theme.textSecondary)
                         Text("\(WeightGoalView.formatWeightValue(nearest.weight)) lbs")
-                            .font(.caption)
-                            .fontWeight(.semibold)
+                            .font(Theme.Font.badge)
                             .monospacedDigit()
                             .foregroundStyle(Theme.interactivePrimary)
                     }
@@ -87,8 +86,7 @@ extension WeightGoalView {
                             .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
                             .annotation(position: .trailing, alignment: .leading) {
                                 Text("Goal")
-                                    .font(.caption2)
-                                    .fontWeight(.medium)
+                                    .font(Theme.Font.caption)
                                     .foregroundStyle(Theme.success)
                             }
                     }
@@ -111,7 +109,7 @@ extension WeightGoalView {
                             x: .value("Selected", nearest.date),
                             y: .value("Weight", nearest.weight)
                         )
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Theme.Background.surface)
                         .symbolSize(20)
                     }
                 }
@@ -125,7 +123,7 @@ extension WeightGoalView {
                 .chartXAxis {
                     AxisMarks(values: .stride(by: .month, count: 2)) { _ in
                         AxisValueLabel(format: .dateTime.month(.abbreviated))
-                            .font(.caption2)
+                            .font(Theme.Font.caption)
                             .foregroundStyle(Theme.textTertiary)
                     }
                 }
@@ -152,7 +150,7 @@ extension WeightGoalView {
                 // Legend
                 chartLegend
             }
-            .daymarkSection()
+            .stereoSection()
         }
     }
 
@@ -164,7 +162,7 @@ extension WeightGoalView {
                     .fill(Theme.interactivePrimary.opacity(0.5))
                     .frame(width: 6, height: 6)
                 Text("Daily")
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundStyle(Theme.textTertiary)
             }
 
@@ -173,7 +171,7 @@ extension WeightGoalView {
                     .fill(Theme.interactivePrimary)
                     .frame(width: 16, height: 2)
                 Text("7-Day Avg")
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundStyle(Theme.textTertiary)
             }
 
@@ -183,7 +181,7 @@ extension WeightGoalView {
                         .stroke(Theme.interactivePrimary.opacity(0.35), style: StrokeStyle(lineWidth: 2, dash: [4, 3]))
                         .frame(width: 16, height: 2)
                     Text("Projection")
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                         .foregroundStyle(Theme.textTertiary)
                 }
             }
@@ -194,7 +192,7 @@ extension WeightGoalView {
                         .fill(Theme.success)
                         .frame(width: 16, height: 2)
                     Text("Goal")
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                         .foregroundStyle(Theme.textTertiary)
                 }
             }
@@ -213,7 +211,7 @@ extension WeightGoalView {
                 Divider().background(Theme.divider)
                 projectionWeightRow(projected: projected)
             }
-            .daymarkListGroup()
+            .stereoListGroup()
         }
     }
 
@@ -223,15 +221,13 @@ extension WeightGoalView {
                 .font(.system(size: Theme.Typography.iconMD))
                 .foregroundStyle(Theme.interactivePrimary)
                 .frame(width: Theme.Dimensions.iconFrameMD, height: Theme.Dimensions.iconFrameMD)
-                .background(Theme.interactivePrimary.opacity(0.12))
-                .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
 
             VStack(alignment: .leading, spacing: Theme.Spacing.space1) {
                 Text("Current Rate")
-                    .font(.subheadline)
+                    .font(Theme.Font.subheadline)
                     .foregroundStyle(Theme.textPrimary)
                 Text(String(format: "%.1f lbs/week", abs(weeklyRate)))
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .monospacedDigit()
                     .foregroundStyle(Theme.textSecondary)
             }
@@ -247,15 +243,13 @@ extension WeightGoalView {
                 .font(.system(size: Theme.Typography.iconMD))
                 .foregroundStyle(Theme.interactivePrimary)
                 .frame(width: Theme.Dimensions.iconFrameMD, height: Theme.Dimensions.iconFrameMD)
-                .background(Theme.interactivePrimary.opacity(0.12))
-                .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
 
             VStack(alignment: .leading, spacing: Theme.Spacing.space1) {
                 Text("Projected Weight")
-                    .font(.subheadline)
+                    .font(Theme.Font.subheadline)
                     .foregroundStyle(Theme.textPrimary)
                 Text("~\(WeightGoalView.formatWeightValue(projected)) lbs in 2 weeks")
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .monospacedDigit()
                     .foregroundStyle(Theme.textSecondary)
             }
@@ -284,7 +278,7 @@ extension WeightGoalView {
                 // On track / off track banner
                 predictionBanner(prediction)
             }
-            .daymarkListGroup()
+            .stereoListGroup()
         }
     }
 
@@ -295,17 +289,13 @@ extension WeightGoalView {
                 .font(.system(size: Theme.Typography.iconMD))
                 .foregroundStyle(prediction.isOnTrack ? Theme.success : Theme.warning)
                 .frame(width: Theme.Dimensions.iconFrameMD, height: Theme.Dimensions.iconFrameMD)
-                .background(
-                    (prediction.isOnTrack ? Theme.success : Theme.warning).opacity(0.12)
-                )
-                .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
 
             VStack(alignment: .leading, spacing: Theme.Spacing.space1) {
                 Text("Current Rate")
-                    .font(.subheadline)
+                    .font(Theme.Font.subheadline)
                     .foregroundStyle(Theme.textPrimary)
                 Text(String(format: "%.1f lbs/week", abs(prediction.weeklyRateLbs)))
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .monospacedDigit()
                     .foregroundStyle(Theme.textSecondary)
             }
@@ -322,32 +312,28 @@ extension WeightGoalView {
                 .font(.system(size: Theme.Typography.iconMD))
                 .foregroundStyle(prediction.isOnTrack ? Theme.success : Theme.warning)
                 .frame(width: Theme.Dimensions.iconFrameMD, height: Theme.Dimensions.iconFrameMD)
-                .background(
-                    (prediction.isOnTrack ? Theme.success : Theme.warning).opacity(0.12)
-                )
-                .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
 
             VStack(alignment: .leading, spacing: Theme.Spacing.space1) {
                 if let date = prediction.predictedDate {
                     Text("Predicted to reach goal")
-                        .font(.subheadline)
+                        .font(Theme.Font.subheadline)
                         .foregroundStyle(Theme.textPrimary)
                     Text(date, style: .date)
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                         .monospacedDigit()
                         .foregroundStyle(Theme.textSecondary)
                     if let days = prediction.daysRemaining {
                         Text("~\(days) days")
-                            .font(.caption)
+                            .font(Theme.Font.caption)
                             .monospacedDigit()
                             .foregroundStyle(Theme.textTertiary)
                     }
                 } else {
                     Text("Not on track")
-                        .font(.subheadline)
+                        .font(Theme.Font.subheadline)
                         .foregroundStyle(Theme.textPrimary)
                     Text("Current trend is moving away from goal")
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                         .foregroundStyle(Theme.textSecondary)
                 }
             }
@@ -363,28 +349,28 @@ extension WeightGoalView {
             Divider().background(Theme.divider)
             HStack(spacing: Theme.Spacing.space2) {
                 Image(systemName: "checkmark.circle.fill")
-                    .font(.caption)
+                    .font(.system(.caption))
                     .foregroundStyle(Theme.success)
                 Text("On track to reach your goal by target date")
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundStyle(Theme.success)
                 Spacer()
             }
             .padding(Theme.Spacing.space4)
-            .background(Theme.success.opacity(0.08))
+            .background(Theme.successFill)
         } else if prediction.predictedDate != nil {
             Divider().background(Theme.divider)
             HStack(spacing: Theme.Spacing.space2) {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.caption)
+                    .font(.system(.caption))
                     .foregroundStyle(Theme.warning)
                 Text("At current rate, you'll miss your target date. Consider adjusting.")
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundStyle(Theme.warning)
                 Spacer()
             }
             .padding(Theme.Spacing.space4)
-            .background(Theme.warning.opacity(0.08))
+            .background(Theme.warningFill)
         }
     }
 

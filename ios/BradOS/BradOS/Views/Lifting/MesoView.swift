@@ -26,7 +26,7 @@ struct MesoView: View {
             }
             .padding(Theme.Spacing.space4)
         }
-        .background(AuroraBackground().ignoresSafeArea())
+        .background(AppBackground().ignoresSafeArea())
         .navigationTitle("Mesocycle")
         .navigationBarTitleDisplayMode(.large)
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -101,7 +101,7 @@ struct MesoView: View {
             ProgressView()
 
             Text("Loading mesocycle...")
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
         }
         .frame(maxWidth: .infinity)
@@ -115,11 +115,11 @@ struct MesoView: View {
                 .foregroundColor(Theme.destructive)
 
             Text("Failed to load")
-                .font(.headline)
+                .font(Theme.Font.headline)
                 .foregroundColor(Theme.textPrimary)
 
             Text(error.localizedDescription)
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .foregroundColor(Theme.textSecondary)
                 .multilineTextAlignment(.center)
 
@@ -130,7 +130,7 @@ struct MesoView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(Theme.Spacing.space6)
-        .daymarkSection(padding: Theme.Spacing.space5)
+        .stereoSection(padding: Theme.Spacing.space5)
     }
 
     private var noActiveMesocycleCard: some View {
@@ -140,11 +140,11 @@ struct MesoView: View {
                 .foregroundColor(Theme.textSecondary)
 
             Text("No Active Mesocycle")
-                .font(.headline)
+                .font(Theme.Font.headline)
                 .foregroundColor(Theme.textPrimary)
 
             Text("Start a new mesocycle to begin tracking your progressive overload.")
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
                 .multilineTextAlignment(.center)
 
@@ -152,7 +152,6 @@ struct MesoView: View {
                 action: { showingNewMesocycleSheet = true },
                 label: {
                     Text("Start Mesocycle")
-                        .fontWeight(.medium)
                 }
             )
             .buttonStyle(PrimaryButtonStyle())
@@ -160,7 +159,7 @@ struct MesoView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(Theme.Spacing.space6)
-        .daymarkSection(padding: Theme.Spacing.space5)
+        .stereoSection(padding: Theme.Spacing.space5)
     }
 
     // MARK: - Completed Mesocycles Section
@@ -253,11 +252,11 @@ struct ActiveMesocycleCard: View {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(mesocycle.planName ?? "Mesocycle")
-                        .font(.headline)
+                        .font(Theme.Font.headline)
                         .foregroundColor(Theme.textPrimary)
 
                     Text("Started \(formattedStartDate)")
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                         .foregroundColor(Theme.textSecondary)
                 }
 
@@ -266,7 +265,8 @@ struct ActiveMesocycleCard: View {
                 if let activeWeek = activeWeekNumber {
                     GenericBadge(
                         text: activeWeek == (mesocycle.durationWeeks ?? 7) ? "Deload" : "Week \(activeWeek)",
-                        color: activeWeek == (mesocycle.durationWeeks ?? 7) ? Theme.warning : Theme.interactivePrimary
+                        color: activeWeek == (mesocycle.durationWeeks ?? 7) ? Theme.warning : Theme.interactivePrimary,
+                        fill: activeWeek == (mesocycle.durationWeeks ?? 7) ? Theme.warningFill : Theme.infoFill
                     )
                 }
             }
@@ -275,11 +275,11 @@ struct ActiveMesocycleCard: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text("Progress")
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                         .foregroundColor(Theme.textSecondary)
                     Spacer()
                     Text("\(mesocycle.completedWorkouts ?? 0)/\(mesocycle.totalWorkouts ?? 0) workouts")
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                         .foregroundColor(Theme.textSecondary)
                         .monospacedDigit()
                 }
@@ -300,7 +300,7 @@ struct ActiveMesocycleCard: View {
                 .frame(height: Theme.Dimensions.progressBarHeight)
             }
         }
-        .daymarkSection(padding: Theme.Spacing.space5)
+        .stereoSection(padding: Theme.Spacing.space5)
     }
 
     private var formattedStartDate: String {
@@ -326,6 +326,6 @@ struct ActiveMesocycleCard: View {
         MesoView(navigationPath: .constant(NavigationPath()))
     }
     .environmentObject(AppState())
-    .preferredColorScheme(.dark)
-    .background(AuroraBackground().ignoresSafeArea())
+    .preferredColorScheme(.light)
+    .background(AppBackground().ignoresSafeArea())
 }

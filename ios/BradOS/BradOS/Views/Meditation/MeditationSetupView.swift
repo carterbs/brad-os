@@ -22,12 +22,11 @@ struct MeditationSetupView: View {
                 .foregroundColor(Theme.meditation)
 
             Text("Mindful Breathing")
-                .font(.title)
-                .fontWeight(.bold)
+                .font(Theme.Font.title)
                 .foregroundColor(Theme.textPrimary)
 
             Text("Focus on your breath to calm your mind")
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
                 .multilineTextAlignment(.center)
 
@@ -95,8 +94,7 @@ struct MeditationSetupView: View {
     private var durationSelectionSection: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
             Text("Duration")
-                .font(.subheadline)
-                .fontWeight(.medium)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
 
             HStack(spacing: Theme.Spacing.space4) {
@@ -120,10 +118,10 @@ struct MeditationSetupView: View {
                 .foregroundColor(Theme.textSecondary)
 
             Text("Last session: \(formattedDate(session.completedAt))")
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .foregroundColor(Theme.textSecondary)
         }
-        .daymarkSection(padding: Theme.Spacing.space4)
+        .stereoSection(padding: Theme.Spacing.space4)
     }
 
     private func formattedDate(_ date: Date) -> String {
@@ -143,12 +141,11 @@ struct MeditationDurationOption: View {
         Button(action: onSelect) {
             VStack(spacing: 4) {
                 Text("\(duration.rawValue)")
-                    .font(.title)
-                    .fontWeight(.bold)
+                    .font(Theme.Font.title)
                     .foregroundColor(isSelected ? Theme.meditation : Theme.textPrimary)
 
                 Text("min")
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.textSecondary)
             }
             .frame(maxWidth: .infinity)

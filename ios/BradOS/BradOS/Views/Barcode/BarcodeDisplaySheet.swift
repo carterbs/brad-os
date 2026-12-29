@@ -28,12 +28,12 @@ struct BarcodeDisplaySheet: View {
             // Dismiss button
             Button(action: { dismiss() }, label: {
                 Image(systemName: "xmark.circle.fill")
-                    .font(.title)
-                    .foregroundColor(.white.opacity(0.7))
+                    .font(.system(.title))
+                    .foregroundColor(Theme.textOnAccent.opacity(0.7))
             })
             .padding(Theme.Spacing.space6)
         }
-        .background(Color.black)
+        .background(Theme.scrim)
         .onAppear {
             previousBrightness = UIScreen.main.brightness
             UIScreen.main.brightness = 1.0
@@ -59,13 +59,12 @@ struct BarcodeDisplaySheet: View {
                 )
                 .padding(.horizontal, Theme.Spacing.space6)
                 .padding(.vertical, Theme.Spacing.space7)
-                .background(Color.white)
+                .background(Theme.Background.surface)
 
                 // Label on colored background
                 Text(barcode.label)
-                    .font(.title2)
-                    .fontWeight(.bold)
-                    .foregroundColor(.white)
+                    .font(Theme.Font.title2)
+                    .foregroundColor(Theme.textOnAccent)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, Theme.Spacing.space6)
                     .background(Color(hex: String(barcode.color.dropFirst())))
@@ -79,8 +78,9 @@ struct BarcodeDisplaySheet: View {
 
             // Value text below card
             Text(barcode.value)
-                .font(.system(.title3, design: .monospaced))
-                .foregroundColor(.white.opacity(0.7))
+                .font(Theme.Font.section)
+                .monospacedDigit()
+                .foregroundColor(Theme.textOnAccent.opacity(0.7))
                 .padding(.top, Theme.Spacing.space6)
 
             Spacer()
@@ -94,15 +94,15 @@ struct BarcodeDisplaySheet: View {
         VStack(spacing: Theme.Spacing.space4) {
             Image(systemName: "barcode.viewfinder")
                 .font(.system(size: 48))
-                .foregroundColor(.white.opacity(0.5))
+                .foregroundColor(Theme.textOnAccent.opacity(0.5))
 
             Text("No Barcodes")
-                .font(.headline)
-                .foregroundColor(.white.opacity(0.7))
+                .font(Theme.Font.headline)
+                .foregroundColor(Theme.textOnAccent.opacity(0.7))
 
             Text("Add barcodes in Profile > Barcode Wallet")
-                .font(.subheadline)
-                .foregroundColor(.white.opacity(0.5))
+                .font(Theme.Font.subheadline)
+                .foregroundColor(Theme.textOnAccent.opacity(0.5))
         }
     }
 }

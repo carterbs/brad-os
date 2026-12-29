@@ -21,18 +21,17 @@ struct MeditationCompleteView: View {
                 .foregroundColor(Theme.meditation)
 
             Text(session.completedFully ? "Well Done!" : "Session Ended")
-                .font(.largeTitle)
-                .fontWeight(.bold)
+                .font(Theme.Font.largeTitle)
                 .foregroundColor(Theme.textPrimary)
 
             Text(meditationTitle)
-                .font(.headline)
+                .font(Theme.Font.headline)
                 .foregroundColor(Theme.meditation)
 
             Text(session.completedFully
                  ? "You completed your meditation session."
                  : "You meditated for \(session.formattedActualDuration).")
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
                 .multilineTextAlignment(.center)
 
@@ -43,7 +42,7 @@ struct MeditationCompleteView: View {
                 StatRow(label: "Actual Duration", value: session.formattedActualDuration)
                 StatRow(label: "Completed", value: session.completedFully ? "Yes" : "Ended Early")
             }
-            .daymarkSection()
+            .stereoSection()
 
             // Sync Status
             syncStatusView
@@ -77,22 +76,22 @@ struct MeditationCompleteView: View {
                 ProgressView()
                     .tint(Theme.meditation)
                 Text("Saving session...")
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.textSecondary)
             } else if saveError != nil {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundColor(Theme.warning)
                 Text("Failed to save")
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.warning)
                 Button("Retry", action: onRetrySync)
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.interactivePrimary)
             } else {
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundColor(Theme.success)
                 Text("Session saved")
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.textSecondary)
             }
         }

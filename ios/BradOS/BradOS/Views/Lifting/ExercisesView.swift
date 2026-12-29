@@ -24,7 +24,7 @@ struct ExercisesView: View {
         ) { _ in
             contentView
         }
-        .background(AuroraBackground().ignoresSafeArea())
+        .background(AppBackground().ignoresSafeArea())
         .navigationTitle("Exercises")
         .navigationBarTitleDisplayMode(.large)
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -58,17 +58,12 @@ struct ExercisesView: View {
     private var addExerciseSection: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space2) {
             Text("Add Exercise")
-                .font(.subheadline)
-                .fontWeight(.medium)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textPrimary)
 
             // Name field
             TextField("Exercise name", text: $viewModel.newExerciseName)
-                .textFieldStyle(.plain)
-                .padding(Theme.Spacing.space2)
-                .frame(height: Theme.Dimensions.inputHeight)
-                .background(Theme.Background.surface)
-                .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous))
+                .modifier(StereoFieldModifier())
 
             HStack(spacing: Theme.Spacing.space2) {
                 // Weight increment field
@@ -79,15 +74,11 @@ struct ExercisesView: View {
                         .keyboardType(.decimalPad)
                         .frame(width: 50)
                         .multilineTextAlignment(.center)
-                        .monospacedDigit()
                     Text("lbs/progression")
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                         .foregroundColor(Theme.textSecondary)
                 }
-                .padding(Theme.Spacing.space2)
-                .frame(height: Theme.Dimensions.inputHeight)
-                .background(Theme.Background.surface)
-                .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous))
+                .stereoField()
 
                 Spacer()
 
@@ -107,8 +98,7 @@ struct ExercisesView: View {
                             }
                             Text(viewModel.isCreating ? "Adding..." : "Add Exercise")
                         }
-                        .font(.subheadline)
-                        .fontWeight(.medium)
+                        .font(Theme.Font.subheadline)
                     }
                 )
                 .buttonStyle(PrimaryButtonStyle())
@@ -122,18 +112,18 @@ struct ExercisesView: View {
             // Validation error
             if let error = viewModel.formValidationError {
                 Text(error)
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.destructive)
             }
 
             // API error
             if let error = viewModel.createError {
                 Text(error)
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.destructive)
             }
         }
-        .daymarkSection()
+        .stereoSection()
     }
 
     // MARK: - Empty State
@@ -199,12 +189,12 @@ struct ExerciseRow: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(exercise.name)
-                        .font(.subheadline)
+                        .font(Theme.Font.subheadline)
                         .foregroundColor(Theme.textPrimary)
 
                     HStack(spacing: Theme.Spacing.space2) {
                         Text("+\(exercise.weightIncrement.formatted()) lbs per progression")
-                            .font(.caption)
+                            .font(Theme.Font.caption)
                             .foregroundColor(Theme.textSecondary)
                             .monospacedDigit()
 
@@ -212,7 +202,7 @@ struct ExerciseRow: View {
                             Text("*")
                                 .foregroundColor(Theme.textSecondary)
                             Text("Custom")
-                                .font(.caption)
+                                .font(Theme.Font.caption)
                                 .foregroundColor(Theme.interactivePrimary)
                         }
                     }
@@ -229,7 +219,7 @@ struct ExerciseRow: View {
                         action: { showingDeleteAlert = true },
                         label: {
                             Image(systemName: "trash")
-                                .foregroundColor(Theme.destructive.opacity(0.7))
+                                .foregroundColor(Theme.destructive)
                                 .padding(Theme.Spacing.space2)
                         }
                     )
@@ -237,10 +227,10 @@ struct ExerciseRow: View {
                 }
 
                 Image(systemName: "chevron.right")
-                    .font(.caption)
+                    .font(.system(.caption))
                     .foregroundColor(Theme.textSecondary)
             }
-            .daymarkSection()
+            .stereoSection()
         }
         .buttonStyle(PlainButtonStyle())
         .alert("Delete Exercise?", isPresented: $showingDeleteAlert) {
@@ -256,6 +246,6 @@ struct ExerciseRow: View {
     NavigationStack {
         ExercisesView()
     }
-    .preferredColorScheme(.dark)
-    .background(AuroraBackground().ignoresSafeArea())
+    .preferredColorScheme(.light)
+    .background(AppBackground().ignoresSafeArea())
 }

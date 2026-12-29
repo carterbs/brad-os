@@ -1,7 +1,7 @@
 import BradOSCore
 import SwiftUI
 
-/// Card showing activity details in day detail sheet -- Glass L4 (overlay)
+/// Row showing activity details in the day detail sheet.
 struct DayActivityCard: View {
     let activity: CalendarActivity
     var onTap: (() -> Void)?
@@ -20,21 +20,21 @@ struct DayActivityCard: View {
                         .foregroundColor(activity.type.color)
 
                     Text(activity.type.displayName)
-                        .font(.headline)
+                        .font(Theme.Font.headline)
                         .foregroundColor(Theme.textPrimary)
 
                     Spacer()
 
                     if let completedAt = activity.completedAt {
                         Text(formatTime(completedAt))
-                            .font(.caption)
+                            .font(Theme.Font.caption)
                             .monospacedDigit()
                             .foregroundColor(Theme.textSecondary)
                     }
 
                     if hasDetailView {
                         Image(systemName: "chevron.right")
-                            .font(.caption)
+                            .font(.system(.caption))
                             .foregroundColor(Theme.textSecondary)
                     }
                 }
@@ -44,7 +44,7 @@ struct DayActivityCard: View {
 
                 activityDetails
             }
-            .daymarkSection()
+            .stereoSection()
         }
         .buttonStyle(PlainButtonStyle())
     }
@@ -68,13 +68,13 @@ struct DayActivityCard: View {
         VStack(alignment: .leading, spacing: 4) {
             if let dayName = activity.summary.dayName {
                 Text(dayName)
-                    .font(.subheadline)
+                    .font(Theme.Font.subheadline)
                     .foregroundColor(Theme.textPrimary)
             }
             if let sets = activity.summary.setsCompleted,
                let total = activity.summary.totalSets {
                 Text("\(sets)/\(total) sets completed")
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .monospacedDigit()
                     .foregroundColor(Theme.textSecondary)
             }
@@ -88,7 +88,7 @@ struct DayActivityCard: View {
                regions > 0 {
                 let label = regions == 1 ? "region" : "regions"
                 Text("\(regions) \(label) stretched")
-                    .font(.subheadline)
+                    .font(Theme.Font.subheadline)
                     .monospacedDigit()
                     .foregroundColor(Theme.textPrimary)
             }
@@ -104,7 +104,7 @@ struct DayActivityCard: View {
         VStack(alignment: .leading, spacing: 4) {
             if let meditationType = activity.summary.meditationType {
                 Text(Self.formatMeditationType(meditationType))
-                    .font(.subheadline)
+                    .font(Theme.Font.subheadline)
                     .foregroundColor(Theme.textPrimary)
             }
             if let duration = activity.summary.durationSeconds,
@@ -119,44 +119,44 @@ struct DayActivityCard: View {
         VStack(alignment: .leading, spacing: 4) {
             if let cyclingType = activity.summary.cyclingType {
                 Text(formatCyclingType(cyclingType))
-                    .font(.subheadline)
+                    .font(Theme.Font.subheadline)
                     .foregroundColor(Theme.textPrimary)
             }
             if let durationMinutes = activity.summary.durationMinutes {
                 Text(Self.formatActivityMinutes(durationMinutes))
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .monospacedDigit()
                     .foregroundColor(Theme.textSecondary)
             }
             if let distanceMeters = activity.summary.distanceMeters, distanceMeters > 0 {
                 Text("\(distanceMeters / 1000, specifier: "%.1f") km")
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .monospacedDigit()
                     .foregroundColor(Theme.textSecondary)
             }
             if let avgPower = activity.summary.avgPower, avgPower > 0 {
                 Text("Avg power \(avgPower, specifier: "%.0f") W")
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .monospacedDigit()
                     .foregroundColor(Theme.textSecondary)
             } else {
                 Text("Power unavailable")
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.textSecondary)
             }
             if let avgHeartRate = activity.summary.avgHeartRate, avgHeartRate > 0 {
                 Text("Avg heart rate \(avgHeartRate, specifier: "%.0f") bpm")
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .monospacedDigit()
                     .foregroundColor(Theme.textSecondary)
             } else {
                 Text("Heart rate unavailable")
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.textSecondary)
             }
             if let tss = activity.summary.tss, tss > 0 {
                 Text("TSS \(tss)")
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .monospacedDigit()
                     .foregroundColor(Theme.textSecondary)
             }
@@ -167,14 +167,14 @@ struct DayActivityCard: View {
     private func durationText(_ duration: Int) -> some View {
         if duration < 60 {
             Text("< 1 minute")
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .monospacedDigit()
                 .foregroundColor(Theme.textSecondary)
         } else {
             let minutes = duration / 60
             let label = minutes == 1 ? "minute" : "minutes"
             Text("\(minutes) \(label)")
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .monospacedDigit()
                 .foregroundColor(Theme.textSecondary)
         }

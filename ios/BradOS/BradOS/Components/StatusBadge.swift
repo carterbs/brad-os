@@ -7,12 +7,11 @@ struct StatusBadge: View {
 
     var body: some View {
         Text(status.rawValue.capitalized.replacingOccurrences(of: "_", with: " "))
-            .font(.caption)
-            .fontWeight(.medium)
+            .font(Theme.Font.badge)
             .padding(.horizontal, 10)
             .padding(.vertical, 4)
-            .frame(height: 24)
-            .background(statusColor.opacity(0.2))
+            .frame(minHeight: 24)
+            .background(statusFill)
             .foregroundColor(statusColor)
             .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
     }
@@ -29,21 +28,34 @@ struct StatusBadge: View {
             return Theme.neutral
         }
     }
+
+    private var statusFill: Color {
+        switch status {
+        case .pending:
+            return Theme.infoFill
+        case .inProgress:
+            return Theme.warningFill
+        case .completed:
+            return Theme.successFill
+        case .skipped:
+            return Theme.neutralFill
+        }
+    }
 }
 
 /// Generic status badge for any text and color
 struct GenericBadge: View {
     let text: String
     let color: Color
+    let fill: Color
 
     var body: some View {
         Text(text)
-            .font(.caption)
-            .fontWeight(.medium)
+            .font(Theme.Font.badge)
             .padding(.horizontal, 10)
             .padding(.vertical, 4)
-            .frame(height: 24)
-            .background(color.opacity(0.2))
+            .frame(minHeight: 24)
+            .background(fill)
             .foregroundColor(color)
             .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
     }
@@ -56,10 +68,10 @@ struct GenericBadge: View {
         StatusBadge(status: .completed)
         StatusBadge(status: .skipped)
 
-        GenericBadge(text: "Week 2", color: Theme.interactivePrimary)
-        GenericBadge(text: "Deload", color: Theme.warning)
+        GenericBadge(text: "Week 2", color: Theme.interactivePrimary, fill: Theme.infoFill)
+        GenericBadge(text: "Deload", color: Theme.warning, fill: Theme.warningFill)
     }
     .padding()
-    .background(AuroraBackground().ignoresSafeArea())
-    .preferredColorScheme(.dark)
+    .background(AppBackground().ignoresSafeArea())
+    .preferredColorScheme(.light)
 }

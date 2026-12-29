@@ -25,7 +25,7 @@ struct StretchSessionDetailView: View {
                 sessionContent(session)
             }
         }
-        .background(AuroraBackground().ignoresSafeArea())
+        .background(AppBackground().ignoresSafeArea())
         .navigationTitle("Stretch Session")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -56,11 +56,11 @@ struct StretchSessionDetailView: View {
             // Date and time header
             VStack(spacing: Theme.Spacing.space1) {
                 Text(formattedDate(session.completedAt))
-                    .font(.headline)
+                    .font(Theme.Font.headline)
                     .foregroundColor(Theme.textPrimary)
 
                 Text(formattedTime(session.completedAt))
-                    .font(.subheadline)
+                    .font(Theme.Font.subheadline)
                     .foregroundColor(Theme.textSecondary)
             }
 
@@ -90,14 +90,14 @@ struct StretchSessionDetailView: View {
                 }
             }
         }
-        .daymarkSection()
+        .stereoSection()
     }
 
     @ViewBuilder
     private func stretchList(_ stretches: [CompletedStretch]) -> some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space2) {
             Text("Stretches")
-                .font(.headline)
+                .font(Theme.Font.headline)
                 .foregroundColor(Theme.textPrimary)
                 .padding(.bottom, Theme.Spacing.space1)
 
@@ -105,7 +105,7 @@ struct StretchSessionDetailView: View {
                 stretchRow(stretch)
             }
         }
-        .daymarkSection()
+        .stereoSection()
     }
 
     @ViewBuilder
@@ -118,11 +118,11 @@ struct StretchSessionDetailView: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(stretch.stretchName)
-                    .font(.subheadline)
+                    .font(Theme.Font.subheadline)
                     .foregroundColor(stretch.skippedSegments == 2 ? Theme.textSecondary : Theme.textPrimary)
 
                 Text("\(stretch.region.displayName) • \(stretch.durationSeconds / 60) min")
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.textSecondary)
             }
 
@@ -131,7 +131,6 @@ struct StretchSessionDetailView: View {
             completionIndicator(for: stretch)
         }
         .padding(.vertical, 4)
-        .opacity(stretch.skippedSegments == 2 ? 0.6 : 1.0)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(stretchAccessibilityLabel(for: stretch))
     }
@@ -140,11 +139,11 @@ struct StretchSessionDetailView: View {
     private func completionIndicator(for stretch: CompletedStretch) -> some View {
         if stretch.skippedSegments == 2 {
             Text("Skipped")
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .foregroundColor(Theme.neutral)
         } else if stretch.skippedSegments == 1 {
             Text("1/2")
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .foregroundColor(Theme.warning)
         } else {
             Image(systemName: "checkmark.circle.fill")
@@ -200,8 +199,8 @@ struct StretchSessionDetailView: View {
         StretchSessionDetailView(sessionId: "mock-session-id")
     }
     .environment(\.apiClient, MockAPIClient.withStretchSession())
-    .background(AuroraBackground().ignoresSafeArea())
-    .preferredColorScheme(.dark)
+    .background(AppBackground().ignoresSafeArea())
+    .preferredColorScheme(.light)
 }
 
 #Preview("Stretch Session Detail - Loading") {
@@ -209,8 +208,8 @@ struct StretchSessionDetailView: View {
         StretchSessionDetailView(sessionId: "mock-session-id")
     }
     .environment(\.apiClient, MockAPIClient.withDelay(10.0))
-    .background(AuroraBackground().ignoresSafeArea())
-    .preferredColorScheme(.dark)
+    .background(AppBackground().ignoresSafeArea())
+    .preferredColorScheme(.light)
 }
 
 // MARK: - MockAPIClient Extension for Previews

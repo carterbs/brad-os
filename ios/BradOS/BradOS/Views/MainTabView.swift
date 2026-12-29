@@ -1,8 +1,14 @@
 import SwiftUI
 
-/// Daymark tab bar: an anchored navigation rail rather than floating chrome.
+/// Stereo tab bar: text-only navigation with a small selected marker.
 struct MainTabView: View {
     @EnvironmentObject var appState: AppState
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var tabBarHeight: CGFloat = Theme.Dimensions.tabBarHeight
+
+    private var usesAccessibilityLayout: Bool {
+        dynamicTypeSize.isAccessibilitySize
+    }
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -20,50 +26,111 @@ struct MainTabView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.bottom, Theme.Dimensions.tabBarHeight)
+            .padding(.bottom, tabBarHeight)
 
-            HStack(spacing: 0) {
-                ForEach(TabItem.allCases) { tab in
-                    tabButton(tab)
+            tabBar
+                .background(
+                    GeometryReader { proxy in
+                        Color.clear.preference(
+                            key: TabBarHeightPreferenceKey.self,
+                            value: proxy.size.height
+                        )
+                    }
+                )
+                .onPreferenceChange(TabBarHeightPreferenceKey.self) { height in
+                    if height > 0 {
+                        tabBarHeight = height
+                    }
                 }
-            }
-            .frame(height: Theme.Dimensions.tabBarHeight)
-            .background(Theme.Background.base)
-            .overlay(alignment: .top) {
-                Rectangle().fill(Theme.divider).frame(height: 1)
-            }
         }
     }
 
     @ViewBuilder
+    private var tabBar: some View {
+        Group {
+            if usesAccessibilityLayout {
+                VStack(spacing: 0) {
+                    HStack(spacing: 0) {
+                        tabButton(.today)
+                        tabButton(.health)
+                    }
+                    HStack(spacing: 0) {
+                        tabButton(.meals)
+                        tabButton(.profile)
+                    }
+                }
+            } else {
+                HStack(spacing: 0) {
+                    ForEach(TabItem.allCases) { tab in
+                        tabButton(tab)
+                    }
+                }
+                .frame(height: Theme.Dimensions.tabBarHeight)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .background(Theme.Background.base)
+        .overlay(alignment: .top) {
+            Rectangle().fill(Theme.divider).frame(height: 1)
+        }
+    }
+
     private func tabButton(_ tab: TabItem) -> some View {
         let isActive = appState.selectedTab == tab.mainTab
-        Button {
+        return StereoTextTabButton(
+            title: tab.label,
+            isSelected: isActive,
+            fillsAvailableHeight: !usesAccessibilityLayout
+        ) {
             withAnimation(Theme.Motion.standardSpring) {
                 appState.selectedTab = tab.mainTab
             }
-        } label: {
-            VStack(spacing: 3) {
-                Image(systemName: isActive ? tab.filledIcon : tab.outlinedIcon)
-                    .font(.system(size: Theme.Typography.tabBarIcon, weight: isActive ? .semibold : .medium))
-                    .foregroundColor(isActive ? Theme.interactivePrimary : Theme.textTertiary)
-                .frame(height: 28)
+        }
+    }
+}
 
-                Text(tab.label)
-                    .font(.caption)
-                    .fontWeight(.medium)
-                    .foregroundColor(isActive ? Theme.interactivePrimary : Theme.textTertiary)
+struct StereoTextTabButton: View {
+    let title: String
+    let isSelected: Bool
+    var fillsAvailableHeight = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: Theme.Spacing.space1) {
+                Text(title)
+                    .font(isSelected ? Theme.Font.tabActive : Theme.Font.tab)
+                    .foregroundColor(isSelected ? Theme.textPrimary : Theme.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Circle()
+                    .fill(Theme.marker)
+                    .overlay(Circle().stroke(Theme.markerEdge, lineWidth: 1))
+                    .frame(width: Theme.Dimensions.selectionDot, height: Theme.Dimensions.selectionDot)
+                    .opacity(isSelected ? 1 : 0)
+                    .accessibilityHidden(true)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.vertical, Theme.Spacing.space1)
-            .overlay(alignment: .top) {
-                Rectangle()
-                    .fill(isActive ? Theme.interactivePrimary : .clear)
-                    .frame(height: 2)
-            }
+            .frame(
+                maxWidth: .infinity,
+                minHeight: Theme.Dimensions.tapMin,
+                maxHeight: fillsAvailableHeight ? .infinity : nil
+            )
+            .padding(.vertical, Theme.Spacing.space2)
             .contentShape(Rectangle())
         }
         .buttonStyle(PlainButtonStyle())
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+// MARK: - Tab Bar Height Preference
+
+private struct TabBarHeightPreferenceKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
     }
 }
 
@@ -94,29 +161,11 @@ enum TabItem: String, CaseIterable, Identifiable {
         case .profile: return "Profile"
         }
     }
-
-    var filledIcon: String {
-        switch self {
-        case .today: return "house.fill"
-        case .health: return "heart.fill"
-        case .meals: return "fork.knife"
-        case .profile: return "person.fill"
-        }
-    }
-
-    var outlinedIcon: String {
-        switch self {
-        case .today: return "house"
-        case .health: return "heart"
-        case .meals: return "fork.knife"
-        case .profile: return "person"
-        }
-    }
 }
 
 #Preview {
     MainTabView()
         .environmentObject(AppState())
-        .background(AuroraBackground().ignoresSafeArea())
+        .background(AppBackground().ignoresSafeArea())
         .preferredColorScheme(.light)
 }

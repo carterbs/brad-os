@@ -1,10 +1,20 @@
 import SwiftUI
 
 /// Tab selection within lifting context
-enum LiftingTab: Hashable {
+enum LiftingTab: String, CaseIterable, Hashable, Identifiable {
     case meso
     case plans
     case exercises
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .meso: return "Meso"
+        case .plans: return "Plans"
+        case .exercises: return "Exercises"
+        }
+    }
 }
 
 /// Tab navigation for lifting context (Meso, Plans, Exercises)
@@ -14,27 +24,29 @@ struct LiftingTabView: View {
 
     var body: some View {
         NavigationStack(path: $appState.liftingNavigationPath) {
-            TabView(selection: $selectedTab) {
-                MesoView(navigationPath: $appState.liftingNavigationPath)
-                    .tabItem {
-                        Label("Meso", systemImage: "calendar.badge.clock")
-                    }
-                    .tag(LiftingTab.meso)
+            VStack(spacing: 0) {
+                liftingTabBar
 
-                PlansView(navigationPath: $appState.liftingNavigationPath)
-                    .tabItem {
-                        Label("Plans", systemImage: "list.bullet.clipboard")
-                    }
-                    .tag(LiftingTab.plans)
+                TabView(selection: $selectedTab) {
+                    MesoView(navigationPath: $appState.liftingNavigationPath)
+                        .toolbar(.hidden, for: .tabBar)
+                        .tabItem { Text("Meso") }
+                        .tag(LiftingTab.meso)
 
-                ExercisesView()
-                    .tabItem {
-                        Label("Exercises", systemImage: "dumbbell")
-                    }
-                    .tag(LiftingTab.exercises)
+                    PlansView(navigationPath: $appState.liftingNavigationPath)
+                        .toolbar(.hidden, for: .tabBar)
+                        .tabItem { Text("Plans") }
+                        .tag(LiftingTab.plans)
+
+                    ExercisesView()
+                        .toolbar(.hidden, for: .tabBar)
+                        .tabItem { Text("Exercises") }
+                        .tag(LiftingTab.exercises)
+                }
+                .toolbar(.hidden, for: .tabBar)
             }
             .tint(Theme.interactivePrimary)
-            .background(AuroraBackground().ignoresSafeArea())
+            .background(AppBackground().ignoresSafeArea())
             .toolbarBackground(.hidden, for: .navigationBar)
             .navigationDestination(for: WorkoutDestination.self) { destination in
                 WorkoutView(workoutId: destination.workoutId)
@@ -63,6 +75,25 @@ struct LiftingTabView: View {
             }
         }
     }
+
+    private var liftingTabBar: some View {
+        HStack(spacing: 0) {
+            ForEach(LiftingTab.allCases) { tab in
+                StereoTextTabButton(title: tab.title, isSelected: selectedTab == tab) {
+                    withAnimation(Theme.Motion.standardSpring) {
+                        selectedTab = tab
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 48)
+        .background(Theme.Background.base)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Theme.divider)
+                .frame(height: 1)
+        }
+    }
 }
 
 // MARK: - Navigation Destinations
@@ -89,6 +120,6 @@ struct ExerciseHistoryDestination: Hashable {
 #Preview {
     LiftingTabView()
         .environmentObject(AppState())
-        .preferredColorScheme(.dark)
-        .background(AuroraBackground().ignoresSafeArea())
+        .preferredColorScheme(.light)
+        .background(AppBackground().ignoresSafeArea())
 }

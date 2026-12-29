@@ -85,6 +85,7 @@ Current examples of preferred Rust-first delegation:
 | Convention | File | Summary |
 | TypeScript | [docs/conventions/typescript.md](docs/conventions/typescript.md) | No `any`, explicit returns, Zod validation, strict nulls |
 | iOS / Swift | [docs/conventions/ios-swift.md](docs/conventions/ios-swift.md) | SwiftLint, shared APIClient, theme system, XcodeGen |
+| iOS visual system | [docs/design/stereo.md](docs/design/stereo.md) | Stereo tokens, Avenir Next type, surfaces, extension color boundary |
 | API Patterns | [docs/conventions/api-patterns.md](docs/conventions/api-patterns.md) | REST structure, BaseRepository, router factories |
 | Testing | [docs/conventions/testing.md](docs/conventions/testing.md) | TDD, vitest (not jest), never skip tests |
 

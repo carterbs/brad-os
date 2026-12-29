@@ -23,29 +23,29 @@ struct StretchSetupView: View {
                             ProgressView()
                                 .tint(Theme.stretch)
                             Text("Loading stretch data...")
-                                .font(.caption)
+                                .font(Theme.Font.caption)
                                 .foregroundColor(Theme.textSecondary)
                         }
                         .frame(maxWidth: .infinity)
                         .padding(Theme.Spacing.space3)
-                        .daymarkSection(padding: Theme.Spacing.space3)
+                        .stereoSection(padding: Theme.Spacing.space3)
                     } else if hasDataError {
                         HStack(spacing: Theme.Spacing.space2) {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .foregroundColor(Theme.warning)
                             Text("Could not load stretch data")
-                                .font(.caption)
+                                .font(Theme.Font.caption)
                                 .foregroundColor(Theme.warning)
                             Spacer()
                             if let onRetryLoad {
                                 Button("Retry", action: onRetryLoad)
-                                    .font(.caption)
+                                    .font(Theme.Font.caption)
                                     .foregroundColor(Theme.interactivePrimary)
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(Theme.Spacing.space3)
-                        .daymarkSection(padding: Theme.Spacing.space3)
+                        .stereoSection(padding: Theme.Spacing.space3)
                     }
 
                     // Region Selection with reordering
@@ -85,7 +85,7 @@ struct StretchSetupView: View {
                     },
                     label: {
                         Text(editMode == .active ? "Done" : "Reorder")
-                            .font(.caption)
+                            .font(Theme.Font.caption)
                             .foregroundColor(Theme.interactivePrimary)
                             .frame(minHeight: 44)
                             .contentShape(Rectangle())
@@ -94,7 +94,7 @@ struct StretchSetupView: View {
 
                 Button(action: toggleAll) {
                     Text(allSelected ? "Deselect All" : "Select All")
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                         .foregroundColor(Theme.interactivePrimary)
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
@@ -187,7 +187,7 @@ struct StretchSetupView: View {
             }
 
             Text("Tap individual regions to set custom durations")
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .foregroundColor(Theme.textSecondary)
         }
     }
@@ -207,14 +207,7 @@ struct StretchSetupView: View {
             SectionHeader(title: "Spotify Playlist (Optional)")
 
             TextField("Paste Spotify playlist URL", text: $spotifyUrl)
-                .textFieldStyle(.plain)
-                .padding(Theme.Spacing.space4)
-                .background(Theme.Background.surface)
-                .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous)
-                        .stroke(Theme.strokeSubtle, lineWidth: 1)
-                )
+                .modifier(StereoFieldModifier())
                 .autocapitalization(.none)
                 .autocorrectionDisabled()
                 .onChange(of: spotifyUrl) { _, newValue in
@@ -223,7 +216,7 @@ struct StretchSetupView: View {
                 }
 
             Text("Music will open in the Spotify app when the session starts.")
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .foregroundColor(Theme.textSecondary)
         }
     }
@@ -247,7 +240,7 @@ struct StretchSetupView: View {
             .disabled(enabledRegions.isEmpty)
 
             Text("\(enabledRegions.count) regions | ~\(totalMinutes) minutes")
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .foregroundColor(Theme.textSecondary)
         }
         .padding(.top, Theme.Spacing.space4)
@@ -270,7 +263,7 @@ struct RegionToggleCard: View {
                     .accessibilityHidden(true)
 
                 Text(region.displayName)
-                    .font(.footnote)
+                    .font(Theme.Font.footnote)
                     .foregroundColor(isEnabled ? Theme.textPrimary : Theme.textSecondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
@@ -281,11 +274,10 @@ struct RegionToggleCard: View {
                     // Duration badge - tappable
                     Button(action: onDurationToggle) {
                         Text("\(durationSeconds / 60)m")
-                            .font(.caption)
-                            .fontWeight(.medium)
+                            .font(Theme.Font.caption)
                             .padding(.horizontal, Theme.Spacing.space2)
                             .padding(.vertical, Theme.Spacing.space1)
-                            .background(Theme.stretch.opacity(0.2))
+                            .background(Theme.Background.deep)
                             .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
                             .foregroundColor(Theme.stretch)
                     }
@@ -325,7 +317,7 @@ struct ReorderableRegionRow: View {
         HStack(spacing: Theme.Spacing.space2) {
             // Position indicator
             Text("\(index + 1)")
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .foregroundColor(Theme.textSecondary)
                 .frame(width: Theme.Dimensions.iconFrameSM)
 
@@ -335,17 +327,17 @@ struct ReorderableRegionRow: View {
                 .frame(width: Theme.Dimensions.iconFrameMD)
 
             Text(config.region.displayName)
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(config.enabled ? Theme.textPrimary : Theme.textSecondary)
 
             Spacer()
 
             // Duration badge
             Text("\(config.durationSeconds / 60)m")
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
-                .background(Theme.stretch.opacity(0.2))
+                .background(Theme.Background.deep)
                 .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
                 .foregroundColor(Theme.stretch)
 
@@ -362,24 +354,23 @@ struct ReorderableRegionRow: View {
             VStack(spacing: 2) {
                 Button(action: onMoveUp) {
                     Image(systemName: "chevron.up")
-                        .font(.caption)
-                        .foregroundColor(index == 0 ? Theme.textSecondary.opacity(0.3) : Theme.textSecondary)
+                        .font(.system(.caption))
+                        .foregroundColor(index == 0 ? Theme.textTertiary : Theme.textSecondary)
                 }
                 .disabled(index == 0)
 
                 Button(action: onMoveDown) {
                     Image(systemName: "chevron.down")
-                        .font(.caption)
+                        .font(.system(.caption))
                         .foregroundColor(
-                            index == totalCount - 1 ? Theme.textSecondary.opacity(0.3) : Theme.textSecondary
+                            index == totalCount - 1 ? Theme.textTertiary : Theme.textSecondary
                         )
                 }
                 .disabled(index == totalCount - 1)
             }
         }
         .padding(Theme.Spacing.space2)
-        .background(Theme.Background.surface)
-        .background(config.enabled ? Theme.stretch.opacity(0.1) : Color.clear)
+        .background(config.enabled ? Theme.Background.deep : Theme.Background.surface)
         .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous)
@@ -402,22 +393,20 @@ struct DurationOption: View {
         Button(action: onSelect) {
             VStack(spacing: 4) {
                 Text("\(duration / 60)")
-                    .font(.title)
-                    .fontWeight(.bold)
+                    .font(Theme.Font.title)
                     .foregroundColor(isSelected ? Theme.stretch : Theme.textPrimary)
 
                 Text(duration == 60 ? "minute" : "minutes")
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.textSecondary)
             }
             .frame(maxWidth: .infinity)
             .padding(Theme.Spacing.space4)
-            .background(Theme.Background.surface)
-            .background(isSelected ? Theme.stretch.opacity(0.18) : Color.clear)
+            .background(isSelected ? Theme.Background.panel : Theme.Background.surface)
             .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous)
-                    .stroke(isSelected ? Theme.stretch.opacity(0.50) : Theme.divider, lineWidth: 2)
+                    .stroke(isSelected ? Theme.stretch : Theme.divider, lineWidth: 2)
             )
         }
         .buttonStyle(PlainButtonStyle())
