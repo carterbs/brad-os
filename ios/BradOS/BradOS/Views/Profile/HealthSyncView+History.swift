@@ -10,7 +10,7 @@ extension HealthSyncView {
 
             VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
                 Text(Self.historyDisclosure)
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
 
@@ -34,7 +34,7 @@ extension HealthSyncView {
             HStack(spacing: Theme.Spacing.space2) {
                 ProgressView().tint(Theme.interactivePrimary)
                 Text("Syncing Apple Health history...")
-                    .font(.subheadline)
+                    .font(Theme.Font.subheadline)
                     .foregroundColor(Theme.textSecondary)
             }
         }
@@ -61,13 +61,11 @@ extension HealthSyncView {
             HStack(spacing: Theme.Spacing.space2) {
                 Image(systemName: "heart.text.square")
                 Text(viewModel.preview == nil ? "Request Access & Preview 30 Days" : "Refresh Preview")
-                    .font(.headline)
+                    .font(Theme.Font.headline)
             }
             .frame(maxWidth: .infinity)
-            .padding(Theme.Spacing.space3)
         }
-        .buttonStyle(.bordered)
-        .tint(Theme.interactivePrimary)
+        .buttonStyle(SecondaryButtonStyle())
         .disabled(viewModel.isRefreshing)
 
         if let preview = viewModel.preview {
@@ -78,13 +76,11 @@ extension HealthSyncView {
                 HStack(spacing: Theme.Spacing.space2) {
                     Image(systemName: "arrow.down.to.line")
                     Text(enableButtonTitle)
-                        .font(.headline)
+                        .font(Theme.Font.headline)
                 }
                 .frame(maxWidth: .infinity)
-                .padding(Theme.Spacing.space3)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(Theme.interactivePrimary)
+            .buttonStyle(PrimaryButtonStyle())
             .disabled(viewModel.isSyncing)
         }
     }
@@ -101,7 +97,7 @@ extension HealthSyncView {
     func previewView(_ preview: HealthHistoryPreview) -> some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space3) {
             Text("Last \(preview.windowDays) days in \(preview.reportingTimeZone)")
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .foregroundColor(Theme.textSecondary)
             VStack(spacing: 0) {
                 ForEach(Array(preview.groups.enumerated()), id: \.offset) { index, group in
@@ -117,25 +113,25 @@ extension HealthSyncView {
         VStack(alignment: .leading, spacing: 2) {
             HStack {
                 Text(group.group.title)
-                    .font(.subheadline)
+                    .font(Theme.Font.subheadline)
                     .fontWeight(.medium)
                     .foregroundColor(Theme.textPrimary)
                 Spacer()
                 Text(availabilityLabel(group.availability))
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(availabilityColor(group.availability))
             }
             Text("\(group.bucketCount) usable buckets, \(group.sampleCount) samples")
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .foregroundColor(Theme.textSecondary)
             if let start = group.dateStart, let end = group.dateEnd {
                 Text("\(start) to \(end)")
-                    .font(.caption2)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.textTertiary)
             }
             if let message = group.message {
                 Text(message)
-                    .font(.caption2)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.textTertiary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -150,7 +146,7 @@ extension HealthSyncView {
                 Image(systemName: isStale ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                     .foregroundColor(isStale ? Theme.warning : Theme.success)
                 Text(statusHeadline(isStale: isStale))
-                    .font(.subheadline)
+                    .font(Theme.Font.subheadline)
                     .fontWeight(.medium)
                     .foregroundColor(Theme.textPrimary)
                 Spacer()
@@ -164,13 +160,11 @@ extension HealthSyncView {
                     HStack(spacing: Theme.Spacing.space2) {
                         Image(systemName: "person.badge.key")
                         Text("Re-enroll as Writer")
-                            .font(.headline)
+                            .font(Theme.Font.headline)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(Theme.Spacing.space3)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(Theme.interactivePrimary)
+                .buttonStyle(PrimaryButtonStyle())
                 .disabled(viewModel.isSyncing)
             }
             if viewModel.localState.deletionPending {
@@ -178,7 +172,7 @@ extension HealthSyncView {
                 Button("Retry Removal") {
                     Task { await viewModel.retryDeletion() }
                 }
-                .font(.caption)
+                .font(Theme.Font.caption)
             }
             if !viewModel.localState.uncertainGroups.isEmpty {
                 notice(
@@ -191,7 +185,7 @@ extension HealthSyncView {
             Text(canLeave
                  ? "Backfill is caught up. You can leave this screen; the next incremental sync runs automatically."
                  : "Keep BradOS open while the current batch finishes. Interrupted work resumes when you return or press Sync Now.")
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .foregroundColor(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -202,13 +196,11 @@ extension HealthSyncView {
                     HStack(spacing: Theme.Spacing.space2) {
                         Image(systemName: "arrow.clockwise")
                         Text(viewModel.localState.pendingWork ? "Resume / Sync Now" : "Sync Now")
-                            .font(.headline)
+                            .font(Theme.Font.headline)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(Theme.Spacing.space3)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(Theme.interactivePrimary)
+                .buttonStyle(PrimaryButtonStyle())
                 .disabled(viewModel.isSyncing)
             }
 
@@ -217,7 +209,7 @@ extension HealthSyncView {
             if let last = viewModel.serverStatus?.lastSuccessfulCommitAt
                 ?? viewModel.localState.lastSuccessfulIncrementalAt.map(HealthHistoryDates.instantString) {
                 Text("Last successful sync: \(last)")
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.textTertiary)
             }
 
@@ -225,14 +217,14 @@ extension HealthSyncView {
                 Button("Turn Off Uploads") {
                     removalMode = .disconnect
                 }
-                .font(.caption)
-                .buttonStyle(.bordered)
+                .font(Theme.Font.caption)
+                .buttonStyle(SecondaryButtonStyle())
 
                 Button("Remove Imported Data", role: .destructive) {
                     removalMode = .delete
                 }
-                .font(.caption)
-                .buttonStyle(.bordered)
+                .font(Theme.Font.caption)
+                .buttonStyle(DestructiveButtonStyle())
             }
         }
     }
@@ -258,32 +250,32 @@ extension HealthSyncView {
         return VStack(alignment: .leading, spacing: 2) {
             HStack {
                 Text(group.title)
-                    .font(.subheadline)
+                    .font(Theme.Font.subheadline)
                     .foregroundColor(Theme.textPrimary)
                 Spacer()
                 Text(availabilityLabel(availability))
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(availabilityColor(availability))
             }
             if let start = coverageStart, let end = coverageEnd {
                 Text("Coverage \(start) to \(end)")
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.textSecondary)
             } else {
                 Text("No readable coverage recorded yet")
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.textSecondary)
             }
             HStack {
                 if completed > 0 {
                     Text("\(completed) windows committed")
-                        .font(.caption2)
+                        .font(Theme.Font.caption)
                         .foregroundColor(Theme.textTertiary)
                 }
                 Spacer()
                 if let lastCommit {
                     Text("Synced \(lastCommit.prefix(16))")
-                        .font(.caption2)
+                        .font(Theme.Font.caption)
                         .foregroundColor(Theme.textTertiary)
                 }
             }
@@ -325,10 +317,10 @@ extension HealthSyncView {
     func notice(_ message: String, color: Color) -> some View {
         HStack(alignment: .top, spacing: Theme.Spacing.space2) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .font(.caption)
+                .font(.system(.caption))
                 .foregroundColor(color)
             Text(message)
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .foregroundColor(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }

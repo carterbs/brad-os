@@ -6,8 +6,7 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
-            // Aurora Glass Level 0 background
-            AuroraBackground()
+            AppBackground()
 
             switch appState.rootDestination {
             case .stretch:

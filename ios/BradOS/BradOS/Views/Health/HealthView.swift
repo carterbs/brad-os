@@ -35,7 +35,7 @@ struct HealthView: View {
                 }
                 .padding(Theme.Spacing.space5)
             }
-            .background(AuroraBackground().ignoresSafeArea())
+            .background(AppBackground().ignoresSafeArea())
             .navigationTitle("Health")
             .navigationBarTitleDisplayMode(.large)
             .toolbarBackground(.hidden, for: .navigationBar)
@@ -101,7 +101,7 @@ struct HealthView: View {
                 let activities = viewModel.recentActivities(limit: 3)
                 if activities.isEmpty {
                     Text("No recent activities")
-                        .font(.subheadline)
+                        .font(Theme.Font.subheadline)
                         .foregroundColor(Theme.textSecondary)
                         .padding(Theme.Spacing.space4)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -275,13 +275,13 @@ struct RecentActivityRowPlaceholder: View {
     var body: some View {
         HStack(spacing: Theme.Spacing.space4) {
             RoundedRectangle(cornerRadius: Theme.CornerRadius.sm)
-                .fill(Theme.Background.surface)
+                .fill(Theme.Background.deep)
                 .frame(width: 36, height: 36)
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 4) {
                 RoundedRectangle(cornerRadius: Theme.CornerRadius.sm)
-                    .fill(Theme.Background.surface)
+                    .fill(Theme.Background.deep)
                     .frame(width: 100, height: 14)
 
                 RoundedRectangle(cornerRadius: Theme.CornerRadius.sm)
@@ -292,7 +292,7 @@ struct RecentActivityRowPlaceholder: View {
             Spacer()
 
             RoundedRectangle(cornerRadius: Theme.CornerRadius.sm)
-                .fill(Theme.Background.surface)
+                .fill(Theme.Background.deep)
                 .frame(width: 50, height: 12)
                 .accessibilityHidden(true)
         }
@@ -315,8 +315,6 @@ struct RecentActivityRow: View {
                 .font(.system(size: Theme.Typography.iconSM, weight: .medium))
                 .foregroundColor(activity.type.color)
                 .frame(width: 36, height: 36)
-                .background(activity.type.color.opacity(0.12))
-                .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
                 .accessibilityHidden(true)
 
             if dynamicTypeSize.isAccessibilitySize {
@@ -344,14 +342,14 @@ struct RecentActivityRow: View {
     private var activityDetails: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space1) {
             Text(activityTitle)
-                .font(.headline)
+                .font(Theme.Font.headline)
                 .fontWeight(.medium)
                 .foregroundColor(Theme.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
 
             if !activitySubtitle.isEmpty {
                 Text(activitySubtitle)
-                    .font(.subheadline)
+                    .font(Theme.Font.subheadline)
                     .foregroundColor(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -360,7 +358,7 @@ struct RecentActivityRow: View {
 
     private var dateLabel: some View {
         Text(formattedDate)
-            .font(.subheadline)
+            .font(Theme.Font.subheadline)
             .foregroundColor(Theme.textSecondary)
             .multilineTextAlignment(dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)
             .fixedSize(horizontal: false, vertical: true)
@@ -457,17 +455,15 @@ private struct HealthMetricHistoryRow: View {
                 .font(.system(size: Theme.Typography.iconSM, weight: .medium))
                 .foregroundColor(iconColor)
                 .frame(width: 36, height: 36)
-                .background(iconColor.opacity(0.12))
-                .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: Theme.Spacing.space1) {
                 Text(title)
-                    .font(.headline)
+                    .font(Theme.Font.headline)
                     .foregroundColor(Theme.textPrimary)
 
                 Text(subtitle)
-                    .font(.subheadline)
+                    .font(Theme.Font.subheadline)
                     .foregroundColor(Theme.textSecondary)
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -490,20 +486,20 @@ private struct HealthMetricHistoryRow: View {
 #Preview("Health") {
     HealthView(apiClient: MockAPIClient())
         .environmentObject(AppState())
-        .background(AuroraBackground().ignoresSafeArea())
+        .background(AppBackground().ignoresSafeArea())
         .preferredColorScheme(.light)
 }
 
 #Preview("Health - Loading") {
     HealthView(apiClient: MockAPIClient.withDelay(10.0))
         .environmentObject(AppState())
-        .background(AuroraBackground().ignoresSafeArea())
+        .background(AppBackground().ignoresSafeArea())
         .preferredColorScheme(.light)
 }
 
 #Preview("Health - Empty") {
     HealthView(apiClient: MockAPIClient.empty)
         .environmentObject(AppState())
-        .background(AuroraBackground().ignoresSafeArea())
+        .background(AppBackground().ignoresSafeArea())
         .preferredColorScheme(.light)
 }

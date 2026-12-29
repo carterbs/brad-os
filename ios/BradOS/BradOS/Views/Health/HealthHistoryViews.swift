@@ -16,7 +16,7 @@ struct DailyMovementHistoryView: View {
                 reportingZoneNote
                 if let message = viewModel.unavailableMessage {
                     Text(message)
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                         .foregroundColor(Theme.textSecondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .daymarkSection()
@@ -30,7 +30,7 @@ struct DailyMovementHistoryView: View {
             }
             .padding(Theme.Spacing.space5)
         }
-        .background(AuroraBackground().ignoresSafeArea())
+        .background(AppBackground().ignoresSafeArea())
         .navigationTitle("Daily Movement")
         .navigationBarTitleDisplayMode(.large)
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -42,10 +42,10 @@ struct DailyMovementHistoryView: View {
     private var reportingZoneNote: some View {
         HStack(spacing: Theme.Spacing.space2) {
             Image(systemName: "clock")
-                .font(.caption)
+                .font(.system(.caption))
                 .foregroundColor(Theme.textTertiary)
             Text("Reporting time zone: \(viewModel.reportingTimeZone.identifier)")
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .foregroundColor(Theme.textSecondary)
             Spacer()
         }
@@ -63,7 +63,7 @@ struct DailyMovementHistoryView: View {
             }
             if points.isEmpty {
                 Text("No readable step data in the last 30 days")
-                    .font(.subheadline)
+                    .font(Theme.Font.subheadline)
                     .foregroundColor(Theme.textSecondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .frame(minHeight: Theme.Dimensions.listRowMinHeight)
@@ -94,25 +94,25 @@ struct DailyMovementHistoryView: View {
                     HStack(alignment: .top, spacing: Theme.Spacing.space3) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(shortDate(entry.date))
-                                .font(.subheadline)
+                                .font(Theme.Font.subheadline)
                                 .foregroundColor(Theme.textPrimary)
                             if let record = entry.record {
                                 Text("Steps: \(record.steps.map { String($0) } ?? "—")")
-                                    .font(.caption)
+                                    .font(Theme.Font.caption)
                                     .foregroundColor(Theme.textSecondary)
                                 Text("Walked: \(record.walkingMinutes.map { String(format: "%.1f min", $0) } ?? "—")")
-                                    .font(.caption)
+                                    .font(Theme.Font.caption)
                                     .foregroundColor(Theme.textSecondary)
                             } else {
                                 Text("No readable data")
-                                    .font(.caption)
+                                    .font(Theme.Font.caption)
                                     .foregroundColor(Theme.textTertiary)
                             }
                         }
                         Spacer()
                         if let coverage = entry.record?.coverage {
                             Text(coverage.rawValue.capitalized)
-                                .font(.caption2)
+                                .font(Theme.Font.caption)
                                 .foregroundColor(Theme.textTertiary)
                         }
                     }

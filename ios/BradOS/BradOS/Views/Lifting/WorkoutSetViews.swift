@@ -40,12 +40,12 @@ struct ExerciseCard: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(exercise.exerciseName)
-                        .font(.headline)
+                        .font(Theme.Font.headline)
                         .foregroundColor(Theme.textPrimary)
                         .accessibilityIdentifier("exercise-name-\(exercise.exerciseId)")
 
                     Text("Rest: \(exercise.formattedRestTime)")
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                         .foregroundColor(Theme.textSecondary)
 
                     previousSessionDisclosure
@@ -55,7 +55,8 @@ struct ExerciseCard: View {
 
                 GenericBadge(
                     text: "\(completedSets)/\(exercise.totalSets) sets",
-                    color: completedSets == exercise.totalSets ? Theme.success : Theme.interactivePrimary
+                    color: completedSets == exercise.totalSets ? Theme.success : Theme.interactivePrimary,
+                    fill: completedSets == exercise.totalSets ? Theme.successFill : Theme.infoFill
                 )
             }
 
@@ -71,9 +72,9 @@ struct ExerciseCard: View {
                         Button("View previous session in a sheet") {
                             showingComparisonSheet = true
                         }
-                        .font(.subheadline)
+                        .font(Theme.Font.subheadline)
                         .foregroundColor(Theme.interactivePrimary)
-                        .frame(minHeight: 44)
+                        .frame(minHeight: Theme.Dimensions.tapMin)
 
                         setTable(showsPreviousColumn: false)
                     }
@@ -89,10 +90,10 @@ struct ExerciseCard: View {
                             Image(systemName: "plus")
                             Text("Add Set")
                         }
-                        .font(.subheadline)
+                        .font(Theme.Font.subheadline)
                         .foregroundColor(Theme.interactivePrimary)
                     }
-                    .frame(minHeight: 44)
+                    .frame(minHeight: Theme.Dimensions.tapMin)
 
                     Spacer()
 
@@ -102,10 +103,10 @@ struct ExerciseCard: View {
                                 Image(systemName: "minus")
                                 Text("Remove Set")
                             }
-                            .font(.subheadline)
+                            .font(Theme.Font.subheadline)
                             .foregroundColor(Theme.destructive)
                         }
-                        .frame(minHeight: 44)
+                        .frame(minHeight: Theme.Dimensions.tapMin)
                     }
                 }
             }
@@ -159,22 +160,26 @@ struct SetRow: View {
                 Circle()
                     .fill(statusColor)
                     .frame(width: 28, height: 28)
+                    .overlay {
+                        if workoutSet.status == .pending {
+                            Circle().stroke(Theme.controlEdge, lineWidth: 1)
+                        }
+                    }
 
                 Text("\(workoutSet.setNumber)")
-                    .font(.caption)
-                    .fontWeight(.medium)
+                    .font(Theme.Font.badge)
                     .foregroundColor(workoutSet.status == .pending ? Theme.textPrimary : Theme.textOnAccent)
                     .monospacedDigit()
             }
-            .frame(width: 40)
+            .frame(width: Theme.Dimensions.setNumberWidth)
 
             if showsPreviousColumn {
                 Text(previousSet?.comparisonText ?? "—")
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.textSecondary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(width: 84)
+                    .frame(width: Theme.Dimensions.previousWidth)
                     .accessibilityLabel(
                         "Set \(workoutSet.setNumber) previous: \(previousSet?.comparisonText ?? "no previous set")"
                     )
@@ -186,11 +191,18 @@ struct SetRow: View {
             })
                 .keyboardType(.decimalPad)
                 .multilineTextAlignment(.center)
-                .monospacedDigit()
-                .padding(Theme.Spacing.space2)
-                .frame(height: Theme.Dimensions.inputHeight)
+                .font(Theme.Font.entry)
+                .foregroundColor(inputTextColor)
+                .padding(.horizontal, Theme.Spacing.space1)
+                .frame(minHeight: Theme.Dimensions.inputHeight)
                 .background(inputBackground)
                 .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous))
+                .overlay {
+                    if workoutSet.status == .pending {
+                        RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous)
+                            .stroke(Theme.controlEdge, lineWidth: 1)
+                    }
+                }
                 .disabled(!canEdit)
                 .accessibilityIdentifier("workout-set-\(workoutSet.id)-weight")
                 .frame(minWidth: 48, maxWidth: .infinity)
@@ -206,11 +218,18 @@ struct SetRow: View {
             })
                 .keyboardType(.numberPad)
                 .multilineTextAlignment(.center)
-                .monospacedDigit()
-                .padding(Theme.Spacing.space2)
-                .frame(height: Theme.Dimensions.inputHeight)
+                .font(Theme.Font.entry)
+                .foregroundColor(inputTextColor)
+                .padding(.horizontal, Theme.Spacing.space1)
+                .frame(minHeight: Theme.Dimensions.inputHeight)
                 .background(inputBackground)
                 .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous))
+                .overlay {
+                    if workoutSet.status == .pending {
+                        RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous)
+                            .stroke(Theme.controlEdge, lineWidth: 1)
+                    }
+                }
                 .disabled(!canEdit)
                 .accessibilityIdentifier("workout-set-\(workoutSet.id)-reps")
                 .frame(minWidth: 48, maxWidth: .infinity)
@@ -223,7 +242,6 @@ struct SetRow: View {
             // Action button
             actionButton
         }
-        .opacity(workoutSet.status == .skipped ? 0.5 : (workoutSet.status == .completed ? 0.8 : 1))
         .onAppear {
             initializeTextFields()
         }
@@ -271,6 +289,10 @@ struct SetRow: View {
         workoutSet.status == .pending ? Theme.Background.surface : Color.clear
     }
 
+    private var inputTextColor: Color {
+        workoutSet.status == .skipped ? Theme.textSecondary : Theme.textPrimary
+    }
+
     private var canEdit: Bool {
         isEditable && workoutSet.status == .pending
     }
@@ -280,49 +302,49 @@ struct SetRow: View {
         if workoutSet.status == .pending && isEditable && canLog {
             Button(action: onLog) {
                 Image(systemName: "circle")
-                    .font(.title2)
+                    .font(.system(size: 24, weight: .medium))
                     .foregroundColor(Theme.textSecondary)
             }
             .accessibilityLabel("Log set \(workoutSet.setNumber)")
             .accessibilityIdentifier("workout-set-\(workoutSet.id)-log")
-            .frame(width: 44)
+            .frame(width: Theme.Dimensions.actionWidth)
             .accessibilityIdentifier("set-log-\(workoutSet.id)")
         } else if workoutSet.status == .pending && isEditable && !canLog {
             // Show disabled circle for pending sets that can't be logged yet
             Image(systemName: "circle")
-                .font(.title2)
-                .foregroundColor(Theme.textSecondary.opacity(0.3))
-                .frame(width: 44)
+                .font(.system(size: 24, weight: .medium))
+                .foregroundColor(Theme.textTertiary)
+                .frame(width: Theme.Dimensions.actionWidth)
         } else if workoutSet.status == .completed && canCorrectCompletedSet &&
             workoutSet.actualReps != nil && workoutSet.actualWeight != nil {
             Button(action: onCorrect) {
                 Image(systemName: "pencil.circle.fill")
-                    .font(.title2)
+                    .font(.system(size: 24, weight: .medium))
                     .foregroundColor(Theme.interactivePrimary)
             }
             .accessibilityLabel("Correct set")
             .accessibilityIdentifier("correct-set-\(workoutSet.id)")
-            .frame(width: 44)
+            .frame(width: Theme.Dimensions.actionWidth)
         } else if workoutSet.status == .completed {
             Button(
                 action: { showingActions = true },
                 label: {
                     Image(systemName: "checkmark.circle.fill")
-                        .font(.title2)
+                        .font(.system(size: 24, weight: .medium))
                         .foregroundColor(Theme.success)
                 }
             )
-            .frame(width: 44)
+            .frame(width: Theme.Dimensions.actionWidth)
             .accessibilityLabel("Actions for set \(workoutSet.setNumber)")
             .accessibilityIdentifier("workout.set.actions.\(workoutSet.id)")
         } else if workoutSet.status == .skipped {
             Image(systemName: "forward.fill")
-                .font(.caption)
+                .font(.system(size: 16, weight: .semibold))
                 .foregroundColor(Theme.neutral)
-                .frame(width: 44)
+                .frame(width: Theme.Dimensions.actionWidth)
         } else {
             Spacer()
-                .frame(width: 44)
+                .frame(width: Theme.Dimensions.actionWidth)
         }
     }
 
@@ -360,20 +382,20 @@ struct WarmupSetRow: View {
                 Circle()
                     .fill(Theme.Background.surface)
                     .frame(width: 28, height: 28)
+                    .overlay(Circle().stroke(Theme.controlEdge, lineWidth: 1))
 
                 Text("W")
-                    .font(.caption)
-                    .fontWeight(.medium)
+                    .font(Theme.Font.badge)
                     .foregroundColor(Theme.textSecondary)
             }
-            .frame(width: 40)
+            .frame(width: Theme.Dimensions.setNumberWidth)
 
             if showsPreviousColumn {
                 Text("Warm-up")
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(width: 84)
+                    .frame(width: Theme.Dimensions.previousWidth)
                     .frame(minHeight: Theme.Dimensions.inputHeight)
                     .accessibilityLabel("Warm-up set, not included in previous-session comparison")
             }
@@ -392,11 +414,10 @@ struct WarmupSetRow: View {
 
             // Empty action column
             Spacer()
-                .frame(width: 44)
+                .frame(width: Theme.Dimensions.actionWidth)
         }
-        .font(.subheadline)
+        .font(Theme.Font.detail)
         .foregroundColor(Theme.textSecondary)
-        .opacity(0.6)
     }
 
     private func formatWeight(_ weight: Double) -> String {
@@ -412,8 +433,8 @@ struct WarmupSetRow: View {
         WorkoutView(workoutId: "1")
     }
     .environment(\.apiClient, MockAPIClient())
-    .preferredColorScheme(.dark)
-    .background(AuroraBackground().ignoresSafeArea())
+    .preferredColorScheme(.light)
+    .background(AppBackground().ignoresSafeArea())
 }
 
 /// Allows correcting the measured values of one completed workout set.
@@ -440,19 +461,22 @@ struct CompletedSetCorrectionSheet: View {
                 Section("Set \(set.setNumber)") {
                     TextField("Reps", text: $repsText)
                         .keyboardType(.numberPad)
+                        .modifier(StereoFieldModifier())
                         .accessibilityIdentifier("completed-set-reps")
                     TextField("Weight (lbs)", text: $weightText)
                         .keyboardType(.decimalPad)
+                        .modifier(StereoFieldModifier())
                         .accessibilityIdentifier("completed-set-weight")
                 }
 
                 if let errorMessage {
                     Text(errorMessage)
-                        .font(.footnote)
+                        .font(Theme.Font.footnote)
                         .foregroundColor(Theme.destructive)
                         .accessibilityIdentifier("completed-set-error")
                 }
             }
+            .stereoFormChrome()
             .navigationTitle("Correct Set")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

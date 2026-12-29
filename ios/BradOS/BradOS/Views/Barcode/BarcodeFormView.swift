@@ -44,7 +44,7 @@ struct BarcodeFormView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                AuroraBackground()
+                AppBackground()
                     .ignoresSafeArea()
 
                 ScrollView {
@@ -108,7 +108,7 @@ struct BarcodeFormView: View {
                 if !value.isEmpty {
                     BarcodeImageView(value: value, barcodeType: barcodeType, height: 100)
                         .padding(Theme.Spacing.space4)
-                        .background(Color.white)
+                        .background(Theme.Background.surface)
                         .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous))
                         .padding(.horizontal, Theme.Spacing.space4)
                         .padding(.top, Theme.Spacing.space4)
@@ -118,7 +118,7 @@ struct BarcodeFormView: View {
                         .frame(height: 100)
                         .overlay(
                             Text("Enter a value to see preview")
-                                .font(.caption)
+                                .font(Theme.Font.caption)
                                 .foregroundColor(Theme.textSecondary)
                         )
                         .padding(.horizontal, Theme.Spacing.space4)
@@ -127,8 +127,8 @@ struct BarcodeFormView: View {
 
                 // Label area with selected color
                 Text(label.isEmpty ? "Label" : label)
-                    .font(.headline)
-                    .foregroundColor(.white)
+                    .font(Theme.Font.headline)
+                    .foregroundColor(Theme.textOnAccent)
                     .frame(maxWidth: .infinity)
                     .padding(Theme.Spacing.space4)
                     .background(Color(hex: String(selectedColor.dropFirst())))
@@ -148,31 +148,31 @@ struct BarcodeFormView: View {
             // Label field
             VStack(alignment: .leading, spacing: Theme.Spacing.space2) {
                 Text("Label")
-                    .font(.subheadline)
+                    .font(Theme.Font.subheadline)
                     .fontWeight(.medium)
                     .foregroundColor(Theme.textPrimary)
                 TextField("e.g. Gym, Library", text: $label)
-                    .textFieldStyle(BarcodeTextFieldStyle())
+                    .modifier(StereoFieldModifier())
             }
 
             // Value field
             VStack(alignment: .leading, spacing: Theme.Spacing.space2) {
                 Text("Barcode Value")
-                    .font(.subheadline)
+                    .font(Theme.Font.subheadline)
                     .fontWeight(.medium)
                     .foregroundColor(Theme.textPrimary)
                 TextField("e.g. 657701658", text: $value)
-                    .textFieldStyle(BarcodeTextFieldStyle())
+                    .modifier(StereoFieldModifier())
                     .textInputAutocapitalization(.never)
                     .disableAutocorrection(true)
                 Button(action: requestCameraScan) {
                     Label("Scan with Camera", systemImage: "barcode.viewfinder")
-                        .font(.subheadline.weight(.medium))
+                        .font(Theme.Font.entry)
                         .foregroundColor(Theme.interactivePrimary)
                 }
                 if !value.isEmpty, let message = barcodeType.validationMessage(for: value) {
                     Text(message)
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                         .foregroundColor(Theme.textSecondary)
                 }
             }
@@ -180,7 +180,7 @@ struct BarcodeFormView: View {
             // Barcode type picker
             VStack(alignment: .leading, spacing: Theme.Spacing.space2) {
                 Text("Barcode Type")
-                    .font(.subheadline)
+                    .font(Theme.Font.subheadline)
                     .fontWeight(.medium)
                     .foregroundColor(Theme.textPrimary)
 
@@ -189,7 +189,7 @@ struct BarcodeFormView: View {
                         let isSelected = barcodeType == type
                         Button(action: { barcodeType = type }, label: {
                             Text(type.displayName)
-                                .font(.caption)
+                                .font(Theme.Font.caption)
                                 .fontWeight(.medium)
                                 .foregroundColor(isSelected ? Theme.textOnAccent : Theme.textSecondary)
                                 .padding(.horizontal, Theme.Spacing.space4)
@@ -204,7 +204,7 @@ struct BarcodeFormView: View {
                                     RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous)
                                         .stroke(
                                             isSelected
-                                                ? Theme.interactivePrimary.opacity(0.5)
+                                                ? Theme.interactivePrimary
                                                 : Theme.strokeSubtle,
                                             lineWidth: 1
                                         )
@@ -217,7 +217,7 @@ struct BarcodeFormView: View {
             // Color picker
             VStack(alignment: .leading, spacing: Theme.Spacing.space2) {
                 Text("Color")
-                    .font(.subheadline)
+                    .font(Theme.Font.subheadline)
                     .fontWeight(.medium)
                     .foregroundColor(Theme.textPrimary)
 
@@ -229,14 +229,14 @@ struct BarcodeFormView: View {
                                 .frame(width: 44, height: 44)
                                 .overlay(
                                     Circle()
-                                        .stroke(Color.white, lineWidth: selectedColor == preset.hex ? 3 : 0)
+                                        .stroke(Theme.Background.surface, lineWidth: selectedColor == preset.hex ? 3 : 0)
                                 )
                                 .overlay(
                                     selectedColor == preset.hex
                                         ? Image(systemName: "checkmark")
-                                            .font(.caption)
+                                            .font(.system(.caption))
                                             .fontWeight(.bold)
-                                            .foregroundColor(.white)
+                                            .foregroundColor(Theme.textOnAccent)
                                         : nil
                                 )
                         })
@@ -291,23 +291,5 @@ struct BarcodeFormView: View {
             )
             if success { dismiss() }
         }
-    }
-}
-
-/// Custom text field style matching the Aurora Glass design system
-/// H:52pt, R:12pt (Theme.CornerRadius.md), Glass L1 background
-struct BarcodeTextFieldStyle: TextFieldStyle {
-    // swiftlint:disable:next identifier_name
-    func _body(configuration: TextField<Self._Label>) -> some View {
-        configuration
-            .padding(.horizontal, Theme.Spacing.space4)
-            .frame(height: Theme.Dimensions.inputHeight)
-            .background(Theme.Background.surface)
-            .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous))
-            .foregroundColor(Theme.textPrimary)
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous)
-                    .stroke(Theme.strokeSubtle, lineWidth: 1)
-            )
     }
 }

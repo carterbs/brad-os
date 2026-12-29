@@ -1,36 +1,88 @@
 import SwiftUI
 
 struct TrainingStreakRow: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     let summary: TrainingSummary?
     let failed: Bool
+
+    private var usesAccessibilityLayout: Bool {
+        dynamicTypeSize.isAccessibilitySize
+    }
 
     var body: some View {
         NavigationLink {
             TrainingConsistencyView(initialSummary: summary)
         } label: {
-            HStack(spacing: Theme.Spacing.space3) {
-                Image(systemName: "calendar.badge.checkmark")
-                    .font(.body)
-                    .foregroundStyle(Theme.interactivePrimary)
-                    .frame(width: Theme.Dimensions.iconFrameSM)
-                Text(summary?.label ?? "Training streak")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.textPrimary)
-                Spacer(minLength: 0)
-                Text(failed ? "Unavailable" : summary?.note ?? "…")
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(Theme.textSecondary)
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Theme.interactivePrimary)
+            Group {
+                if usesAccessibilityLayout {
+                    accessibilityLayout
+                } else {
+                    standardLayout
+                }
             }
             .padding(.horizontal, Theme.Spacing.space5)
             .padding(.vertical, Theme.Spacing.space3)
             .frame(minHeight: 50)
             .contentShape(Rectangle())
-            .overlay(alignment: .top) { Divider().overlay(Theme.divider) }
+            .overlay(alignment: .top) {
+                Rectangle()
+                    .fill(Theme.divider)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 1)
+            }
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("today.trainingConsistency")
+    }
+
+    private var standardLayout: some View {
+        HStack(spacing: Theme.Spacing.space3) {
+            icon
+            title
+            Spacer(minLength: 0)
+            note
+            chevron
+        }
+    }
+
+    private var accessibilityLayout: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.space2) {
+            HStack(alignment: .top, spacing: Theme.Spacing.space3) {
+                icon
+                title
+                Spacer(minLength: 0)
+                chevron
+            }
+            note
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var icon: some View {
+        Image(systemName: "calendar.badge.checkmark")
+            .font(.system(.body))
+            .foregroundStyle(Theme.interactivePrimary)
+            .frame(width: Theme.Dimensions.iconFrameSM)
+    }
+
+    private var title: some View {
+        Text(summary?.label ?? "Training streak")
+            .font(Theme.Font.headline)
+            .foregroundStyle(Theme.textPrimary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var note: some View {
+        Text(failed ? "Unavailable" : summary?.note ?? "…")
+            .font(Theme.Font.tab)
+            .foregroundStyle(Theme.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var chevron: some View {
+        Image(systemName: "chevron.right")
+            .font(.system(.caption2).weight(.semibold))
+            .foregroundStyle(Theme.interactivePrimary)
     }
 }

@@ -24,7 +24,7 @@ extension WorkoutView {
                     .padding(.vertical, Theme.Spacing.space2)
                 }
             )
-            .buttonStyle(GlassPrimaryButtonStyle())
+            .buttonStyle(PrimaryButtonStyle())
             .disabled(isStarting)
 
             skipButton
@@ -52,7 +52,7 @@ extension WorkoutView {
                     .padding(.vertical, Theme.Spacing.space2)
                 }
             )
-            .buttonStyle(GlassPrimaryButtonStyle())
+            .buttonStyle(PrimaryButtonStyle())
             .disabled(isCompleting)
             .accessibilityIdentifier("workout.complete")
 
@@ -72,7 +72,7 @@ extension WorkoutView {
                     .padding(.vertical, Theme.Spacing.space2)
             }
         )
-        .buttonStyle(GlassSecondaryButtonStyle())
+        .buttonStyle(SecondaryButtonStyle())
         .disabled(isSkipping)
         .accessibilityIdentifier("workout.skip")
     }

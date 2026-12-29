@@ -30,7 +30,7 @@ struct TrainingDayCell: View {
 
     var body: some View {
         VStack(spacing: 2) {
-            Text(number).font(.system(size: 14, weight: today ? .bold : .medium))
+            Text(number).font(Theme.Font.detail).fontWeight(today ? .bold : .medium)
                 .underline(today).foregroundStyle(Theme.textPrimary)
             Grid(horizontalSpacing: 2, verticalSpacing: 2) {
                 GridRow { symbol(.lift); symbol(.ride) }
@@ -72,7 +72,7 @@ struct TrainingDayCell: View {
         .frame(width: 17, height: 16)
         .overlay(alignment: .bottomTrailing) {
             if items.count > 1 {
-                Text("\(items.count)").font(.system(size: 10, weight: .bold))
+                Text("\(items.count)").font(Theme.Font.badge)
                     .foregroundStyle(Theme.textPrimary).background(Theme.Background.surface)
             }
         }
@@ -96,12 +96,12 @@ struct TrainingDayDetail: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space3) {
             HStack {
-                Text(label).font(.headline)
+                Text(label).font(Theme.Font.headline)
                 Spacer()
-                Text(effect).font(.footnote.weight(.semibold)).foregroundStyle(Theme.interactivePrimary)
+                Text(effect).font(Theme.Font.tabActive).foregroundStyle(Theme.interactivePrimary)
             }
             if entries.isEmpty {
-                Text("No activities").font(.subheadline).foregroundStyle(Theme.textSecondary)
+                Text("No activities").font(Theme.Font.subheadline).foregroundStyle(Theme.textSecondary)
             }
             ForEach(entries) { entry in
                 Divider()
@@ -124,15 +124,15 @@ struct TrainingDayDetail: View {
                     Text("—")
                 }
             }
-            .font(.caption).foregroundStyle(Theme.textSecondary).frame(minWidth: 54, alignment: .leading)
+            .font(Theme.Font.caption).foregroundStyle(Theme.textSecondary).frame(minWidth: 54, alignment: .leading)
             Image(systemName: item.kind.symbol).foregroundStyle(item.kind.color).frame(width: 24)
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.name).font(.subheadline.weight(.semibold))
-                Text(subtitle(item)).font(.caption).foregroundStyle(Theme.textSecondary)
+                Text(item.name).font(Theme.Font.headline)
+                Text(subtitle(item)).font(Theme.Font.caption).foregroundStyle(Theme.textSecondary)
             }
             Spacer(minLength: 0)
             if item.credit > 0 {
-                Text("+\(item.credit)").font(.footnote.bold()).foregroundStyle(Theme.interactivePrimary)
+                Text("+\(item.credit)").font(Theme.Font.tabActive).foregroundStyle(Theme.interactivePrimary)
             }
         }
         .accessibilityElement(children: .combine)

@@ -9,7 +9,7 @@ struct BarcodeWalletView: View {
 
     var body: some View {
         ZStack {
-            AuroraBackground()
+            AppBackground()
                 .ignoresSafeArea()
 
             ScrollView {
@@ -78,11 +78,11 @@ struct BarcodeWalletView: View {
                 .foregroundColor(Theme.textSecondary)
 
             Text("No Matching Barcodes")
-                .font(.headline)
+                .font(Theme.Font.headline)
                 .foregroundColor(Theme.textPrimary)
 
             Text("Try a different search term.")
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
                 .multilineTextAlignment(.center)
         }
@@ -99,11 +99,11 @@ struct BarcodeWalletView: View {
                 .foregroundColor(Theme.textSecondary)
 
             Text("No Barcodes Yet")
-                .font(.headline)
+                .font(Theme.Font.headline)
                 .foregroundColor(Theme.textPrimary)
 
             Text("Add your membership cards and loyalty barcodes for quick access.")
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
                 .multilineTextAlignment(.center)
 
@@ -123,7 +123,7 @@ struct BarcodeWalletView: View {
             ProgressView()
                 .tint(Theme.textSecondary)
             Text("Loading barcodes...")
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
         }
         .padding(Theme.Spacing.space7)
@@ -135,18 +135,17 @@ struct BarcodeWalletView: View {
     private func errorState(_ error: String) -> some View {
         VStack(spacing: Theme.Spacing.space2) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .font(.largeTitle)
+                .font(.system(.largeTitle))
                 .foregroundColor(Theme.destructive)
 
             Text(error)
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
 
             Button("Retry") {
                 Task { await viewModel.loadBarcodes() }
             }
-            .buttonStyle(.bordered)
-            .tint(Theme.interactivePrimary)
+            .buttonStyle(SecondaryButtonStyle())
         }
         .padding(Theme.Spacing.space7)
     }
@@ -165,7 +164,7 @@ struct BarcodeCardRow: View {
             // Barcode preview
             BarcodeImageView(value: barcode.value, barcodeType: barcode.barcodeType, height: 80)
                 .padding(Theme.Spacing.space4)
-                .background(Color.white)
+                .background(Theme.Background.surface)
                 .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous))
                 .padding(.horizontal, Theme.Spacing.space4)
                 .padding(.top, Theme.Spacing.space4)
@@ -178,7 +177,7 @@ struct BarcodeCardRow: View {
                     .frame(width: 12, height: 12)
 
                 Text(barcode.label)
-                    .font(.subheadline)
+                    .font(Theme.Font.subheadline)
                     .fontWeight(.medium)
                     .foregroundColor(Theme.textPrimary)
 

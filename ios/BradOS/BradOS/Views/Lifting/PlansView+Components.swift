@@ -15,19 +15,19 @@ struct PlanDayCard: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(day.name)
-                            .font(.subheadline)
+                            .font(Theme.Font.subheadline)
                             .fontWeight(.medium)
                             .foregroundColor(Theme.textPrimary)
 
                         Text(day.dayOfWeekName)
-                            .font(.caption)
+                            .font(Theme.Font.caption)
                             .foregroundColor(Theme.textSecondary)
                     }
 
                     Spacer()
 
                     Text("\(day.exercises?.count ?? 0) exercises")
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                         .foregroundColor(Theme.textSecondary)
                         .monospacedDigit()
 
@@ -35,7 +35,7 @@ struct PlanDayCard: View {
                         systemName: isExpanded
                             ? "chevron.up" : "chevron.down"
                     )
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.textSecondary)
                 }
                 .padding(Theme.Spacing.space4)
@@ -52,7 +52,7 @@ struct PlanDayCard: View {
                     ForEach(exercises) { exercise in
                         HStack {
                             Text(exercise.exerciseName ?? "Exercise")
-                                .font(.subheadline)
+                                .font(Theme.Font.subheadline)
                                 .foregroundColor(Theme.textPrimary)
 
                             Spacer()
@@ -61,7 +61,7 @@ struct PlanDayCard: View {
                                 "\(exercise.sets)\u{00D7}\(exercise.reps)"
                                 + " @ \(Int(exercise.weight)) lbs"
                             )
-                            .font(.caption)
+                            .font(Theme.Font.caption)
                             .foregroundColor(Theme.textSecondary)
                             .monospacedDigit()
                         }
@@ -74,7 +74,7 @@ struct PlanDayCard: View {
             if let exercises = day.exercises, !exercises.isEmpty {
                 Button(action: onEditExerciseOrder) {
                     Label("Reorder Exercises", systemImage: "arrow.up.arrow.down")
-                        .font(.subheadline.weight(.medium))
+                        .font(Theme.Font.entry)
                         .foregroundColor(Theme.interactivePrimary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, Theme.Spacing.space4)
@@ -105,6 +105,7 @@ struct CreatePlanSheet: View {
             Form {
                 Section("Plan Name") {
                     TextField("e.g., Push Pull Legs", text: $planName)
+                        .modifier(StereoFieldModifier())
                 }
 
                 Section("Duration") {
@@ -119,20 +120,19 @@ struct CreatePlanSheet: View {
                         "After creating the plan, you'll be able to "
                         + "add workout days and exercises."
                     )
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.textSecondary)
                 }
 
                 if let error = error {
                     Section {
                         Text(error)
-                            .font(.caption)
+                            .font(Theme.Font.caption)
                             .foregroundColor(Theme.destructive)
                     }
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(AuroraBackground().ignoresSafeArea())
+            .stereoFormChrome()
             .navigationTitle("New Plan")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)

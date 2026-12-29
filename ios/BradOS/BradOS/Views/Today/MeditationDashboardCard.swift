@@ -30,7 +30,7 @@ struct MeditationDashboardCard: View {
             cardHeader
 
             Text("Loading meditation data...")
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
         }
         .daymarkSection()
@@ -47,25 +47,25 @@ struct MeditationDashboardCard: View {
             if let session = lastSession {
                 VStack(alignment: .leading, spacing: Theme.Spacing.space1) {
                     Text(statusMessage)
-                        .font(.subheadline)
+                        .font(Theme.Font.subheadline)
                         .foregroundColor(Theme.textSecondary)
 
                     if session.actualDurationSeconds < 60 {
                         Text("Last session: < 1 min")
-                            .font(.caption)
+                            .font(Theme.Font.caption)
                             .foregroundColor(Theme.textSecondary)
                             .monospacedDigit()
                     } else {
                         let minutes = session.actualDurationSeconds / 60
                         Text("Last session: \(minutes) min")
-                            .font(.caption)
+                            .font(Theme.Font.caption)
                             .foregroundColor(Theme.textSecondary)
                             .monospacedDigit()
                     }
                 }
             } else {
                 Text("No meditation sessions yet")
-                    .font(.subheadline)
+                    .font(Theme.Font.subheadline)
                     .foregroundColor(Theme.textSecondary)
             }
 
@@ -82,21 +82,11 @@ struct MeditationDashboardCard: View {
 
     private var cardHeader: some View {
         HStack {
-            cardHeaderIcon
             Text("Meditation")
-                .font(.title3)
+                .font(Theme.Font.section)
                 .foregroundColor(Theme.textPrimary)
             Spacer()
         }
-    }
-
-    private var cardHeaderIcon: some View {
-        Image(systemName: "brain.head.profile")
-            .font(.system(size: Theme.Typography.cardHeaderIcon))
-            .foregroundColor(Theme.meditation)
-            .frame(width: Theme.Dimensions.iconFrameMD, height: Theme.Dimensions.iconFrameMD)
-            .background(Theme.meditation.opacity(0.12))
-            .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
     }
 
     // MARK: - Helpers
@@ -104,9 +94,9 @@ struct MeditationDashboardCard: View {
     private var actionLink: some View {
         HStack(spacing: Theme.Spacing.space1) {
             Text("Meditate")
-                .font(.callout.weight(.semibold))
+                .font(Theme.Font.button)
             Image(systemName: "chevron.right")
-                .font(.caption)
+                .font(.system(.caption))
         }
         .foregroundColor(Theme.meditation)
     }
@@ -146,8 +136,8 @@ struct MeditationDashboardCard: View {
         onTap: {}
     )
     .padding()
-    .background(AuroraBackground().ignoresSafeArea())
-    .preferredColorScheme(.dark)
+    .background(AppBackground().ignoresSafeArea())
+    .preferredColorScheme(.light)
 }
 
 #Preview("No Sessions") {
@@ -157,8 +147,8 @@ struct MeditationDashboardCard: View {
         onTap: {}
     )
     .padding()
-    .background(AuroraBackground().ignoresSafeArea())
-    .preferredColorScheme(.dark)
+    .background(AppBackground().ignoresSafeArea())
+    .preferredColorScheme(.light)
 }
 
 #Preview("Meditated Today") {
@@ -175,8 +165,8 @@ struct MeditationDashboardCard: View {
         onTap: {}
     )
     .padding()
-    .background(AuroraBackground().ignoresSafeArea())
-    .preferredColorScheme(.dark)
+    .background(AppBackground().ignoresSafeArea())
+    .preferredColorScheme(.light)
 }
 
 #Preview("Meditated Yesterday") {
@@ -193,8 +183,8 @@ struct MeditationDashboardCard: View {
         onTap: {}
     )
     .padding()
-    .background(AuroraBackground().ignoresSafeArea())
-    .preferredColorScheme(.dark)
+    .background(AppBackground().ignoresSafeArea())
+    .preferredColorScheme(.light)
 }
 
 #Preview("Multiple Days Ago") {
@@ -211,6 +201,6 @@ struct MeditationDashboardCard: View {
         onTap: {}
     )
     .padding()
-    .background(AuroraBackground().ignoresSafeArea())
-    .preferredColorScheme(.dark)
+    .background(AppBackground().ignoresSafeArea())
+    .preferredColorScheme(.light)
 }

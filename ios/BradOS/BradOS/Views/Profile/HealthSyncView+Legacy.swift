@@ -6,23 +6,13 @@ extension HealthSyncView {
 
     var statusSection: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space3) {
-            HStack(spacing: Theme.Spacing.space2) {
-                Image(systemName: "arrow.triangle.2.circlepath")
-                    .font(.system(size: Theme.Typography.cardHeaderIcon))
-                    .foregroundColor(Theme.interactivePrimary)
-                    .frame(width: Theme.Dimensions.iconFrameMD, height: Theme.Dimensions.iconFrameMD)
-                    .background(Theme.interactivePrimary.opacity(0.12))
-                    .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
-
-                Text("Sync Status")
-                    .font(.title3)
-                    .fontWeight(.semibold)
-                    .foregroundColor(Theme.textPrimary)
-            }
+            Text("Sync Status")
+                .font(Theme.Font.section)
+                .foregroundColor(Theme.textPrimary)
 
             if let result = lastResult {
                 Text(result)
-                    .font(.subheadline)
+                    .font(Theme.Font.subheadline)
                     .foregroundColor(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -32,7 +22,7 @@ extension HealthSyncView {
                     ProgressView()
                         .tint(Theme.interactivePrimary)
                     Text("Syncing \(syncingType?.rawValue ?? "")...")
-                        .font(.subheadline)
+                        .font(Theme.Font.subheadline)
                         .foregroundColor(Theme.textSecondary)
                 }
             }
@@ -40,10 +30,10 @@ extension HealthSyncView {
             if let lastSync = syncService.lastSyncDate {
                 HStack(spacing: Theme.Spacing.space2) {
                     Image(systemName: "clock")
-                        .font(.caption)
+                        .font(.system(.caption))
                         .foregroundColor(Theme.textTertiary)
                     Text("Last sync: \(lastSync, style: .relative) ago")
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                         .foregroundColor(Theme.textTertiary)
                 }
             }
@@ -55,10 +45,10 @@ extension HealthSyncView {
                             ? "exclamationmark.triangle.fill"
                             : "checkmark.circle.fill"
                     )
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                         .foregroundColor(syncService.latestReport.hasProblems ? Theme.warning : Theme.success)
                     Text(syncService.latestReport.summary)
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                         .foregroundColor(Theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -153,10 +143,10 @@ extension HealthSyncView {
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(.headline)
+                        .font(Theme.Font.headline)
                         .foregroundColor(Theme.textPrimary)
                     Text(subtitle)
-                        .font(.subheadline)
+                        .font(Theme.Font.subheadline)
                         .foregroundColor(Theme.textSecondary)
                 }
 
@@ -196,10 +186,10 @@ extension HealthSyncView {
 
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Reset Backfill")
-                                .font(.headline)
+                                .font(Theme.Font.headline)
                                 .foregroundColor(Theme.textPrimary)
                             Text("Re-sync legacy history on next sync")
-                                .font(.subheadline)
+                                .font(Theme.Font.subheadline)
                                 .foregroundColor(Theme.textSecondary)
                         }
 

@@ -87,10 +87,10 @@ struct TrainingConsistencyView: View {
         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
         return layout {
             VStack(alignment: .leading, spacing: 0) {
-                Text("CURRENT STREAK").font(.caption2.weight(.semibold)).tracking(1)
+                Text("CURRENT STREAK").font(Theme.Font.badge).tracking(1)
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text("\(data.current)").font(.system(size: 48, weight: .semibold))
-                    Text(data.current == 1 ? "session" : "sessions").font(.subheadline)
+                    Text("\(data.current)").font(Theme.Font.score)
+                    Text(data.current == 1 ? "session" : "sessions").font(Theme.Font.subheadline)
                 }
             }
             Spacer(minLength: Theme.Spacing.space3)
@@ -98,10 +98,10 @@ struct TrainingConsistencyView: View {
                 LabeledContent("Best streak") { Text("\(data.best)").bold() }
                 LabeledContent("Last 28 days") { Text(data.percent.map { "\($0)%" } ?? "—").bold() }
                 Text("\(data.completed) of \(data.resolved) completed")
-                    .foregroundStyle(Theme.textSecondary).font(.caption)
-                if data.pending > 0 { Text(data.note).font(.caption) }
+                    .foregroundStyle(Theme.textSecondary).font(Theme.Font.caption)
+                if data.pending > 0 { Text(data.note).font(Theme.Font.caption) }
             }
-            .font(.subheadline)
+            .font(Theme.Font.subheadline)
             .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
         }
         .foregroundStyle(Theme.textPrimary)
@@ -119,10 +119,10 @@ struct TrainingConsistencyView: View {
 
     private var periodHeader: some View {
         HStack(spacing: 0) {
-            Text(periodTitle).font(.headline)
+            Text(periodTitle).font(Theme.Font.headline)
             Spacer()
             if !(first...last).contains(today) {
-                Button("Today") { anchor = nil; selected = nil }.font(.footnote)
+                Button("Today") { anchor = nil; selected = nil }.font(Theme.Font.footnote)
             }
             Button { move(-1) } label: {
                 Image(systemName: "chevron.left").frame(width: 44, height: 44)
@@ -149,7 +149,7 @@ struct TrainingConsistencyView: View {
         let start = dates.start(first, .week)
         return LazyVGrid(columns: columns, spacing: 0) {
             ForEach(Array(["M", "T", "W", "T", "F", "S", "S"].enumerated()), id: \.offset) { _, label in
-                Text(label).font(.caption2.bold()).foregroundStyle(Theme.textSecondary).padding(.bottom, 6)
+                Text(label).font(Theme.Font.badge).foregroundStyle(Theme.textSecondary).padding(.bottom, 6)
             }
             ForEach(dates.days(start, last), id: \.self) { date in
                 if date < first {
@@ -179,7 +179,7 @@ struct TrainingConsistencyView: View {
             VStack(alignment: .leading) { legendItems }
         }
         .padding(.horizontal, Theme.Spacing.space2)
-        .font(.caption)
+        .font(Theme.Font.caption)
         .foregroundStyle(Theme.textSecondary)
     }
 
@@ -198,7 +198,7 @@ struct TrainingConsistencyView: View {
         let values = weekly ? history.weekly : history.monthly
         return VStack(spacing: 0) {
             HStack {
-                Text(weekly ? "Week of" : "Month").font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
+                Text(weekly ? "Week of" : "Month").font(Theme.Font.subheadline).frame(maxWidth: .infinity, alignment: .leading)
                 ForEach(TrainingKind.allCases, id: \.self) { kind in
                     Image(systemName: kind.symbol).foregroundStyle(kind.color)
                         .frame(width: 42).accessibilityLabel(kind.title)
@@ -221,9 +221,9 @@ struct TrainingConsistencyView: View {
                             Text("\(values[key]?[kind.rawValue] ?? 0)").frame(width: 42)
                                 .accessibilityLabel("\(kind.title) \(values[key]?[kind.rawValue] ?? 0)")
                         }
-                        Image(systemName: "chevron.right").font(.caption).frame(width: 14)
+                        Image(systemName: "chevron.right").font(.system(.caption)).frame(width: 14)
                     }
-                    .font(.subheadline).monospacedDigit()
+                    .font(Theme.Font.subheadline).monospacedDigit()
                     .frame(minHeight: 45)
                 }
             }

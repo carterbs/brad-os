@@ -225,7 +225,7 @@ struct WorkoutView: View {
         .onDisappear {
             endWorkoutPresentation()
         }
-        .background(AuroraBackground().ignoresSafeArea())
+        .background(AppBackground().ignoresSafeArea())
         .navigationTitle(workout?.planDayName ?? "Workout")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -334,7 +334,7 @@ struct WorkoutView: View {
             ProgressView()
                 .scaleEffect(1.5)
             Text("Loading workout...")
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
         }
         .frame(maxWidth: .infinity, minHeight: 300)
@@ -347,11 +347,11 @@ struct WorkoutView: View {
                 .foregroundColor(Theme.destructive)
 
             Text("Failed to load workout")
-                .font(.headline)
+                .font(Theme.Font.headline)
                 .foregroundColor(Theme.textPrimary)
 
             Text(error.localizedDescription)
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
                 .multilineTextAlignment(.center)
 
@@ -371,7 +371,7 @@ struct WorkoutView: View {
                 .foregroundColor(Theme.textSecondary)
 
             Text("Workout not found")
-                .font(.headline)
+                .font(Theme.Font.headline)
                 .foregroundColor(Theme.textPrimary)
         }
         .frame(maxWidth: .infinity, minHeight: 300)
@@ -386,9 +386,9 @@ struct WorkoutView: View {
             if watchWorkoutController.isWatchPairedButUnreachable {
                 HStack(spacing: 6) {
                     Image(systemName: "applewatch.slash")
-                        .font(.caption2)
+                        .font(.system(.caption2))
                     Text("Apple Watch not connected")
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                 }
                 .foregroundColor(Theme.textTertiary)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -429,23 +429,23 @@ struct WorkoutView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(workout.planDayName ?? "Workout")
-                        .font(.title2)
+                        .font(Theme.Font.title2)
                         .fontWeight(.bold)
                         .foregroundColor(Theme.textPrimary)
 
                     // Show today's date if workout is in progress, otherwise scheduled date
                     Text(formattedDate(workout.status == .inProgress ? Date() : workout.scheduledDate))
-                        .font(.subheadline)
+                        .font(Theme.Font.subheadline)
                         .foregroundColor(Theme.textSecondary)
                 }
 
                 if watchWorkoutController.isWorkoutActive && watchWorkoutController.currentHeartRate > 0 {
                     HStack(spacing: 4) {
                         Image(systemName: "heart.fill")
-                            .font(.caption)
-                            .foregroundColor(.red)
+                            .font(.system(.caption))
+                            .foregroundColor(Theme.destructive)
                         Text("\(Int(watchWorkoutController.currentHeartRate))")
-                            .font(.subheadline)
+                            .font(Theme.Font.subheadline)
                             .fontWeight(.semibold)
                             .foregroundColor(Theme.textPrimary)
                             .monospacedDigit()
@@ -459,9 +459,13 @@ struct WorkoutView: View {
             }
 
             if workout.weekNumber == (workout.durationWeeks ?? 7) {
-                GenericBadge(text: "Deload Week", color: Theme.warning)
+                GenericBadge(text: "Deload Week", color: Theme.warning, fill: Theme.warningFill)
             } else {
-                GenericBadge(text: "Week \(workout.weekNumber)", color: Theme.interactivePrimary)
+                GenericBadge(
+                    text: "Week \(workout.weekNumber)",
+                    color: Theme.interactivePrimary,
+                    fill: Theme.infoFill
+                )
             }
         }
         .daymarkSection(padding: Theme.Spacing.space4)

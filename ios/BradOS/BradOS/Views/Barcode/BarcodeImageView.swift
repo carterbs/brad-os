@@ -23,10 +23,11 @@ struct BarcodeImageView: View {
                 // Fallback if rendering fails
                 VStack(spacing: Theme.Spacing.space2) {
                     Image(systemName: "exclamationmark.triangle")
-                        .font(.title2)
+                        .font(.system(.title2))
                         .foregroundColor(Theme.textSecondary)
                     Text(value)
-                        .font(.system(.caption, design: .monospaced))
+                        .font(Theme.Font.caption)
+                        .monospacedDigit()
                         .foregroundColor(Theme.textSecondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

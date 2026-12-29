@@ -54,27 +54,26 @@ struct GuidedMeditationActiveView: View {
             // Timer
             VStack(spacing: Theme.Spacing.space2) {
                 Text(formattedTime)
-                    .font(.system(size: 48, weight: .bold, design: .rounded))
-                    .monospacedDigit()
+                    .font(Theme.Font.timer)
                     .foregroundColor(Theme.textPrimary)
                     .minimumScaleFactor(0.5)
                     .lineLimit(1)
 
                 Text("remaining")
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.textSecondary)
             }
 
             // Phase indicator
             VStack(spacing: Theme.Spacing.space2) {
                 Text(phaseDisplayName)
-                    .font(.title2)
+                    .font(Theme.Font.title2)
                     .fontWeight(.medium)
                     .foregroundColor(Theme.meditation)
 
                 if !pipeline.isPlaying {
                     Text("PAUSED")
-                        .font(.headline)
+                        .font(Theme.Font.headline)
                         .foregroundColor(Theme.warning)
                 }
             }
@@ -82,11 +81,11 @@ struct GuidedMeditationActiveView: View {
             // Meditation title
             VStack(spacing: Theme.Spacing.space2) {
                 Text(script.title)
-                    .font(.subheadline)
+                    .font(Theme.Font.subheadline)
                     .fontWeight(.medium)
                     .foregroundColor(Theme.textPrimary)
                 Text(script.subtitle)
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.textSecondary)
             }
             .padding(.horizontal, Theme.Spacing.space4)
@@ -105,21 +104,21 @@ struct GuidedMeditationActiveView: View {
                 Button(action: { showEndConfirmation = true }, label: {
                     VStack {
                         Image(systemName: "stop.fill")
-                            .font(.title2)
+                            .font(.system(.title2))
                         Text("End")
-                            .font(.caption)
+                            .font(Theme.Font.caption)
                     }
                     .foregroundColor(Theme.textSecondary)
                 })
-                .buttonStyle(GlassCircleButtonStyle())
+                .buttonStyle(StereoCircleButtonStyle())
 
                 // Pause/Resume button
                 Button(action: togglePause) {
                     Image(systemName: pipeline.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.title)
+                        .font(.system(.title))
                         .foregroundColor(Theme.textOnAccent)
                 }
-                .buttonStyle(GlassPrimaryCircleButtonStyle(color: Theme.meditation))
+                .buttonStyle(StereoPrimaryCircleButtonStyle(color: Theme.meditation))
 
                 // Placeholder for symmetry
                 Color.clear

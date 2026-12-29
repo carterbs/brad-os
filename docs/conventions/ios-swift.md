@@ -17,42 +17,33 @@ OTLP export uses an uninstrumented session constructed by `APIClient.makeTelemet
 
 Always use the shared `Theme` and `ThemeColors` system for UI components. Never hardcode colors. Check for existing semantic tokens before creating new ones.
 
-### Daymark light theme
+### Stereo light theme
 
-Daymark is the canonical appearance for the app, Today, Health, and the meal widget. The app root, Today and Health screens, and widget use light appearance. Some older feature previews still pin dark appearance; those preview overrides are legacy examples, not the product's default palette.
+Stereo is the canonical appearance for the iPhone app. Use light appearance, the shared semantic roles, and scalable Avenir Next text styles. The complete token reference and component rules live in [Stereo iPhone visual system](../design/stereo.md), with exact values in [stereo.tokens.json](../design/stereo.tokens.json).
 
-Use the semantic text roles for copy:
+Use the semantic roles for copy:
 
 - `textPrimary` is the strongest ink for titles and values.
 - `textSecondary` is readable supporting copy and neutral status text.
 - `textTertiary` is readable lower-priority copy.
+- `onPanel` is supporting copy on the pale blue panel. Do not use `textSecondary` on a panel.
 - `decorativeMuted` is for nonessential decoration. Do not use it for small text.
 - `mutedInk` remains a compatibility alias for `textSecondary`; new code should use the semantic name.
 
-The canvas is `bgBase` (`#F7F3EC`), inset content uses `bgSurface` (`#FFFCF6`), and the meal widget uses that same `bgSurface` as its container background. The status badge and changed-meal row use tinted fills; keep their text on a semantic text token.
+Use named opaque fills (`successFill`, `warningFill`, `dangerFill`, `infoFill`, `neutralFill`) for badges and state rows. Reserve `marker` for tab or scale selection, and pair it with `markerEdge` when its position needs a contrast boundary. Use `AppBackground` for the canvas, `stereoPanel` for an existing focus, and shared field/button styles instead of local surface styling.
 
-Normal-size supporting text must reach 4.5:1 contrast. These sRGB ratios use the rendered foreground and background after the stated opacity is composited over the canvas:
+`ExtensionThemeColors` freezes the Daymark palette used by the meal widget and lifting Live Activity. Do not point extension views at `ThemeColors`; extension appearance is intentionally decoupled from the iPhone reskin. Watch appearance is also outside the iPhone theme system.
 
-| Surface and text role | Before | After |
-| --- | ---: | ---: |
-| Canvas `#F7F3EC`, secondary `#6F746D` → `#555B55` | 4.32:1 | 6.30:1 |
-| Canvas `#F7F3EC`, tertiary `#8A989A` → `#606660` | 2.70:1 | 5.32:1 |
-| Inset and widget `#FFFCF6`, secondary | 4.67:1 | 6.80:1 |
-| Inset and widget `#FFFCF6`, tertiary | 2.91:1 | 5.75:1 |
-| Changed-meal fill `#34D399` at 15% over canvas (`#DAEEE0`), secondary | 3.93:1 | 5.74:1 |
-| Changed-meal fill `#34D399` at 15% over canvas (`#DAEEE0`), tertiary | 2.46:1 | 4.85:1 |
-| Neutral status badge: `#8A989A` over `#E1E1DC` → `#555B55` over `#D7D5CE` | 2.27:1 | 4.74:1 |
+Normal text must reach 4.5:1 contrast and essential shapes 3:1. `ThemeColorsContrastTests` verifies every Stereo text and shape pair declared in the token file, plus the frozen extension palette. Do not add ad hoc alpha blends when a named fill exists.
 
-### Legacy Aurora and glass names
+### Compatibility names
 
-Some existing helpers retain Aurora or glass names for source compatibility. Their current appearance follows Daymark:
+Keep these source-compatible entry points while applying Stereo:
 
-- `AuroraBackground` fills with the solid `Theme.Background.base`; it does not draw an aurora gradient.
-- `auroraGlow` is a compatibility no-op. Do not rely on it for visible decoration.
-- `glassCard` and `GlassCardModifier` use the solid `Theme.Background.surface` fill and a Daymark stroke. `GlassLevel` changes the fill opacity and stroke; the card modifier does not apply its stored material.
-- Glass primary and secondary button styles use solid Daymark highlight and surface fills.
-
-Use the Daymark names and surface tokens in new code, while preserving these mappings when maintaining existing call sites.
+- `daymarkSection` and `daymarkListGroup` render Stereo editorial hairlines; the names are retained for existing call sites.
+- `glassCard` and `GlassCardModifier` render solid Stereo surfaces and strokes without material blur.
+- `PrimaryButtonStyle` and `SecondaryButtonStyle` wrap the solid Stereo action and surface button treatments. `GlassPrimaryButtonStyle` and `GlassSecondaryButtonStyle` remain compatibility wrappers.
+- `AppBackground` replaces the removed `AuroraBackground`; `auroraGlow` was removed because it had no rendered effect.
 
 ## SwiftLint Rules
 

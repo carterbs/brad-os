@@ -115,7 +115,7 @@ struct MeditationView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                AuroraBackground()
+                AppBackground()
 
                 switch sessionState {
                 case .categorySelection:
@@ -362,5 +362,5 @@ struct MeditationView: View {
 #Preview {
     MeditationView()
         .environmentObject(AppState())
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(.light)
 }

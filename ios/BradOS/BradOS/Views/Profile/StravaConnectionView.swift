@@ -52,7 +52,7 @@ struct StravaConnectionView: View {
             }
             .padding(Theme.Spacing.space5)
         }
-        .background(AuroraBackground().ignoresSafeArea())
+        .background(AppBackground().ignoresSafeArea())
         .navigationTitle("Strava")
         .navigationBarTitleDisplayMode(.large)
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -136,21 +136,21 @@ struct StravaConnectionView: View {
             if showDebugTokenEntry {
                 VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
                     Text("Get tokens from strava.com/settings/api")
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                         .foregroundStyle(Theme.textSecondary)
 
                     TextField("Access Token", text: $debugAccessToken)
-                        .textFieldStyle(.roundedBorder)
+                        .modifier(StereoFieldModifier())
                         .autocapitalization(.none)
                         .disableAutocorrection(true)
 
                     TextField("Refresh Token", text: $debugRefreshToken)
-                        .textFieldStyle(.roundedBorder)
+                        .modifier(StereoFieldModifier())
                         .autocapitalization(.none)
                         .disableAutocorrection(true)
 
                     TextField("Athlete ID (from profile URL)", text: $debugAthleteId)
-                        .textFieldStyle(.roundedBorder)
+                        .modifier(StereoFieldModifier())
                         .keyboardType(.numberPad)
 
                     Button {
@@ -161,11 +161,8 @@ struct StravaConnectionView: View {
                             Text("Inject Tokens")
                             Spacer()
                         }
-                        .padding()
-                        .background(Theme.interactivePrimary)
-                        .foregroundStyle(.white)
-                        .cornerRadius(Theme.CornerRadius.md)
                     }
+                    .buttonStyle(PrimaryButtonStyle())
                     .disabled(
                         debugAccessToken.isEmpty
                             || debugRefreshToken.isEmpty
@@ -174,13 +171,13 @@ struct StravaConnectionView: View {
 
                     if let error = debugError {
                         Text(error)
-                            .font(.caption)
+                            .font(Theme.Font.caption)
                             .foregroundColor(Theme.destructive)
                     }
 
                     if debugSuccess {
                         Text("Tokens injected! Restart the view to see connection.")
-                            .font(.caption)
+                            .font(Theme.Font.caption)
                             .foregroundColor(Theme.success)
                     }
                 }
@@ -228,10 +225,11 @@ struct FeatureRow: View {
     var body: some View {
         HStack(spacing: Theme.Spacing.space4) {
             Image(systemName: icon)
-                .foregroundStyle(Color.orange)
+                .foregroundStyle(Theme.cycling)
                 .frame(width: 24)
 
             Text(text)
+                .font(Theme.Font.body)
                 .foregroundColor(Theme.textPrimary)
 
             Spacer()
@@ -246,5 +244,5 @@ struct FeatureRow: View {
         StravaConnectionView()
             .environmentObject(StravaAuthManager())
     }
-    .preferredColorScheme(.dark)
+    .preferredColorScheme(.light)
 }

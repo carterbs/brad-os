@@ -66,7 +66,7 @@ struct WeightGoalView: View {
             }
             .padding(Theme.Spacing.space5)
         }
-        .background(AuroraBackground().ignoresSafeArea())
+        .background(AppBackground().ignoresSafeArea())
         .navigationTitle("Body Weight")
         .navigationBarTitleDisplayMode(.large)
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -86,7 +86,7 @@ struct WeightGoalView: View {
             ProgressView()
                 .tint(Theme.textSecondary)
             Text("Loading weight data...")
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundStyle(Theme.textSecondary)
         }
         .frame(maxWidth: .infinity)
@@ -103,29 +103,29 @@ struct WeightGoalView: View {
             HStack {
                 if let weight = viewModel.currentWeight {
                     Text(Self.formatWeightValue(weight))
-                        .font(.system(size: 34, weight: .bold, design: .rounded))
+                        .font(Theme.Font.title)
                         .monospacedDigit()
                         .foregroundStyle(Theme.textPrimary)
                     Text("lbs")
-                        .font(.subheadline)
+                        .font(Theme.Font.subheadline)
                         .foregroundStyle(Theme.textSecondary)
                 } else if !viewModel.weightHistory.isEmpty, let latest = viewModel.weightHistory.last {
                     Text(Self.formatWeightValue(latest.weight))
-                        .font(.system(size: 34, weight: .bold, design: .rounded))
+                        .font(Theme.Font.title)
                         .monospacedDigit()
                         .foregroundStyle(Theme.textPrimary)
                     Text("lbs")
-                        .font(.subheadline)
+                        .font(Theme.Font.subheadline)
                         .foregroundStyle(Theme.textSecondary)
                     Text("(from sync)")
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                         .foregroundStyle(Theme.textTertiary)
                 } else {
                     Image(systemName: "scalemass")
-                        .font(.title3)
+                        .font(.system(.title3))
                         .foregroundStyle(Theme.textTertiary)
                     Text("No weight data")
-                        .font(.subheadline)
+                        .font(Theme.Font.subheadline)
                         .foregroundStyle(Theme.textSecondary)
                 }
                 Spacer()
@@ -147,15 +147,14 @@ struct WeightGoalView: View {
                 // Weight Input
                 HStack {
                     Text("Weight (lbs)")
-                        .font(.subheadline)
+                        .font(Theme.Font.subheadline)
                         .foregroundStyle(Theme.textSecondary)
                     Spacer()
                     TextField("Enter weight", text: $viewModel.entryWeight)
                         .keyboardType(.decimalPad)
                         .multilineTextAlignment(.trailing)
-                        .font(.body)
-                        .monospacedDigit()
-                        .foregroundStyle(Theme.textPrimary)
+                        .modifier(StereoFieldModifier())
+                        .frame(maxWidth: 160)
                         .accessibilityIdentifier("bodyWeight.entryWeight")
                 }
                 .padding(Theme.Spacing.space4)
@@ -169,7 +168,7 @@ struct WeightGoalView: View {
                     selection: $viewModel.entryDate,
                     displayedComponents: .date
                 )
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundStyle(Theme.textSecondary)
                 .tint(Theme.interactivePrimary)
                 .padding(Theme.Spacing.space4)
@@ -191,7 +190,7 @@ struct WeightGoalView: View {
                 }
                 .frame(maxWidth: .infinity)
             }
-            .buttonStyle(GlassPrimaryButtonStyle())
+            .buttonStyle(PrimaryButtonStyle())
             .disabled(viewModel.entryWeight.isEmpty || viewModel.isLoggingEntry)
             .opacity(viewModel.entryWeight.isEmpty ? 0.5 : 1.0)
 
@@ -201,12 +200,12 @@ struct WeightGoalView: View {
                     Image(systemName: "exclamationmark.circle.fill")
                         .foregroundStyle(Theme.warning)
                     Text(error)
-                        .font(.subheadline)
+                        .font(Theme.Font.subheadline)
                         .foregroundStyle(Theme.warning)
                     Spacer()
                 }
                 .padding(Theme.Spacing.space4)
-                .background(Theme.warning.opacity(0.08))
+                .background(Theme.warningFill)
                 .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous))
             }
         }
@@ -237,29 +236,29 @@ struct WeightGoalView: View {
                     .foregroundStyle(trendStateColor(trend.state))
 
                 Text("\(trend.windowDays)d")
-                    .font(.caption2)
+                    .font(Theme.Font.caption)
                     .fontWeight(.medium)
                     .foregroundStyle(Theme.textSecondary)
             }
 
             HStack(spacing: Theme.Spacing.space1) {
                 Text(String(format: "%+.1f", trend.deltaLbs))
-                    .font(.headline)
+                    .font(Theme.Font.headline)
                     .monospacedDigit()
                     .foregroundStyle(trendStateColor(trend.state))
 
                 Text("lbs")
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundStyle(Theme.textSecondary)
             }
 
             Text(trendStateLabel(trend.state))
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .foregroundStyle(Theme.textSecondary)
         }
         .padding(Theme.Spacing.space3)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(trendStateColor(trend.state).opacity(0.08))
+        .background(trendStateFill(trend.state))
         .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous))
     }
 
@@ -276,6 +275,14 @@ struct WeightGoalView: View {
         case .losing: return Theme.success
         case .stable: return Theme.textSecondary
         case .gaining: return Theme.warning
+        }
+    }
+
+    private func trendStateFill(_ state: WeightTrendState) -> Color {
+        switch state {
+        case .losing: return Theme.successFill
+        case .stable: return Theme.neutralFill
+        case .gaining: return Theme.warningFill
         }
     }
 
@@ -298,15 +305,14 @@ struct WeightGoalView: View {
                 // Target Weight Input
                 HStack {
                     Text("Target Weight (lbs)")
-                        .font(.subheadline)
+                        .font(Theme.Font.subheadline)
                         .foregroundStyle(Theme.textSecondary)
                     Spacer()
                     TextField("Enter weight", text: $viewModel.targetWeight)
                         .keyboardType(.decimalPad)
                         .multilineTextAlignment(.trailing)
-                        .font(.body)
-                        .monospacedDigit()
-                        .foregroundStyle(Theme.textPrimary)
+                        .modifier(StereoFieldModifier())
+                        .frame(maxWidth: 160)
                 }
                 .padding(Theme.Spacing.space4)
                 .frame(minHeight: Theme.Dimensions.listRowMinHeight)
@@ -320,7 +326,7 @@ struct WeightGoalView: View {
                     in: Date()...,
                     displayedComponents: .date
                 )
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundStyle(Theme.textSecondary)
                 .tint(Theme.interactivePrimary)
                 .padding(Theme.Spacing.space4)
@@ -341,17 +347,17 @@ struct WeightGoalView: View {
                 HStack {
                     if let rate = viewModel.weeklyRate {
                         Text(String(format: "%.1f lbs/week", abs(rate)))
-                            .font(.headline)
+                            .font(Theme.Font.headline)
                             .monospacedDigit()
                             .foregroundStyle(Theme.textPrimary)
                     }
                     Spacer()
                     Text(viewModel.rateLabel)
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                         .fontWeight(.medium)
                         .padding(.horizontal, Theme.Spacing.space2)
                         .padding(.vertical, Theme.Spacing.space1)
-                        .background(viewModel.rateColor.opacity(0.15))
+                        .background(rateFill)
                         .foregroundStyle(viewModel.rateColor)
                         .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
                 }
@@ -363,10 +369,10 @@ struct WeightGoalView: View {
 
                     HStack(alignment: .top, spacing: Theme.Spacing.space2) {
                         Image(systemName: viewModel.rateGuidanceIcon(rate: rate))
-                            .font(.caption)
+                            .font(.system(.caption))
                             .foregroundStyle(viewModel.rateColor)
                         Text(viewModel.rateGuidanceMessage(rate: rate))
-                            .font(.caption)
+                            .font(Theme.Font.caption)
                             .foregroundStyle(Theme.textSecondary)
                         Spacer()
                     }
@@ -375,6 +381,10 @@ struct WeightGoalView: View {
             }
             .daymarkListGroup()
         }
+    }
+
+    private var rateFill: Color {
+        viewModel.rateLabel == "Aggressive" ? Theme.warningFill : Theme.successFill
     }
 
     // MARK: - Save Button
@@ -394,7 +404,7 @@ struct WeightGoalView: View {
             }
             .frame(maxWidth: .infinity)
         }
-        .buttonStyle(GlassPrimaryButtonStyle())
+        .buttonStyle(PrimaryButtonStyle())
         .disabled(viewModel.targetWeight.isEmpty || viewModel.isSaving)
         .opacity(viewModel.targetWeight.isEmpty ? 0.5 : 1.0)
     }
@@ -407,12 +417,12 @@ struct WeightGoalView: View {
             Image(systemName: "checkmark.circle.fill")
                 .foregroundStyle(Theme.success)
             Text("Goal saved")
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundStyle(Theme.success)
             Spacer()
         }
         .padding(Theme.Spacing.space4)
-        .background(Theme.success.opacity(0.08))
+        .background(Theme.successFill)
         .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous))
         .transition(.move(edge: .bottom).combined(with: .opacity))
         .onAppear {
@@ -430,12 +440,12 @@ struct WeightGoalView: View {
             Image(systemName: "checkmark.circle.fill")
                 .foregroundStyle(Theme.success)
             Text("Weight entry logged")
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundStyle(Theme.success)
             Spacer()
         }
         .padding(Theme.Spacing.space4)
-        .background(Theme.success.opacity(0.08))
+        .background(Theme.successFill)
         .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous))
         .transition(.move(edge: .bottom).combined(with: .opacity))
         .onAppear {
@@ -452,5 +462,5 @@ struct WeightGoalView: View {
     NavigationStack {
         WeightGoalView()
     }
-    .preferredColorScheme(.dark)
+    .preferredColorScheme(.light)
 }

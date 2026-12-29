@@ -60,11 +60,11 @@ struct NotificationSettingsView: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 Text("Notifications")
-                    .font(.headline)
+                    .font(Theme.Font.headline)
                     .foregroundColor(Theme.textPrimary)
 
                 Text(statusText)
-                    .font(.footnote)
+                    .font(Theme.Font.footnote)
                     .foregroundColor(Theme.textSecondary)
             }
 
@@ -191,12 +191,11 @@ struct NotificationSettingsView: View {
     private var deniedInstructions: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space2) {
             Text("To enable notifications:")
-                .font(.caption)
-                .fontWeight(.medium)
+                .font(Theme.Font.caption)
                 .foregroundColor(Theme.textPrimary)
 
             Text("1. Open Settings\n2. Tap BradOS\n3. Tap Notifications\n4. Enable Allow Notifications")
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .foregroundColor(Theme.textSecondary)
 
             Button {
@@ -208,15 +207,14 @@ struct NotificationSettingsView: View {
                     Image(systemName: "gear")
                     Text("Open Settings")
                 }
-                .font(.caption)
-                .fontWeight(.medium)
+                .font(Theme.Font.caption)
                 .foregroundColor(Theme.interactivePrimary)
             }
             .padding(.top, Theme.Spacing.space1)
         }
         .padding(Theme.Spacing.space4)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.destructive.opacity(0.10))
+        .background(Theme.dangerFill)
     }
 
     // MARK: - Banners
@@ -227,7 +225,7 @@ struct NotificationSettingsView: View {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundColor(Theme.destructive)
             Text(message)
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .foregroundColor(Theme.destructive)
             Spacer()
             Button {
@@ -238,7 +236,7 @@ struct NotificationSettingsView: View {
             }
         }
         .padding(Theme.Spacing.space4)
-        .background(Theme.destructive.opacity(0.10))
+        .background(Theme.dangerFill)
     }
 
     @ViewBuilder
@@ -247,12 +245,12 @@ struct NotificationSettingsView: View {
             Image(systemName: "checkmark.circle.fill")
                 .foregroundColor(Theme.success)
             Text("Test notification scheduled! Check in 5 seconds.")
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .foregroundColor(Theme.success)
             Spacer()
         }
         .padding(Theme.Spacing.space4)
-        .background(Theme.success.opacity(0.10))
+        .background(Theme.successFill)
     }
 }
 
@@ -261,6 +259,6 @@ struct NotificationSettingsView: View {
         NotificationSettingsView()
     }
     .padding(Theme.Spacing.space5)
-    .background(AuroraBackground().ignoresSafeArea())
-    .preferredColorScheme(.dark)
+    .background(AppBackground().ignoresSafeArea())
+    .preferredColorScheme(.light)
 }

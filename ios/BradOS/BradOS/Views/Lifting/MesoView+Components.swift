@@ -32,7 +32,7 @@ struct WeekCard: View {
     private var weekHeader: some View {
         HStack {
             Text(week.isDeload ? "Deload Week" : "Week \(week.weekNumber)")
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .fontWeight(.semibold)
                 .foregroundColor(
                     isActiveWeek ? Theme.interactivePrimary : Theme.textPrimary
@@ -41,7 +41,7 @@ struct WeekCard: View {
 
             if week.isComplete {
                 Image(systemName: "checkmark.circle.fill")
-                    .font(.caption)
+                    .font(.system(.caption))
                     .foregroundColor(Theme.success)
             }
 
@@ -49,7 +49,7 @@ struct WeekCard: View {
 
             if isActiveWeek {
                 Text("Active")
-                    .font(.caption2)
+                    .font(Theme.Font.badge)
                     .fontWeight(.semibold)
                     .foregroundColor(Theme.textOnAccent)
                     .padding(.horizontal, 8)
@@ -67,7 +67,7 @@ struct WeekCard: View {
 
     private func workoutStatusBadge(for status: WorkoutStatus) -> some View {
         Text(statusText(for: status))
-            .font(.caption)
+            .font(Theme.Font.caption)
             .fontWeight(.medium)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
@@ -94,7 +94,7 @@ struct WeekCard: View {
                 .frame(width: 8, height: 8)
 
             Text(workout.dayName)
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textPrimary)
 
             Spacer()
@@ -103,7 +103,7 @@ struct WeekCard: View {
 
             if isTappable {
                 Image(systemName: "chevron.right")
-                    .font(.caption)
+                    .font(.system(.caption))
                     .foregroundColor(Theme.textSecondary)
             }
         }
@@ -151,12 +151,12 @@ struct CompletedMesocycleCard: View {
         HStack {
             VStack(alignment: .leading, spacing: 4) {
                 Text(mesocycle.planName ?? "Mesocycle")
-                    .font(.subheadline)
+                    .font(Theme.Font.subheadline)
                     .fontWeight(.medium)
                     .foregroundColor(Theme.textPrimary)
 
                 Text(dateRange)
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.textSecondary)
             }
 
@@ -167,14 +167,16 @@ struct CompletedMesocycleCard: View {
                     text: mesocycle.status == .completed
                         ? "Completed" : "Cancelled",
                     color: mesocycle.status == .completed
-                        ? Theme.success : Theme.neutral
+                        ? Theme.success : Theme.neutral,
+                    fill: mesocycle.status == .completed
+                        ? Theme.successFill : Theme.neutralFill
                 )
 
                 Text(
                     "\(mesocycle.completedWorkouts ?? 0)"
                     + "/\(mesocycle.totalWorkouts ?? 0) workouts"
                 )
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .foregroundColor(Theme.textSecondary)
                 .monospacedDigit()
             }
@@ -225,8 +227,7 @@ struct NewMesocycleSheet: View {
                     .datePickerStyle(.graphical)
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(AuroraBackground().ignoresSafeArea())
+            .stereoFormChrome()
             .navigationTitle("New Mesocycle")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)

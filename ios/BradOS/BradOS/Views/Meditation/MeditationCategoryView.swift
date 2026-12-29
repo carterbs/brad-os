@@ -14,12 +14,12 @@ struct MeditationCategoryView: View {
                 .foregroundColor(Theme.meditation)
 
             Text("Meditation")
-                .font(.title)
+                .font(Theme.Font.title)
                 .fontWeight(.bold)
                 .foregroundColor(Theme.textPrimary)
 
             Text("Choose your practice")
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
 
             Spacer()
@@ -30,23 +30,23 @@ struct MeditationCategoryView: View {
                 Button(action: onSelectBreathing) {
                     HStack(spacing: Theme.Spacing.space4) {
                         Image(systemName: MeditationCategory.breathing.icon)
-                            .font(.title2)
+                            .font(.system(.title2))
                             .foregroundColor(Theme.meditation)
                             .frame(width: 44, height: 44)
 
                         VStack(alignment: .leading, spacing: 2) {
                             Text(MeditationCategory.breathing.displayName)
-                                .font(.headline)
+                                .font(Theme.Font.headline)
                                 .foregroundColor(Theme.textPrimary)
                             Text(MeditationCategory.breathing.subtitle)
-                                .font(.caption)
+                                .font(Theme.Font.caption)
                                 .foregroundColor(Theme.textSecondary)
                         }
 
                         Spacer()
 
                         Image(systemName: "chevron.right")
-                            .font(.caption)
+                            .font(.system(.caption))
                             .foregroundColor(Theme.textSecondary)
                     }
                     .daymarkSection()
@@ -57,23 +57,23 @@ struct MeditationCategoryView: View {
                 Button(action: onSelectReactivity) {
                     HStack(spacing: Theme.Spacing.space4) {
                         Image(systemName: MeditationCategory.reactivity.icon)
-                            .font(.title2)
+                            .font(.system(.title2))
                             .foregroundColor(Theme.meditation)
                             .frame(width: 44, height: 44)
 
                         VStack(alignment: .leading, spacing: 2) {
                             Text(MeditationCategory.reactivity.displayName)
-                                .font(.headline)
+                                .font(Theme.Font.headline)
                                 .foregroundColor(Theme.textPrimary)
                             Text(MeditationCategory.reactivity.subtitle)
-                                .font(.caption)
+                                .font(Theme.Font.caption)
                                 .foregroundColor(Theme.textSecondary)
                         }
 
                         Spacer()
 
                         Image(systemName: "chevron.right")
-                            .font(.caption)
+                            .font(.system(.caption))
                             .foregroundColor(Theme.textSecondary)
                     }
                     .daymarkSection()

@@ -440,3 +440,54 @@ final class RestTimerSnapshotHostedRegressionTests: XCTestCase {
         XCTAssertEqual(RestTimerSnapshotReducer.apply(active, to: cleared), cleared)
     }
 }
+
+@Suite("Rest timer presentation")
+struct RestTimerPresentationTests {
+    @Test("pointer follows elapsed progress and keeps countdown text stable")
+    func pointerTracksElapsedProgress() {
+        let presentation = RestTimerPresentation(
+            elapsedSeconds: 18,
+            targetSeconds: 90,
+            isComplete: false
+        )
+
+        #expect(abs(presentation.progress - 0.2) < 0.0001)
+        #expect(presentation.timeString == "1:12")
+        #expect(presentation.statusText == "Resting...")
+        #expect(!presentation.isWarning)
+        #expect(presentation.accessibilityTime == "1:12 remaining")
+    }
+
+    @Test("late rest state keeps the warning threshold and completion fills the scale")
+    func warningAndCompletionStates() {
+        let warning = RestTimerPresentation(
+            elapsedSeconds: 78,
+            targetSeconds: 90,
+            isComplete: false
+        )
+        let complete = RestTimerPresentation(
+            elapsedSeconds: 102,
+            targetSeconds: 90,
+            isComplete: true
+        )
+
+        #expect(warning.isWarning)
+        #expect(warning.timeString == "0:12")
+        #expect(complete.progress == 1)
+        #expect(complete.timeString == "+0:12")
+        #expect(complete.statusText == "Rest Complete!")
+        #expect(complete.accessibilityTime == "+0:12 overtime")
+    }
+
+    @Test("missing targets keep a zero scale instead of creating a negative pointer")
+    func missingTargetIsSafe() {
+        let presentation = RestTimerPresentation(
+            elapsedSeconds: 15,
+            targetSeconds: 0,
+            isComplete: false
+        )
+
+        #expect(presentation.progress == 0)
+        #expect(presentation.timeString == "0:00")
+    }
+}

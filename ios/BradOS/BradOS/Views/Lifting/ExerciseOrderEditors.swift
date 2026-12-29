@@ -20,7 +20,7 @@ struct WorkoutExerciseOrderEditor: View {
             Form {
                 Section {
                     Text("Changes only this workout. Your program and future workouts keep their order.")
-                        .font(.subheadline)
+                        .font(Theme.Font.subheadline)
                         .foregroundColor(Theme.textSecondary)
                 }
 
@@ -33,13 +33,12 @@ struct WorkoutExerciseOrderEditor: View {
                 if let saveError {
                     Section {
                         Text(saveError)
-                            .font(.subheadline)
+                            .font(Theme.Font.subheadline)
                             .foregroundColor(Theme.destructive)
                     }
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(AuroraBackground().ignoresSafeArea())
+            .stereoFormChrome()
             .navigationTitle("Session Order")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
@@ -70,7 +69,7 @@ struct WorkoutExerciseOrderEditor: View {
 
         return HStack(spacing: Theme.Spacing.space3) {
             Text(name)
-                .font(.body)
+                .font(Theme.Font.body)
                 .foregroundColor(Theme.textPrimary)
                 .accessibilityIdentifier("workout-order-row-\(exerciseId)")
 
@@ -141,7 +140,7 @@ struct PlanDayExerciseOrderEditor: View {
             Form {
                 Section {
                     Text("This changes the program order for future workouts. Started and completed workouts keep their order and set records.")
-                        .font(.subheadline)
+                        .font(Theme.Font.subheadline)
                         .foregroundColor(Theme.textSecondary)
                 }
 
@@ -154,13 +153,12 @@ struct PlanDayExerciseOrderEditor: View {
                 if let saveError {
                     Section {
                         Text(saveError)
-                            .font(.subheadline)
+                            .font(Theme.Font.subheadline)
                             .foregroundColor(Theme.destructive)
                     }
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(AuroraBackground().ignoresSafeArea())
+            .stereoFormChrome()
             .navigationTitle("Program Order")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
@@ -190,12 +188,12 @@ struct PlanDayExerciseOrderEditor: View {
         return HStack(spacing: Theme.Spacing.space3) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(name)
-                    .font(.body)
+                    .font(Theme.Font.body)
                     .foregroundColor(Theme.textPrimary)
                     .accessibilityIdentifier("program-order-row-\(exerciseId)")
                 if let exercise {
                     Text("\(exercise.sets) sets · \(exercise.reps) reps")
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                         .foregroundColor(Theme.textSecondary)
                 }
             }

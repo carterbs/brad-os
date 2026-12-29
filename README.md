@@ -2,19 +2,9 @@
 
 A personal operating system for tracking wellness and fitness. Built as a learning project that I actually use daily. Currently focused on workouts, stretching, meditation, and meal planning—will expand as needed.
 
-## Screenshots
+## Design
 
-<p align="center">
-  <img src="docs/health.png" width="30%" alt="Health activities and metrics with synthetic sample data" />
-  <img src="docs/meal-plan.png" width="30%" alt="Weekly meal plan with synthetic sample meals" />
-  <img src="docs/lifting.png" width="30%" alt="Synthetic lifting plan and weekly schedule" />
-</p>
-<p align="center">
-  <img src="docs/stretching.png" width="30%" alt="Stretch setup with region and duration controls" />
-  <img src="docs/profile.png" width="30%" alt="Profile health and settings links" />
-</p>
-
-Captured from the native iOS app in a disposable simulator with synthetic data. Today is deferred; see the [screenshot capture guide](docs/guides/ios-screenshot-capture.md) for the baseline and repeatable setup.
+The iPhone app uses the Stereo light visual system: a cool flat canvas, restrained inset surfaces, Avenir Next typography, text-only navigation, and a small orange selection marker. See the [Stereo visual system](docs/design/stereo.md) and [design tokens](docs/design/stereo.tokens.json). The [screenshot capture guide](docs/guides/ios-screenshot-capture.md) covers repeatable native captures once simulator QA is run.
 
 ## Features
 

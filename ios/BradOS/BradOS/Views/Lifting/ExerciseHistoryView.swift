@@ -24,7 +24,7 @@ struct ExerciseHistoryView: View {
         ) { history in
             contentView(history)
         }
-        .background(AuroraBackground().ignoresSafeArea())
+        .background(AppBackground().ignoresSafeArea())
         .navigationTitle(
             viewModel.history?.exercise.name ?? exerciseName
         )
@@ -80,10 +80,10 @@ struct ExerciseHistoryView: View {
     @ViewBuilder
     private func prSection(_ pr: PersonalRecord) -> some View {
         HStack(spacing: Theme.Spacing.space2) {
-            GenericBadge(text: "PR", color: Theme.warning)
+            GenericBadge(text: "PR", color: Theme.warning, fill: Theme.warningFill)
 
             Text("\(LiftingWeightFormatter.format(pr.weight)) lbs x \(pr.reps) reps")
-                .font(.headline)
+                .font(Theme.Font.headline)
                 .foregroundColor(Theme.textPrimary)
                 .monospacedDigit()
 
@@ -94,7 +94,7 @@ struct ExerciseHistoryView: View {
                     date: .abbreviated, time: .omitted
                 )
             )
-            .font(.caption)
+            .font(Theme.Font.caption)
             .foregroundColor(Theme.textSecondary)
         }
         .daymarkSection()
@@ -132,7 +132,7 @@ struct ExerciseHistoryView: View {
             .foregroundStyle(Theme.interactivePrimary)
             .annotation(position: .top) {
                 Text(LiftingWeightFormatter.format(point.weight))
-                    .font(.caption2)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.textSecondary)
                     .monospacedDigit()
             }
@@ -155,7 +155,7 @@ struct ExerciseHistoryView: View {
         HStack {
             VStack(alignment: .leading) {
                 Text("\(LiftingWeightFormatter.format(point.weight)) lbs")
-                    .font(.title2)
+                    .font(Theme.Font.title2)
                     .fontWeight(.bold)
                     .foregroundColor(Theme.interactivePrimary)
                     .monospacedDigit()
@@ -164,12 +164,12 @@ struct ExerciseHistoryView: View {
                         date: .abbreviated, time: .omitted
                     )
                 )
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .foregroundColor(Theme.textSecondary)
             }
             Spacer()
             Text("1 session")
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .foregroundColor(Theme.textSecondary)
         }
         .daymarkSection()
@@ -192,7 +192,7 @@ struct ExerciseHistoryView: View {
                 Text("Sets")
                     .frame(width: 40, alignment: .trailing)
             }
-            .font(.caption)
+            .font(Theme.Font.caption)
             .fontWeight(.medium)
             .foregroundColor(Theme.textSecondary)
             .padding(.horizontal, Theme.Spacing.space4)
@@ -215,7 +215,7 @@ struct ExerciseHistoryView: View {
                         .frame(width: 40, alignment: .trailing)
                         .monospacedDigit()
                 }
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textPrimary)
                 .daymarkSection()
             }
@@ -245,7 +245,7 @@ struct EditExerciseSheet: View {
             Form {
                 Section("Exercise Name") {
                     TextField("Name", text: $viewModel.editName)
-                        .foregroundColor(Theme.textPrimary)
+                        .modifier(StereoFieldModifier())
                 }
 
                 Section("Weight Increment") {
@@ -254,7 +254,7 @@ struct EditExerciseSheet: View {
                             "5", text: $viewModel.editWeightIncrement
                         )
                         .keyboardType(.decimalPad)
-                        .foregroundColor(Theme.textPrimary)
+                        .modifier(StereoFieldModifier())
                         Text("lbs per progression")
                             .foregroundColor(Theme.textSecondary)
                     }
@@ -274,8 +274,7 @@ struct EditExerciseSheet: View {
                     }
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(AuroraBackground().ignoresSafeArea())
+            .stereoFormChrome()
             .navigationTitle("Edit Exercise")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)

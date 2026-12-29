@@ -11,7 +11,7 @@ struct LoadingView: View {
                 .scaleEffect(1.5)
 
             Text(message)
-                .font(.callout)
+                .font(Theme.Font.callout)
                 .foregroundColor(Theme.textSecondary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -20,6 +20,6 @@ struct LoadingView: View {
 
 #Preview {
     LoadingView()
-        .background(AuroraBackground().ignoresSafeArea())
-        .preferredColorScheme(.dark)
+        .background(AppBackground().ignoresSafeArea())
+        .preferredColorScheme(.light)
 }

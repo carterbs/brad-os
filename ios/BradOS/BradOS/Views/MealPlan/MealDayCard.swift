@@ -25,18 +25,18 @@ struct MealDayCard: View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text(dayNames[safe: entry.dayIndex] ?? "Day \(entry.dayIndex)")
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.textSecondary)
 
                 if let mealName = entry.mealName {
                     Text(mealName)
-                        .font(.body)
+                        .font(Theme.Font.body)
                         .foregroundColor(Theme.textPrimary)
                         .strikethrough(action == .remove, color: Theme.destructive)
                         .lineLimit(2)
                 } else {
                     Text("\u{2014}")
-                        .font(.body)
+                        .font(Theme.Font.body)
                         .foregroundColor(Theme.textSecondary)
                 }
             }
@@ -46,11 +46,11 @@ struct MealDayCard: View {
             // Prep-ahead badge
             if viewModel.isPrepAheadForEntry(entry) {
                 Text("prep")
-                    .font(.caption2)
+                    .font(Theme.Font.badge)
                     .foregroundColor(Theme.warning)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(Theme.warning.opacity(0.2))
+                    .background(Theme.warningFill)
                     .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
             }
 
@@ -58,26 +58,24 @@ struct MealDayCard: View {
             if let effort = viewModel.effortForEntry(entry) {
                 HStack(spacing: 2) {
                     Text("\(effort)")
-                        .font(.caption2)
-                        .monospaced()
-                        .monospacedDigit()
+                        .font(Theme.Font.badge)
                     Text("effort")
-                        .font(.system(size: 9))
+                        .font(Theme.Font.badge)
                 }
                 .foregroundColor(Theme.textSecondary)
                 .padding(Theme.Spacing.space1)
-                .background(Theme.mealPlan.opacity(0.2))
+                .background(Theme.neutralFill)
                 .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
             }
 
             // Action badge
             if action == .swap {
                 Text("swap")
-                    .font(.caption2)
+                    .font(Theme.Font.badge)
                     .foregroundColor(Theme.mealPlan)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(Theme.mealPlan.opacity(0.2))
+                    .background(Theme.infoFill)
                     .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
             }
         }
@@ -103,13 +101,13 @@ struct MealDayCard: View {
 
     private var backgroundColor: Color {
         if isChanged {
-            return Theme.success.opacity(0.3)
+            return Theme.successFill
         }
         switch action {
         case .swap:
-            return Theme.mealPlan.opacity(0.15)
+            return Theme.infoFill
         case .remove:
-            return Theme.destructive.opacity(0.15)
+            return Theme.dangerFill
         case nil:
             return Theme.Background.surface
         }
@@ -117,11 +115,11 @@ struct MealDayCard: View {
 
     private var borderColor: Color {
         if isChanged {
-            return Theme.success.opacity(0.5)
+            return Theme.success
         }
         switch action {
         case .swap:
-            return Theme.mealPlan
+            return Theme.interactivePrimary
         case .remove:
             return Theme.destructive
         case nil:
@@ -138,8 +136,8 @@ struct MealDayCard: View {
         viewModel: .preview
     )
     .padding()
-    .background(AuroraBackground().ignoresSafeArea())
-    .preferredColorScheme(.dark)
+    .background(AppBackground().ignoresSafeArea())
+    .preferredColorScheme(.light)
 }
 
 #Preview("Non-interactive") {
@@ -148,6 +146,6 @@ struct MealDayCard: View {
         viewModel: .preview
     )
     .padding()
-    .background(AuroraBackground().ignoresSafeArea())
-    .preferredColorScheme(.dark)
+    .background(AppBackground().ignoresSafeArea())
+    .preferredColorScheme(.light)
 }

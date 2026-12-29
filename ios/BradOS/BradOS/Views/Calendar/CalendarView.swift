@@ -47,7 +47,7 @@ struct CalendarView: View {
                 }
                 .padding(Theme.Spacing.space4)
             }
-            .background(AuroraBackground().ignoresSafeArea())
+            .background(AppBackground().ignoresSafeArea())
             .navigationTitle("Calendar")
             .navigationBarTitleDisplayMode(.large)
             .toolbarBackground(.hidden, for: .navigationBar)
@@ -82,7 +82,7 @@ struct CalendarView: View {
     private var legendSection: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space2) {
             Text("Legend")
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .foregroundColor(Theme.textSecondary)
 
             HStack(spacing: Theme.Spacing.space6) {
@@ -92,7 +92,7 @@ struct CalendarView: View {
                             .fill(type.color)
                             .frame(width: Theme.Dimensions.dotMD, height: Theme.Dimensions.dotMD)
                         Text(type.displayName)
-                            .font(.caption)
+                            .font(Theme.Font.caption)
                             .foregroundColor(Theme.textSecondary)
                     }
                 }
@@ -106,20 +106,20 @@ struct CalendarView: View {
 #Preview("Calendar View") {
     CalendarView(apiClient: MockAPIClient())
         .environmentObject(AppState())
-        .preferredColorScheme(.dark)
-        .background(AuroraBackground().ignoresSafeArea())
+        .preferredColorScheme(.light)
+        .background(AppBackground().ignoresSafeArea())
 }
 
 #Preview("Calendar View - Loading") {
     CalendarView(apiClient: MockAPIClient.withDelay(10.0))
         .environmentObject(AppState())
-        .preferredColorScheme(.dark)
-        .background(AuroraBackground().ignoresSafeArea())
+        .preferredColorScheme(.light)
+        .background(AppBackground().ignoresSafeArea())
 }
 
 #Preview("Calendar View - Error") {
     CalendarView(apiClient: MockAPIClient.failing())
         .environmentObject(AppState())
-        .preferredColorScheme(.dark)
-        .background(AuroraBackground().ignoresSafeArea())
+        .preferredColorScheme(.light)
+        .background(AppBackground().ignoresSafeArea())
 }

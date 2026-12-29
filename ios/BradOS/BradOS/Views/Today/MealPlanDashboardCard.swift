@@ -13,8 +13,7 @@ struct MealDayContent: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space3) {
             Text(dayName)
-                .font(.headline)
-                .fontWeight(.bold)
+                .font(Theme.Font.section)
                 .foregroundColor(Theme.textPrimary)
 
             ForEach(sortedMeals) { entry in
@@ -55,17 +54,12 @@ struct MealDayContent: View {
         canPreviewRecipe: Bool
     ) -> some View {
         HStack(spacing: Theme.Spacing.space3) {
-            Image(systemName: mealTypeIcon(entry.mealType))
-                .font(.body)
-                .foregroundColor(Theme.mealPlan)
-                .frame(width: 24)
-
             VStack(alignment: .leading, spacing: 2) {
                 Text(entry.displayLabel)
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.textSecondary)
                 Text(entry.mealName ?? "\u{2014}")
-                    .font(.body)
+                    .font(Theme.Font.body)
                     .foregroundColor(entry.mealName != nil ? Theme.textPrimary : Theme.textSecondary)
                     .lineLimit(2)
             }
@@ -74,31 +68,23 @@ struct MealDayContent: View {
 
             if canPreviewRecipe {
                 Text("Ingredients")
-                    .font(.caption2.weight(.medium))
+                    .font(Theme.Font.badge)
                     .foregroundColor(Theme.interactivePrimary)
             }
 
             if let mealId = entry.mealId, prepAheadMealIds.contains(mealId) {
                 Text("prep")
-                    .font(.caption2)
+                    .font(Theme.Font.badge)
                     .foregroundColor(Theme.warning)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(Theme.warning.opacity(0.2))
+                    .background(Theme.warningFill)
                     .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
             }
         }
         .padding(.vertical, Theme.Spacing.space1)
-        .background(isChanged ? Theme.success.opacity(0.15) : Color.clear)
+        .background(isChanged ? Theme.successFill : Color.clear)
         .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
-    }
-
-    private func mealTypeIcon(_ type: MealType) -> String {
-        switch type {
-        case .breakfast: return "sunrise"
-        case .lunch: return "sun.max"
-        case .dinner: return "moon.stars"
-        }
     }
 }
 
@@ -158,10 +144,10 @@ struct MealPlanDashboardCard: View {
     private var loadingState: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
             Text("Meal Plan")
-                .font(.headline)
+                .font(Theme.Font.section)
                 .foregroundColor(Theme.textSecondary)
             Text("Loading...")
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textTertiary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -173,12 +159,12 @@ struct MealPlanDashboardCard: View {
     private var mealContent: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space3) {
             Text("Meal Plan")
-                .font(.headline)
+                .font(Theme.Font.section)
                 .foregroundColor(Theme.textPrimary)
 
             if isShowingCachedPlan {
                 Text(cachedPlanStatus)
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.textSecondary)
                     .accessibilityIdentifier("today.mealPlanCacheStatus")
             }
@@ -187,7 +173,7 @@ struct MealPlanDashboardCard: View {
                 Text(isShowingCachedPlan && !cachedPlanIsForCurrentWeek
                     ? "No saved plan for this week"
                     : "No finalized meal plan")
-                    .font(.subheadline)
+                    .font(Theme.Font.subheadline)
                     .foregroundColor(Theme.textSecondary)
             } else {
                 MealDayContent(dayName: todayDayName, meals: todayMeals, prepAheadMealIds: prepAheadMealIds)
@@ -201,9 +187,9 @@ struct MealPlanDashboardCard: View {
                 Spacer()
                 HStack(spacing: Theme.Spacing.space1) {
                     Text("View Plan")
-                        .font(.callout.weight(.semibold))
+                        .font(Theme.Font.button)
                     Image(systemName: "chevron.right")
-                        .font(.caption)
+                        .font(.system(.caption))
                 }
                 .foregroundColor(Theme.interactivePrimary)
             }
@@ -220,26 +206,25 @@ struct MealPlanDashboardCard: View {
                 .overlay(Theme.strokeSubtle)
 
             Text("Prep Ahead")
-                .font(.caption)
-                .fontWeight(.semibold)
+                .font(Theme.Font.badge)
                 .foregroundColor(Theme.warning)
 
             ForEach(prepAheadMeals) { entry in
                 HStack(spacing: Theme.Spacing.space3) {
                     Image(systemName: "clock.arrow.circlepath")
-                        .font(.caption)
+                        .font(.system(.caption))
                         .foregroundColor(Theme.warning)
                         .frame(width: 24)
 
                     Text(entry.mealName ?? "\u{2014}")
-                        .font(.subheadline)
+                        .font(Theme.Font.subheadline)
                         .foregroundColor(Theme.textPrimary)
                         .lineLimit(2)
 
                     Spacer()
 
                     Text(dayNames[entry.dayIndex])
-                        .font(.caption2)
+                        .font(Theme.Font.caption)
                         .foregroundColor(Theme.textSecondary)
                 }
             }
@@ -278,7 +263,7 @@ struct MealPlanDashboardCard: View {
         onTap: {}
     )
     .padding()
-    .background(AuroraBackground().ignoresSafeArea())
+    .background(AppBackground().ignoresSafeArea())
     .preferredColorScheme(.light)
 }
 
@@ -289,7 +274,7 @@ struct MealPlanDashboardCard: View {
         onTap: {}
     )
     .padding()
-    .background(AuroraBackground().ignoresSafeArea())
+    .background(AppBackground().ignoresSafeArea())
     .preferredColorScheme(.light)
 }
 
@@ -300,6 +285,6 @@ struct MealPlanDashboardCard: View {
         onTap: {}
     )
     .padding()
-    .background(AuroraBackground().ignoresSafeArea())
+    .background(AppBackground().ignoresSafeArea())
     .preferredColorScheme(.light)
 }

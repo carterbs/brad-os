@@ -12,16 +12,16 @@ struct ErrorStateView: View {
                 .foregroundColor(Theme.destructive)
 
             Text("Something went wrong")
-                .font(.system(size: 20, weight: .semibold))
+                .font(Theme.Font.section)
                 .foregroundColor(Theme.textPrimary)
 
             Text(message)
-                .font(.callout)
+                .font(Theme.Font.callout)
                 .foregroundColor(Theme.textSecondary)
                 .multilineTextAlignment(.center)
 
             Button("Try Again", action: retryAction)
-                .buttonStyle(GlassPrimaryButtonStyle())
+                .buttonStyle(PrimaryButtonStyle())
                 .padding(.top, Theme.Spacing.space2)
         }
         .padding(Theme.Spacing.space7)
@@ -31,6 +31,6 @@ struct ErrorStateView: View {
 #Preview {
     ErrorStateView(message: "Failed to load calendar data") {}
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(AuroraBackground().ignoresSafeArea())
-        .preferredColorScheme(.dark)
+        .background(AppBackground().ignoresSafeArea())
+        .preferredColorScheme(.light)
 }

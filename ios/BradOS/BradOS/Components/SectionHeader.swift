@@ -9,7 +9,7 @@ struct SectionHeader: View {
     var body: some View {
         HStack {
             Text(title)
-                .font(.system(size: 22, weight: .semibold))
+                .font(Theme.Font.section)
                 .foregroundColor(Theme.textPrimary)
 
             Spacer()
@@ -17,7 +17,7 @@ struct SectionHeader: View {
             if let actionTitle = actionTitle, let action = action {
                 Button(action: action) {
                     Text(actionTitle)
-                        .font(.callout.weight(.semibold))
+                        .font(Theme.Font.button)
                         .foregroundColor(Theme.interactivePrimary)
                 }
             }
@@ -31,6 +31,6 @@ struct SectionHeader: View {
         SectionHeader(title: "Plans", actionTitle: "See All") {}
     }
     .padding(Theme.Spacing.space5)
-    .background(AuroraBackground().ignoresSafeArea())
-    .preferredColorScheme(.dark)
+    .background(AppBackground().ignoresSafeArea())
+    .preferredColorScheme(.light)
 }

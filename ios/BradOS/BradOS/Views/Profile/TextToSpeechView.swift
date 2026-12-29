@@ -20,7 +20,7 @@ struct TextToSpeechView: View {
             }
             .padding(Theme.Spacing.space5)
         }
-        .background(AuroraBackground().ignoresSafeArea())
+        .background(AppBackground().ignoresSafeArea())
         .navigationTitle("Text to Speech")
         .navigationBarTitleDisplayMode(.large)
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -36,22 +36,20 @@ struct TextToSpeechView: View {
             ZStack(alignment: .topLeading) {
                 TextEditor(text: $viewModel.text)
                     .scrollContentBackground(.hidden)
-                    .font(.body)
+                    .font(Theme.Font.body)
                     .foregroundColor(Theme.textPrimary)
                     .frame(minHeight: 160)
-                    .padding(Theme.Spacing.space3)
                     .disabled(viewModel.state != .idle)
 
                 if viewModel.text.isEmpty {
                     Text("Enter text to speak aloud...")
-                        .font(.body)
+                        .font(Theme.Font.body)
                         .foregroundColor(Theme.textTertiary)
                         .padding(Theme.Spacing.space3)
-                        .padding(.top, 8)
-                        .padding(.leading, 4)
                         .allowsHitTesting(false)
                 }
             }
+            .stereoField()
             .daymarkSection()
         }
     }
@@ -83,9 +81,8 @@ struct TextToSpeechView: View {
                 }
                 .frame(maxWidth: .infinity)
             }
-            .buttonStyle(GlassPrimaryButtonStyle())
+            .buttonStyle(PrimaryButtonStyle())
             .disabled(!viewModel.canPlay)
-            .opacity(viewModel.canPlay ? 1.0 : 0.5)
 
         case .generating:
             Button {} label: {
@@ -96,7 +93,7 @@ struct TextToSpeechView: View {
                 }
                 .frame(maxWidth: .infinity)
             }
-            .buttonStyle(GlassSecondaryButtonStyle())
+            .buttonStyle(SecondaryButtonStyle())
             .disabled(true)
 
         case .playing:
@@ -109,7 +106,7 @@ struct TextToSpeechView: View {
                 }
                 .frame(maxWidth: .infinity)
             }
-            .buttonStyle(GlassSecondaryButtonStyle())
+            .buttonStyle(SecondaryButtonStyle())
         }
     }
 
@@ -122,7 +119,7 @@ struct TextToSpeechView: View {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundColor(Theme.destructive)
                 Text(error)
-                    .font(.subheadline)
+                    .font(Theme.Font.subheadline)
                     .foregroundColor(Theme.textSecondary)
                     .multilineTextAlignment(.leading)
                 Spacer()
@@ -144,10 +141,10 @@ struct TextToSpeechView: View {
                 Toggle(isOn: $duckingHarness.forceDucking) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Force Ducking")
-                            .font(.subheadline)
+                            .font(Theme.Font.subheadline)
                             .foregroundColor(Theme.textPrimary)
                         Text("Exercises ducking code path without external audio")
-                            .font(.caption2)
+                            .font(Theme.Font.caption)
                             .foregroundColor(Theme.textTertiary)
                     }
                 }
@@ -157,15 +154,15 @@ struct TextToSpeechView: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Playback Delay")
-                            .font(.subheadline)
+                            .font(Theme.Font.subheadline)
                             .foregroundColor(Theme.textPrimary)
                         Text("Lock screen after tapping Play to test background audio")
-                            .font(.caption2)
+                            .font(Theme.Font.caption)
                             .foregroundColor(Theme.textTertiary)
                     }
                     Spacer()
                     Stepper("\(duckingHarness.playbackDelay)s", value: $duckingHarness.playbackDelay, in: 0...30, step: 5)
-                        .font(.subheadline.monospacedDigit())
+                        .font(Theme.Font.entry)
                         .foregroundColor(Theme.textPrimary)
                         .fixedSize()
                 }
@@ -173,7 +170,7 @@ struct TextToSpeechView: View {
                 // Current session state
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Audio Session State")
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                         .fontWeight(.medium)
                         .foregroundColor(Theme.textSecondary)
 
@@ -182,7 +179,7 @@ struct TextToSpeechView: View {
                             .fill(duckingHarness.isOtherAudioPlaying ? Theme.success : Theme.textTertiary)
                             .frame(width: 8, height: 8)
                         Text("isOtherAudioPlaying: \(duckingHarness.isOtherAudioPlaying ? "Yes" : "No")")
-                            .font(.caption)
+                            .font(Theme.Font.caption)
                             .foregroundColor(Theme.textSecondary)
                     }
 
@@ -191,7 +188,7 @@ struct TextToSpeechView: View {
                             .fill(duckingHarness.silencedHint ? Theme.success : Theme.textTertiary)
                             .frame(width: 8, height: 8)
                         Text("secondaryAudioSilencedHint: \(duckingHarness.silencedHint ? "Yes" : "No")")
-                            .font(.caption)
+                            .font(Theme.Font.caption)
                             .foregroundColor(Theme.textSecondary)
                     }
 
@@ -200,18 +197,18 @@ struct TextToSpeechView: View {
                             .fill(duckingHarness.forceDucking ? Theme.warning : Theme.textTertiary)
                             .frame(width: 8, height: 8)
                         Text("Force Ducking: \(duckingHarness.forceDucking ? "ON" : "OFF")")
-                            .font(.caption)
+                            .font(Theme.Font.caption)
                             .foregroundColor(Theme.textSecondary)
                     }
                 }
 
-                Divider().overlay(Theme.textTertiary.opacity(0.3))
+                Divider().overlay(Theme.divider)
 
                 // Event log
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Text("Event Log")
-                            .font(.caption)
+                            .font(Theme.Font.caption)
                             .fontWeight(.medium)
                             .foregroundColor(Theme.textSecondary)
                         Spacer()
@@ -219,23 +216,23 @@ struct TextToSpeechView: View {
                             Button("Clear") {
                                 duckingHarness.events.removeAll()
                             }
-                            .font(.caption2)
+                            .font(Theme.Font.caption)
                             .foregroundColor(Theme.interactivePrimary)
                         }
                     }
 
                     if duckingHarness.events.isEmpty {
                         Text("Tap Play to see ducking lifecycle events...")
-                            .font(.caption2)
+                            .font(Theme.Font.caption)
                             .foregroundColor(Theme.textTertiary)
                             .italic()
                     } else {
                         ForEach(Array(duckingHarness.events.enumerated()), id: \.offset) { _, event in
                             HStack(alignment: .top, spacing: 6) {
                                 Text(event.icon)
-                                    .font(.caption2)
+                                    .font(Theme.Font.caption)
                                 Text("[\(event.formattedTime)] \(event.message)")
-                                    .font(.system(size: 11, design: .monospaced))
+                                    .font(Theme.Font.caption)
                                     .foregroundColor(Theme.textSecondary)
                             }
                         }
@@ -306,5 +303,5 @@ final class DuckingTestHarness: ObservableObject {
     NavigationStack {
         TextToSpeechView()
     }
-    .preferredColorScheme(.dark)
+    .preferredColorScheme(.light)
 }

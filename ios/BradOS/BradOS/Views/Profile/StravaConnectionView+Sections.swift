@@ -16,16 +16,16 @@ extension StravaConnectionView {
                 HStack(spacing: Theme.Spacing.space4) {
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundStyle(Theme.success)
-                        .font(.title2)
+                        .font(Theme.Font.title2)
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Strava Connected")
-                            .font(.headline)
+                            .font(Theme.Font.headline)
                             .foregroundColor(Theme.textPrimary)
 
                         if let athleteId = stravaAuth.athleteId {
                             Text("Athlete ID: \(athleteId)")
-                                .font(.caption)
+                                .font(Theme.Font.caption)
                                 .foregroundStyle(Theme.textSecondary)
                         }
                     }
@@ -76,7 +76,7 @@ extension StravaConnectionView {
                             Image(systemName: "exclamationmark.circle.fill")
                                 .foregroundStyle(Theme.destructive)
                             Text(error)
-                                .font(.caption)
+                                .font(Theme.Font.caption)
                                 .foregroundStyle(Theme.destructive)
                                 .accessibilityIdentifier("strava.syncError")
                             Spacer(minLength: 0)
@@ -88,20 +88,20 @@ extension StravaConnectionView {
                         Divider()
                             .background(Theme.strokeSubtle)
                         Text("No cycling history was found in Strava.")
-                            .font(.caption)
+                            .font(Theme.Font.caption)
                             .foregroundStyle(Theme.textSecondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(Theme.Spacing.space4)
                     }
                 } else if syncStatusRefreshFailed {
                     Text("Sync status couldn't be refreshed.")
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                         .foregroundStyle(Theme.textSecondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(Theme.Spacing.space4)
                 } else {
                     Text("Loading sync status…")
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                         .foregroundStyle(Theme.textSecondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(Theme.Spacing.space4)
@@ -125,7 +125,7 @@ extension StravaConnectionView {
 
                 HStack {
                     Text("New rides automatically sync to BradOS and appear in your cycling history.")
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                         .foregroundStyle(Theme.textSecondary)
                     Spacer()
                 }
@@ -174,7 +174,7 @@ extension StravaConnectionView {
                         Image(systemName: "checkmark.circle.fill")
                             .foregroundStyle(Theme.success)
                         Text(result.message)
-                            .font(.caption)
+                            .font(Theme.Font.caption)
                             .foregroundStyle(Theme.textSecondary)
                         Spacer()
                     }
@@ -189,7 +189,7 @@ extension StravaConnectionView {
                         Image(systemName: "exclamationmark.circle.fill")
                             .foregroundStyle(Theme.destructive)
                         Text(error)
-                            .font(.caption)
+                            .font(Theme.Font.caption)
                             .foregroundStyle(Theme.destructive)
                         Spacer()
                     }
@@ -215,7 +215,7 @@ extension StravaConnectionView {
                 .foregroundStyle(Theme.textSecondary)
                 .accessibilityIdentifier(accessibilityIdentifier)
         }
-        .font(.subheadline)
+        .font(Theme.Font.subheadline)
         .padding(Theme.Spacing.space4)
     }
 
@@ -247,7 +247,7 @@ extension StravaConnectionView {
                 // Strava Logo placeholder
                 Image(systemName: "figure.outdoor.cycle")
                     .font(.system(size: 48))
-                    .foregroundColor(Color.orange)
+                    .foregroundColor(Theme.cycling)
 
                 Text("Connect Strava to import rides and automatically sync new activities.")
                     .multilineTextAlignment(.center)
@@ -263,11 +263,8 @@ extension StravaConnectionView {
                         Text("Connect with Strava")
                     }
                     .frame(maxWidth: .infinity)
-                    .padding()
-                    .background(Color.orange)
-                    .foregroundStyle(.white)
-                    .cornerRadius(Theme.CornerRadius.md)
                 }
+                .buttonStyle(PrimaryButtonStyle())
                 .disabled(stravaAuth.isLoading)
                 .opacity(stravaAuth.isLoading ? 0.5 : 1.0)
 
@@ -278,7 +275,7 @@ extension StravaConnectionView {
 
                 if let error = stravaAuth.error {
                     Text(error)
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                         .foregroundColor(Theme.destructive)
                         .multilineTextAlignment(.center)
                 }

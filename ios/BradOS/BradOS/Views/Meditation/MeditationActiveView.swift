@@ -127,15 +127,14 @@ struct MeditationActiveView: View {
     var timerSection: some View {
         VStack(spacing: Theme.Spacing.space2) {
             Text(formattedTime)
-                .font(.system(size: 34, weight: .bold, design: .rounded))
-                .monospacedDigit()
+                .font(Theme.Font.timer)
                 .foregroundColor(Theme.textPrimary)
                 .minimumScaleFactor(0.5)
                 .lineLimit(1)
                 .accessibilityLabel("\(displayedTimeRemaining / 60) minutes and \(displayedTimeRemaining % 60) seconds remaining")
 
             Text("remaining")
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .foregroundColor(Theme.textSecondary)
                 .accessibilityHidden(true)
         }
@@ -172,7 +171,6 @@ struct MeditationActiveView: View {
                 .fill(Theme.meditation)
                 .frame(width: 20, height: 20)
         }
-        .auroraGlow(Theme.meditation)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Breathing circle")
         .accessibilityValue(breathingPhase.accessibilityLabel)
@@ -196,7 +194,7 @@ struct MeditationActiveView: View {
     var phaseSection: some View {
         VStack(spacing: Theme.Spacing.space2) {
             Text(breathingPhase.rawValue)
-                .font(.title2)
+                .font(Theme.Font.title2)
                 .fontWeight(.medium)
                 .foregroundColor(Theme.meditation)
                 .accessibilityLabel(breathingPhase.accessibilityLabel)
@@ -209,7 +207,7 @@ struct MeditationActiveView: View {
 
             if isPaused {
                 Text("PAUSED")
-                    .font(.headline)
+                    .font(Theme.Font.headline)
                     .foregroundColor(Theme.warning)
                     .accessibilityLabel("Session paused")
             }
@@ -233,23 +231,23 @@ struct MeditationActiveView: View {
             Button(action: endSession) {
                 VStack {
                     Image(systemName: "stop.fill")
-                        .font(.title2)
+                        .font(.system(.title2))
                     Text("End")
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                 }
                 .foregroundColor(Theme.textSecondary)
             }
-            .buttonStyle(GlassCircleButtonStyle())
+            .buttonStyle(StereoCircleButtonStyle())
             .accessibilityLabel("End session early")
             .accessibilityHint("Shows confirmation before ending")
 
             // Pause/Resume button
             Button(action: togglePauseWithHaptic) {
                 Image(systemName: isPaused ? "play.fill" : "pause.fill")
-                    .font(.title)
+                    .font(.system(.title))
                     .foregroundColor(Theme.textOnAccent)
             }
-            .buttonStyle(GlassPrimaryCircleButtonStyle(color: Theme.meditation))
+            .buttonStyle(StereoPrimaryCircleButtonStyle(color: Theme.meditation))
             .accessibilityLabel(isPaused ? "Resume session" : "Pause session")
 
             // Placeholder for symmetry

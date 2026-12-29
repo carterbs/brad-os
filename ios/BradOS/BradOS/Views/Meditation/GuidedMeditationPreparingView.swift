@@ -19,7 +19,7 @@ struct GuidedMeditationPreparingView: View {
                 .symbolEffect(.variableColor.iterative, isActive: error == nil)
 
             Text(script.title)
-                .font(.title2)
+                .font(Theme.Font.title2)
                 .fontWeight(.bold)
                 .foregroundColor(Theme.textPrimary)
                 .multilineTextAlignment(.center)
@@ -28,10 +28,10 @@ struct GuidedMeditationPreparingView: View {
                 // Error state
                 VStack(spacing: Theme.Spacing.space4) {
                     Text("Preparation failed")
-                        .font(.headline)
+                        .font(Theme.Font.headline)
                         .foregroundColor(Theme.warning)
                     Text(error.localizedDescription)
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                         .foregroundColor(Theme.textSecondary)
                         .multilineTextAlignment(.center)
 
@@ -45,7 +45,7 @@ struct GuidedMeditationPreparingView: View {
                 // Progress state
                 VStack(spacing: Theme.Spacing.space4) {
                     Text("Preparing meditation...")
-                        .font(.subheadline)
+                        .font(Theme.Font.subheadline)
                         .foregroundColor(Theme.textSecondary)
 
                     ProgressView(value: service.preparationProgress)
@@ -53,7 +53,7 @@ struct GuidedMeditationPreparingView: View {
                         .padding(.horizontal, Theme.Spacing.space8)
 
                     Text("\(Int(service.preparationProgress * 100))%")
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                         .foregroundColor(Theme.textSecondary)
                         .monospacedDigit()
                 }

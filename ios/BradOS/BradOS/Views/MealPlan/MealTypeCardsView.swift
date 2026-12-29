@@ -5,6 +5,17 @@ import BradOSCore
 struct MealTypeCardsView: View {
     let mealType: MealType
     @ObservedObject var viewModel: MealPlanViewModel
+    private let accessibilityFooter: AnyView?
+
+    init(
+        mealType: MealType,
+        viewModel: MealPlanViewModel,
+        accessibilityFooter: AnyView? = nil
+    ) {
+        self.mealType = mealType
+        self._viewModel = ObservedObject(wrappedValue: viewModel)
+        self.accessibilityFooter = accessibilityFooter
+    }
 
     var body: some View {
         List {
@@ -17,6 +28,18 @@ struct MealTypeCardsView: View {
                 ForEach(viewModel.entriesForMealType(mealType)) { entry in
                     mealRow(entry)
                 }
+            }
+
+            if let accessibilityFooter {
+                accessibilityFooter
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(
+                        top: Theme.Spacing.space3,
+                        leading: 0,
+                        bottom: 0,
+                        trailing: 0
+                    ))
             }
         }
         .listStyle(.plain)
@@ -33,7 +56,7 @@ struct MealTypeCardsView: View {
                 }
             } header: {
                 Text(title)
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .fontWeight(.semibold)
                     .foregroundColor(Theme.textSecondary)
                     .textCase(nil)
@@ -67,6 +90,6 @@ struct MealTypeCardsView: View {
 
 #Preview("Breakfast Tab") {
     MealTypeCardsView(mealType: .breakfast, viewModel: .preview)
-        .background(AuroraBackground().ignoresSafeArea())
-        .preferredColorScheme(.dark)
+        .background(AppBackground().ignoresSafeArea())
+        .preferredColorScheme(.light)
 }

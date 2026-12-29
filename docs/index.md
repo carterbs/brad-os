@@ -22,6 +22,13 @@
 | [progressive-overload.md](guides/progressive-overload.md) | Business logic for workout progression, data architecture |
 | [debug-telemetry.md](guides/debug-telemetry.md) | OpenTelemetry traces and logs for structured iOS debugging |
 
+## Design
+
+| Doc | Summary |
+|-----|---------|
+| [stereo.md](design/stereo.md) | Canonical iPhone visual system, implementation map, and accessibility rules |
+| [stereo.tokens.json](design/stereo.tokens.json) | Stereo sRGB, typography, spacing, geometry, and contrast source of truth |
+
 ## Operations
 
 | Runbook | Summary |

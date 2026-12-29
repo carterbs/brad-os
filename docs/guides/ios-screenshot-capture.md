@@ -1,6 +1,6 @@
 # Native iOS screenshot capture
 
-This guide refreshes the README gallery from the native SwiftUI app. Use a disposable simulator and the local loopback API with synthetic data; never point captures at shared development Firestore or a hosted API. Keep the captured screens in the app's existing visual style.
+The current iPhone appearance is [Stereo](../design/stereo.md). The reviewed baseline notes below record an earlier Daymark capture and are retained as history; do not treat those pass names or the former gallery images as current. Use a disposable simulator and the local loopback API with synthetic data; never point captures at shared development Firestore or a hosted API. Recapture in the current Stereo light appearance.
 
 ## Reviewed baseline and screen decisions
 
@@ -28,7 +28,7 @@ session="synthetic-capture-$(date -u +%Y%m%d%H%M%S)"
 npm run qa:start -- --id "$session" --device "iPhone 17 Pro"
 ```
 
-Read only the API port and simulator UDID from the new session's state file. The published PNGs are 552 × 1200; normalize the iPhone 17 Pro simulator capture to that size for consistent gallery dimensions. This refresh was inspected in the disposable Xcode 26.5 / iOS 26.5 simulator run.
+Read only the API port and simulator UDID from the new session's state file. Capture outputs are 552 × 1200; normalize the iPhone 17 Pro simulator capture to that size for consistent gallery dimensions.
 
 Read only the API port from that session's generated state file, then seed the local emulator. Do not print or copy the rest of the session state:
 
@@ -122,7 +122,7 @@ npm run qa:stop -- --id "$session" --shutdown-simulator
 
 ## Review checklist
 
-- The gallery references only tracked, populated screenshots and the capture guide.
+- When restoring the README gallery, reference only tracked, populated Stereo screenshots and the capture guide.
 - Each PNG is a native simulator capture at the same recorded dimensions; no device, account, or real health data appears in visible content or metadata.
-- The Health, Meals, Lifting, Stretching, and Profile images show their named loaded states. No stale Today Coach or superseded Daymark image is published.
+- The Health, Meals, Lifting, Stretching, and Profile captures show their named loaded states in the current Stereo appearance. No stale Today Coach or pre-Stereo Daymark image is presented as current.
 - The simulator runtime, capture SHA, screen decisions, and any date-dependent output differences are recorded above or in the task commit evidence.

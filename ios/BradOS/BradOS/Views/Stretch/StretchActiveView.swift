@@ -40,7 +40,7 @@ struct StretchActiveView: View {
     private var progressSection: some View {
         VStack(spacing: Theme.Spacing.space2) {
             Text("Stretch \(sessionManager.currentStretchIndex + 1) of \(sessionManager.totalStretches)")
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
 
             // Progress dots
@@ -91,17 +91,17 @@ struct StretchActiveView: View {
             }
 
             Text(stretch.name)
-                .font(.title2)
+                .font(Theme.Font.title2)
                 .fontWeight(.bold)
                 .foregroundColor(Theme.textPrimary)
                 .multilineTextAlignment(.center)
 
             Text(region.displayName)
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.stretch)
 
             Text(stretch.description)
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .foregroundColor(Theme.textSecondary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
@@ -157,18 +157,17 @@ struct StretchActiveView: View {
     private func segmentPill(number: Int, label: String, isActive: Bool) -> some View {
         VStack(spacing: 4) {
             Text("Segment \(number)")
-                .font(.caption2)
+                .font(Theme.Font.caption)
                 .foregroundColor(isActive ? Theme.stretch : Theme.textSecondary)
 
             Text(label)
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .fontWeight(isActive ? .semibold : .regular)
                 .foregroundColor(isActive ? Theme.textPrimary : Theme.textSecondary)
         }
         .padding(.horizontal, Theme.Spacing.space4)
         .padding(.vertical, Theme.Spacing.space2)
-        .background(Theme.Background.surface)
-        .background(isActive ? Theme.stretch.opacity(0.2) : Color.clear)
+        .background(isActive ? Theme.Background.panel : Theme.Background.surface)
         .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous)
@@ -182,15 +181,13 @@ struct StretchActiveView: View {
     private var timerSection: some View {
         VStack(spacing: Theme.Spacing.space2) {
             Text(formattedTime)
-                .font(.system(size: 34, weight: .bold, design: .rounded))
+                .font(Theme.Font.timer)
                 .foregroundColor(Theme.textPrimary)
-                .monospacedDigit()
-                .auroraGlow(Theme.stretch)
                 .accessibilityLabel(timerAccessibilityLabel)
 
             if sessionManager.status == .paused {
                 Text("PAUSED")
-                    .font(.headline)
+                    .font(Theme.Font.headline)
                     .foregroundColor(Theme.warning)
             }
 
@@ -235,11 +232,11 @@ struct StretchActiveView: View {
                     action: { sessionManager.skipSegment() },
                     label: {
                         Image(systemName: "forward.fill")
-                            .font(.title3)
+                            .font(.system(.title3))
                             .foregroundColor(Theme.textSecondary)
                     }
                 )
-                .buttonStyle(GlassCircleButtonStyle(size: 56))
+                .buttonStyle(StereoCircleButtonStyle(size: 56))
                 .accessibilityLabel("Skip Segment")
                 .accessibilityHint("Skip to the next segment of this stretch")
 
@@ -257,12 +254,12 @@ struct StretchActiveView: View {
                             systemName: sessionManager.status == .paused
                                 ? "play.fill" : "pause.fill"
                         )
-                        .font(.title)
+                        .font(Theme.Font.title)
                         .foregroundColor(Theme.textOnAccent)
                     }
                 )
                 .buttonStyle(
-                    GlassPrimaryCircleButtonStyle(size: 80, color: Theme.stretch)
+                    StereoPrimaryCircleButtonStyle(size: 80, color: Theme.stretch)
                 )
                 .accessibilityLabel(
                     sessionManager.status == .paused ? "Resume" : "Pause"
@@ -278,11 +275,11 @@ struct StretchActiveView: View {
                     action: onCancel,
                     label: {
                         Image(systemName: "stop.fill")
-                            .font(.title3)
+                            .font(.system(.title3))
                             .foregroundColor(Theme.textSecondary)
                     }
                 )
-                .buttonStyle(GlassCircleButtonStyle(size: 56))
+                .buttonStyle(StereoCircleButtonStyle(size: 56))
                 .accessibilityLabel("End Session")
                 .accessibilityHint("End the stretching session early")
             }
@@ -293,13 +290,13 @@ struct StretchActiveView: View {
                 label: {
                     HStack(spacing: Theme.Spacing.space2) {
                         Image(systemName: "speaker.wave.2.fill")
-                            .font(.subheadline)
+                            .font(.system(.subheadline))
                         Text("Play Instructions")
-                            .font(.subheadline)
+                            .font(Theme.Font.subheadline)
                     }
                 }
             )
-            .buttonStyle(GlassSecondaryButtonStyle())
+            .buttonStyle(SecondaryButtonStyle())
             .accessibilityLabel("Play Instructions")
             .accessibilityHint("Play the full narration for this stretch")
 
@@ -308,10 +305,10 @@ struct StretchActiveView: View {
                 action: { sessionManager.skipStretch() },
                 label: {
                     Text("Skip Entire Stretch")
-                        .font(.subheadline)
+                        .font(Theme.Font.subheadline)
                 }
             )
-            .buttonStyle(GlassSecondaryButtonStyle())
+            .buttonStyle(SecondaryButtonStyle())
             .accessibilityLabel("Skip Entire Stretch")
             .accessibilityHint(
                 "Skip both segments of this stretch and move to the next one"

@@ -127,10 +127,10 @@ struct ReadinessCard: View {
 
     private var loadingState: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
-            cardHeader(iconColor: Theme.textSecondary)
+            cardHeader
 
             Text("Loading recovery data...")
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
         }
         .daymarkSection()
@@ -140,10 +140,10 @@ struct ReadinessCard: View {
 
     private var setupNeededState: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
-            cardHeader(iconColor: Theme.textSecondary)
+            cardHeader
 
             Text("Health access setup is needed before recovery can sync.")
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
 
             HStack {
@@ -153,7 +153,7 @@ struct ReadinessCard: View {
                         try? await healthKit.requestAuthorization()
                     }
                 }
-                .font(.callout.weight(.semibold))
+                .font(Theme.Font.button)
                 .foregroundColor(Theme.interactivePrimary)
             }
         }
@@ -162,10 +162,10 @@ struct ReadinessCard: View {
 
     private var unavailableState: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
-            cardHeader(iconColor: Theme.textSecondary)
+            cardHeader
 
             Text("Health data is unavailable on this device. Saved recovery values remain available when present.")
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -174,10 +174,10 @@ struct ReadinessCard: View {
 
     private var failedState: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
-            cardHeader(iconColor: Theme.warning)
+            cardHeader
 
             Text("Recovery data couldn't be loaded. Try again later.")
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
 
             if let localIssue = recoveryLocalIssue {
@@ -191,10 +191,10 @@ struct ReadinessCard: View {
 
     private var noDataState: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
-            cardHeader(iconColor: Theme.textSecondary)
+            cardHeader
 
             Text("No recovery data is currently available. Health may not have visible HRV or resting heart rate samples for today.")
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -212,10 +212,8 @@ struct ReadinessCard: View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
             // Header with state badge
             HStack {
-                cardHeaderIcon(color: stateColor(recovery.state))
                 Text("Recovery")
-                    .font(.title3)
-                    .fontWeight(.semibold)
+                    .font(Theme.Font.section)
                     .foregroundColor(Theme.textPrimary)
                 Spacer()
                 stateBadge(recovery.state)
@@ -228,10 +226,13 @@ struct ReadinessCard: View {
             recoveryMetrics(recovery)
 
             if loadStatus == .failed {
-                statusNotice("Recovery values are shown from the last successful load; the latest refresh failed.")
+                statusNotice(
+                    "Recovery values are shown from the last successful load; the latest refresh failed.",
+                    onPanel: true
+                )
             }
             if let localIssue = recoveryLocalIssue {
-                statusNotice(localIssue)
+                statusNotice(localIssue, onPanel: true)
             }
 
             // Action link
@@ -239,33 +240,33 @@ struct ReadinessCard: View {
                 Spacer()
                 HStack(spacing: Theme.Spacing.space1) {
                     Text("View Details")
-                        .font(.callout.weight(.semibold))
+                        .font(Theme.Font.button)
                     Image(systemName: "chevron.right")
-                        .font(.caption)
+                        .font(.system(.caption))
                 }
-                .foregroundColor(stateColor(recovery.state))
+                .foregroundColor(Theme.interactivePrimary)
             }
         }
-        .daymarkSection()
-        .auroraGlow(stateColor(recovery.state))
+        .stereoPanel()
+        .padding(.horizontal, Theme.Dimensions.pageInset)
+        .padding(.vertical, Theme.Spacing.space3)
     }
 
-    private func statusNotice(_ message: String) -> some View {
+    private func statusNotice(_ message: String, onPanel: Bool = false) -> some View {
         Text(message)
-            .font(.caption)
-            .foregroundColor(Theme.textSecondary)
+            .font(Theme.Font.caption)
+            .foregroundColor(onPanel ? Theme.onPanel : Theme.textSecondary)
             .fixedSize(horizontal: false, vertical: true)
     }
 
     private func recoveryScore(_ recovery: RecoveryData) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.space2) {
             Text("\(recovery.score)")
-                .font(.system(size: 48, weight: .bold))
-                .monospacedDigit()
+                .font(Theme.Font.score)
                 .foregroundColor(stateColor(recovery.state))
             Text("/100")
-                .font(.title3)
-                .foregroundColor(Theme.textSecondary)
+                .font(Theme.Font.detail)
+                .foregroundColor(Theme.onPanel)
         }
     }
 
@@ -298,24 +299,13 @@ struct ReadinessCard: View {
 
     // MARK: - Card Header
 
-    private func cardHeader(iconColor: Color) -> some View {
+    private var cardHeader: some View {
         HStack {
-            cardHeaderIcon(color: iconColor)
             Text("Recovery")
-                .font(.title3)
-                .fontWeight(.semibold)
+                .font(Theme.Font.section)
                 .foregroundColor(Theme.textPrimary)
             Spacer()
         }
-    }
-
-    private func cardHeaderIcon(color: Color) -> some View {
-        Image(systemName: "heart.text.square.fill")
-            .font(.system(size: Theme.Typography.cardHeaderIcon))
-            .foregroundColor(color)
-            .frame(width: Theme.Dimensions.iconFrameMD, height: Theme.Dimensions.iconFrameMD)
-            .background(color.opacity(0.12))
-            .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
     }
 
     // MARK: - State Badge
@@ -327,12 +317,11 @@ struct ReadinessCard: View {
                 .fill(stateColor(state))
                 .frame(width: Theme.Dimensions.dotMD, height: Theme.Dimensions.dotMD)
             Text(state.displayName)
-                .font(.caption)
-                .fontWeight(.medium)
+                .font(Theme.Font.badge)
         }
         .padding(.horizontal, Theme.Spacing.space2)
         .padding(.vertical, Theme.Spacing.space1)
-        .background(stateColor(state).opacity(0.2))
+        .background(stateFill(state))
         .foregroundColor(stateColor(state))
         .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
     }
@@ -351,21 +340,19 @@ struct ReadinessCard: View {
         HStack(spacing: Theme.Spacing.space3) {
             Image(systemName: icon)
                 .font(.system(size: Theme.Typography.listRowIcon))
-                .foregroundColor(Theme.textSecondary)
+                .foregroundColor(Theme.onPanel)
                 .frame(width: Theme.Dimensions.iconFrameSM)
 
             Text(label)
-                .font(.subheadline)
-                .foregroundColor(Theme.textSecondary)
+                .font(Theme.Font.subheadline)
+                .foregroundColor(Theme.onPanel)
 
             Spacer()
 
             VStack(alignment: .trailing, spacing: 2) {
                 HStack(spacing: Theme.Spacing.space1) {
                     Text(value)
-                        .font(.subheadline)
-                        .fontWeight(.medium)
-                        .monospacedDigit()
+                        .font(Theme.Font.entry)
                         .foregroundColor(Theme.textPrimary)
 
                     if let trend = trend {
@@ -375,8 +362,8 @@ struct ReadinessCard: View {
 
                 if let subtitle = subtitle {
                     Text(subtitle)
-                        .font(.caption)
-                        .foregroundColor(Theme.textTertiary)
+                        .font(Theme.Font.caption)
+                        .foregroundColor(Theme.onPanel)
                 }
             }
         }
@@ -391,8 +378,7 @@ struct ReadinessCard: View {
             Image(systemName: isPositive ? "arrow.up.right" : "arrow.down.right")
                 .font(.system(size: 10, weight: .semibold))
             Text(isPercentage ? String(format: "%.0f%%", absValue) : String(format: "%.0f", absValue))
-                .font(.caption)
-                .fontWeight(.medium)
+                .font(Theme.Font.caption)
                 .monospacedDigit()
         }
         .foregroundColor(isPositive ? Theme.success : Theme.destructive)
@@ -410,6 +396,17 @@ struct ReadinessCard: View {
             return Theme.destructive
         }
     }
+
+    private func stateFill(_ state: RecoveryState) -> Color {
+        switch state {
+        case .ready:
+            return Theme.successFill
+        case .moderate:
+            return Theme.warningFill
+        case .recover:
+            return Theme.dangerFill
+        }
+    }
 }
 
 // MARK: - Previews
@@ -419,10 +416,10 @@ struct ReadinessCard: View {
 
     return ReadinessCard()
         .padding()
-        .background(AuroraBackground().ignoresSafeArea())
+        .background(AppBackground().ignoresSafeArea())
         .environmentObject(manager)
         .environmentObject(HealthKitSyncService(healthKitManager: manager))
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(.light)
 }
 
 #Preview("Not Authorized") {
@@ -430,8 +427,8 @@ struct ReadinessCard: View {
 
     return ReadinessCard()
         .padding()
-        .background(AuroraBackground().ignoresSafeArea())
+        .background(AppBackground().ignoresSafeArea())
         .environmentObject(manager)
         .environmentObject(HealthKitSyncService(healthKitManager: manager))
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(.light)
 }

@@ -30,7 +30,7 @@ struct StretchDashboardCard: View {
             cardHeader
 
             Text("Loading stretch data...")
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
         }
         .daymarkSection()
@@ -47,7 +47,7 @@ struct StretchDashboardCard: View {
 
             // Status message
             Text(status.message)
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(status.isUrgent ? Theme.warning : Theme.textSecondary)
 
             // Action link
@@ -63,21 +63,11 @@ struct StretchDashboardCard: View {
 
     private var cardHeader: some View {
         HStack {
-            cardHeaderIcon
             Text("Stretch")
-                .font(.title3)
+                .font(Theme.Font.section)
                 .foregroundColor(Theme.textPrimary)
             Spacer()
         }
-    }
-
-    private var cardHeaderIcon: some View {
-        Image(systemName: "figure.flexibility")
-            .font(.system(size: Theme.Typography.cardHeaderIcon))
-            .foregroundColor(Theme.stretch)
-            .frame(width: Theme.Dimensions.iconFrameMD, height: Theme.Dimensions.iconFrameMD)
-            .background(Theme.stretch.opacity(0.12))
-            .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
     }
 
     // MARK: - Helpers
@@ -85,9 +75,9 @@ struct StretchDashboardCard: View {
     private var actionLink: some View {
         HStack(spacing: Theme.Spacing.space1) {
             Text("Stretch Now")
-                .font(.callout.weight(.semibold))
+                .font(Theme.Font.button)
             Image(systemName: "chevron.right")
-                .font(.caption)
+                .font(.system(.caption))
         }
         .foregroundColor(Theme.stretch)
     }
@@ -129,8 +119,8 @@ struct StretchDashboardCard: View {
         onTap: {}
     )
     .padding()
-    .background(AuroraBackground().ignoresSafeArea())
-    .preferredColorScheme(.dark)
+    .background(AppBackground().ignoresSafeArea())
+    .preferredColorScheme(.light)
 }
 
 #Preview("No Sessions") {
@@ -140,8 +130,8 @@ struct StretchDashboardCard: View {
         onTap: {}
     )
     .padding()
-    .background(AuroraBackground().ignoresSafeArea())
-    .preferredColorScheme(.dark)
+    .background(AppBackground().ignoresSafeArea())
+    .preferredColorScheme(.light)
 }
 
 #Preview("Stretched Today") {
@@ -158,8 +148,8 @@ struct StretchDashboardCard: View {
         onTap: {}
     )
     .padding()
-    .background(AuroraBackground().ignoresSafeArea())
-    .preferredColorScheme(.dark)
+    .background(AppBackground().ignoresSafeArea())
+    .preferredColorScheme(.light)
 }
 
 #Preview("Stretched Yesterday") {
@@ -176,8 +166,8 @@ struct StretchDashboardCard: View {
         onTap: {}
     )
     .padding()
-    .background(AuroraBackground().ignoresSafeArea())
-    .preferredColorScheme(.dark)
+    .background(AppBackground().ignoresSafeArea())
+    .preferredColorScheme(.light)
 }
 
 #Preview("Urgent - 3+ Days") {
@@ -194,6 +184,6 @@ struct StretchDashboardCard: View {
         onTap: {}
     )
     .padding()
-    .background(AuroraBackground().ignoresSafeArea())
-    .preferredColorScheme(.dark)
+    .background(AppBackground().ignoresSafeArea())
+    .preferredColorScheme(.light)
 }

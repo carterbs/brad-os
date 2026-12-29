@@ -20,10 +20,10 @@ struct MealPlanView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                daymarkHeader
+                stereoHeader
 
                 ZStack {
-                    AuroraBackground()
+                    AppBackground()
 
                     if viewModel.isLoading {
                         loadingState
@@ -75,7 +75,7 @@ struct MealPlanView: View {
 
     // MARK: - Empty State (No Session)
 
-    private var daymarkHeader: some View {
+    private var stereoHeader: some View {
         HStack(spacing: Theme.Spacing.space3) {
             if appState.isShowingMealPlan {
                 Button {
@@ -90,7 +90,7 @@ struct MealPlanView: View {
             }
 
             Text("Meal Plan")
-                .font(.system(size: 34, weight: .bold))
+                .font(Theme.Font.screenTitle)
                 .foregroundColor(Theme.textPrimary)
 
             Spacer()
@@ -134,27 +134,27 @@ struct MealPlanView: View {
                     .frame(width: 28, height: 3)
 
                 Text("FOOD FOR THE WEEK")
-                    .font(.caption.weight(.semibold))
+                    .font(Theme.Font.badge)
                     .tracking(1.2)
                     .foregroundColor(Theme.textSecondary)
             }
 
             Text("Plan your meals")
-                .font(.system(size: 28, weight: .bold))
+                .font(Theme.Font.screenTitle)
                 .foregroundColor(Theme.textPrimary)
 
             Text(
                 "Generate a 7-day meal plan based on your saved meals. "
                 + "You can refine it with feedback before finalizing."
             )
-                .font(.body)
+                .font(Theme.Font.body)
                 .foregroundColor(Theme.textSecondary)
 
             if viewModel.hasNoSavedData {
                 Text(viewModel.isOfflineWithoutSavedData
                     ? "No saved meal plan is available on this device. Connect to check the current plan."
                     : "No saved meal plan is available on this device. Connect to check the current plan or generate one.")
-                    .font(.subheadline)
+                    .font(Theme.Font.subheadline)
                     .foregroundColor(Theme.textSecondary)
                     .accessibilityIdentifier("meal-plan-no-saved-data")
             }
@@ -175,7 +175,7 @@ struct MealPlanView: View {
 
             if let error = viewModel.error {
                 Text(error)
-                    .font(.caption)
+                    .font(Theme.Font.caption)
                     .foregroundColor(Theme.destructive)
             }
 
@@ -194,7 +194,7 @@ struct MealPlanView: View {
                 .scaleEffect(1.5)
 
             Text("Loading meal plan...")
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
         }
         .padding(Theme.Spacing.space7)
@@ -270,14 +270,14 @@ struct MealPlanView: View {
                         : "Saved week of \(formattedWeek(snapshot.weekStartDate)) · no saved plan for this week",
                     systemImage: "clock.arrow.circlepath"
                 )
-                .font(.caption.weight(.medium))
+                .font(Theme.Font.caption)
                 .foregroundColor(Theme.textSecondary)
 
                 if let error = viewModel.error {
                     Text(error == "No meal plan found"
                         ? "No current plan was returned. The saved plan is still available."
                         : "Refresh failed. The saved plan is still available.")
-                        .font(.caption)
+                        .font(Theme.Font.caption)
                         .foregroundColor(Theme.textSecondary)
                         .accessibilityLabel(error)
                 }
@@ -310,19 +310,19 @@ struct MealPlanView: View {
     private var finalizedBadge: some View {
         HStack(spacing: Theme.Spacing.space2) {
             Image(systemName: "checkmark.seal.fill")
-                .font(.caption)
-                .foregroundColor(Theme.interactivePrimary)
+                .font(.system(.caption))
+                .foregroundColor(Theme.info)
             Text("Finalized")
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .fontWeight(.medium)
                 .foregroundColor(Theme.textPrimary)
         }
         .padding(.horizontal, Theme.Spacing.space2)
         .padding(.vertical, Theme.Spacing.space1)
-        .background(Theme.interactivePrimary.opacity(0.10))
+        .background(Theme.infoFill)
         .overlay(
             RoundedRectangle(cornerRadius: Theme.CornerRadius.lg, style: .continuous)
-                .stroke(Theme.interactivePrimary.opacity(0.25), lineWidth: 1)
+                .stroke(Theme.controlEdge, lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.lg, style: .continuous))
     }
@@ -367,13 +367,13 @@ struct MealPlanView: View {
 #Preview("Meal Plan - Empty") {
     MealPlanView(apiClient: MockAPIClient.empty)
         .environmentObject(AppState())
-        .preferredColorScheme(.dark)
-        .background(AuroraBackground().ignoresSafeArea())
+        .preferredColorScheme(.light)
+        .background(AppBackground().ignoresSafeArea())
 }
 
 #Preview("Meal Plan - With Session") {
     MealPlanView(apiClient: MockAPIClient())
         .environmentObject(AppState())
-        .preferredColorScheme(.dark)
-        .background(AuroraBackground().ignoresSafeArea())
+        .preferredColorScheme(.light)
+        .background(AppBackground().ignoresSafeArea())
 }

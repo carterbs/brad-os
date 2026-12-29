@@ -22,7 +22,7 @@ struct ProfileView: View {
                 }
                 .padding(Theme.Spacing.space5)
             }
-            .background(AuroraBackground().ignoresSafeArea())
+            .background(AppBackground().ignoresSafeArea())
             .navigationTitle("Profile")
             .navigationBarTitleDisplayMode(.large)
             .toolbarBackground(.hidden, for: .navigationBar)
@@ -42,7 +42,7 @@ struct ProfileView: View {
                         title: "Strava",
                         subtitle: "Sync cycling activities.",
                         iconName: "figure.outdoor.cycle",
-                        iconColor: Color.orange
+                        iconColor: Theme.cycling
                     ) {
                         Image(systemName: "chevron.right")
                             .font(.system(size: 14, weight: .semibold))
@@ -237,7 +237,7 @@ struct ProfileView: View {
                     iconColor: Theme.textSecondary
                 ) {
                     Text("1.0.0")
-                        .font(.subheadline)
+                        .font(Theme.Font.subheadline)
                         .foregroundColor(Theme.textSecondary)
                 }
             }
@@ -262,12 +262,12 @@ struct SettingsRow<Accessory: View>: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.headline)
+                    .font(Theme.Font.headline)
                     .foregroundColor(Theme.textPrimary)
 
                 if let subtitle = subtitle {
                     Text(subtitle)
-                        .font(.subheadline)
+                        .font(Theme.Font.subheadline)
                         .foregroundColor(Theme.textSecondary)
                 }
             }
@@ -284,5 +284,5 @@ struct SettingsRow<Accessory: View>: View {
 #Preview {
     ProfileView()
         .environmentObject(LiftingLiveActivityCoordinator(reconcileOnLaunch: false))
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(.light)
 }

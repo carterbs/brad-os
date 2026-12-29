@@ -16,7 +16,7 @@ struct TodayDashboardView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                daymarkHeader
+                todayHeader
 
                 ScrollView {
                     VStack(spacing: 0) {
@@ -32,7 +32,7 @@ struct TodayDashboardView: View {
                     }
                 }
             }
-            .background(AuroraBackground().ignoresSafeArea())
+            .background(AppBackground().ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
             .refreshable {
                 // Updating Today can cancel SwiftUI's refresh task mid-request.
@@ -88,10 +88,10 @@ struct TodayDashboardView: View {
         }
     }
 
-    private var daymarkHeader: some View {
+    private var todayHeader: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space1) {
             Text("Today")
-                .font(.system(size: 34, weight: .bold))
+                .font(Theme.Font.screenTitle)
             Text(
                 MealPlanDateContext(
                     instant: viewModel.todayDate,
@@ -99,10 +99,8 @@ struct TodayDashboardView: View {
                     locale: viewModel.locale
                 ).formattedDate(template: "EEEE MMMM d")
             )
-                .font(.subheadline.weight(.semibold))
-                .textCase(.uppercase)
-                .tracking(0.8)
-                .opacity(0.88)
+                .font(Theme.Font.detail)
+                .foregroundStyle(Theme.textSecondary)
         }
         .foregroundStyle(Theme.textPrimary)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -218,7 +216,7 @@ private struct TodayActivitiesCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space3) {
             Text("Activities")
-                .font(.title3)
+                .font(Theme.Font.section)
                 .foregroundStyle(Theme.textPrimary)
             if isLoading && activities.isEmpty {
                 ProgressView()
@@ -236,7 +234,7 @@ private struct TodayActivitiesCard: View {
                         Spacer()
                         if activity.completedAt != nil {
                             Label("Completed", systemImage: "checkmark.circle")
-                                .font(.caption)
+                                .font(Theme.Font.caption)
                                 .foregroundStyle(Theme.textSecondary)
                         }
                     }

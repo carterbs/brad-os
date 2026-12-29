@@ -37,7 +37,7 @@ struct SleepHistoryView: View {
             }
             .padding(Theme.Spacing.space5)
         }
-        .background(AuroraBackground().ignoresSafeArea())
+        .background(AppBackground().ignoresSafeArea())
         .navigationTitle("Sleep History")
         .navigationBarTitleDisplayMode(.large)
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -54,7 +54,7 @@ struct SleepHistoryView: View {
             ProgressView()
                 .tint(Theme.textSecondary)
             Text("Loading sleep data...")
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundStyle(Theme.textSecondary)
         }
         .frame(maxWidth: .infinity)
@@ -71,33 +71,33 @@ struct SleepHistoryView: View {
             HStack {
                 if let entry = viewModel.currentEntry {
                     Image(systemName: "bed.double.fill")
-                        .font(.title3)
+                        .font(.system(.title3))
                         .foregroundStyle(Theme.interactiveSecondary)
                     Text(String(format: "%.1f", entry.totalHours))
-                        .font(.system(size: 34, weight: .bold, design: .rounded))
+                        .font(Theme.Font.title)
                         .monospacedDigit()
                         .foregroundStyle(Theme.textPrimary)
                     Text("hrs")
-                        .font(.subheadline)
+                        .font(Theme.Font.subheadline)
                         .foregroundStyle(Theme.textSecondary)
                     Spacer()
                     if entry.efficiency > 0 {
                         VStack(alignment: .trailing, spacing: Theme.Spacing.space1) {
                             Text(String(format: "%.0f%%", entry.efficiency))
-                                .font(.headline)
+                                .font(Theme.Font.headline)
                                 .monospacedDigit()
                                 .foregroundStyle(Theme.textPrimary)
                             Text("efficiency")
-                                .font(.caption)
+                                .font(Theme.Font.caption)
                                 .foregroundStyle(Theme.textTertiary)
                         }
                     }
                 } else {
                     Image(systemName: "bed.double.fill")
-                        .font(.title3)
+                        .font(.system(.title3))
                         .foregroundStyle(Theme.textTertiary)
                     Text("No sleep data is currently available")
-                        .font(.subheadline)
+                        .font(Theme.Font.subheadline)
                         .foregroundStyle(Theme.textSecondary)
                     Spacer()
                 }
@@ -136,10 +136,10 @@ struct SleepHistoryView: View {
                    let nearest = nearestSleepPoint(to: selectedDate) {
                     HStack(spacing: Theme.Spacing.space2) {
                         Text(nearest.date, format: .dateTime.month(.abbreviated).day())
-                            .font(.caption)
+                            .font(Theme.Font.caption)
                             .foregroundStyle(Theme.textSecondary)
                         Text(String(format: "%.1f hrs", nearest.totalHours))
-                            .font(.caption)
+                            .font(Theme.Font.caption)
                             .fontWeight(.semibold)
                             .monospacedDigit()
                             .foregroundStyle(Theme.interactiveSecondary)
@@ -187,7 +187,7 @@ struct SleepHistoryView: View {
                             x: .value("Selected", nearest.date),
                             y: .value("Sleep", nearest.value)
                         )
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Theme.Background.surface)
                         .symbolSize(20)
                     }
                 }
@@ -201,7 +201,7 @@ struct SleepHistoryView: View {
                 .chartXAxis {
                     AxisMarks(values: .stride(by: .month, count: 2)) { _ in
                         AxisValueLabel(format: .dateTime.month(.abbreviated))
-                            .font(.caption2)
+                            .font(Theme.Font.caption)
                             .foregroundStyle(Theme.textTertiary)
                     }
                 }
@@ -235,7 +235,7 @@ struct SleepHistoryView: View {
                             .fill(Theme.interactiveSecondary.opacity(0.5))
                             .frame(width: 6, height: 6)
                         Text("Daily")
-                            .font(.caption)
+                            .font(Theme.Font.caption)
                             .foregroundStyle(Theme.textTertiary)
                     }
 
@@ -244,7 +244,7 @@ struct SleepHistoryView: View {
                             .fill(Theme.interactiveSecondary)
                             .frame(width: 16, height: 2)
                         Text("7-Day Avg")
-                            .font(.caption)
+                            .font(Theme.Font.caption)
                             .foregroundStyle(Theme.textTertiary)
                     }
                 }
@@ -325,17 +325,15 @@ struct SleepHistoryView: View {
                 .font(.system(size: Theme.Typography.iconMD))
                 .foregroundStyle(color)
                 .frame(width: Theme.Dimensions.iconFrameMD, height: Theme.Dimensions.iconFrameMD)
-                .background(color.opacity(0.12))
-                .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
 
             Text(label)
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .foregroundStyle(Theme.textPrimary)
 
             Spacer()
 
             Text(value)
-                .font(.subheadline)
+                .font(Theme.Font.subheadline)
                 .fontWeight(.semibold)
                 .monospacedDigit()
                 .foregroundStyle(Theme.textSecondary)
@@ -361,10 +359,10 @@ struct SleepHistoryView: View {
     private func statusNotice(_ message: String) -> some View {
         HStack(alignment: .top, spacing: Theme.Spacing.space2) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .font(.caption)
+                .font(.system(.caption))
                 .foregroundStyle(Theme.warning)
             Text(message)
-                .font(.caption)
+                .font(Theme.Font.caption)
                 .foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -381,5 +379,5 @@ struct SleepHistoryView: View {
     }
     .environmentObject(HealthKitManager())
     .environmentObject(HealthKitSyncService(healthKitManager: HealthKitManager()))
-    .preferredColorScheme(.dark)
+    .preferredColorScheme(.light)
 }
