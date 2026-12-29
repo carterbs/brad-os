@@ -21,6 +21,7 @@ extension WorkoutManager: WCSessionDelegate {
                 #if DEBUG
                 print("[WorkoutManager] WCSession activated: \(activationState.rawValue)")
                 #endif
+                self.reconcilePresentation()
                 self.reconcileRestTimer()
                 self.reconcileWorkoutElapsedState()
                 _ = self.handleApplicationStateMessage(session.receivedApplicationContext)
@@ -110,6 +111,7 @@ extension WorkoutManager: WCSessionDelegate {
 
     nonisolated func sessionReachabilityDidChange(_ session: WCSession) {
         Task { @MainActor in
+            self.reconcilePresentation()
             self.reconcileRestTimer()
             self.reconcileWorkoutElapsedState()
             self.requestRestTimerSnapshot()
@@ -206,22 +208,8 @@ extension WorkoutManager {
 
         if let contextData = message[WCMessageKey.workoutContext] as? Data,
            let context = try? JSONDecoder().decode(WatchWorkoutContext.self, from: contextData) {
-            if let elapsedState = context.elapsedState {
-                handleWorkoutElapsedState(elapsedState)
-                guard workoutElapsedState?.workoutId == elapsedState.workoutId,
-                      workoutElapsedState?.isActive == true else {
-                    replyHandler?(["received": false])
-                    return true
-                }
-            } else if let workoutId = context.workoutId,
-                      let elapsedState = workoutElapsedState,
-                      elapsedState.workoutId != workoutId || !elapsedState.isActive {
-                replyHandler?(["received": false])
-                return true
-            }
-            workoutContext = context
-            currentExerciseIndex = findCurrentExerciseIndex(in: context)
-            replyHandler?(["received": true])
+            let accepted = acceptCurrentWorkoutContext(context)
+            replyHandler?(["received": accepted])
             return true
         }
 

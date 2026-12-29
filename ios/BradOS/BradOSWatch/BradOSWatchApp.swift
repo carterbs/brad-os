@@ -8,14 +8,14 @@ struct BradOSWatchApp: App {
 
     var body: some Scene {
         WindowGroup {
-            WorkoutView()
+            WatchRootView()
                 .environmentObject(appDelegate.workoutManager)
         }
     }
 }
 
 class AppDelegate: NSObject, WKApplicationDelegate {
-    let workoutManager = WorkoutManager()
+    let workoutManager = WorkoutManager(presentationController: WatchPresentationController())
 
     /// Called when the app launches
     func applicationDidFinishLaunching() {

@@ -18,6 +18,17 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.bradcarter.brad-os.watchkitapp</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>brados</string>
+			</array>
+		</dict>
+	</array>
 	<key>HostedTelemetryEnabled</key>
 	<string>$(BRAD_OS_HOSTED_TELEMETRY)</string>
 	<key>ITSAppUsesNonExemptEncryption</key>

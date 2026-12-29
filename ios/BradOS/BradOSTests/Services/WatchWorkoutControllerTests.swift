@@ -113,6 +113,57 @@ struct WatchWorkoutControllerTests {
         #expect(duplicate["success"] as? Bool == true)
     }
 
+    @Test func restSyncReplyIncludesCurrentMatchedWorkoutContext() throws {
+        let session = TestWatchWorkoutSession()
+        session.activationState = .activated
+        session.isReachable = true
+        let controller = WatchWorkoutController(
+            defaults: try makeDefaults(),
+            session: session,
+            watchPresentation: WatchWorkoutPresentationBridge(scopeTokenProvider: { "scope-1" })
+        )
+        var workout = makeWorkout()
+        workout.exercises = [exercise(id: "bench", status: .pending)]
+
+        controller.sendWorkoutContext(from: workout)
+        let reply = controller.makeRestTimerSyncReply()
+
+        let stateData = try #require(reply[WCMessageKey.applicationState] as? Data)
+        let state = try JSONDecoder().decode(WorkoutApplicationContext.self, from: stateData)
+        #expect(state.workoutElapsedState?.workoutId == workout.id)
+        #expect(state.watchActiveSnapshot?.workoutId == workout.id)
+
+        let contextData = try #require(reply[WCMessageKey.workoutContext] as? Data)
+        let context = try JSONDecoder().decode(WatchWorkoutContext.self, from: contextData)
+        #expect(context.workoutId == workout.id)
+        #expect(context.exercises.first?.sets.first?.setId == "bench-set")
+        #expect(context.exercises.first?.sets.first?.status == "pending")
+        #expect(session.applicationContext[WCMessageKey.workoutContext] == nil)
+    }
+
+    @Test func restSyncReplyOmitsContextAfterWorkoutEnds() throws {
+        let session = TestWatchWorkoutSession()
+        session.activationState = .activated
+        let controller = WatchWorkoutController(
+            defaults: try makeDefaults(),
+            session: session,
+            watchPresentation: WatchWorkoutPresentationBridge(scopeTokenProvider: { "scope-1" })
+        )
+        var workout = makeWorkout()
+        workout.exercises = [exercise(id: "bench", status: .pending)]
+        controller.sendWorkoutContext(from: workout)
+        workout.status = .completed
+
+        controller.sendWorkoutElapsedState(from: workout)
+        let reply = controller.makeRestTimerSyncReply()
+
+        let stateData = try #require(reply[WCMessageKey.applicationState] as? Data)
+        let state = try JSONDecoder().decode(WorkoutApplicationContext.self, from: stateData)
+        #expect(state.workoutElapsedState?.status == .ended)
+        #expect(state.watchActiveSnapshot?.status == .ended)
+        #expect(reply[WCMessageKey.workoutContext] == nil)
+    }
+
     private func exercise(id: String, status: SetStatus) -> WorkoutExercise {
         let set = WorkoutSet(
             id: "\(id)-set",
