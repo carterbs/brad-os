@@ -1240,6 +1240,7 @@ mod tests {
     fn start_api_passes_telemetry_environment_to_the_server() {
         use std::os::unix::fs::PermissionsExt;
 
+        const COLLECTOR_PORT: u16 = 51555;
         const CHILD: &str = "BRAD_TEST_START_API_TELEMETRY_CHILD";
         if env::var_os(CHILD).is_some() {
             let root = tempdir().unwrap();
@@ -1249,22 +1250,23 @@ mod tests {
             let log = root.path().join("api.log");
             let pid_file = root.path().join("api.pid");
             let mut guard = StartupProcessGuard::new();
-            assert!(start_api(
+            let error = start_api(
                 "demo-session",
                 "brad-os",
                 port,
-                Some(port + 1),
+                Some(COLLECTOR_PORT),
                 root.path(),
                 &log,
                 &pid_file,
-                0,
+                5,
                 &mut guard,
             )
-            .is_err());
+            .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::BrokenPipe, "{error}");
             let log_text = fs::read_to_string(&log).unwrap();
             assert!(log_text.contains("telemetry=true"), "{log_text}");
             assert!(
-                log_text.contains(&format!("collector=http://127.0.0.1:{}", port + 1)),
+                log_text.contains(&format!("collector=http://127.0.0.1:{COLLECTOR_PORT}")),
                 "{log_text}"
             );
             assert!(log_text.contains("auth=none"), "{log_text}");
@@ -1278,6 +1280,7 @@ mod tests {
             ("npm", "#!/bin/sh\nexit 0\n"),
             ("lsof", "#!/bin/sh\nexit 1\n"),
             ("curl", "#!/bin/sh\nexit 1\n"),
+            ("gcloud", "#!/bin/sh\nexit 1\n"),
             (
                 "node",
                 "#!/bin/sh\nif [ \"$1\" = \"packages/functions/lib/runtime/dev-firestore-preflight.js\" ]; then exit 0; fi\nprintf 'telemetry=%s\\ncollector=%s\\nauth=%s\\nenv=%s\\nversion=%s\\n' \"$BRAD_TELEMETRY_ENABLED\" \"$BRAD_TELEMETRY_COLLECTOR_URL\" \"$BRAD_TELEMETRY_COLLECTOR_AUTH\" \"$BRAD_TELEMETRY_DEPLOYMENT_ENVIRONMENT\" \"$BRAD_TELEMETRY_SERVICE_VERSION\"\nexit 1\n",
