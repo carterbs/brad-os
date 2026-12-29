@@ -128,10 +128,15 @@ struct BradOSApp: App {
                     RestTimerManager.configureNotificationHandling(for: restTimerManager)
                     let watchController = watchWorkoutController
                     let activityCoordinator = liftingLiveActivityCoordinator
-                    restTimerManager.onSnapshotChange = { [weak watchController, weak activityCoordinator] snapshot in
+                    let timerManager = restTimerManager
+                    timerManager.hasRestLiveActivity = { [weak activityCoordinator] workoutId in
+                        activityCoordinator?.hasActivity(forWorkoutId: workoutId) == true
+                    }
+                    timerManager.onSnapshotChange = { [weak watchController, weak activityCoordinator, weak timerManager] snapshot in
                         Task { @MainActor in
                             watchController?.sendRestTimerSnapshot(snapshot)
                             await activityCoordinator?.reconcileRestTimer(snapshot)
+                            timerManager?.didPublishActivityRestSnapshot(snapshot)
                         }
                     }
                     watchWorkoutController.setRestTimerSnapshotProvider {

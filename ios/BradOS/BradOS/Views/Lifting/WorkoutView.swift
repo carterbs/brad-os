@@ -5,25 +5,81 @@ import BradOSCore
 /// Full workout tracking view with API integration
 struct WorkoutView: View {
     let workoutId: String
-    @EnvironmentObject var appState: AppState
-    @Environment(\.apiClient) var apiClient
+    private let dependencies: WorkoutViewDependencies?
+    @StateObject private var viewState: WorkoutViewState
+    @EnvironmentObject private var environmentAppState: AppState
+    @Environment(\.apiClient) private var environmentAPIClient
     @Environment(\.dismiss) var dismiss
-    @EnvironmentObject var watchWorkoutController: WatchWorkoutService
-    @EnvironmentObject var stateManager: WorkoutStateManager
-    @EnvironmentObject var restTimer: RestTimerService
-    @EnvironmentObject var liftingLiveActivityCoordinator: LiftingLiveActivityCoordinator
+    @EnvironmentObject private var environmentWatchWorkoutController: WatchWorkoutService
+    @EnvironmentObject private var environmentStateManager: WorkoutStateManager
+    @EnvironmentObject private var environmentRestTimer: RestTimerService
+    @EnvironmentObject private var environmentLiveActivityCoordinator: LiftingLiveActivityCoordinator
+
+    var appState: AppState {
+        dependencies?.appState ?? environmentAppState
+    }
+
+    var apiClient: APIClientProtocol {
+        dependencies?.apiClient ?? environmentAPIClient
+    }
+
+    var watchWorkoutController: WatchWorkoutService {
+        dependencies?.watchWorkoutController ?? environmentWatchWorkoutController
+    }
+
+    var stateManager: WorkoutStateManager {
+        dependencies?.stateManager ?? environmentStateManager
+    }
+
+    var restTimer: RestTimerService {
+        dependencies?.restTimer ?? environmentRestTimer
+    }
+
+    var liveActivityPublisher: WorkoutLiveActivityPublishing {
+        dependencies?.liveActivityPublisher ?? environmentLiveActivityCoordinator
+    }
 
     // Workout state
-    @State var workout: Workout?
-    @State var isLoading = true
-    @State var error: Error?
+    var workout: Workout? {
+        get { viewState.workout }
+        nonmutating set { viewState.workout = newValue }
+    }
+
+    var isLoading: Bool {
+        get { viewState.isLoading }
+        nonmutating set { viewState.isLoading = newValue }
+    }
+
+    var error: Error? {
+        get { viewState.error }
+        nonmutating set { viewState.error = newValue }
+    }
+
+    var workoutPresentationToken: WorkoutPresentationToken? {
+        get { viewState.workoutPresentationToken }
+        nonmutating set { viewState.workoutPresentationToken = newValue }
+    }
 
     // Action states
-    @State var isStarting = false
-    @State var isCompleting = false
-    @State var isSkipping = false
+    var isStarting: Bool {
+        get { viewState.isStarting }
+        nonmutating set { viewState.isStarting = newValue }
+    }
+
+    var isCompleting: Bool {
+        get { viewState.isCompleting }
+        nonmutating set { viewState.isCompleting = newValue }
+    }
+
+    var isSkipping: Bool {
+        get { viewState.isSkipping }
+        nonmutating set { viewState.isSkipping = newValue }
+    }
+
     var isWorkoutMutationInProgress: Bool {
-        isCompleting || isSkipping || watchWorkoutController.isWritingSets(for: workoutId)
+        isStarting || isCompleting || isSkipping
+            || watchWorkoutController.isWritingSets(for: workoutId)
+            || watchWorkoutController.isFinishingWorkout(workoutId)
     }
 
     // Alerts
@@ -32,12 +88,16 @@ struct WorkoutView: View {
     @State var showingStretchPrompt = false
 
     // Local edit state (set ID -> edited values)
-    @State var localSetEdits: [String: SetEditState] = [:]
+    var localSetEdits: [String: SetEditState] {
+        get { viewState.localSetEdits }
+        nonmutating set { viewState.localSetEdits = newValue }
+    }
+
     @State var selectedCompletedSet: WorkoutSet?
 
     // Most recent completed set by exercise ID, loaded independently of logging
-    @State private var lastSetByExerciseID: [String: HistorySet] = [:]
-    @State private var previousSessionStateByExerciseID: [String: PreviousSessionReferenceState] = [:]
+    @State var lastSetByExerciseID: [String: HistorySet] = [:]
+    @State var previousSessionStateByExerciseID: [String: PreviousSessionReferenceState] = [:]
 
     // Full-screen timer overlay
     @State var showingTimerOverlay = false
@@ -46,6 +106,18 @@ struct WorkoutView: View {
     @State var showingBarcodeSheet = false
     @State var walletBarcodes: [Barcode] = []
     @State var showingExerciseOrderEditor = false
+
+    init(workoutId: String, dependencies: WorkoutViewDependencies? = nil) {
+        self.workoutId = workoutId
+        self.dependencies = dependencies
+        _viewState = StateObject(wrappedValue: dependencies?.viewState ?? WorkoutViewState())
+        _environmentAppState = EnvironmentObject()
+        _environmentAPIClient = Environment(\.apiClient)
+        _environmentWatchWorkoutController = EnvironmentObject()
+        _environmentStateManager = EnvironmentObject()
+        _environmentRestTimer = EnvironmentObject()
+        _environmentLiveActivityCoordinator = EnvironmentObject()
+    }
 
     // Managers for persistence and timer
     var body: some View {
@@ -149,6 +221,9 @@ struct WorkoutView: View {
                   workout?.id == workoutId,
                   workout?.status == .inProgress else { return }
             Task { await refreshVerifiedWorkoutState() }
+        }
+        .onDisappear {
+            endWorkoutPresentation()
         }
         .background(AuroraBackground().ignoresSafeArea())
         .navigationTitle(workout?.planDayName ?? "Workout")
@@ -472,56 +547,6 @@ struct WorkoutView: View {
                     }
                 )
                 .id(exercise.exerciseId)
-            }
-        }
-    }
-
-    private func loadPreviousSessionReferences(
-        for exercises: [WorkoutExercise],
-        currentWorkoutID: String
-    ) async {
-        for exerciseID in Set(exercises.map(\.exerciseId)) {
-            guard !Task.isCancelled else { return }
-            await loadPreviousSessionReference(
-                for: exerciseID,
-                excludingWorkoutID: currentWorkoutID
-            )
-        }
-    }
-
-    private func loadPreviousSessionReference(
-        for exerciseID: String,
-        excludingWorkoutID: String
-    ) async {
-        var state = previousSessionStateByExerciseID[exerciseID] ?? PreviousSessionReferenceState()
-        state.beginLoading()
-        previousSessionStateByExerciseID[exerciseID] = state
-
-        do {
-            let session = try await apiClient.getPreviousExerciseSession(
-                id: exerciseID,
-                excludingWorkoutId: excludingWorkoutID
-            )
-            guard !Task.isCancelled else { return }
-            state.receive(session, for: exerciseID, excluding: excludingWorkoutID)
-        } catch {
-            guard !Task.isCancelled else { return }
-            state.markUnavailable()
-        }
-
-        previousSessionStateByExerciseID[exerciseID] = state
-    }
-
-    private func loadLastSetReferences(for exercises: [WorkoutExercise]) async {
-        for exerciseID in Set(exercises.map(\.exerciseId)) {
-            do {
-                let history = try await apiClient.getExerciseHistory(id: exerciseID)
-                guard !Task.isCancelled else { return }
-                if let lastSet = history.mostRecentSet {
-                    lastSetByExerciseID[exerciseID] = lastSet
-                }
-            } catch {
-                // History is a read-only reference; keep it absent when unavailable.
             }
         }
     }

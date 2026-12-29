@@ -14,6 +14,8 @@ final class LiftingLiveActivityCoordinator: ObservableObject {
     private let userDefaults: UserDefaults
     private var lastVerifiedWorkout: Workout?
     private var lastRestTimerSnapshot = RestTimerSnapshot.empty
+    private var restTimerAdvancementBaseline: Workout?
+    private var rejectedRestTimerIDs: [String: Set<UUID>] = [:]
     private var lastVerifiedAt: Date?
     private var lastRevisions: [String: UInt64] = [:]
     private var observedActivityIDs: Set<String> = []
@@ -27,6 +29,12 @@ final class LiftingLiveActivityCoordinator: ObservableObject {
             launchReconciliationTask = Task { @MainActor [weak self] in
                 await self?.markExistingActivitiesUnavailable()
             }
+        }
+    }
+
+    func hasActivity(forWorkoutId workoutId: String) -> Bool {
+        Activity<LiftingWorkoutActivityAttributes>.activities.contains {
+            $0.attributes.workoutId == workoutId && $0.activityState == .active
         }
     }
 
@@ -77,12 +85,20 @@ final class LiftingLiveActivityCoordinator: ObservableObject {
 
     private func applyWorkout(_ workout: Workout, verifiedAt: Date) async {
         if let lastVerifiedAt, verifiedAt < lastVerifiedAt { return }
-        let restTimer = lastRestTimerSnapshot.timer
+        let previousWorkout = restTimerAdvancementBaseline?.id == workout.id
+            ? restTimerAdvancementBaseline
+            : nil
+        let restTimerProjection = restTimerForProjection(
+            for: workout,
+            after: previousWorkout
+        )
         guard let content = makeContent(
             workout: workout,
-            restTimer: restTimer,
+            restTimer: restTimerProjection.timer,
+            previousWorkout: previousWorkout,
             verifiedAt: verifiedAt
         ) else {
+            restTimerAdvancementBaseline = nil
             if lastVerifiedWorkout?.id == workout.id {
                 lastVerifiedWorkout = nil
                 lastVerifiedAt = verifiedAt
@@ -92,6 +108,9 @@ final class LiftingLiveActivityCoordinator: ObservableObject {
         }
 
         lastVerifiedWorkout = workout
+        if !restTimerProjection.wasSuperseded {
+            restTimerAdvancementBaseline = workout
+        }
         lastVerifiedAt = verifiedAt
         if userDefaults.string(forKey: Self.dismissedWorkoutKey) != workout.id {
             userDefaults.removeObject(forKey: Self.dismissedWorkoutKey)
@@ -102,6 +121,7 @@ final class LiftingLiveActivityCoordinator: ObservableObject {
     private func makeContent(
         workout: Workout,
         restTimer: RestTimerState?,
+        previousWorkout: Workout?,
         verifiedAt: Date
     ) -> LiftingLiveActivityContent? {
         let previous = max(
@@ -115,12 +135,35 @@ final class LiftingLiveActivityCoordinator: ObservableObject {
         guard let content = LiftingLiveActivityStateReducer.project(
             workout: workout,
             timer: restTimer,
+            previousWorkout: previousWorkout,
             revision: revision,
             verifiedAt: verifiedAt,
             showsPrivateDetails: showsPrivateWorkoutDetails
         ) else { return nil }
         lastRevisions[workout.id] = revision
         return content
+    }
+
+    private func restTimerForProjection(
+        for workout: Workout,
+        after previousWorkout: Workout?
+    ) -> (timer: RestTimerState?, wasSuperseded: Bool) {
+        guard let timer = lastRestTimerSnapshot.timer else {
+            return (nil, false)
+        }
+        if rejectedRestTimerIDs[workout.id]?.contains(timer.id) == true {
+            return (nil, true)
+        }
+        if let previousWorkout,
+           LiftingLiveActivityStateReducer.isRestTimerSuperseded(
+               timer,
+               after: previousWorkout,
+               by: workout
+           ) {
+            rejectedRestTimerIDs[workout.id, default: []].insert(timer.id)
+            return (nil, true)
+        }
+        return (timer, false)
     }
 
     private func applyVerifiedContent(_ content: LiftingLiveActivityContent) async {
@@ -239,7 +282,7 @@ final class LiftingLiveActivityCoordinator: ObservableObject {
     private func activityContent(
         _ state: LiftingLiveActivityContent
     ) -> ActivityContent<LiftingLiveActivityContent> {
-        let staleDate = LiftingLiveActivityStateReducer.refreshDate(for: state)
+        let staleDate = LiftingLiveActivityStateReducer.refreshDate(for: state, at: Date())
         return ActivityContent(state: state, staleDate: staleDate)
     }
 
