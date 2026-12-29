@@ -4,6 +4,7 @@ substitutions:
 
 steps:
   - name: gcr.io/cloud-builders/docker
+    env: ["DOCKER_BUILDKIT=1"]
     dir: deploy/otel-collector
     args:
       - build
