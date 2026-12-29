@@ -35,6 +35,7 @@ public struct HealthHistoryGroupData: Codable, Equatable, Sendable {
     public var coverageStart: String?
     public var coverageEnd: String?
     public var earliestReadableDay: String?
+    public var wristTemperatureReadFailed: Bool?
 
     public init(
         dailyMovement: [DailyMovementRecord] = [],
@@ -45,7 +46,8 @@ public struct HealthHistoryGroupData: Codable, Equatable, Sendable {
         availability: HealthHistoryAvailability = .full,
         coverageStart: String? = nil,
         coverageEnd: String? = nil,
-        earliestReadableDay: String? = nil
+        earliestReadableDay: String? = nil,
+        wristTemperatureReadFailed: Bool? = nil
     ) {
         self.dailyMovement = dailyMovement
         self.workouts = workouts
@@ -56,6 +58,7 @@ public struct HealthHistoryGroupData: Codable, Equatable, Sendable {
         self.coverageStart = coverageStart
         self.coverageEnd = coverageEnd
         self.earliestReadableDay = earliestReadableDay
+        self.wristTemperatureReadFailed = wristTemperatureReadFailed
     }
 
     public func isEmpty(for group: HealthHistoryGroup) -> Bool {
@@ -195,6 +198,7 @@ public enum HealthHistoryTransportError: Error, Equatable, LocalizedError, Senda
 public protocol HealthHistoryTransport: Sendable {
     func enroll(reportingTimeZone: String) async throws -> HealthHistoryEnrollment
     func commit(_ request: HealthHistoryBatchRequest) async throws -> HealthHistoryBatchResponse
+    func storedOvernightVitals(startDay: String, endDay: String) async throws -> [OvernightVitalsRecord]
     func disconnect(generation: Int) async throws -> HealthHistorySyncStatus
     func deleteData(generation: Int) async throws -> HealthHistoryDeleteResult
 }
@@ -241,6 +245,7 @@ public struct HealthHistoryGroupCheckpoint: Codable, Equatable, Sendable {
     public var coverageEnd: String?
     public var completedWindowKeys: [String]
     public var reopenedWindowKeys: [String]
+    public var wristTemperatureRepairWindows: [String]?
 
     public init(
         earliestReadableDay: String? = nil,
@@ -256,6 +261,7 @@ public struct HealthHistoryGroupCheckpoint: Codable, Equatable, Sendable {
         self.coverageEnd = coverageEnd
         self.completedWindowKeys = completedWindowKeys
         self.reopenedWindowKeys = reopenedWindowKeys
+        self.wristTemperatureRepairWindows = nil
     }
 }
 
@@ -306,6 +312,11 @@ public struct HealthHistorySyncState: Codable, Equatable, Sendable {
     public var nextSequence: Int?
     public var pendingIncrementalSequences: [Int]?
     public var lastAcknowledgedSequence: Int?
+
+    public var hasPendingWristTemperatureRepair: Bool {
+        guard let overnight = checkpoints[HealthHistoryGroup.overnightVitals.rawValue] else { return false }
+        return !(overnight.wristTemperatureRepairWindows ?? overnight.completedWindowKeys).isEmpty
+    }
 
     public init(accountUid: String? = nil) {
         self.accountUid = accountUid
@@ -724,7 +735,8 @@ public actor HealthHistorySyncCoordinator {
     public func resumeIfNeeded() async {
         ensureLoaded()
         guard state.enabled, state.enrolled, state.generation > 0 else { return }
-        if state.pendingWork || !state.pendingBatches.isEmpty || state.pendingIncremental != nil {
+        if state.pendingWork || !state.pendingBatches.isEmpty || state.pendingIncremental != nil
+            || state.hasPendingWristTemperatureRepair {
             await syncNow()
         }
     }
@@ -767,6 +779,10 @@ public actor HealthHistorySyncCoordinator {
     private func runSyncPipeline() async {
         if Task.isCancelled { return }
         await drainAllPendingBatches()
+        if state.pendingIncremental != nil {
+            await runIncrementalInternal(background: false)
+        }
+        guard state.pendingIncremental == nil else { return }
         if Task.isCancelled { return }
         await runBackfillInternal()
         if Task.isCancelled { return }
@@ -800,6 +816,9 @@ public actor HealthHistorySyncCoordinator {
         guard drained, canWrite() else { return }
 
         var checkpoint = state.checkpoints[group.rawValue] ?? HealthHistoryGroupCheckpoint()
+        if group == .overnightVitals, checkpoint.wristTemperatureRepairWindows == nil {
+            checkpoint.wristTemperatureRepairWindows = checkpoint.completedWindowKeys
+        }
         let tz = currentTimeZone()
         let now = nowProvider()
         let today = HealthHistoryDates.dayString(from: now, timeZone: tz)
@@ -840,6 +859,7 @@ public actor HealthHistorySyncCoordinator {
         let pendingWindows = windows.filter { window in
             !checkpoint.completedWindowKeys.contains(window.key)
                 || checkpoint.reopenedWindowKeys.contains(window.key)
+                || checkpoint.wristTemperatureRepairWindows?.contains(window.key) == true
         }
         let ordered = pendingWindows.sorted { lhs, rhs in
             let lhsReopened = checkpoint.reopenedWindowKeys.contains(lhs.key)
@@ -862,19 +882,28 @@ public actor HealthHistorySyncCoordinator {
     ) async {
         let tz = currentTimeZone()
         let now = nowProvider()
+        let repairsWristTemperature = checkpoint.wristTemperatureRepairWindows?.contains(window.key) == true
         let data: HealthHistoryGroupData
         do {
-            data = try await dataSource.fetchWindow(
+            let fetched = try await dataSource.fetchWindow(
                 group: group,
                 startDay: window.startDay,
                 endDay: window.endDay,
                 timeZone: tz,
                 now: now
             )
+            data = repairsWristTemperature
+                ? try await wristTemperatureRepairData(fetched, window: window, availability: checkpoint.availability)
+                : fetched
         } catch {
             state.lastError = error.localizedDescription
             state.pendingWork = true
             save()
+            return
+        }
+
+        if repairsWristTemperature, data.overnightVitals.isEmpty {
+            finishEmptyWristRepair(window: window, checkpoint: &checkpoint)
             return
         }
 
@@ -918,6 +947,33 @@ public actor HealthHistorySyncCoordinator {
         if drained {
             checkpoint = state.checkpoints[group.rawValue] ?? checkpoint
         }
+    }
+
+    private func finishEmptyWristRepair(window: DayWindow, checkpoint: inout HealthHistoryGroupCheckpoint) {
+        var updated = checkpoint
+        updated.wristTemperatureRepairWindows?.removeAll { $0 == window.key }
+        var candidate = state
+        candidate.checkpoints[HealthHistoryGroup.overnightVitals.rawValue] = updated
+        candidate.lastError = nil
+        if persistCandidate(candidate) { checkpoint = updated }
+    }
+
+    private func wristTemperatureRepairData(
+        _ fetched: HealthHistoryGroupData,
+        window: DayWindow,
+        availability: HealthHistoryAvailability
+    ) async throws -> HealthHistoryGroupData {
+        if fetched.wristTemperatureReadFailed == true {
+            throw HealthHistoryTransportError.network("Could not read Apple Health wrist temperature for backfill.")
+        }
+        let observations = fetched.overnightVitals.filter { $0.wristTemperatureCelsius != nil }
+        guard !observations.isEmpty else { return .empty() }
+        let existing = try await transport.storedOvernightVitals(startDay: window.startDay, endDay: window.endDay)
+        let byDay = Dictionary(existing.map { ($0.wakeDate, $0) }, uniquingKeysWith: { first, _ in first })
+        var repair = fetched
+        repair.availability = availability
+        repair.overnightVitals = observations.map { $0.preservingSleepAndRespiratory(from: byDay[$0.wakeDate]) }
+        return repair
     }
 
     private func makeWindowRequests(
@@ -1068,7 +1124,11 @@ public actor HealthHistorySyncCoordinator {
                     if !checkpoint.completedWindowKeys.contains(windowKey) {
                         checkpoint.completedWindowKeys.append(windowKey)
                     }
-                    checkpoint.reopenedWindowKeys.removeAll { $0 == windowKey }
+                    if checkpoint.wristTemperatureRepairWindows?.contains(windowKey) == true {
+                        checkpoint.wristTemperatureRepairWindows?.removeAll { $0 == windowKey }
+                    } else {
+                        checkpoint.reopenedWindowKeys.removeAll { $0 == windowKey }
+                    }
                     if !coverageStart.isEmpty {
                         checkpoint.coverageStart = checkpoint.coverageStart.map { min($0, coverageStart) } ?? coverageStart
                     }

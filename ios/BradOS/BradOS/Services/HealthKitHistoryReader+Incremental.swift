@@ -423,7 +423,7 @@ extension HealthKitHistoryReader {
         timeZone: TimeZone
     ) {
         for sample in result.additions {
-            let wakeDay = wakeDayString(for: sample.start, timeZone: timeZone)
+            let wakeDay = overnightQuantityWakeDay(for: sample, timeZone: timeZone)
             let ref = HealthHistoryBucketRef(group: .overnightVitals, key: wakeDay)
             outcome.associations[sample.uuid] = [ref]
             outcome.affectedRefs.append(ref)

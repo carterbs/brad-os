@@ -26,6 +26,12 @@ public struct WorkoutElapsedState: Codable, Equatable, Sendable {
 
     public var isActive: Bool { status == .active }
 
+    /// A Watch joining late should record the lift's original start time.
+    public func healthKitStartDate(at now: Date) -> Date {
+        guard isActive, let startedAt else { return now }
+        return min(startedAt, now)
+    }
+
     public func elapsedSeconds(at now: Date) -> Int? {
         guard isActive, let startedAt else { return nil }
         return max(0, Int(now.timeIntervalSince(startedAt)))

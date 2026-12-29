@@ -69,7 +69,7 @@ extension WorkoutManager: WCSessionDelegate {
 
             switch command {
             case .start:
-                try? await self.startWorkout(workoutId: message["workoutId"] as? String)
+                _ = try? await self.startWorkout(from: message)
             case .end:
                 _ = try? await self.endWorkout()
             }
@@ -90,7 +90,7 @@ extension WorkoutManager: WCSessionDelegate {
 
             switch command {
             case .start:
-                try? await self.startWorkout(workoutId: userInfo["workoutId"] as? String)
+                _ = try? await self.startWorkout(from: userInfo)
             case .end:
                 _ = try? await self.endWorkout()
             }
@@ -163,8 +163,8 @@ extension WorkoutManager {
         switch command {
         case .start:
             do {
-                try await startWorkout(workoutId: message["workoutId"] as? String)
-                replyHandler(["success": isWorkoutActive])
+                let started = try await startWorkout(from: message)
+                replyHandler(["success": started])
             } catch {
                 replyHandler(["success": false, "error": error.localizedDescription])
             }
@@ -178,6 +178,19 @@ extension WorkoutManager {
                 replyHandler(["success": false, "error": error.localizedDescription])
             }
         }
+    }
+
+    private func startWorkout(from message: [String: Any]) async throws -> Bool {
+        let workoutId = message["workoutId"] as? String
+        if let data = message[WCMessageKey.workoutElapsedState] as? Data {
+            let state = try JSONDecoder().decode(WorkoutElapsedState.self, from: data)
+            guard state.isActive, state.workoutId == workoutId else { return false }
+            handleWorkoutElapsedState(state)
+            guard workoutElapsedState?.workoutId == workoutId,
+                  workoutElapsedState?.isActive == true else { return false }
+        }
+        try await startWorkout(workoutId: workoutId)
+        return isWorkoutActive
     }
 
     /// Handle data-based messages (context, exercise update, rest timer). Returns true if handled.

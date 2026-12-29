@@ -24,6 +24,23 @@ final class HealthHistoryAPITransport: HealthHistoryTransport, @unchecked Sendab
         }
     }
 
+    func storedOvernightVitals(startDay: String, endDay: String) async throws -> [OvernightVitalsRecord] {
+        do {
+            var items: [OvernightVitalsRecord] = []
+            var cursor: String?
+            repeat {
+                let page = try await client.getHealthHistoryOvernightVitals(
+                    start: startDay, end: endDay, cursor: cursor, limit: 64
+                )
+                items.append(contentsOf: page.items)
+                cursor = page.nextCursor
+            } while cursor != nil
+            return items
+        } catch {
+            throw Self.map(error)
+        }
+    }
+
     func disconnect(generation: Int) async throws -> HealthHistorySyncStatus {
         do {
             return try await client.disconnectHealthHistory(generation: generation)

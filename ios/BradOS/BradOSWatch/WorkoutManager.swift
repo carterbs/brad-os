@@ -116,8 +116,11 @@ class WorkoutManager: NSObject, ObservableObject {
     /// Start a strength training workout
     func startWorkout(workoutId: String? = nil) async throws {
         guard !isWorkoutActive, !isStartingWorkout else { return }
+        let now = Date()
+        var workoutStartDate = now
         if let workoutId, let workoutElapsedState {
             guard workoutElapsedState.isActive, workoutElapsedState.workoutId == workoutId else { return }
+            workoutStartDate = workoutElapsedState.healthKitStartDate(at: now)
         }
         isStartingWorkout = true
         defer { isStartingWorkout = false }
@@ -147,7 +150,6 @@ class WorkoutManager: NSObject, ObservableObject {
                 workoutConfiguration: config
             )
 
-            let workoutStartDate = Date()
             startDate = workoutStartDate
             session?.startActivity(with: workoutStartDate)
             try await builder?.beginCollection(at: workoutStartDate)
@@ -156,7 +158,7 @@ class WorkoutManager: NSObject, ObservableObject {
             throw error
         }
         #else
-        startDate = Date()
+        startDate = workoutStartDate
         #endif
 
         isWorkoutActive = true

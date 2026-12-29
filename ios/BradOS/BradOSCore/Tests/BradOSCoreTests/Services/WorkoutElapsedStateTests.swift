@@ -4,6 +4,25 @@ import Testing
 
 @Suite("WorkoutElapsedState")
 struct WorkoutElapsedStateTests {
+    @Test("A late Watch connection keeps the original lift duration")
+    func healthKitStartDateForLateConnection() {
+        let startedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        let watchConnectedAt = startedAt.addingTimeInterval(52 * 60 - 30)
+        let completedAt = startedAt.addingTimeInterval(52 * 60)
+        let state = WorkoutElapsedState(
+            workoutId: "workout-1",
+            startedAt: startedAt,
+            status: .active,
+            revision: 1
+        )
+
+        let healthKitStart = state.healthKitStartDate(at: watchConnectedAt)
+        #expect(healthKitStart == startedAt)
+        #expect(completedAt.timeIntervalSince(healthKitStart) == 52 * 60)
+        #expect(state.healthKitStartDate(at: startedAt.addingTimeInterval(-1))
+                == startedAt.addingTimeInterval(-1))
+    }
+
     @Test("elapsed time uses the original start and continues through rest expiry")
     func elapsedTimeDuringRest() {
         let startedAt = Date(timeIntervalSince1970: 1_800_000_000)

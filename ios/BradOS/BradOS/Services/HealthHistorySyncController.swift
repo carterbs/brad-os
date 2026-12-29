@@ -63,6 +63,7 @@ final class HealthHistorySyncController: ObservableObject {
             && localState.pendingBatches.isEmpty
             && localState.pendingIncremental == nil
             && !localState.pendingWork
+            && !localState.hasPendingWristTemperatureRepair
     }
 
     var lastError: String? {
