@@ -285,6 +285,26 @@ public struct OvernightVitalsRecord: Codable, Hashable, Identifiable, Sendable {
     public let reducerVersion: String
     public let computedAt: String
 
+    func preservingSleepAndRespiratory(from existing: OvernightVitalsRecord?) -> OvernightVitalsRecord {
+        guard let existing else { return self }
+        let sleep = existing.sleepStartAt == nil ? self : existing
+        let respiratory = existing.respiratoryRateMedianBreathsPerMin == nil ? self : existing
+        return OvernightVitalsRecord(
+            wakeDate: wakeDate,
+            reportingTimeZone: reportingTimeZone,
+            sleepStartAt: sleep.sleepStartAt,
+            sleepEndAt: sleep.sleepEndAt,
+            respiratoryRateMedianBreathsPerMin: respiratory.respiratoryRateMedianBreathsPerMin,
+            respiratoryRateSampleCount: respiratory.respiratoryRateSampleCount,
+            wristTemperatureCelsius: wristTemperatureCelsius,
+            sourceName: sourceName,
+            sourceBundle: sourceBundle,
+            wristTemperatureDeviceRevision: wristTemperatureDeviceRevision,
+            reducerVersion: reducerVersion,
+            computedAt: computedAt
+        )
+    }
+
     public init(
         wakeDate: String,
         reportingTimeZone: String,

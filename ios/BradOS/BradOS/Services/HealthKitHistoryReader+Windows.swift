@@ -435,6 +435,7 @@ extension HealthKitHistoryReader {
         var respiratory: [HealthQuantitySampleValue] = []
         var wrist: [HealthQuantitySampleValue] = []
         var partial = false
+        var wristReadFailed = false
     }
 
     func fetchOvernightWindow(
@@ -456,7 +457,9 @@ extension HealthKitHistoryReader {
         let endOfEnd = HealthHistoryDates.startOfDay(for: end, timeZone: timeZone)
         let fetched = await overnightInputs(
             lower: startOfStart.addingTimeInterval(-6 * 3600),
-            upper: endOfEnd.addingTimeInterval(12 * 3600)
+            upper: endOfEnd.addingTimeInterval(12 * 3600),
+            wristStart: startOfStart,
+            wristEnd: HealthHistoryDates.addingDays(1, to: endOfEnd, timeZone: timeZone)
         )
         let records = overnightRecords(
             from: startOfStart,
@@ -482,7 +485,8 @@ extension HealthKitHistoryReader {
             availability: availability,
             coverageStart: dates.first,
             coverageEnd: dates.last,
-            earliestReadableDay: dates.first
+            earliestReadableDay: dates.first,
+            wristTemperatureReadFailed: fetched.wristReadFailed
         )
     }
 
@@ -491,13 +495,15 @@ extension HealthKitHistoryReader {
         timeZone: TimeZone
     ) -> [String: [HealthHistoryBucketRef]] {
         var associations: [String: [HealthHistoryBucketRef]] = [:]
-        func add(_ uuid: String, _ date: Date) {
-            let wake = wakeDayString(for: date, timeZone: timeZone)
+        func add(_ uuid: String, _ wake: String) {
             associations[uuid] = [HealthHistoryBucketRef(group: .overnightVitals, key: wake)]
         }
-        for segment in fetched.sleep { add(segment.uuid, segment.start) }
-        for sample in fetched.respiratory { add(sample.uuid, sample.start) }
-        for sample in fetched.wrist { add(sample.uuid, sample.start) }
+        for segment in fetched.sleep {
+            add(segment.uuid, wakeDayString(for: segment.start, timeZone: timeZone))
+        }
+        for sample in fetched.respiratory + fetched.wrist {
+            add(sample.uuid, overnightQuantityWakeDay(for: sample, timeZone: timeZone))
+        }
         return associations
     }
 
@@ -549,7 +555,7 @@ extension HealthKitHistoryReader {
             },
             wristTemperatures: fetched.wrist.map {
                 WristTemperatureSampleInput(
-                    date: $0.start,
+                    date: $0.end,
                     celsius: $0.value,
                     sourceName: $0.sourceName,
                     sourceBundle: $0.sourceBundle,
@@ -567,7 +573,12 @@ extension HealthKitHistoryReader {
         return record
     }
 
-    private func overnightInputs(lower: Date, upper: Date) async -> OvernightFetched {
+    private func overnightInputs(
+        lower: Date,
+        upper: Date,
+        wristStart: Date,
+        wristEnd: Date
+    ) async -> OvernightFetched {
         var fetched = OvernightFetched()
         if engine.authorizationReadTypes().contains(HKCategoryType(.sleepAnalysis)) {
             do {
@@ -581,12 +592,20 @@ extension HealthKitHistoryReader {
         let respiratory = await quantitySamples(.respiratoryRate, start: lower, end: upper)
         fetched.respiratory = respiratory.samples
         if respiratory.failed { fetched.partial = true }
-        let wrist = await quantitySamples(.appleSleepingWristTemperature, start: lower, end: upper)
+        let wrist = await quantitySamples(.appleSleepingWristTemperature, start: wristStart, end: wristEnd)
         fetched.wrist = wrist.samples
+        fetched.wristReadFailed = wrist.failed
         if wrist.failed || !supports(.appleSleepingWristTemperature) {
             fetched.partial = true
         }
         return fetched
+    }
+
+    func overnightQuantityWakeDay(for sample: HealthQuantitySampleValue, timeZone: TimeZone) -> String {
+        if sample.identifier == HKQuantityTypeIdentifier.appleSleepingWristTemperature.rawValue {
+            return HealthHistoryDates.dayString(from: sample.end, timeZone: timeZone)
+        }
+        return wakeDayString(for: sample.start, timeZone: timeZone)
     }
 
     func wakeDayString(for date: Date, timeZone: TimeZone) -> String {

@@ -6,6 +6,7 @@ import BradOSCore
 /// String constants for WatchConnectivity message dictionary keys
 enum WCMessageKey {
     static let workoutContext = "workoutContext"
+    static let workoutElapsedState = "workoutElapsedState"
     static let exerciseUpdate = "exerciseUpdate"
     static let restTimerEvent = "restTimerEvent"
     static let applicationState = "workoutApplicationState"

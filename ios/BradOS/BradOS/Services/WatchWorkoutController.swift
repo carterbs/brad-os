@@ -105,11 +105,15 @@ class WatchWorkoutController: NSObject, ObservableObject {
 
     // MARK: - Public Methods
 
-    private func startMirroredWorkout(session: any WatchWorkoutSession, workoutId: String) {
+    private func startMirroredWorkout(session: any WatchWorkoutSession, state: WorkoutElapsedState) {
         guard startingWatchWorkoutId == nil else { return }
+        let workoutId = state.workoutId
         startingWatchWorkoutId = workoutId
+        var message: [String: Any] = ["command": WorkoutCommand.start.rawValue, "workoutId": workoutId]
+        // The start command can arrive before the separate application context.
+        message[WCMessageKey.workoutElapsedState] = try? JSONEncoder().encode(state)
         session.sendMessage(
-            ["command": WorkoutCommand.start.rawValue, "workoutId": workoutId],
+            message,
             replyHandler: { [weak self] reply in
                 let started = reply["success"] as? Bool == true
                 Task { @MainActor in
@@ -314,7 +318,7 @@ class WatchWorkoutController: NSObject, ObservableObject {
         }
 
         if startIfNeeded {
-            startMirroredWorkout(session: session, workoutId: context.workoutId)
+            startMirroredWorkout(session: session, state: elapsed)
         }
     }
 

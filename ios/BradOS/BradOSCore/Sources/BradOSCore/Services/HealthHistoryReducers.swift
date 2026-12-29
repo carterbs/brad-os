@@ -551,6 +551,7 @@ public struct RespiratorySampleInput: Hashable, Sendable {
 }
 
 public struct WristTemperatureSampleInput: Hashable, Sendable {
+    /// The end of the HealthKit sample's overnight measurement interval.
     public let date: Date
     public let celsius: Double
     public let sourceName: String
@@ -725,16 +726,10 @@ public enum HealthHistoryOvernightReducer {
             }
         }
 
+        // HealthKit reports one aggregate for the whole night. Its end date
+        // assigns the observation to a wake day, independent of sleep stages.
         let wristCandidates = wristTemperatures.filter { sample in
-            let isWatch = sample.sourceName.localizedCaseInsensitiveContains("watch")
-            guard isWatch, sample.date >= windowStart, sample.date <= windowEnd else {
-                return false
-            }
-            if let sleepStart, let sleepEnd {
-                return sample.date >= sleepStart.addingTimeInterval(-3600)
-                    && sample.date <= sleepEnd.addingTimeInterval(3600)
-            }
-            return true
+            calendar.isDate(sample.date, inSameDayAs: wakeStart)
         }
         let selectedTemperature = wristCandidates.sorted { lhs, rhs in
             if lhs.date != rhs.date { return lhs.date > rhs.date }

@@ -11,6 +11,8 @@ struct WatchWorkoutControllerTests {
         let defaults = try makeDefaults()
         let controller = WatchWorkoutController(defaults: defaults, session: session)
         var workout = makeWorkout()
+        let originalStart = Date(timeIntervalSince1970: 1_800_000_000)
+        workout.startedAt = originalStart
 
         controller.sendWorkoutContext(from: workout)
         workout.planDayName = "Updated workout"
@@ -29,7 +31,13 @@ struct WatchWorkoutControllerTests {
         let context = try JSONDecoder().decode(WatchWorkoutContext.self, from: contextData)
         #expect(context.workoutId == workout.id)
         #expect(context.dayName == "Updated workout")
-        #expect(session.messages.contains { $0["command"] as? String == "start" })
+        let startMessage = try #require(session.messages.last { $0["command"] as? String == "start" })
+        let elapsedData = try #require(startMessage["workoutElapsedState"] as? Data)
+        let elapsedState = try JSONDecoder().decode(WorkoutElapsedState.self, from: elapsedData)
+        #expect(startMessage["workoutId"] as? String == workout.id)
+        #expect(elapsedState.workoutId == workout.id)
+        #expect(elapsedState.startedAt == originalStart)
+        #expect(elapsedState.isActive)
     }
 
     @Test func reconnectDoesNotRestartACompletedWorkout() throws {

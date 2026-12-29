@@ -446,6 +446,7 @@ private final class ToggleHealthHistoryStateStore: HealthHistoryStateStoring, @u
 private final class FakeTransport: HealthHistoryTransport, @unchecked Sendable {
     let server: FakeHistoryServer
     var enrollError: Error?
+    var overnightVitals: [OvernightVitalsRecord] = []
     init(server: FakeHistoryServer) {
         self.server = server
     }
@@ -457,6 +458,10 @@ private final class FakeTransport: HealthHistoryTransport, @unchecked Sendable {
 
     func commit(_ request: HealthHistoryBatchRequest) async throws -> HealthHistoryBatchResponse {
         try server.commit(request)
+    }
+
+    func storedOvernightVitals(startDay: String, endDay: String) async throws -> [OvernightVitalsRecord] {
+        overnightVitals.filter { $0.wakeDate >= startDay && $0.wakeDate <= endDay }
     }
 
     func disconnect(generation: Int) async throws -> HealthHistorySyncStatus {
@@ -486,6 +491,65 @@ private func makeCoordinator(
 
 @Suite("HealthHistorySyncCoordinator")
 struct HealthHistorySyncCoordinatorTests {
+
+    @Test("resume repairs existing wrist temperatures once without overwriting other overnight measurements")
+    func repairsExistingWristTemperatureHistory() async throws {
+        let source = FakeHistoryDataSource()
+        source.earliest = [.overnightVitals: "2026-02-14"]
+        let server = FakeHistoryServer()
+        let transport = FakeTransport(server: server)
+        let enrollment = try server.enroll(zone.identifier)
+        let window = "2026-02-14|2026-03-15"
+        var state = HealthHistorySyncState(accountUid: "owner-uid")
+        state.reportingTimeZone = zone.identifier
+        state.generation = enrollment.generation
+        state.enabled = true
+        state.enrolled = true
+        state.previewStartDay = "2026-02-14"
+        state.enableDay = "2026-03-15"
+        state.checkpoints[HealthHistoryGroup.overnightVitals.rawValue] = .init(
+            earliestReadableDay: "2026-02-14",
+            availability: .partial,
+            coverageStart: "2026-02-14",
+            coverageEnd: "2026-03-15",
+            completedWindowKeys: [window]
+        )
+        transport.overnightVitals = [overnightRecord("2026-03-09", temperature: nil, breaths: 14)]
+        source.windows["overnightVitals|\(window)"] = .init(overnightVitals: [
+            overnightRecord("2026-03-09", temperature: 35.5, breaths: nil),
+            overnightRecord("2026-03-10", temperature: nil, breaths: 16)
+        ])
+        let store = InMemoryHealthHistoryStateStore(initialState: state)
+        let coordinator = HealthHistorySyncCoordinator(
+            accountUid: "owner-uid", dataSource: source, transport: transport,
+            store: store, timeZone: zone, now: { fixedNow }
+        )
+
+        await coordinator.resumeIfNeeded()
+        let writes = server.stored.values.flatMap { $0.request.writes?.overnightVitals ?? [] }
+        #expect(writes.count == 1)
+        #expect(writes.first?.wristTemperatureCelsius == 35.5)
+        #expect(writes.first?.respiratoryRateMedianBreathsPerMin == 14)
+        #expect(writes.first?.sleepStartAt == transport.overnightVitals.first?.sleepStartAt)
+        #expect(await coordinator.stateSnapshot().hasPendingWristTemperatureRepair == false)
+
+        let requestCount = server.requestOrder.count
+        await coordinator.resumeIfNeeded()
+        #expect(server.requestOrder.count == requestCount)
+    }
+
+    private func overnightRecord(_ day: String, temperature: Double?, breaths: Double?) -> OvernightVitalsRecord {
+        OvernightVitalsRecord(
+            wakeDate: day, reportingTimeZone: zone.identifier,
+            sleepStartAt: breaths.map { _ in "\(day)T03:00:00.000Z" },
+            sleepEndAt: breaths.map { _ in "\(day)T11:00:00.000Z" },
+            respiratoryRateMedianBreathsPerMin: breaths,
+            respiratoryRateSampleCount: breaths.map { _ in 10 },
+            wristTemperatureCelsius: temperature,
+            sourceName: "Apple Watch", sourceBundle: nil, wristTemperatureDeviceRevision: "watch9,1",
+            reducerVersion: "v1", computedAt: "\(day)T12:00:00.000Z"
+        )
+    }
 
     @Test("preview reports readable coverage without uploading")
     func previewDoesNotUpload() async throws {

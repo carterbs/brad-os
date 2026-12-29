@@ -359,6 +359,37 @@ struct HealthHistoryReducersTests {
         #expect(result.baselineSourceKey == "Apple Watch|com.apple.health|watch-rev-a")
     }
 
+    @Test("whole-night wrist temperature uses its wake day even outside the main sleep stage")
+    func wristTemperatureUsesWakeDay() {
+        let result = HealthHistoryOvernightReducer.reduce(
+            wakeDate: instant("2026-03-09T12:00:00.000Z"),
+            timeZone: newYork,
+            sleepSegments: [
+                SleepSegmentInput(
+                    start: instant("2026-03-09T02:30:00.000Z"),
+                    end: instant("2026-03-09T04:30:00.000Z"),
+                    kind: .asleep,
+                    sourceName: "Apple Watch"
+                )
+            ],
+            respiratorySamples: [],
+            wristTemperatures: [
+                .init(date: instant("2026-03-08T13:00:00.000Z"), celsius: 34.9, sourceName: "Apple Watch"),
+                .init(
+                    date: instant("2026-03-09T11:00:00.000Z"),
+                    celsius: 35.5,
+                    sourceName: "My device",
+                    deviceRevision: "watch9,1"
+                ),
+                .init(date: instant("2026-03-10T08:00:00.000Z"), celsius: 36.1, sourceName: "Apple Watch")
+            ],
+            computedAt: instant("2026-03-10T12:00:00.000Z")
+        )
+        #expect(result.record.wristTemperatureCelsius == 35.5)
+        #expect(result.record.wristTemperatureDeviceRevision == "watch9,1")
+        #expect(result.record.wakeDate == "2026-03-09")
+    }
+
     @Test("missing overnight observations keep explicit gaps")
     func missingOvernightObservations() {
         let wake = instant("2026-03-08T05:00:00.000Z")
