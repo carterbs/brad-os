@@ -1,4 +1,4 @@
-import type { Firestore } from 'firebase-admin/firestore';
+import type { Firestore, Transaction } from 'firebase-admin/firestore';
 import type {
   Workout,
   WorkoutSet,
@@ -8,8 +8,11 @@ import type {
   DynamicProgressionResult,
   WorkoutWithExercises,
   WorkoutExerciseWithSets,
+  VacationSnapshot,
+  VacationStartOptions,
+  WorkoutServiceOptions,
 } from '../shared.js';
-import { NotFoundError, ValidationError } from '../types/errors.js';
+import { ConflictError, NotFoundError, ValidationError } from '../types/errors.js';
 import {
   WorkoutRepository,
   WorkoutSetRepository,
@@ -18,6 +21,10 @@ import {
   ExerciseRepository,
 } from '../repositories/index.js';
 import { DynamicProgressionService } from './dynamic-progression.service.js';
+import {
+  readVacationSnapshot,
+  trainingPauseForDate,
+} from './vacation.service.js';
 
 function isValidLocalDate(value: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
@@ -32,14 +39,72 @@ export class WorkoutService {
   private planDayExerciseRepo: PlanDayExerciseRepository;
   private exerciseRepo: ExerciseRepository;
   private progressionService: DynamicProgressionService;
+  private now: () => Date;
+  private loadVacation: (transaction?: Transaction) => Promise<VacationSnapshot>;
 
-  constructor(db: Firestore) {
+  constructor(db: Firestore, options: WorkoutServiceOptions = {}) {
     this.workoutRepo = new WorkoutRepository(db);
     this.workoutSetRepo = new WorkoutSetRepository(db);
     this.planDayRepo = new PlanDayRepository(db);
     this.planDayExerciseRepo = new PlanDayExerciseRepository(db);
     this.exerciseRepo = new ExerciseRepository(db);
     this.progressionService = new DynamicProgressionService();
+    this.now = options.now ?? (() => new Date());
+    this.loadVacation = options.readVacation ?? ((transaction) =>
+      readVacationSnapshot({
+        db,
+        now: this.now(),
+        ...(transaction === undefined ? {} : { transaction }),
+      })
+    );
+  }
+
+  private withVacationPause<T extends Workout>(workout: T, snapshot: VacationSnapshot): T {
+    if (workout.status !== 'pending') return workout;
+    const pause = trainingPauseForDate(snapshot, workout.scheduled_date.slice(0, 10));
+    if (pause === null) return workout;
+    return { ...workout, vacation_pause: pause };
+  }
+
+  private assertStartable(workout: Workout): void {
+    if (workout.status === 'in_progress') {
+      throw new ValidationError('Workout is already in progress');
+    }
+    if (workout.status === 'completed') {
+      throw new ValidationError('Cannot start a completed workout');
+    }
+    if (workout.status === 'skipped') {
+      throw new ValidationError('Cannot start a skipped workout');
+    }
+  }
+
+  private assertVacationStartAllowed(
+    workout: Workout,
+    snapshot: VacationSnapshot,
+    options: VacationStartOptions
+  ): void {
+    const pause = trainingPauseForDate(snapshot, workout.scheduled_date.slice(0, 10));
+    if (
+      options.expectedVacationRevision !== undefined &&
+      options.expectedVacationRevision !== snapshot.revision
+    ) {
+      throw new ConflictError('Vacation policy changed; refresh before starting this workout.', {
+        currentRevision: snapshot.revision,
+      });
+    }
+    if (pause === null) return;
+    if (workout.scheduled_date.slice(0, 10) > snapshot.planningDate) {
+      throw new ConflictError('Future workouts cannot be started during vacation.', {
+        vacationPause: pause,
+        currentRevision: snapshot.revision,
+      });
+    }
+    if (options.allowPaused !== true) {
+      throw new ConflictError('Workout is paused for vacation; confirm Train anyway to start.', {
+        vacationPause: pause,
+        currentRevision: snapshot.revision,
+      });
+    }
   }
 
   /**
@@ -51,7 +116,13 @@ export class WorkoutService {
       return null;
     }
 
-    return this.buildWorkoutWithExercises(workout);
+    const built = await this.buildWorkoutWithExercises(workout);
+    if (built.status !== 'pending') return built;
+    try {
+      return this.withVacationPause(built, await this.loadVacation());
+    } catch {
+      return built;
+    }
   }
 
   /**
@@ -59,8 +130,8 @@ export class WorkoutService {
    * workout scheduled for the supplied BradOS local date. Future pending lifts
    * are exposed separately by getScheduledWorkouts so they cannot look due now.
    */
-  async getTodaysWorkout(localDate: string = new Date().toISOString().slice(0, 10)): Promise<WorkoutWithExercises | null> {
-    if (!isValidLocalDate(localDate)) {
+  async getTodaysWorkout(localDate?: string): Promise<WorkoutWithExercises | null> {
+    if (localDate !== undefined && !isValidLocalDate(localDate)) {
       throw new ValidationError('Workout date must use YYYY-MM-DD.');
     }
 
@@ -74,7 +145,19 @@ export class WorkoutService {
       return this.buildWorkoutWithExercises(continuation);
     }
 
-    const todayWorkout = (await this.workoutRepo.findByDate(localDate))
+    const snapshot = await this.loadVacation();
+    const planningDate =
+      snapshot.revision > 0 || localDate === undefined
+        ? snapshot.planningDate
+        : localDate;
+    if (!isValidLocalDate(planningDate)) {
+      throw new ValidationError('Workout date must use YYYY-MM-DD.');
+    }
+    if (trainingPauseForDate(snapshot, planningDate) !== null) {
+      return null;
+    }
+
+    const todayWorkout = (await this.workoutRepo.findByDate(planningDate))
       .filter((workout) => workout.status === 'pending')
       .sort((left, right) => left.id.localeCompare(right.id))[0];
     return todayWorkout === undefined ? null : this.buildWorkoutWithExercises(todayWorkout);
@@ -85,12 +168,13 @@ export class WorkoutService {
     if (!isValidLocalDate(startDate) || !isValidLocalDate(endDate) || startDate > endDate) {
       throw new ValidationError('Workout schedule dates must use an ordered YYYY-MM-DD range.');
     }
-    const [pending, inProgress] = await Promise.all([
+    const [pending, inProgress, snapshot] = await Promise.all([
       this.workoutRepo.findByStatus('pending'),
       this.workoutRepo.findByStatus('in_progress'),
+      this.loadVacation(),
     ]);
     const workouts = new Map<string, Workout>();
-    for (const workout of [...pending, ...inProgress]) {
+    for (const workout of [...pending.map((item) => this.withVacationPause(item, snapshot)), ...inProgress]) {
       if (workout.scheduled_date >= startDate && workout.scheduled_date <= endDate) {
         workouts.set(workout.id, workout);
       }
@@ -104,31 +188,27 @@ export class WorkoutService {
    * Start a workout (mark as in_progress)
    * Applies dynamic progression from previous week to update targets
    */
-  async start(id: string): Promise<Workout> {
+  async start(id: string, options: VacationStartOptions = {}): Promise<Workout> {
     const workout = await this.workoutRepo.findById(id);
     if (!workout) {
       throw new NotFoundError('Workout', id);
     }
 
-    if (workout.status === 'in_progress') {
-      throw new ValidationError('Workout is already in progress');
-    }
-
-    if (workout.status === 'completed') {
-      throw new ValidationError('Cannot start a completed workout');
-    }
-
-    if (workout.status === 'skipped') {
-      throw new ValidationError('Cannot start a skipped workout');
-    }
+    this.assertStartable(workout);
+    const snapshot = await this.loadVacation();
+    this.assertVacationStartAllowed(workout, snapshot, options);
 
     // Apply dynamic progression and persist targets to DB before starting
     await this.persistDynamicProgressionToSets(workout);
 
-    const updated = await this.workoutRepo.update(id, {
-      status: 'in_progress',
-      started_at: new Date().toISOString(),
-    });
+    const updated = await this.workoutRepo.startAtomically(
+      id,
+      this.now().toISOString(),
+      async (transaction, current) => {
+        this.assertStartable(current);
+        this.assertVacationStartAllowed(current, await this.loadVacation(transaction), options);
+      }
+    );
 
     if (!updated) {
       throw new Error(`Failed to update workout with id ${id}`);

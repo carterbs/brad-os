@@ -8,6 +8,8 @@ struct MealDayContent: View {
     let meals: [MealPlanEntry]
     var changedSlots: Set<String> = []
     var prepAheadMealIds: Set<String> = []
+    var prepDuringVacationMealIds: Set<String> = []
+    var isArchivedPlan = false
     var onMealTap: ((MealPlanEntry) -> Void)?
 
     var body: some View {
@@ -15,6 +17,14 @@ struct MealDayContent: View {
             Text(dayName)
                 .font(Theme.Font.section)
                 .foregroundColor(Theme.textPrimary)
+
+            if isArchivedPlan {
+                VacationStatusBadge(
+                    text: VacationMealCopy.savedPlanLabel,
+                    systemImage: "archivebox",
+                    tone: .neutral
+                )
+            }
 
             ForEach(sortedMeals) { entry in
                 mealRow(entry: entry)
@@ -60,7 +70,9 @@ struct MealDayContent: View {
                     .foregroundColor(Theme.textSecondary)
                 Text(entry.mealName ?? "\u{2014}")
                     .font(Theme.Font.body)
-                    .foregroundColor(entry.mealName != nil ? Theme.textPrimary : Theme.textSecondary)
+                    .foregroundColor(
+                        entry.mealName == nil || isArchivedPlan ? Theme.textSecondary : Theme.textPrimary
+                    )
                     .lineLimit(2)
             }
 
@@ -72,19 +84,30 @@ struct MealDayContent: View {
                     .foregroundColor(Theme.interactivePrimary)
             }
 
-            if let mealId = entry.mealId, prepAheadMealIds.contains(mealId) {
-                Text("prep")
+            if let prepLabel = prepLabel(for: entry) {
+                Text(prepLabel)
                     .font(Theme.Font.badge)
-                    .foregroundColor(Theme.warning)
+                    .foregroundColor(prepLabel == "prep" ? Theme.warning : Theme.textPrimary)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(Theme.warningFill)
+                    .background(prepLabel == "prep" ? Theme.warningFill : Theme.infoFill)
                     .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(.vertical, Theme.Spacing.space1)
         .background(isChanged ? Theme.successFill : Color.clear)
         .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
+    }
+
+    private func prepLabel(for entry: MealPlanEntry) -> String? {
+        guard let mealId = entry.mealId else { return nil }
+        return MealDayContentPresentation.prepLabel(
+            mealId: mealId,
+            prepAheadMealIds: prepAheadMealIds,
+            prepDuringVacationMealIds: prepDuringVacationMealIds,
+            isArchivedPlan: isArchivedPlan
+        )
     }
 }
 
@@ -96,12 +119,16 @@ struct MealPlanDashboardCard: View {
     var onLongPress: (() -> Void)?
     var prepAheadMealIds: Set<String> = []
     var prepAheadMeals: [MealPlanEntry] = []
+    var prepDuringVacationMealIds: Set<String> = []
     var isShowingCachedPlan = false
     var cachedPlanIsForCurrentWeek = true
+    var cachedPlanWeekIsVerified = true
     var cachedPlanVerifiedAt: Date?
     var date = Date()
     var calendar: Calendar = .current
     var locale: Locale = .current
+    var isMealPlanningPaused = false
+    var hasSavedPlan = false
 
     private var dateContext: MealPlanDateContext {
         MealPlanDateContext(instant: date, calendar: calendar, locale: locale)
@@ -132,11 +159,48 @@ struct MealPlanDashboardCard: View {
 
     @ViewBuilder
     private var cardContent: some View {
-        if isLoading && todayMeals.isEmpty {
+        if isMealPlanningPaused {
+            pausedContent
+        } else if isLoading && todayMeals.isEmpty {
             loadingState
         } else {
             mealContent
         }
+    }
+
+    private var pausedContent: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.space3) {
+            Text("Meal Plan")
+                .font(Theme.Font.section)
+                .foregroundColor(Theme.textPrimary)
+
+            VacationStatusBadge(
+                text: VacationMealCopy.pausedTitle,
+                systemImage: "pause.circle",
+                tone: .neutral
+            )
+
+            Text(hasSavedPlan
+                ? "Saved assignments stay unchanged while meal planning is paused."
+                : "Meal planning resumes when vacation ends.")
+                .font(Theme.Font.subheadline)
+                .foregroundColor(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack {
+                Spacer()
+                HStack(spacing: Theme.Spacing.space1) {
+                    Text(hasSavedPlan ? VacationMealCopy.savedPlanButton : "Open Meals")
+                        .font(Theme.Font.button)
+                    Image(systemName: "chevron.right")
+                        .font(.system(.caption))
+                }
+                .foregroundColor(Theme.interactivePrimary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .stereoSection()
+        .accessibilityIdentifier("today.mealPlanPaused")
     }
 
     // MARK: - Loading State
@@ -170,13 +234,16 @@ struct MealPlanDashboardCard: View {
             }
 
             if todayMeals.isEmpty {
-                Text(isShowingCachedPlan && !cachedPlanIsForCurrentWeek
-                    ? "No saved plan for this week"
-                    : "No finalized meal plan")
+                Text(emptyMealPlanText)
                     .font(Theme.Font.subheadline)
                     .foregroundColor(Theme.textSecondary)
             } else {
-                MealDayContent(dayName: todayDayName, meals: todayMeals, prepAheadMealIds: prepAheadMealIds)
+                MealDayContent(
+                    dayName: todayDayName,
+                    meals: todayMeals,
+                    prepAheadMealIds: prepAheadMealIds,
+                    prepDuringVacationMealIds: prepDuringVacationMealIds
+                )
             }
 
             if !prepAheadMeals.isEmpty {
@@ -236,10 +303,21 @@ struct MealPlanDashboardCard: View {
     }
 
     private var cachedPlanStatus: String {
+        guard cachedPlanWeekIsVerified else { return "Saved plan · week not verified" }
         guard cachedPlanIsForCurrentWeek else { return "Saved plan is from an earlier week" }
         guard let cachedPlanVerifiedAt else { return "Saved copy · not refreshed" }
         let verifiedAt = DateFormatter.localizedString(from: cachedPlanVerifiedAt, dateStyle: .medium, timeStyle: .short)
         return "Saved copy · last verified \(verifiedAt)"
+    }
+
+    private var emptyMealPlanText: String {
+        if isShowingCachedPlan && !cachedPlanWeekIsVerified {
+            return "No verified plan for this week"
+        }
+        if isShowingCachedPlan && !cachedPlanIsForCurrentWeek {
+            return "No saved plan for this week"
+        }
+        return "No finalized meal plan"
     }
 
     private func refreshMealPlan() {

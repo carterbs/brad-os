@@ -94,6 +94,7 @@ public enum HealthTrainingEntryStatus: String, Codable, Hashable, Sendable {
     case pending
     case planned
     case fulfilled
+    case paused
 }
 
 public enum HealthTrainingAdherence: String, Codable, Hashable, Sendable {

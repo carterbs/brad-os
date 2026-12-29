@@ -1,4 +1,5 @@
 import { rescheduleWorkoutSchema } from '../schemas/workout.schema.js';
+import { startWorkoutSchema } from '../schemas/vacation.schema.js';
 import { type Request, type Response, type NextFunction } from 'express';
 import {
   createWorkoutSchema,
@@ -53,8 +54,9 @@ function getWorkoutSetRepo(): WorkoutSetRepository {
 // GET /workouts/today - exact in-progress continuation or pending workout for a local date
 app.get('/today', asyncHandler(async (req: Request, res: Response): Promise<void> => {
   const date = req.query['date'];
-  const localDate = typeof date === 'string' ? date : new Date().toISOString().slice(0, 10);
-  const workout = await getWorkoutService().getTodaysWorkout(localDate);
+  const workout = typeof date === 'string'
+    ? await getWorkoutService().getTodaysWorkout(date)
+    : await getWorkoutService().getTodaysWorkout();
   const response: ApiResponse<WorkoutWithExercises | null> = { success: true, data: workout };
   res.json(response);
 }));
@@ -149,7 +151,10 @@ app.put('/:id/start', asyncHandler(async (req: Request, res: Response, next: Nex
     return;
   }
 
-  const workout = await service.start(id);
+  const options = startWorkoutSchema.parse(req.body ?? {});
+  const workout = options.allowPaused !== undefined || options.expectedVacationRevision !== undefined
+    ? await service.start(id, options)
+    : await service.start(id);
   const response: ApiResponse<Workout> = { success: true, data: workout };
   res.json(response);
 }));

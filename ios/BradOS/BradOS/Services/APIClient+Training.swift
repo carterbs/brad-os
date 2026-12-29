@@ -1,4 +1,5 @@
 import Foundation
+import BradOSCore
 
 struct TrainingSummary: Codable {
     let current: Int
@@ -11,6 +12,7 @@ struct TrainingSummary: Codable {
     let today: String
     let timeZone: String
     let delayed: Bool
+    var paused: Int? = nil
 
     var label: String {
         if current == 0 { return "Training streak" }
@@ -47,6 +49,7 @@ struct TrainingEntry: Identifiable, Codable {
     let reason: String
     let credit: Int
     let scheduledDate: String?
+    var vacationPause: VacationPause? = nil
 }
 
 extension APIClient {

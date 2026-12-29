@@ -41,8 +41,14 @@ fn run_command(cli: Cli, telemetry: &Telemetry) -> Result<(), error::CliError> {
         Commands::Training(action) => commands::training::run(&client, action)?,
         Commands::Lifting(command) => command.run(&client)?,
         Commands::Mealplan(cmd) => match cmd.action {
-            MealplanAction::Generate => commands::mealplan::generate(&client)?,
-            MealplanAction::Latest { compact } => commands::mealplan::latest(&client, compact)?,
+            MealplanAction::Generate {
+                week_start,
+                policy_revision,
+            } => commands::mealplan::generate(&client, week_start.as_deref(), policy_revision)?,
+            MealplanAction::Latest {
+                compact,
+                week_start,
+            } => commands::mealplan::latest(&client, compact, week_start.as_deref())?,
             MealplanAction::Get {
                 session_id,
                 compact,
@@ -53,28 +59,35 @@ fn run_command(cli: Cli, telemetry: &Telemetry) -> Result<(), error::CliError> {
                 session_id,
                 message,
                 context_json,
+                policy_revision,
             } => {
                 commands::mealplan::critique(
                     &client,
                     &session_id,
                     &message,
                     context_json.as_deref(),
+                    policy_revision,
                 )?;
             }
             MealplanAction::Revise {
                 session_id,
                 message,
                 context_json,
+                policy_revision,
             } => {
                 commands::mealplan::revise(
                     &client,
                     &session_id,
                     &message,
                     context_json.as_deref(),
+                    policy_revision,
                 )?;
             }
-            MealplanAction::Finalize { session_id } => {
-                commands::mealplan::finalize(&client, &session_id)?;
+            MealplanAction::Finalize {
+                session_id,
+                policy_revision,
+            } => {
+                commands::mealplan::finalize(&client, &session_id, policy_revision)?;
             }
             MealplanAction::Delete { session_id } => {
                 commands::mealplan::delete(&client, &session_id)?;

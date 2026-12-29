@@ -20,4 +20,5 @@ export const ENDPOINT_MANIFEST = [
   { routePath: 'strava', handlerFile: 'strava-webhook' },
   { routePath: 'today-coach', handlerFile: 'today-coach' },
   { routePath: 'health-sync', handlerFile: 'health-sync' },
+  { routePath: 'vacations', handlerFile: 'vacations' },
 ];

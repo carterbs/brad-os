@@ -74,7 +74,7 @@ struct MealTypeCardsView: View {
                 trailing: 0
             ))
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                if viewModel.isSlotInteractive(entry) {
+                if viewModel.isSlotInteractive(entry), !viewModel.isAwayDay(entry.dayIndex) {
                     Button(role: .destructive) {
                         viewModel.toggleRemove(for: entry)
                     } label: {

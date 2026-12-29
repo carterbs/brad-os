@@ -8,6 +8,8 @@ struct TodayDashboardView: View {
     @StateObject private var viewModel = ViewModelFactory.makeDashboardViewModel()
 
     @StateObject private var training = TrainingViewModel()
+    @State private var showingVacationSettings = false
+    @AppStorage("vacationEndedAcknowledgedWindowId") private var acknowledgedVacationEndWindowId = ""
 
     /// Track last dashboard load to avoid redundant reloads on foreground
     @State private var lastLoadTime: Date?
@@ -15,71 +17,93 @@ struct TodayDashboardView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                todayHeader
+            lifecycleModifiers(todayContent)
+        }
+    }
 
-                ScrollView {
-                    VStack(spacing: 0) {
-                        primaryDashboardCards
+    private var todayContent: some View {
+        VStack(spacing: 0) {
+            todayHeader
 
-                        ReadinessCard()
+            ScrollView {
+                VStack(spacing: 0) {
+                    primaryDashboardCards
 
-                        TodayActivitiesCard(
-                            activities: viewModel.todayActivities,
-                            isLoading: viewModel.isLoadingActivities,
-                            hasError: viewModel.activitiesError != nil
-                        )
-                    }
+                    ReadinessCard()
+
+                    TodayActivitiesCard(
+                        activities: viewModel.todayActivities,
+                        isLoading: viewModel.isLoadingActivities,
+                        hasError: viewModel.activitiesError != nil
+                    )
                 }
             }
-            .background(AppBackground().ignoresSafeArea())
-            .toolbar(.hidden, for: .navigationBar)
-            .refreshable {
-                // Updating Today can cancel SwiftUI's refresh task mid-request.
-                // Let this user-initiated load finish and await it for the spinner.
-                await Task { @MainActor in
-                    await loadToday(forceRefreshIntervals: true)
-                }.value
-            }
-            .task {
-                await loadToday(forceRefreshIntervals: false)
-            }
+        }
+        .background(AppBackground().ignoresSafeArea())
+        .toolbar(.hidden, for: .navigationBar)
+        .refreshable {
+            // Updating Today can cancel SwiftUI's refresh task mid-request.
+            // Let this user-initiated load finish and await it for the spinner.
+            await Task { @MainActor in
+                await loadToday(forceRefreshIntervals: true)
+            }.value
+        }
+        .task {
+            await loadToday(forceRefreshIntervals: false)
+        }
+    }
+
+    private func lifecycleModifiers<Content: View>(_ content: Content) -> some View {
+        content
             .onChange(of: appState.isShowingLiftingContext) { _, showing in
-                if !showing {
-                    Task {
-                        await viewModel.loadDashboard()
-                        await training.refreshSummary()
-                    }
+                guard !showing else { return }
+                Task {
+                    await appState.vacationViewModel.load()
+                    await viewModel.loadDashboard()
+                    await training.refreshSummary()
                 }
+            }
+            .onChange(of: appState.vacationViewModel.snapshot?.revision) { _, _ in
+                Task { await loadToday(forceRefreshIntervals: false) }
+            }
+            .onChange(of: appState.vacationViewModel.planningDate) { _, _ in
+                Task { await loadToday(forceRefreshIntervals: false) }
             }
             .onChange(of: healthKitManager.setupStatus) { _, newStatus in
                 guard newStatus == .requestCompleted else { return }
-                Task {
-                    await healthKitManager.refresh()
-                }
+                Task { await healthKitManager.refresh() }
             }
             .onReceive(NotificationCenter.default.publisher(for: MealPlanCacheService.scopeDidChangeNotification)) { _ in
                 viewModel.resetMealPlanForScopeChange()
             }
-            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
-                Task {
-                    let now = Date()
-                    let crossedLocalDay = !viewModel.calendar.isDate(now, inSameDayAs: viewModel.todayDate)
-                    // Skip reload if we loaded recently (API cache handles staleness)
-                    if !crossedLocalDay,
-                       let lastLoad = lastLoadTime,
-                       Date().timeIntervalSince(lastLoad) < foregroundReloadInterval {
-                        return
-                    }
-                    await viewModel.loadDashboard(date: now)
-                    await training.refreshSummary()
-                    lastLoadTime = Date()
-                }
+            .onReceive(NotificationCenter.default.publisher(for: VacationCacheService.scopeDidChangeNotification)) { _ in
+                viewModel.resetForScopeChange()
+                Task { await loadToday(forceRefreshIntervals: false) }
             }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+                Task { await handleForegroundReturn() }
+            }
+            .navigationDestination(isPresented: $showingVacationSettings) {
+                VacationSettingsView(viewModel: appState.vacationViewModel)
+            }
+    }
+
+    private func handleForegroundReturn() async {
+        let now = Date()
+        appState.vacationViewModel.rolloverIfNeeded()
+        let crossedLocalDay = !viewModel.calendar.isDate(now, inSameDayAs: viewModel.todayDate)
+        if !crossedLocalDay,
+           let lastLoad = lastLoadTime,
+           Date().timeIntervalSince(lastLoad) < foregroundReloadInterval {
+            return
         }
+        await viewModel.loadDashboard(date: now)
+        await training.refreshSummary()
+        lastLoadTime = Date()
     }
 
     private func loadToday(forceRefreshIntervals: Bool) async {
+        appState.vacationViewModel.rolloverIfNeeded()
         await viewModel.loadDashboard(forceRefreshIntervals: forceRefreshIntervals)
         await training.refreshSummary()
         lastLoadTime = Date()
@@ -92,13 +116,11 @@ struct TodayDashboardView: View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space1) {
             Text("Today")
                 .font(Theme.Font.screenTitle)
-            Text(
-                MealPlanDateContext(
-                    instant: viewModel.todayDate,
-                    calendar: viewModel.calendar,
-                    locale: viewModel.locale
-                ).formattedDate(template: "EEEE MMMM d")
-            )
+            Text(VacationDateText.format(
+                viewModel.planningDate,
+                template: "EEEE MMMM d",
+                locale: viewModel.locale
+            ) ?? viewModel.planningDate)
                 .font(Theme.Font.detail)
                 .foregroundStyle(Theme.textSecondary)
         }
@@ -116,9 +138,74 @@ struct TodayDashboardView: View {
 
     @ViewBuilder
     private var primaryDashboardCards: some View {
+        vacationBanner
         nextActivitiesCard
         TrainingStreakRow(summary: training.summary, failed: training.failed)
         mealPlanDashboardCard
+    }
+
+    @ViewBuilder
+    private var vacationBanner: some View {
+        if let window = viewModel.vacationState.activeWindow ?? viewModel.vacationState.upcomingWindow {
+            activeOrUpcomingBanner(window)
+                .padding(.horizontal, Theme.Spacing.space5)
+                .padding(.top, Theme.Spacing.space4)
+        } else if viewModel.vacationState.phase == .returned,
+                  let returned = viewModel.vacationState.returnedWindow,
+                  acknowledgedVacationEndWindowId != returned.id {
+            endedBanner(returned)
+                .padding(.horizontal, Theme.Spacing.space5)
+                .padding(.top, Theme.Spacing.space4)
+        } else if viewModel.vacationSnapshot == nil, viewModel.vacationSnapshotError != nil {
+            VacationNoticeView(
+                text: "Vacation status is unavailable. Refresh to verify your saved dates.",
+                systemImage: "wifi.exclamationmark",
+                tone: .warning,
+                actionTitle: "Refresh",
+                action: { Task { await loadToday(forceRefreshIntervals: false) } }
+            )
+            .padding(.horizontal, Theme.Spacing.space5)
+            .padding(.top, Theme.Spacing.space4)
+        }
+    }
+
+    private func activeOrUpcomingBanner(_ window: VacationWindow) -> some View {
+        let zone = viewModel.planningTimeZone.identifier
+        let range = window.dateRange(planningTimeZone: zone)
+        let isStale = viewModel.isVacationSnapshotStale || viewModel.isShowingCachedVacationSnapshot
+        let status = viewModel.vacationStatusMessage
+            ?? (isStale ? VacationCopy.staleStatus(
+                verifiedAt: viewModel.vacationSnapshot?.verifiedAt ?? Date(),
+                locale: viewModel.locale
+            ) : nil)
+        return VacationBannerView(
+            title: VacationCopy.bannerTitle(for: viewModel.vacationState.phase.rawValue) ?? "Vacation mode",
+            dateRange: window.formattedRange(planningTimeZone: zone, locale: viewModel.locale),
+            progress: viewModel.vacationState.isActive
+                ? range?.dayProgress(planningDate: viewModel.planningDate)
+                : nil,
+            detail: window.scopeSummary(),
+            returnText: window.returnSummary(planningTimeZone: zone, locale: viewModel.locale),
+            statusText: status,
+            isStale: isStale,
+            onEdit: { showingVacationSettings = true },
+            accessibilityIdentifier: "today.vacationBanner"
+        )
+    }
+
+    private func endedBanner(_ window: VacationWindow) -> some View {
+        VacationBannerView(
+            title: "Vacation ended",
+            dateRange: window.formattedRange(
+                planningTimeZone: viewModel.planningTimeZone.identifier,
+                locale: viewModel.locale
+            ),
+            detail: "Normal plans have resumed.",
+            onEdit: { acknowledgedVacationEndWindowId = window.id },
+            editLabel: "Dismiss",
+            editAccessibilityLabel: "Dismiss vacation ended notice",
+            accessibilityIdentifier: "today.vacationEndedBanner"
+        )
     }
 
     private var nextActivitiesCard: some View {
@@ -127,15 +214,43 @@ struct TodayDashboardView: View {
             workouts: viewModel.nextScheduleWorkouts,
             rides: viewModel.nextScheduleRides,
             isLoading: viewModel.isLoadingWorkout || viewModel.isLoadingSchedule || viewModel.isLoadingIntervalsPlan,
-            isRestToday: viewModel.showsRestToday,
+            isRestToday: viewModel.showsRestToday && viewModel.vacationState.phase != .unknown,
             calendarStatus: viewModel.intervalsPlan?.status,
             isCalendarStale: viewModel.intervalsPlan?.isStale ?? false,
             lastSuccessfulAt: viewModel.intervalsPlan?.lastSuccessfulAt,
             statusMessage: viewModel.nextScheduleStatusMessage,
             onWorkoutTap: { workoutId in
                 appState.navigateToWorkout(workoutId)
-            }
+            },
+            pausedWorkoutCount: viewModel.pausedWorkouts.count,
+            pausedRideCount: viewModel.pausedRides.count,
+            onViewPausedPlans: viewPausedPlans,
+            vacationEmptyMessage: vacationEmptyMessage
         )
+    }
+
+    private var vacationEmptyMessage: String? {
+        guard viewModel.isTrainingPausedToday,
+              viewModel.nextScheduleDate == nil,
+              viewModel.scheduleError == nil,
+              viewModel.workoutError == nil,
+              let intervals = viewModel.intervalsPlan,
+              intervals.status == .connected,
+              !intervals.isStale,
+              viewModel.vacationSnapshot != nil
+        else { return nil }
+        if viewModel.pausedWorkouts.isEmpty, viewModel.pausedRides.isEmpty {
+            return "No eligible plans in the loaded range. Refresh to check further ahead."
+        }
+        return "No eligible plans during vacation. Paused plans remain available."
+    }
+
+    private func viewPausedPlans() {
+        if !viewModel.pausedWorkouts.isEmpty {
+            appState.isShowingLiftingContext = true
+        } else {
+            appState.selectedTab = .health
+        }
     }
 
     private var mealPlanDashboardCard: some View {
@@ -143,6 +258,10 @@ struct TodayDashboardView: View {
             todayMeals: viewModel.todayMeals,
             isLoading: viewModel.isLoadingMealPlan,
             onTap: {
+                if viewModel.isMealPlanningPausedToday,
+                   viewModel.cachedMealPlanSnapshot?.session.isFinalized == true {
+                    appState.mealPlanShowsSavedPlan = true
+                }
                 appState.selectedTab = .meals
             },
             onLongPress: {
@@ -152,12 +271,16 @@ struct TodayDashboardView: View {
             },
             prepAheadMealIds: viewModel.prepAheadMealIds,
             prepAheadMeals: viewModel.prepAheadMeals,
+            prepDuringVacationMealIds: viewModel.prepFallsDuringVacationMealIds,
             isShowingCachedPlan: viewModel.isShowingCachedMealPlan,
             cachedPlanIsForCurrentWeek: viewModel.cachedMealPlanIsForCurrentWeek,
+            cachedPlanWeekIsVerified: viewModel.cachedMealPlanWeekIsVerified,
             cachedPlanVerifiedAt: viewModel.cachedMealPlanSnapshot?.verifiedAt,
             date: viewModel.todayDate,
-            calendar: viewModel.calendar,
-            locale: viewModel.locale
+            calendar: viewModel.planningCalendar,
+            locale: viewModel.locale,
+            isMealPlanningPaused: viewModel.isMealPlanningPausedToday,
+            hasSavedPlan: viewModel.cachedMealPlanSnapshot?.session.isFinalized == true
         )
     }
 

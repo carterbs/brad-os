@@ -76,7 +76,9 @@ final class HealthHistoryAPITransport: HealthHistoryTransport, @unchecked Sendab
             return .conflict(apiError.message)
         case .networkError:
             return .network(apiError.message)
-        case .internalError, .decodingError, .unknown, .notFound, .validationError, .payloadTooLarge, .reportingTimeZoneMismatch:
+        case .internalError, .decodingError, .unknown, .notFound, .validationError, .payloadTooLarge,
+             .reportingTimeZoneMismatch, .mealPlanningPaused, .vacationPolicyConflict,
+             .weekInPast, .sessionConflict, .vacationUnavailable:
             if apiError.statusCode == 503 { return .notConfigured }
             if apiError.statusCode == 401 || apiError.statusCode == 403 { return .unauthorized }
             if apiError.statusCode == 409 { return .conflict(apiError.message) }

@@ -1,8 +1,10 @@
 import SwiftUI
+import BradOSCore
 
 /// User profile and settings view
 struct ProfileView: View {
     @EnvironmentObject private var liftingLiveActivityCoordinator: LiftingLiveActivityCoordinator
+    @EnvironmentObject private var appState: AppState
 
     var body: some View {
         NavigationStack {
@@ -23,6 +25,9 @@ struct ProfileView: View {
             .navigationTitle("Profile")
             .navigationBarTitleDisplayMode(.large)
             .toolbarBackground(.hidden, for: .navigationBar)
+            .task {
+                await appState.vacationViewModel.load()
+            }
         }
     }
 
@@ -101,6 +106,24 @@ struct ProfileView: View {
 
                 Divider().background(Theme.strokeSubtle)
 
+                NavigationLink(destination: VacationSettingsView(viewModel: appState.vacationViewModel)) {
+                    SettingsRow(
+                        title: "Vacation mode",
+                        subtitle: vacationSummary,
+                        iconName: "airplane",
+                        iconColor: Theme.interactivePrimary
+                    ) {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(Theme.textTertiary)
+                    }
+                }
+                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("profile.vacationMode")
+
+                Divider().background(Theme.strokeSubtle)
+
                 NavigationLink(destination: BarcodeWalletView()) {
                     SettingsRow(
                         title: "Barcode Wallet",
@@ -162,6 +185,43 @@ struct ProfileView: View {
             .stereoListGroup()
         }
     }
+
+    private var vacationSummary: String {
+        let vacation = appState.vacationViewModel
+        if vacation.isLoading && vacation.snapshot == nil {
+            return "Loading..."
+        }
+        if vacation.snapshot == nil && vacation.error == nil {
+            return "Loading..."
+        }
+        if vacation.isPolicyUnknown {
+            return "Unavailable · refresh to verify"
+        }
+        let state = vacation.state
+        let summary: String
+        switch state.phase {
+        case .off:
+            summary = "Off"
+        case .upcoming:
+            if let window = state.upcomingWindow {
+                summary = "Upcoming · \(window.formattedRange(planningTimeZone: state.planningTimeZone))"
+            } else {
+                summary = "Upcoming"
+            }
+        case .active:
+            if let window = state.activeWindow {
+                let lastDay = VacationDateText.format(window.lastAwayDate, template: "MMM d") ?? window.lastAwayDate
+                summary = "Active · Last paused day \(lastDay)"
+            } else {
+                summary = "Active"
+            }
+        case .returned:
+            summary = "Off"
+        case .unknown:
+            summary = "Unavailable"
+        }
+        return vacation.isShowingCachedSnapshot ? "\(summary) · Saved" : summary
+    }
 }
 
 /// Row in settings list
@@ -202,5 +262,6 @@ struct SettingsRow<Accessory: View>: View {
 #Preview {
     ProfileView()
         .environmentObject(LiftingLiveActivityCoordinator(reconcileOnLaunch: false))
+        .environmentObject(AppState())
         .preferredColorScheme(.light)
 }

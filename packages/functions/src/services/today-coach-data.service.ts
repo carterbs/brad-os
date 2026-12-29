@@ -43,6 +43,11 @@ import type {
   ActivityStreamData,
   CyclingActivity,
 } from '../shared.js';
+import {
+  offsetCalendarDay,
+  readVacationSnapshot,
+  trainingPauseForDate,
+} from './vacation.service.js';
 
 /**
  * Format a date as YYYY-MM-DD.
@@ -132,29 +137,24 @@ function computeWeightMetrics(
  * Looks for workouts that were:
  * - Completed today or yesterday (for recovery context)
  * - Scheduled for today (pending/in-progress)
- * @param timezoneOffset - Timezone offset in minutes from client
  */
-async function buildTodayWorkoutContext(timezoneOffset: number): Promise<TodayWorkoutContext | null> {
+async function buildTodayWorkoutContext(): Promise<TodayWorkoutContext | null> {
   const workoutRepo = getWorkoutRepository();
   const planDayRepo = getPlanDayRepository();
   const workoutSetRepo = getWorkoutSetRepository();
+  const vacation = await readVacationSnapshot();
 
-  // Calculate today in user's timezone
-  const now = new Date();
-  const userNow = new Date(now.getTime() - timezoneOffset * 60 * 1000);
-  const todayStr = formatDate(userNow);
-
-  // Get yesterday's date for recent completions
-  const yesterday = new Date(userNow);
-  yesterday.setDate(yesterday.getDate() - 1);
-  const yesterdayStr = formatDate(yesterday);
+  const todayStr = vacation.planningDate;
+  const yesterdayStr = offsetCalendarDay(todayStr, -1);
 
   // Query for workouts scheduled today
   const scheduledToday = await workoutRepo.findByDate(todayStr);
 
   // Check for pending/in-progress workout scheduled for today
   let todayWorkout = scheduledToday.find(
-    (w) => w.status === 'pending' || w.status === 'in_progress'
+    (w) =>
+      w.status === 'in_progress' ||
+      (w.status === 'pending' && trainingPauseForDate(vacation, todayStr) === null)
   );
 
   // If no scheduled workout, find workouts completed today (regardless of scheduled date)
@@ -560,7 +560,7 @@ export async function buildTodayCoachContext(
     rhrHistory,
   ] = await Promise.all([
     recoveryService.getRecoveryHistory(userId, 7),
-    buildTodayWorkoutContext(timezoneOffset),
+    buildTodayWorkoutContext(),
     buildLiftingContext(timezoneOffset),
     buildLiftingSchedule(),
     buildMesocycleContext(),

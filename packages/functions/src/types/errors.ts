@@ -23,8 +23,8 @@ export class ValidationError extends AppError {
 }
 
 export class ConflictError extends AppError {
-  constructor(message: string) {
-    super(409, 'CONFLICT', message);
+  constructor(message: string, details?: unknown) {
+    super(409, 'CONFLICT', message, details);
   }
 }
 

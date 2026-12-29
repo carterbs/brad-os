@@ -94,7 +94,7 @@ describe('Workouts Handler', () => {
       const response = await request(workoutsApp).get('/today');
       expect(response.status).toBe(200);
       expect(response.body).toEqual({ success: true, data: null });
-      expect(mockWorkoutService.getTodaysWorkout).toHaveBeenCalledWith(expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/));
+      expect(mockWorkoutService.getTodaysWorkout).toHaveBeenCalledWith();
     });
 
     it('should return null when no workout for today', async () => {
@@ -309,6 +309,34 @@ describe('Workouts Handler', () => {
         data: startedWorkout,
       });
       expect(mockWorkoutService.start).toHaveBeenCalledWith('workout-123');
+    });
+
+    it('forwards explicit paused-start opt-in and expected vacation revision', async () => {
+      const startedWorkout = createWorkout({
+        id: 'workout-123',
+        status: 'in_progress',
+        started_at: '2024-01-15T10:00:00.000Z',
+      });
+      mockWorkoutService.start.mockResolvedValue(startedWorkout);
+
+      const response = await request(workoutsApp)
+        .put('/workout-123/start')
+        .send({ allowPaused: true, expectedVacationRevision: 4 });
+
+      expect(response.status).toBe(200);
+      expect(mockWorkoutService.start).toHaveBeenCalledWith('workout-123', {
+        allowPaused: true,
+        expectedVacationRevision: 4,
+      });
+    });
+
+    it('rejects unexpected paused-start fields', async () => {
+      const response = await request(workoutsApp)
+        .put('/workout-123/start')
+        .send({ allowPaused: true, vacationDate: '2027-01-16' });
+
+      expect(response.status).toBe(400);
+      expect(mockWorkoutService.start).not.toHaveBeenCalled();
     });
 
     it('should return 404 when workout not found', async () => {

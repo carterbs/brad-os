@@ -7,11 +7,12 @@ import {
   createFirestoreMocks,
   setupFirebaseMock,
 } from '../test-utils/index.js';
-import type {
-  MealPlanSession,
-  MealPlanEntry,
-  ConversationMessage,
-  Meal,
+import {
+  MealPlanPolicyConflictError,
+  type MealPlanSession,
+  type MealPlanEntry,
+  type ConversationMessage,
+  type Meal,
 } from '../shared.js';
 
 const firebaseTestDoubles = createFirestoreMocks();
@@ -24,6 +25,7 @@ describe('MealPlanSessionRepository', () => {
   let mockDocRef: Partial<DocumentReference>;
   let transactionGet: ReturnType<typeof vi.fn>;
   let transactionUpdate: ReturnType<typeof vi.fn>;
+  let transactionSet: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     const mocks = createFirestoreMocks();
@@ -34,8 +36,9 @@ describe('MealPlanSessionRepository', () => {
 
     transactionGet = vi.fn();
     transactionUpdate = vi.fn();
+    transactionSet = vi.fn();
     mockDb.runTransaction = vi.fn(async (callback: (transaction: Transaction) => Promise<unknown>): Promise<unknown> =>
-      callback({ get: transactionGet, update: transactionUpdate } as unknown as Transaction)
+      callback({ get: transactionGet, update: transactionUpdate, set: transactionSet } as unknown as Transaction)
     ) as unknown as Firestore['runTransaction'];
   });
 
@@ -96,6 +99,56 @@ describe('MealPlanSessionRepository', () => {
           is_finalized: false,
         })
       );
+    });
+
+    it('stores verified week identity and policy revision for dated sessions', async () => {
+      const repository = new MealPlanSessionRepository(mockDb as Firestore);
+      const policyGuard = { expectedRevision: 4, readRevision: vi.fn().mockResolvedValue(4) };
+
+      const result = await repository.create(
+        {
+          plan: [],
+          meals_snapshot: [],
+          history: [],
+          is_finalized: false,
+          week_start: '2027-01-18',
+          policy_revision: 4,
+        },
+        policyGuard
+      );
+
+      expect(policyGuard.readRevision).toHaveBeenCalledTimes(1);
+      expect(transactionSet).toHaveBeenCalledWith(
+        mockDocRef,
+        expect.objectContaining({
+          week_start: '2027-01-18',
+          policy_revision: 4,
+        })
+      );
+      expect(result.week_start).toBe('2027-01-18');
+      expect(result.policy_revision).toBe(4);
+      expect(mockCollection.add).not.toHaveBeenCalled();
+    });
+
+    it('does not create a dated session when the vacation policy changes atomically', async () => {
+      const repository = new MealPlanSessionRepository(mockDb as Firestore);
+      const policyGuard = { expectedRevision: 4, readRevision: vi.fn().mockResolvedValue(5) };
+
+      await expect(
+        repository.create(
+          {
+            plan: [],
+            meals_snapshot: [],
+            history: [],
+            is_finalized: false,
+            week_start: '2027-01-18',
+            policy_revision: 4,
+          },
+          policyGuard
+        )
+      ).rejects.toBeInstanceOf(MealPlanPolicyConflictError);
+      expect(transactionSet).not.toHaveBeenCalled();
+      expect(mockCollection.add).not.toHaveBeenCalled();
     });
   });
 
@@ -227,6 +280,65 @@ describe('MealPlanSessionRepository', () => {
       const result = await repository.findLatest();
 
       expect(result).toBeNull();
+    });
+  });
+
+  describe('findLatestForWeek', () => {
+    it('queries the exact Monday and selects the newest dated session', async () => {
+      const repository = new MealPlanSessionRepository(mockDb as Firestore);
+      const older = {
+        id: 'older',
+        data: {
+          plan: [],
+          meals_snapshot: [],
+          history: [],
+          is_finalized: true,
+          week_start: '2027-01-18',
+          created_at: '2026-12-01T00:00:00Z',
+          updated_at: '2026-12-01T00:00:00Z',
+        },
+      };
+      const newer = {
+        id: 'newer',
+        data: {
+          plan: [],
+          meals_snapshot: [],
+          history: [],
+          is_finalized: false,
+          week_start: '2027-01-18',
+          created_at: '2026-12-02T00:00:00Z',
+          updated_at: '2026-12-02T00:00:00Z',
+        },
+      };
+      const mockQuery = createMockQuery(createMockQuerySnapshot([older, newer]));
+      (mockCollection.where as ReturnType<typeof vi.fn>).mockReturnValue(mockQuery);
+
+      const result = await repository.findLatestForWeek('2027-01-18');
+
+      expect(mockCollection.where).toHaveBeenCalledWith('week_start', '==', '2027-01-18');
+      expect(result?.id).toBe('newer');
+    });
+
+    it('never returns a legacy session without verified week identity for a dated lookup', async () => {
+      const repository = new MealPlanSessionRepository(mockDb as Firestore);
+      const mockQuery = createMockQuery(
+        createMockQuerySnapshot([
+          {
+            id: 'legacy',
+            data: {
+              plan: [],
+              meals_snapshot: [],
+              history: [],
+              is_finalized: true,
+              created_at: '2026-12-02T00:00:00Z',
+              updated_at: '2026-12-02T00:00:00Z',
+            },
+          },
+        ])
+      );
+      (mockCollection.where as ReturnType<typeof vi.fn>).mockReturnValue(mockQuery);
+
+      expect(await repository.findLatestForWeek('2027-01-18')).toBeNull();
     });
   });
 
@@ -497,6 +609,48 @@ describe('MealPlanSessionRepository', () => {
         updated_at: expect.not.stringMatching(/^2026-09-20T00:00:00Z$/),
       }));
     });
+
+    it('rejects a concurrent vacation policy revision before writing history or plan', async () => {
+      const repository = new MealPlanSessionRepository(mockDb as Firestore);
+      transactionGet.mockResolvedValue(createMockDoc('session-1', expectedSession));
+      const policyGuard = {
+        expectedRevision: 3,
+        readRevision: vi.fn().mockResolvedValue(4),
+      };
+
+      await expect(
+        repository.applyCritiqueUpdates(
+          'session-1',
+          userMessage,
+          assistantMessage,
+          updatedPlan,
+          expectedSession,
+          policyGuard
+        )
+      ).rejects.toBeInstanceOf(MealPlanPolicyConflictError);
+      expect(transactionUpdate).not.toHaveBeenCalled();
+    });
+
+    it('commits the critique only when the transaction sees the expected policy revision', async () => {
+      const repository = new MealPlanSessionRepository(mockDb as Firestore);
+      transactionGet.mockResolvedValue(createMockDoc('session-1', expectedSession));
+      const policyGuard = {
+        expectedRevision: 3,
+        readRevision: vi.fn().mockResolvedValue(3),
+      };
+
+      expect(
+        await repository.applyCritiqueUpdates(
+          'session-1',
+          userMessage,
+          assistantMessage,
+          updatedPlan,
+          expectedSession,
+          policyGuard
+        )
+      ).toBe(true);
+      expect(transactionUpdate).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('finalize', () => {
@@ -621,6 +775,43 @@ describe('MealPlanSessionRepository', () => {
       expect(await repository.finalize('session-1', finalized)).toBeNull();
       expect(transactionUpdate).not.toHaveBeenCalled();
     });
+
+    it('excludes away-day assignments from recency while preserving the finalized plan byte-for-byte', async () => {
+      const repository = new MealPlanSessionRepository(mockDb as Firestore);
+      const original = {
+        ...expectedSession,
+        week_start: '2027-01-18',
+        plan: [
+          { ...expectedSession.plan[0]!, meal_id: 'away-meal', meal_name: 'Away dinner' },
+          { ...expectedSession.plan[0]!, day_index: 2, meal_id: 'home-meal', meal_name: 'Home dinner' },
+        ],
+      };
+      transactionGet.mockResolvedValueOnce(createMockDoc('session-1', original));
+
+      const finalized = await repository.finalize('session-1', original, undefined, {
+        awayDayIndices: [0],
+      });
+
+      expect(finalized?.plan).toEqual(original.plan);
+      expect(mealDoc).toHaveBeenCalledWith('home-meal');
+      expect(mealDoc).not.toHaveBeenCalledWith('away-meal');
+      expect(transactionUpdate).toHaveBeenCalledTimes(2);
+    });
+
+    it('rejects finalization if the vacation policy revision changed inside the transaction', async () => {
+      const repository = new MealPlanSessionRepository(mockDb as Firestore);
+      transactionGet.mockResolvedValueOnce(createMockDoc('session-1', expectedSession));
+      const policyGuard = {
+        expectedRevision: 2,
+        readRevision: vi.fn().mockResolvedValue(3),
+      };
+
+      await expect(
+        repository.finalize('session-1', expectedSession, undefined, { policyGuard })
+      ).rejects.toBeInstanceOf(MealPlanPolicyConflictError);
+      expect(transactionUpdate).not.toHaveBeenCalled();
+      expect(mealDoc).not.toHaveBeenCalled();
+    });
   });
 
   describe('findById', () => {
@@ -650,6 +841,55 @@ describe('MealPlanSessionRepository', () => {
       const result = await repository.findById('missing');
 
       expect(result).toBeNull();
+    });
+
+    it('parses dated week and policy metadata while leaving legacy sessions undated', async () => {
+      const repository = new MealPlanSessionRepository(mockDb as Firestore);
+      (mockDocRef.get as ReturnType<typeof vi.fn>).mockResolvedValue(
+        createMockDoc('session-1', {
+          plan: [],
+          meals_snapshot: [],
+          history: [],
+          is_finalized: true,
+          week_start: '2027-01-18',
+          policy_revision: 7,
+          created_at: '2026-12-01T00:00:00Z',
+          updated_at: '2026-12-01T00:00:00Z',
+        })
+      );
+      const dated = await repository.findById('session-1');
+      expect(dated?.week_start).toBe('2027-01-18');
+      expect(dated?.policy_revision).toBe(7);
+
+      (mockDocRef.get as ReturnType<typeof vi.fn>).mockResolvedValue(
+        createMockDoc('session-1', {
+          plan: [],
+          meals_snapshot: [],
+          history: [],
+          is_finalized: true,
+          created_at: '2026-12-01T00:00:00Z',
+          updated_at: '2026-12-01T00:00:00Z',
+        })
+      );
+      const legacy = await repository.findById('session-1');
+      expect(legacy?.week_start).toBeUndefined();
+      expect(legacy?.policy_revision).toBeUndefined();
+    });
+
+    it('rejects corrupt non-Monday week identity rather than date-guessing it', async () => {
+      const repository = new MealPlanSessionRepository(mockDb as Firestore);
+      (mockDocRef.get as ReturnType<typeof vi.fn>).mockResolvedValue(
+        createMockDoc('session-1', {
+          plan: [],
+          meals_snapshot: [],
+          history: [],
+          is_finalized: true,
+          week_start: '2027-01-19',
+          created_at: '2026-12-01T00:00:00Z',
+          updated_at: '2026-12-01T00:00:00Z',
+        })
+      );
+      expect(await repository.findById('session-1')).toBeNull();
     });
   });
 

@@ -57,12 +57,22 @@ pub struct MealplanCmd {
 #[derive(Subcommand, Debug)]
 pub enum MealplanAction {
     /// Generate a new meal plan
-    Generate,
+    Generate {
+        /// Monday date (YYYY-MM-DD) identifying the target meal plan week
+        #[arg(long)]
+        week_start: Option<String>,
+        /// Last verified vacation policy revision used for stale-write protection
+        #[arg(long)]
+        policy_revision: Option<u64>,
+    },
     /// Get the latest meal plan session
     Latest {
         /// Return saved plan and status without the catalog or conversation history
         #[arg(long)]
         compact: bool,
+        /// Return the latest session dated for this Monday (YYYY-MM-DD)
+        #[arg(long)]
+        week_start: Option<String>,
     },
     /// Get a specific meal plan session
     Get {
@@ -81,6 +91,9 @@ pub enum MealplanAction {
         /// Structured original request, interpretation, calendar context, and planning week as JSON
         #[arg(long)]
         context_json: Option<String>,
+        /// Last verified vacation policy revision used for stale-write protection
+        #[arg(long)]
+        policy_revision: Option<u64>,
     },
     /// Revise a finalized meal plan
     Revise {
@@ -91,11 +104,17 @@ pub enum MealplanAction {
         /// Structured original request, interpretation, calendar context, and planning week as JSON
         #[arg(long)]
         context_json: Option<String>,
+        /// Last verified vacation policy revision used for stale-write protection
+        #[arg(long)]
+        policy_revision: Option<u64>,
     },
     /// Finalize a meal plan
     Finalize {
         /// Session ID
         session_id: String,
+        /// Last verified vacation policy revision used for stale-write protection
+        #[arg(long)]
+        policy_revision: Option<u64>,
     },
     /// Delete a meal plan session
     Delete {
@@ -453,7 +472,7 @@ mod tests {
                 args.push("--compact");
             }
             assert!(matches!(parse(&args).command, Commands::Mealplan(cmd)
-                if matches!(cmd.action, MealplanAction::Latest { compact: value } if value == compact)));
+                if matches!(cmd.action, MealplanAction::Latest { compact: value, week_start: None } if value == compact)));
             let mut args = vec!["mealplan", "get", "session"];
             if compact {
                 args.push("--compact");
@@ -472,7 +491,31 @@ mod tests {
         let cli = parse(&["mealplan", "generate"]);
         assert!(!cli.dev);
         assert!(matches!(cli.command, Commands::Mealplan(ref cmd)
-            if matches!(cmd.action, MealplanAction::Generate)));
+            if matches!(cmd.action, MealplanAction::Generate { week_start: None, policy_revision: None })));
+    }
+
+    #[test]
+    fn parse_mealplan_dated_week_and_policy_revision_flags() {
+        let generate = parse(&[
+            "mealplan",
+            "generate",
+            "--week-start",
+            "2027-01-18",
+            "--policy-revision",
+            "4",
+        ]);
+        assert!(matches!(generate.command, Commands::Mealplan(ref cmd)
+            if matches!(cmd.action, MealplanAction::Generate {
+                week_start: Some(ref week),
+                policy_revision: Some(4)
+            } if week == "2027-01-18")));
+
+        let latest = parse(&["mealplan", "latest", "--week-start", "2027-01-18"]);
+        assert!(matches!(latest.command, Commands::Mealplan(ref cmd)
+            if matches!(cmd.action, MealplanAction::Latest {
+                week_start: Some(ref week),
+                ..
+            } if week == "2027-01-18")));
     }
 
     #[test]
@@ -693,10 +736,12 @@ mod tests {
                     session_id,
                     message,
                     context_json,
+                    policy_revision,
                 } => {
                     assert_eq!(session_id, "sess_1");
                     assert_eq!(message, "swap Monday dinner");
                     assert!(context_json.is_none());
+                    assert!(policy_revision.is_none());
                 }
                 _ => panic!("expected Critique"),
             },
@@ -713,10 +758,12 @@ mod tests {
                     session_id,
                     message,
                     context_json,
+                    policy_revision,
                 } => {
                     assert_eq!(session_id, "sess_1");
                     assert_eq!(message, "swap Monday dinner");
                     assert!(context_json.is_none());
+                    assert!(policy_revision.is_none());
                 }
                 _ => panic!("expected Revise"),
             },

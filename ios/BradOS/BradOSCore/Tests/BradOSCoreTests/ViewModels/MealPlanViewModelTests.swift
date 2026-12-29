@@ -67,7 +67,8 @@ struct MealPlanViewModelTests {
         isFinalized: Bool,
         plan: [MealPlanEntry],
         mealsSnapshot: [Meal],
-        history: [ConversationMessage] = []
+        history: [ConversationMessage] = [],
+        weekStart: String? = MealPlanWeekDate.currentWeekStart(for: Date(), calendar: .current)
     ) -> MealPlanSession {
         MealPlanSession(
             id: id,
@@ -76,7 +77,8 @@ struct MealPlanViewModelTests {
             history: history,
             isFinalized: isFinalized,
             createdAt: Date(timeIntervalSince1970: 1_700_000_000),
-            updatedAt: Date(timeIntervalSince1970: 1_700_000_000)
+            updatedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            weekStart: weekStart
         )
     }
 
@@ -396,6 +398,7 @@ struct MealPlanViewModelTests {
         let createdAt = try #require(ISO8601DateFormatter().date(from: "2026-07-08T00:15:00Z"))
         var utc = Calendar(identifier: .gregorian)
         utc.timeZone = try #require(TimeZone(secondsFromGMT: 0))
+        let expectedWeek = try #require(MealPlanWeekDate.currentWeekStart(for: Date(), calendar: utc))
         let session = MealPlanSession(
             id: "dated-plan",
             plan: [makePlanEntry(dayIndex: 0, mealType: .breakfast, mealId: "meal-1", mealName: "Breakfast")],
@@ -403,7 +406,8 @@ struct MealPlanViewModelTests {
             history: [],
             isFinalized: true,
             createdAt: createdAt,
-            updatedAt: createdAt
+            updatedAt: createdAt,
+            weekStart: expectedWeek
         )
         let apiClient = MockAPIClient()
         apiClient.mockLatestMealPlanSession = session
@@ -415,7 +419,6 @@ struct MealPlanViewModelTests {
             calendar: utc
         )
 
-        let expectedWeek = try #require(MealPlanWeekDate.currentWeekStart(for: Date(), calendar: utc))
         await viewModel.loadExistingSession()
 
         #expect(viewModel.cachedSnapshot?.weekStartDate == expectedWeek)
@@ -436,7 +439,8 @@ struct MealPlanViewModelTests {
             id: "prior-week-session",
             isFinalized: true,
             plan: [makePlanEntry(dayIndex: 0, mealType: .breakfast, mealId: "meal-1", mealName: "Prior Week Oats")],
-            mealsSnapshot: []
+            mealsSnapshot: [],
+            weekStart: lastWeek
         )
         let cacheService = RecordingMealPlanCacheService(
             cachedSnapshot: MealPlanCacheSnapshot(

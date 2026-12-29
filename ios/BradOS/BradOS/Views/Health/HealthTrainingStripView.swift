@@ -181,6 +181,9 @@ private struct HealthTrainingStripDayCell: View {
             case .pending:
                 Image(systemName: "clock")
                     .foregroundColor(Theme.interactivePrimary)
+            case .paused:
+                Image(systemName: "pause.fill")
+                    .foregroundColor(Theme.textSecondary)
             case .planned:
                 ZStack {
                     RoundedRectangle(cornerRadius: 4)

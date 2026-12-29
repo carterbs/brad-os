@@ -54,6 +54,29 @@ export class InsufficientMealsError extends Error {
   }
 }
 
+export class MealPlanningPausedError extends Error {
+  constructor() {
+    super('Meal planning paused for this week');
+    this.name = 'MealPlanningPausedError';
+  }
+}
+
+function normalizedAwayDayIndices(
+  awayDayIndices: ReadonlyArray<number>
+): Set<number> {
+  const away = new Set<number>();
+  for (const dayIndex of awayDayIndices) {
+    if (Number.isInteger(dayIndex) && dayIndex >= 0 && dayIndex <= 6) {
+      away.add(dayIndex);
+    }
+  }
+  return away;
+}
+
+function eligibleDayIndices(away: ReadonlySet<number>): number[] {
+  return [0, 1, 2, 3, 4, 5, 6].filter((dayIndex) => !away.has(dayIndex));
+}
+
 /**
  * Shuffles an array in place using Fisher-Yates algorithm.
  * Returns the array for chaining.
@@ -140,7 +163,7 @@ function selectFromPools(pools: Meal[][], usedMealIds: Set<string>): Meal | unde
  * Generates a complete 7-day meal plan using best-effort constraint satisfaction.
  *
  * Constraints (applied in priority order, relaxed as needed):
- * 1. 7 days (Mon=0 .. Sun=6) x 3 slots = 21 slots, or 28 with adult breakfast enabled
+ * 1. Eligible days (Mon=0 .. Sun=6, excluding away dates) x 3 slots, or 4 with adult breakfast enabled
  * 2. Family/adult slots only use meals with the matching audience
  * 3. Breakfast/lunch: prefer effort <= 2, fall back to any effort
  * 3. Dinner effort varies by day (see DINNER_EFFORT_BY_DAY), relaxed if needed
@@ -150,7 +173,16 @@ function selectFromPools(pools: Meal[][], usedMealIds: Set<string>): Meal | unde
  * 7. Prep-ahead: max 3/week per audience track across its meal types
  * 8. Prefer no repeated meals, allow reuse as last resort
  */
-export function generateMealPlan(meals: Meal[], now?: Date): MealPlanEntry[] {
+export function generateMealPlan(
+  meals: Meal[],
+  now?: Date,
+  awayDayIndices: ReadonlyArray<number> = []
+): MealPlanEntry[] {
+  const away = normalizedAwayDayIndices(awayDayIndices);
+  if (away.size === 7) {
+    throw new MealPlanningPausedError();
+  }
+  const days = eligibleDayIndices(away);
   const currentDate = now ?? new Date();
   const eligibleMeals = filterByRecency(meals, currentDate);
   const plan: MealPlanEntry[] = [];
@@ -167,7 +199,7 @@ export function generateMealPlan(meals: Meal[], now?: Date): MealPlanEntry[] {
 
   // Step 1: Assign family breakfast, adult breakfast, and family lunch.
   for (const slot of REQUIRED_SLOTS.filter((s) => s.mealType !== 'dinner' && (s.mealTrack !== 'adult' || adultBreakfastEnabled()))) {
-    for (let dayIndex = 0; dayIndex < 7; dayIndex++) {
+    for (const dayIndex of days) {
       // Build progressively relaxed candidate pools.
       // Key invariant: the LAST pool must be non-prep, because selectFromPools
       // reuses meals from the last pool when all options are exhausted.
@@ -213,7 +245,7 @@ export function generateMealPlan(meals: Meal[], now?: Date): MealPlanEntry[] {
   }
 
   // Step 2: Assign family dinners for each day
-  for (let dayIndex = 0; dayIndex < 7; dayIndex++) {
+  for (const dayIndex of days) {
     if (dayIndex === 4) {
       plan.push({
         day_index: dayIndex,
@@ -301,7 +333,13 @@ export function generateMealPlan(meals: Meal[], now?: Date): MealPlanEntry[] {
  * Validates that a generated plan satisfies all constraints.
  * Used for testing and verification.
  */
-export function validatePlan(plan: MealPlanEntry[], meals: Meal[]): string[] {
+export function validatePlan(
+  plan: MealPlanEntry[],
+  meals: Meal[],
+  awayDayIndices: ReadonlyArray<number> = []
+): string[] {
+  const away = normalizedAwayDayIndices(awayDayIndices);
+  const days = eligibleDayIndices(away);
   const errors: string[] = [];
   const mealMap = new Map<string, Meal>();
   for (const meal of meals) {
@@ -309,13 +347,22 @@ export function validatePlan(plan: MealPlanEntry[], meals: Meal[]): string[] {
   }
 
   // Check the active slot matrix.
-  const expectedSlots = adultBreakfastEnabled() ? 28 : 21;
+  const slotsPerDay = adultBreakfastEnabled() ? 4 : 3;
+  const expectedSlots = slotsPerDay * days.length;
   if (plan.length !== expectedSlots) {
     errors.push(`Expected ${expectedSlots} slots, got ${plan.length}`);
   }
 
+  const reportedAwayDays = new Set<number>();
+  for (const entry of plan) {
+    if (away.has(entry.day_index) && !reportedAwayDays.has(entry.day_index)) {
+      reportedAwayDays.add(entry.day_index);
+      errors.push(`Unexpected away-day entry for day ${entry.day_index}`);
+    }
+  }
+
   // Check each day has the canonical slot matrix
-  for (let day = 0; day < 7; day++) {
+  for (const day of days) {
     for (const slot of REQUIRED_SLOTS.filter((slot) => slot.mealTrack !== 'adult' || adultBreakfastEnabled())) {
       const entry = plan.find((e) =>
         e.day_index === day &&
@@ -384,13 +431,15 @@ export function validatePlan(plan: MealPlanEntry[], meals: Meal[]): string[] {
   }
 
   // Check Friday dinner
-  const fridayDinner = plan.find((e) => e.day_index === 4 && e.meal_type === 'dinner');
-  if (fridayDinner) {
-    if (fridayDinner.meal_id !== null) {
-      errors.push('Friday dinner should have null meal_id');
-    }
-    if (fridayDinner.meal_name !== 'Eating out') {
-      errors.push(`Friday dinner meal_name should be "Eating out", got "${fridayDinner.meal_name ?? 'null'}"`);
+  if (!away.has(4)) {
+    const fridayDinner = plan.find((e) => e.day_index === 4 && e.meal_type === 'dinner');
+    if (fridayDinner) {
+      if (fridayDinner.meal_id !== null) {
+        errors.push('Friday dinner should have null meal_id');
+      }
+      if (fridayDinner.meal_name !== 'Eating out') {
+        errors.push(`Friday dinner meal_name should be "Eating out", got "${fridayDinner.meal_name ?? 'null'}"`);
+      }
     }
   }
 

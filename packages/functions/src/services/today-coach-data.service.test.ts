@@ -10,6 +10,7 @@ const {
   mockWorkoutSetRepo,
   mockStretchSessionRepo,
   mockMeditationSessionRepo,
+  mockVacation,
 } = vi.hoisted(() => ({
   mockCyclingService: {
     getCurrentFTP: vi.fn(),
@@ -81,12 +82,25 @@ const {
     getStats: vi.fn(),
     delete: vi.fn(),
   },
+  mockVacation: {
+    snapshot: {
+      revision: 0,
+      planningDate: '2026-02-10',
+      planningTimeZone: 'America/New_York',
+      verifiedAt: '2026-02-10T12:00:00.000Z',
+      windows: [] as Array<{ id: string; startDate: string; lastAwayDate: string; scopes: Array<'training' | 'meals'> }>,
+    },
+  },
 }));
 
 vi.mock('./firestore-cycling.service.js', () => mockCyclingService);
 vi.mock('./firestore-recovery.service.js', () => mockRecoveryService);
 vi.mock('./training-load.service.js', () => mockTrainingLoadService);
 vi.mock('./lifting-context.service.js', () => mockLiftingContextService);
+vi.mock('./vacation.service.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./vacation.service.js')>();
+  return { ...actual, readVacationSnapshot: async () => mockVacation.snapshot };
+});
 
 vi.mock('../repositories/index.js', () => ({
   getWorkoutRepository: (): typeof mockWorkoutRepo => mockWorkoutRepo,
@@ -142,6 +156,13 @@ describe('Today Coach Data Service', () => {
     mockLiftingContextService.buildMesocycleContext.mockResolvedValue(null);
 
     mockTrainingLoadService.calculateTrainingLoadMetrics.mockReturnValue({ atl: 0, ctl: 0, tsb: 0 });
+    mockVacation.snapshot = {
+      revision: 0,
+      planningDate: '2026-02-10',
+      planningTimeZone: 'America/New_York',
+      verifiedAt: '2026-02-10T12:00:00.000Z',
+      windows: [],
+    };
   });
 
   afterEach(() => {
@@ -287,6 +308,33 @@ describe('Today Coach Data Service', () => {
       expect(result.todaysWorkout?.status).toBe('completed');
       expect(result.completedActivities.hasLiftedToday).toBe(true);
       expect(result.completedActivities.liftedAt).toBe('2026-02-10T08:45:00.000Z');
+    });
+
+    it('should ignore paused pending workouts and fall back to recorded activity', async () => {
+      mockVacation.snapshot = {
+        ...mockVacation.snapshot,
+        revision: 3,
+        windows: [
+          { id: 'vacation-3', startDate: '2026-02-10', lastAwayDate: '2026-02-11', scopes: ['training'] },
+        ],
+      };
+      mockWorkoutRepo.findByDate.mockResolvedValue([
+        {
+          id: 'paused-workout',
+          mesocycle_id: 'meso-1',
+          plan_day_id: 'plan-day-1',
+          week_number: 1,
+          scheduled_date: '2026-02-10',
+          status: 'pending',
+          started_at: null,
+          completed_at: null,
+        },
+      ]);
+      mockWorkoutRepo.findByCompletedAtRange.mockResolvedValue([]);
+
+      const result = await buildTodayCoachContext('test-user', testRecovery, 0);
+
+      expect(result.todaysWorkout).toBeNull();
     });
 
     it('should fallback to yesterday completion and default plan-day label', async () => {

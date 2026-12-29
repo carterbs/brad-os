@@ -417,7 +417,8 @@ final class APIClient: APIClientProtocol {
             throw APIError(
                 code: code,
                 message: errorResponse.error.message,
-                statusCode: httpResponse.statusCode
+                statusCode: httpResponse.statusCode,
+                details: errorResponse.error.details
             )
         }
 

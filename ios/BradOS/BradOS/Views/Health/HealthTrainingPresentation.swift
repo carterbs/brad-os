@@ -84,6 +84,7 @@ enum HealthTrainingPresentation {
         case .pending: return "Pending"
         case .planned: return "Planned"
         case .fulfilled: return "Completed next day"
+        case .paused: return "Paused for vacation"
         }
     }
 
@@ -221,7 +222,7 @@ enum HealthTrainingPresentation {
         let matching = entries.filter { $0.kind == kind }
         guard !matching.isEmpty else { return nil }
         let scheduled = matching.filter { $0.scheduledDate != nil }.map(\.status)
-        for status in [HealthTrainingEntryStatus.completed, .fulfilled, .missed, .pending, .planned]
+        for status in [HealthTrainingEntryStatus.completed, .fulfilled, .missed, .pending, .planned, .paused]
         where scheduled.contains(status) {
             return status
         }

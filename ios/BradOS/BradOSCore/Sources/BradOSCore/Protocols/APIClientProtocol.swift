@@ -17,6 +17,13 @@ public protocol APIClientProtocol: Sendable {
     /// Start a workout (sets status to in_progress)
     func startWorkout(id: String) async throws -> Workout
 
+    /// Start a specific workout, optionally confirming a paused vacation plan.
+    func startWorkout(
+        id: String,
+        allowPaused: Bool,
+        expectedVacationRevision: Int?
+    ) async throws -> Workout
+
     /// Complete a workout
     func completeWorkout(id: String) async throws -> Workout
 
@@ -187,17 +194,44 @@ public protocol APIClientProtocol: Sendable {
     /// Generate a new meal plan
     func generateMealPlan() async throws -> GenerateMealPlanResponse
 
+    /// Generate a meal plan for an authoritative Monday week and optional policy revision.
+    func generateMealPlan(weekStart: String?, policyRevision: Int?) async throws -> GenerateMealPlanResponse
+
     /// Get a meal plan session by ID
     func getMealPlanSession(id: String) async throws -> MealPlanSession
 
     /// Submit a critique to modify the meal plan
     func critiqueMealPlan(sessionId: String, critique: String) async throws -> CritiqueMealPlanResponse
 
+    /// Submit a critique with optional policy revision protection.
+    func critiqueMealPlan(
+        sessionId: String,
+        critique: String,
+        policyRevision: Int?
+    ) async throws -> CritiqueMealPlanResponse
+
     /// Finalize a meal plan session
     func finalizeMealPlan(sessionId: String) async throws
 
+    /// Finalize a meal plan session with optional policy revision protection.
+    func finalizeMealPlan(sessionId: String, policyRevision: Int?) async throws -> FinalizeMealPlanResponse
+
     /// Get the most recent meal plan session
     func getLatestMealPlanSession() async throws -> MealPlanSession?
+
+    /// Get the meal plan session authored for an authoritative Monday week.
+    func getLatestMealPlanSession(weekStart: String?) async throws -> MealPlanSession?
+
+    // MARK: - Vacations
+
+    /// Read the verified vacation policy snapshot.
+    func getVacationSnapshot() async throws -> VacationSnapshot
+
+    /// Preview a vacation change without mutating policy.
+    func previewVacation(_ change: VacationChangeRequest) async throws -> VacationPreview
+
+    /// Persist an idempotent vacation mutation and return the canonical snapshot.
+    func mutateVacation(_ request: VacationMutationRequest) async throws -> VacationSnapshot
 
     // MARK: - Guided Meditations
 
@@ -225,6 +259,49 @@ public protocol APIClientProtocol: Sendable {
 
     /// Get sleep history entries
     func getSleepHistory(days: Int) async throws -> [SleepHistoryEntry]
+}
+
+public extension APIClientProtocol {
+    func startWorkout(
+        id: String,
+        allowPaused _: Bool,
+        expectedVacationRevision _: Int?
+    ) async throws -> Workout {
+        try await startWorkout(id: id)
+    }
+
+    func generateMealPlan(weekStart _: String?, policyRevision _: Int?) async throws -> GenerateMealPlanResponse {
+        try await generateMealPlan()
+    }
+
+    func critiqueMealPlan(
+        sessionId: String,
+        critique: String,
+        policyRevision _: Int?
+    ) async throws -> CritiqueMealPlanResponse {
+        try await critiqueMealPlan(sessionId: sessionId, critique: critique)
+    }
+
+    func finalizeMealPlan(sessionId: String, policyRevision _: Int?) async throws -> FinalizeMealPlanResponse {
+        try await finalizeMealPlan(sessionId: sessionId)
+        return FinalizeMealPlanResponse(finalized: true)
+    }
+
+    func getLatestMealPlanSession(weekStart _: String?) async throws -> MealPlanSession? {
+        try await getLatestMealPlanSession()
+    }
+
+    func getVacationSnapshot() async throws -> VacationSnapshot {
+        throw APIError(code: .vacationUnavailable, message: "Verified vacation policy is unavailable.", statusCode: nil)
+    }
+
+    func previewVacation(_: VacationChangeRequest) async throws -> VacationPreview {
+        throw APIError(code: .vacationUnavailable, message: "Vacation preview is unavailable.", statusCode: nil)
+    }
+
+    func mutateVacation(_: VacationMutationRequest) async throws -> VacationSnapshot {
+        throw APIError(code: .vacationUnavailable, message: "Vacation changes are unavailable.", statusCode: nil)
+    }
 }
 
 /// In-memory workout behavior for previews and tests.

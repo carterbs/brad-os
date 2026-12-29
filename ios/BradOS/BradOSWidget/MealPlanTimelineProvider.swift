@@ -7,6 +7,8 @@ struct MealPlanWidgetEntry: TimelineEntry {
     let meals: [MealPlanEntry]
     let isEmpty: Bool
     let route: MealPlanWidgetRoute?
+    let isMealPlanningPaused: Bool
+    let hasSavedPlan: Bool
 }
 
 struct MealPlanTimelineProvider: TimelineProvider {
@@ -48,7 +50,9 @@ struct MealPlanTimelineProvider: TimelineProvider {
                 ),
             ]),
             isEmpty: false,
-            route: nil
+            route: nil,
+            isMealPlanningPaused: false,
+            hasSavedPlan: true
         )
     }
 
@@ -57,7 +61,14 @@ struct MealPlanTimelineProvider: TimelineProvider {
         let calendar = Calendar.current
         let locale = Locale.current
         let snapshot = MealPlanCacheService.shared.getCachedSnapshot()
-        completion(makeEntry(at: now, calendar: calendar, locale: locale, snapshot: snapshot))
+        let vacation = VacationCacheService.shared.getCachedSnapshot()?.snapshot
+        completion(makeEntry(
+            at: now,
+            calendar: calendar,
+            locale: locale,
+            snapshot: snapshot,
+            vacationSnapshot: vacation
+        ))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<MealPlanWidgetEntry>) -> Void) {
@@ -65,19 +76,29 @@ struct MealPlanTimelineProvider: TimelineProvider {
         let calendar = Calendar.current
         let locale = Locale.current
         let snapshot = MealPlanCacheService.shared.getCachedSnapshot()
-        completion(makeTimeline(at: now, calendar: calendar, locale: locale, snapshot: snapshot))
+        let vacation = VacationCacheService.shared.getCachedSnapshot()?.snapshot
+        completion(makeTimeline(
+            at: now,
+            calendar: calendar,
+            locale: locale,
+            snapshot: snapshot,
+            vacationSnapshot: vacation
+        ))
     }
 
     func makeEntry(
         at now: Date,
         calendar: Calendar,
         locale: Locale,
-        snapshot: MealPlanCacheSnapshot?
+        snapshot: MealPlanCacheSnapshot?,
+        vacationSnapshot: VacationSnapshot? = nil
     ) -> MealPlanWidgetEntry {
+        let effectiveCalendar = planningCalendar(vacationSnapshot: vacationSnapshot, fallback: calendar)
+        let isPaused = vacationSnapshot?.state(at: now).pausedScopes.contains(.meals) ?? false
         let widgetSnapshot = MealPlanWidgetSnapshot(
             session: snapshot?.session,
             at: now,
-            calendar: calendar,
+            calendar: effectiveCalendar,
             locale: locale,
             weekStartDate: snapshot?.weekStartDate,
             scopeToken: snapshot?.generationToken
@@ -85,9 +106,11 @@ struct MealPlanTimelineProvider: TimelineProvider {
         return MealPlanWidgetEntry(
             date: widgetSnapshot.date,
             dayName: widgetSnapshot.dayName,
-            meals: widgetSnapshot.meals,
-            isEmpty: widgetSnapshot.isEmpty,
-            route: widgetSnapshot.route
+            meals: isPaused ? [] : widgetSnapshot.meals,
+            isEmpty: isPaused ? true : widgetSnapshot.isEmpty,
+            route: widgetSnapshot.route,
+            isMealPlanningPaused: isPaused,
+            hasSavedPlan: snapshot?.session != nil
         )
     }
 
@@ -99,11 +122,26 @@ struct MealPlanTimelineProvider: TimelineProvider {
         at now: Date,
         calendar: Calendar,
         locale: Locale,
-        snapshot: MealPlanCacheSnapshot?
+        snapshot: MealPlanCacheSnapshot?,
+        vacationSnapshot: VacationSnapshot? = nil
     ) -> Timeline<MealPlanWidgetEntry> {
-        let entry = makeEntry(at: now, calendar: calendar, locale: locale, snapshot: snapshot)
-        let policy = nextRefreshDate(after: now, calendar: calendar, locale: locale)
+        let effectiveCalendar = planningCalendar(vacationSnapshot: vacationSnapshot, fallback: calendar)
+        let entry = makeEntry(
+            at: now,
+            calendar: calendar,
+            locale: locale,
+            snapshot: snapshot,
+            vacationSnapshot: vacationSnapshot
+        )
+        let policy = nextRefreshDate(after: now, calendar: effectiveCalendar, locale: locale)
             .map { TimelineReloadPolicy.after($0) } ?? .atEnd
         return Timeline(entries: [entry], policy: policy)
+    }
+
+    private func planningCalendar(vacationSnapshot: VacationSnapshot?, fallback: Calendar) -> Calendar {
+        guard let zone = vacationSnapshot?.planningZone else { return fallback }
+        var calendar = fallback
+        calendar.timeZone = zone
+        return calendar
     }
 }

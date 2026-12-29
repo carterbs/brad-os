@@ -59,13 +59,13 @@ extension TelemetryErrorCategory {
         switch apiError.code {
         case .notFound:
             return .notFound
-        case .validationError, .payloadTooLarge, .reportingTimeZoneMismatch:
+        case .validationError, .payloadTooLarge, .reportingTimeZoneMismatch, .weekInPast:
             return .validation
-        case .conflict, .staleGeneration, .deletionPending:
+        case .conflict, .staleGeneration, .deletionPending, .mealPlanningPaused, .vacationPolicyConflict, .sessionConflict:
             return .conflict
         case .forbidden, .notEnrolled:
             return .auth
-        case .internalError:
+        case .internalError, .vacationUnavailable:
             return .http5xx
         case .networkError:
             return .network

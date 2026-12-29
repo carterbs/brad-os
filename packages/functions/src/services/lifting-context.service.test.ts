@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { beforeEach, describe, it, expect, vi } from 'vitest';
 import {
   createMockPlanDayRepository,
   createMockWorkoutRepository,
@@ -11,6 +11,15 @@ const mockWorkoutSetRepo = createMockWorkoutSetRepository();
 const mockMesocycleService = {
   getActive: vi.fn(),
 };
+const vacationState = vi.hoisted(() => ({
+  snapshot: {
+    revision: 0,
+    planningDate: '2026-02-10',
+    planningTimeZone: 'America/New_York',
+    verifiedAt: '2026-02-10T12:00:00.000Z',
+    windows: [] as Array<{ id: string; startDate: string; lastAwayDate: string; scopes: Array<'training' | 'meals'> }>,
+  },
+}));
 
 // Mock modules — getters return our mock objects
 vi.mock('../repositories/index.js', () => ({
@@ -26,6 +35,10 @@ vi.mock('./mesocycle.service.js', () => ({
 vi.mock('../firebase.js', () => ({
   getFirestoreDb: vi.fn(),
 }));
+vi.mock('./vacation.service.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./vacation.service.js')>();
+  return { ...actual, readVacationSnapshot: async () => vacationState.snapshot };
+});
 
 // Import AFTER all vi.mock() calls
 import { buildLiftingContext, buildLiftingSchedule, buildMesocycleContext } from './lifting-context.service.js';
@@ -35,6 +48,16 @@ import {
   createPlanDay,
   createMesocycle,
 } from '../__tests__/utils/fixtures.js';
+
+beforeEach(() => {
+  vacationState.snapshot = {
+    revision: 0,
+    planningDate: '2026-02-10',
+    planningTimeZone: 'America/New_York',
+    verifiedAt: '2026-02-10T12:00:00.000Z',
+    windows: [],
+  };
+});
 
 describe('buildLiftingContext', () => {
 
@@ -305,6 +328,23 @@ describe('buildLiftingSchedule', () => {
     const result = await buildLiftingSchedule();
 
     expect(result.today.planned).toBe(false);
+  });
+
+  it('should not show a paused pending workout as planned today or tomorrow', async () => {
+    vacationState.snapshot = {
+      ...vacationState.snapshot,
+      revision: 2,
+      windows: [
+        { id: 'vacation-1', startDate: '2026-02-10', lastAwayDate: '2026-02-11', scopes: ['training'] },
+      ],
+    };
+    const todayWorkout = createWorkout({ id: 'w-paused', plan_day_id: 'pd', status: 'pending' as const });
+    mockWorkoutRepo.findByDate.mockResolvedValue([todayWorkout]);
+
+    const result = await buildLiftingSchedule();
+
+    expect(result.today.planned).toBe(false);
+    expect(result.tomorrow.planned).toBe(false);
   });
 
   it('should show tomorrow as planned for pending workout', async () => {

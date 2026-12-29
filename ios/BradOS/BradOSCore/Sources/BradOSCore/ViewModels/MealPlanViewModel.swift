@@ -15,6 +15,7 @@ public class MealPlanViewModel: ObservableObject {
     @Published public var isLoading = false
     @Published public var isRefreshing = false
     @Published public var isSending = false
+    @Published public private(set) var isFinalizing = false
     @Published public var error: String?
     @Published public var critiqueText = ""
     @Published public var lastExplanation: String?
@@ -25,14 +26,16 @@ public class MealPlanViewModel: ObservableObject {
     @Published public var remindersError: String?
     @Published public var queuedActions = QueuedCritiqueActions()
     @Published public var isCritiqueExpanded = false
-    @Published public private(set) var cachedSnapshot: MealPlanCacheSnapshot?
-    @Published public private(set) var isShowingCachedData = false
-    @Published public private(set) var hasNoSavedData = false
-    @Published public private(set) var isOfflineWithoutSavedData = false
+    @Published public internal(set) var cachedSnapshot: MealPlanCacheSnapshot?
+    @Published public internal(set) var isShowingCachedData = false
+    @Published public internal(set) var hasNoSavedData = false
+    @Published public internal(set) var isOfflineWithoutSavedData = false
+    @Published public internal(set) var vacationSnapshot: VacationSnapshot?
+    @Published public internal(set) var planningPausedWeekStart: String?
 
     // MARK: - Constants
 
-    private static let sessionIdKey = "mealPlanSessionId"
+    static let sessionIdKey = "mealPlanSessionId"
 
     // MARK: - Dependencies
 
@@ -40,13 +43,15 @@ public class MealPlanViewModel: ObservableObject {
 
     public var visiblePlan: [MealPlanEntry] { featureFlags.visibleEntries(in: currentPlan) }
 
-    private let apiClient: APIClientProtocol
+    let apiClient: APIClientProtocol
     public let recipeCache: RecipeCacheService
-    private let remindersService: RemindersServiceProtocol
-    private let cacheService: MealPlanCacheServiceProtocol
-    private let userDefaults: UserDefaultsProtocol
-    private let calendar: Calendar
+    let remindersService: RemindersServiceProtocol
+    let cacheService: MealPlanCacheServiceProtocol
+    let userDefaults: UserDefaultsProtocol
+    let calendar: Calendar
+    let nowProvider: @Sendable () -> Date
     private var shoppingListTask: Task<Void, Never>?
+    var loadGeneration = 0
 
     // MARK: - Initialization
 
@@ -57,7 +62,9 @@ public class MealPlanViewModel: ObservableObject {
         cacheService: MealPlanCacheServiceProtocol? = nil,
         userDefaults: UserDefaultsProtocol = UserDefaults.standard,
         featureFlags: MealPlanFeatureFlags = .current,
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        now: @escaping @Sendable () -> Date = { Date() },
+        vacationSnapshot: VacationSnapshot? = nil
     ) {
         self.featureFlags = featureFlags
         self.apiClient = apiClient
@@ -66,11 +73,13 @@ public class MealPlanViewModel: ObservableObject {
         self.cacheService = cacheService ?? MealPlanCacheService.shared
         self.userDefaults = userDefaults
         self.calendar = calendar
+        self.nowProvider = now
+        self.vacationSnapshot = vacationSnapshot
     }
 
     // MARK: - Session Persistence
 
-    private var savedSessionId: String? {
+    var savedSessionId: String? {
         get { userDefaults.string(forKey: scopedSessionIdKey) }
         set {
             if let newValue {
@@ -81,37 +90,62 @@ public class MealPlanViewModel: ObservableObject {
         }
     }
 
-    private var scopedSessionIdKey: String {
+    var scopedSessionIdKey: String {
         guard let token = cacheService.currentScopeToken() else { return Self.sessionIdKey }
         return "\(Self.sessionIdKey).\(token)"
     }
 
     public var snapshotIsForCurrentWeek: Bool {
-        guard let weekStartDate = cachedSnapshot?.weekStartDate else { return true }
-        return MealPlanWeekDate.isCurrentWeek(weekStartDate, at: Date(), calendar: calendar)
+        guard let verified = verifiedSessionWeekStart, let current = planningWeekStart else { return false }
+        return verified == current
     }
 
     // MARK: - Generate Plan
 
     public func generatePlan() async {
         guard !isOfflineWithoutSavedData else { return }
+        guard let weekStart = planningWeekStart else {
+            error = "Failed to generate meal plan"
+            return
+        }
+        if pauseGenerationIfNeeded(weekStart: weekStart) { return }
+        let generation = nextLoadGeneration()
         isLoading = true
-        defer { isLoading = false }
+        defer { if generation == loadGeneration { isLoading = false } }
         error = nil
+        planningPausedWeekStart = nil
         hasNoSavedData = false
         isOfflineWithoutSavedData = false
         let scopeToken = cacheService.currentScopeToken()
 
         do {
-            let response = try await apiClient.generateMealPlan()
-            guard cacheService.isCurrentScope(token: scopeToken) else { return }
-            savedSessionId = response.sessionId
-
+            let response = try await apiClient.generateMealPlan(
+                weekStart: weekStart,
+                policyRevision: policyRevisionForMutation
+            )
+            guard generation == loadGeneration, cacheService.isCurrentScope(token: scopeToken) else { return }
+            if let responseWeek = response.weekStart, responseWeek != weekStart {
+                throw APIError.validation("Meal plan was generated for a different week.")
+            }
             let fullSession = try await apiClient.getMealPlanSession(id: response.sessionId)
-            guard cacheService.isCurrentScope(token: scopeToken) else { return }
-            publishVerifiedSession(fullSession)
+            guard generation == loadGeneration, cacheService.isCurrentScope(token: scopeToken) else { return }
+            let authoritativeWeek = fullSession.weekStart ?? response.weekStart
+            guard authoritativeWeek == weekStart else {
+                self.error = "Meal plan week could not be verified"
+                return
+            }
+            let merged = fullSession.withWeekMetadata(
+                weekStart: authoritativeWeek,
+                policyRevision: fullSession.policyRevision ?? response.policyRevision,
+                awayDayIndices: fullSession.awayDayIndices ?? response.awayDayIndices
+            )
+            guard publishVerifiedSession(merged) else { return }
             await updateShoppingList()
+        } catch let apiError as APIError {
+            guard generation == loadGeneration, cacheService.isCurrentScope(token: scopeToken) else { return }
+            recordGenerateFailure(apiError, weekStart: weekStart)
         } catch {
+            guard generation == loadGeneration, cacheService.isCurrentScope(token: scopeToken) else { return }
             self.error = "Failed to generate meal plan"
             #if DEBUG
             print("[MealPlanViewModel] Generate error: \(error)")
@@ -119,183 +153,96 @@ public class MealPlanViewModel: ObservableObject {
         }
     }
 
-    // MARK: - Load Existing Session
-
-    public func loadExistingSession() async {
-        let loadStart = CFAbsoluteTimeGetCurrent()
-        let scopeToken = cacheService.currentScopeToken()
-        isLoading = true
-        defer { isLoading = false }
+    private func pauseGenerationIfNeeded(weekStart: String) -> Bool {
+        guard isMealPlanningPausedForCurrentWeek else { return false }
+        planningPausedWeekStart = weekStart
         error = nil
         hasNoSavedData = false
         isOfflineWithoutSavedData = false
-
-        // Screen cache restores both draft and finalized sessions.
-        if let cached = cacheService.getCachedScreenSnapshot(),
-           cacheService.isCurrentScope(token: cached.generationToken) {
-            publishCachedSnapshot(cached)
-            finishInitialLoad(source: "screen-cache", startedAt: loadStart)
-            return
-        }
-
-        // The finalized App Group snapshot can restore the screen after a reinstall.
-        if let cached = cacheService.getCachedSnapshot(), cached.session.isFinalized,
-           cacheService.isCurrentScope(token: cached.generationToken) {
-            publishCachedSnapshot(cached)
-            cacheService.cacheForScreen(
-                cached.session,
-                verifiedAt: cached.verifiedAt,
-                weekStartDate: cached.weekStartDate
-            )
-            finishInitialLoad(source: "finalized-cache", startedAt: loadStart)
-            return
-        }
-
-        // Try loading saved session first
-        if let sessionId = savedSessionId {
-            do {
-                let fullSession = try await apiClient.getMealPlanSession(id: sessionId)
-                guard cacheService.isCurrentScope(token: scopeToken) else { return }
-                publishVerifiedSession(fullSession)
-                finishInitialLoad(source: "saved-session", startedAt: loadStart)
-                return
-            } catch {
-                // Session not found or expired, clear the saved ID
-                savedSessionId = nil
-                #if DEBUG
-                print("[MealPlanViewModel] Load saved session error: \(error)")
-                #endif
-            }
-        }
-
-        // No saved session - try loading the latest from backend
-        do {
-            if let latestSession = try await apiClient.getLatestMealPlanSession() {
-                guard cacheService.isCurrentScope(token: scopeToken) else { return }
-                publishVerifiedSession(latestSession)
-                finishInitialLoad(source: "latest-session", startedAt: loadStart)
-                return
-            }
-            hasNoSavedData = true
-        } catch {
-            guard cacheService.isCurrentScope(token: scopeToken) else { return }
-            hasNoSavedData = true
-            isOfflineWithoutSavedData = (error as? APIError)?.isNetworkError == true
-            #if DEBUG
-            print("[MealPlanViewModel] Load latest session error: \(error)")
-            #endif
-        }
-
-        isLoading = false
-        logLoadTiming(source: "empty", startedAt: loadStart)
+        return true
     }
 
-    private func publishCachedSnapshot(_ snapshot: MealPlanCacheSnapshot) {
-        guard cacheService.isCurrentScope(token: snapshot.generationToken) else { return }
-        session = snapshot.session
-        currentPlan = snapshot.session.plan
-        cachedSnapshot = snapshot
-        isShowingCachedData = true
-        hasNoSavedData = false
-        isOfflineWithoutSavedData = false
-        if snapshot.session.isFinalized {
-            savedSessionId = nil
+    private func recordGenerateFailure(_ apiError: APIError, weekStart: String) {
+        if apiError.code == .mealPlanningPaused {
+            planningPausedWeekStart = weekStart
+            error = nil
+        } else if apiError.code == .vacationPolicyConflict || apiError.code == .conflict {
+            error = apiError.message
         } else {
-            savedSessionId = snapshot.session.id
+            error = "Failed to generate meal plan"
         }
-    }
-
-    private func publishVerifiedSession(_ loadedSession: MealPlanSession, verifiedAt: Date = Date()) {
-        session = loadedSession
-        currentPlan = loadedSession.plan
-        let weekStartDate = MealPlanWeekDate.currentWeekStart(for: verifiedAt, calendar: calendar)
-        let snapshot = MealPlanCacheSnapshot(
-            session: loadedSession,
-            verifiedAt: verifiedAt,
-            weekStartDate: weekStartDate,
-            generationToken: cacheService.currentScopeToken()
-        )
-        cachedSnapshot = snapshot
-        isShowingCachedData = false
-        hasNoSavedData = false
-        isOfflineWithoutSavedData = false
-        cacheService.cacheForScreen(loadedSession, verifiedAt: verifiedAt, weekStartDate: weekStartDate)
-        if loadedSession.isFinalized {
-            cacheService.cache(loadedSession, verifiedAt: verifiedAt, weekStartDate: weekStartDate)
-            savedSessionId = nil
-        } else {
-            savedSessionId = loadedSession.id
-        }
-    }
-
-    private func finishInitialLoad(source: String, startedAt: CFAbsoluteTime) {
-        isLoading = false
-        scheduleShoppingListUpdate()
-        logLoadTiming(source: source, startedAt: startedAt)
-    }
-
-    private func logLoadTiming(source: String, startedAt: CFAbsoluteTime) {
-        let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - startedAt) * 1000)
-        timingLog.notice("[TIMING] mealPlan visible source=\(source, privacy: .public) elapsed=\(elapsedMs)ms")
     }
 
     // MARK: - Send Critique
 
     public func sendCritique() async {
         let text = critiqueText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !isShowingCachedData, !text.isEmpty, let sessionId = session?.id else { return }
+        guard !isShowingCachedData, session?.isFinalized != true,
+              !text.isEmpty, let sessionId = session?.id else { return }
 
         let scopeToken = cacheService.currentScopeToken()
+        let generation = nextLoadGeneration()
         isSending = true
-        defer { isSending = false }
+        defer { if generation == loadGeneration { isSending = false } }
         error = nil
 
         let totalStart = CFAbsoluteTimeGetCurrent()
         do {
-            let critiqueStart = CFAbsoluteTimeGetCurrent()
-            let response = try await apiClient.critiqueMealPlan(sessionId: sessionId, critique: text)
-            guard cacheService.isCurrentScope(token: scopeToken) else { return }
-            let critiqueMs = Int((CFAbsoluteTimeGetCurrent() - critiqueStart) * 1000)
-            timingLog.notice("[TIMING] critiqueMealPlan: \(critiqueMs)ms")
-
-            // Track changed slots from operations
-            var changed = Set<String>()
-            for operation in response.operations {
-                changed.insert("\(operation.dayIndex)-\(operation.mealTrack.rawValue)-\(operation.mealType.rawValue)")
-            }
-            changedSlots = changed
-
-            // Update plan and explanation
-            currentPlan = response.plan
-            lastExplanation = response.explanation
-            critiqueText = ""
-            queuedActions.clear()
-
-            let shoppingStart = CFAbsoluteTimeGetCurrent()
-            await updateShoppingList()
-            let shoppingMs = Int((CFAbsoluteTimeGetCurrent() - shoppingStart) * 1000)
-            timingLog.notice("[TIMING] updateShoppingList: \(shoppingMs)ms")
-
-            // Refetch full session for updated history
-            let refetchStart = CFAbsoluteTimeGetCurrent()
-            let fullSession = try await apiClient.getMealPlanSession(id: sessionId)
-            guard cacheService.isCurrentScope(token: scopeToken) else { return }
-            let refetchMs = Int((CFAbsoluteTimeGetCurrent() - refetchStart) * 1000)
-            timingLog.notice("[TIMING] getMealPlanSession: \(refetchMs)ms")
-
-            publishVerifiedSession(fullSession)
-
+            let response = try await apiClient.critiqueMealPlan(
+                sessionId: sessionId,
+                critique: text,
+                policyRevision: policyRevisionForMutation
+            )
+            guard generation == loadGeneration, cacheService.isCurrentScope(token: scopeToken) else { return }
+            guard try await applyCritiqueResponse(response, sessionId: sessionId, scopeToken: scopeToken, generation: generation) else { return }
             let totalMs = Int((CFAbsoluteTimeGetCurrent() - totalStart) * 1000)
-            timingLog.notice("[TIMING] sendCritique total: \(totalMs)ms (critique=\(critiqueMs) shopping=\(shoppingMs) refetch=\(refetchMs))")
-
-            // Clear highlight after 2 seconds
-            Task {
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-                changedSlots = []
-            }
+            timingLog.notice("[TIMING] sendCritique total: \(totalMs)ms")
+            scheduleChangedSlotClear(generation: generation)
         } catch {
-            let totalMs = Int((CFAbsoluteTimeGetCurrent() - totalStart) * 1000)
-            timingLog.notice("[TIMING] sendCritique FAILED after \(totalMs)ms: \(error)")
+            recordCritiqueFailure(error, startedAt: totalStart)
+        }
+    }
+
+    private func applyCritiqueResponse(
+        _ response: CritiqueMealPlanResponse,
+        sessionId: String,
+        scopeToken: String?,
+        generation: Int
+    ) async throws -> Bool {
+        var changed = Set<String>()
+        for operation in response.operations {
+            changed.insert("\(operation.dayIndex)-\(operation.mealTrack.rawValue)-\(operation.mealType.rawValue)")
+        }
+        changedSlots = changed
+        currentPlan = response.plan
+        lastExplanation = response.explanation
+        critiqueText = ""
+        queuedActions.clear()
+        await updateShoppingList()
+        let fullSession = try await apiClient.getMealPlanSession(id: sessionId)
+        guard generation == loadGeneration, cacheService.isCurrentScope(token: scopeToken) else { return false }
+        let merged = fullSession.withWeekMetadata(
+            weekStart: fullSession.weekStart ?? response.weekStart ?? session?.weekStart,
+            policyRevision: fullSession.policyRevision ?? response.policyRevision,
+            awayDayIndices: fullSession.awayDayIndices ?? response.awayDayIndices
+        )
+        return publishVerifiedSession(merged)
+    }
+
+    private func scheduleChangedSlotClear(generation: Int) {
+        Task {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            if generation == loadGeneration { changedSlots = [] }
+        }
+    }
+
+    private func recordCritiqueFailure(_ error: Error, startedAt: CFAbsoluteTime) {
+        let totalMs = Int((CFAbsoluteTimeGetCurrent() - startedAt) * 1000)
+        timingLog.notice("[TIMING] sendCritique FAILED after \(totalMs)ms: \(error)")
+        if let apiError = error as? APIError,
+           apiError.code == .vacationPolicyConflict || apiError.code == .conflict {
+            self.error = apiError.message
+        } else {
             self.error = "Failed to send critique"
         }
     }
@@ -303,25 +250,43 @@ public class MealPlanViewModel: ObservableObject {
     // MARK: - Finalize
 
     public func finalize() async {
-        guard !isShowingCachedData, let sessionId = session?.id, session?.isFinalized != true else { return }
+        guard !isShowingCachedData, !isFinalizing,
+              let sessionId = session?.id, session?.isFinalized != true else { return }
 
         let scopeToken = cacheService.currentScopeToken()
+        let generation = nextLoadGeneration()
+        isFinalizing = true
+        defer { if generation == loadGeneration { isFinalizing = false } }
         error = nil
 
         do {
-            try await apiClient.finalizeMealPlan(sessionId: sessionId)
-            guard cacheService.isCurrentScope(token: scopeToken) else { return }
+            let result = try await apiClient.finalizeMealPlan(
+                sessionId: sessionId,
+                policyRevision: policyRevisionForMutation
+            )
+            guard generation == loadGeneration, cacheService.isCurrentScope(token: scopeToken) else { return }
 
-            // Refetch session to get updated finalized state
             let fullSession = try await apiClient.getMealPlanSession(id: sessionId)
-            guard cacheService.isCurrentScope(token: scopeToken) else { return }
-            publishVerifiedSession(fullSession)
+            guard generation == loadGeneration, cacheService.isCurrentScope(token: scopeToken) else { return }
+            guard fullSession.isFinalized else {
+                self.error = "Couldn’t confirm the meal plan was finalized"
+                return
+            }
+            let merged = fullSession.withWeekMetadata(
+                weekStart: fullSession.weekStart ?? result.weekStart ?? session?.weekStart,
+                policyRevision: fullSession.policyRevision ?? result.policyRevision,
+                awayDayIndices: fullSession.awayDayIndices ?? result.awayDayIndices
+            )
+            guard publishVerifiedSession(merged) else { return }
             await updateShoppingList()
-
-            // Clear saved session ID since it's finalized
             savedSessionId = nil
         } catch {
-            self.error = "Failed to finalize meal plan"
+            if let apiError = error as? APIError,
+               apiError.code == .vacationPolicyConflict || apiError.code == .conflict {
+                self.error = apiError.message
+            } else {
+                self.error = "Failed to finalize meal plan"
+            }
             #if DEBUG
             print("[MealPlanViewModel] Finalize error: \(error)")
             #endif
@@ -395,6 +360,7 @@ public class MealPlanViewModel: ObservableObject {
 
     public func startNewPlan() {
         guard !isShowingCachedData else { return }
+        _ = nextLoadGeneration()
         shoppingListTask?.cancel()
         shoppingListTask = nil
         session = nil
@@ -403,12 +369,17 @@ public class MealPlanViewModel: ObservableObject {
         critiqueText = ""
         changedSlots = []
         shoppingList = []
+        isLoading = false
+        isRefreshing = false
+        isSending = false
+        isFinalizing = false
         isExportingToReminders = false
         remindersExportResult = nil
         remindersError = nil
         queuedActions = QueuedCritiqueActions()
         isCritiqueExpanded = false
         error = nil
+        planningPausedWeekStart = nil
         cachedSnapshot = nil
         isShowingCachedData = false
         hasNoSavedData = false
@@ -422,17 +393,24 @@ public class MealPlanViewModel: ObservableObject {
     public func forceRefresh() async {
         guard !isRefreshing else { return }
         let refreshStart = CFAbsoluteTimeGetCurrent()
+        let generation = nextLoadGeneration()
         isRefreshing = true
         let scopeToken = cacheService.currentScopeToken()
         error = nil
         defer {
-            isRefreshing = false
+            if generation == loadGeneration { isRefreshing = false }
             let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - refreshStart) * 1000)
             timingLog.notice("[TIMING] mealPlan refresh elapsed=\(elapsedMs)ms")
         }
 
         do {
-            guard let latestSession = try await apiClient.getLatestMealPlanSession() else {
+            let dated = try await apiClient.getLatestMealPlanSession(weekStart: planningWeekStart)
+            guard generation == loadGeneration, cacheService.isCurrentScope(token: scopeToken) else { return }
+            var reloaded = dated
+            if reloaded == nil {
+                reloaded = try await apiClient.getLatestMealPlanSession()
+            }
+            guard let latestSession = reloaded else {
                 error = "No meal plan found"
                 if session == nil {
                     hasNoSavedData = true
@@ -440,11 +418,11 @@ public class MealPlanViewModel: ObservableObject {
                 }
                 return
             }
-            guard cacheService.isCurrentScope(token: scopeToken) else { return }
-            publishVerifiedSession(latestSession)
+            guard generation == loadGeneration, cacheService.isCurrentScope(token: scopeToken) else { return }
+            guard publishVerifiedSession(latestSession) else { return }
             scheduleShoppingListUpdate()
         } catch {
-            guard cacheService.isCurrentScope(token: scopeToken) else { return }
+            guard generation == loadGeneration, cacheService.isCurrentScope(token: scopeToken) else { return }
             self.error = "Failed to refresh meal plan"
             if session == nil {
                 hasNoSavedData = true
@@ -458,6 +436,7 @@ public class MealPlanViewModel: ObservableObject {
 
     /// Clears in-memory data when the active installation or API environment changes.
     public func resetForScopeChange() {
+        _ = nextLoadGeneration()
         shoppingListTask?.cancel()
         shoppingListTask = nil
         recipeCache.resetForScopeChange()
@@ -472,17 +451,20 @@ public class MealPlanViewModel: ObservableObject {
         savedSessionId = nil
         userDefaults.removeObject(forKey: Self.sessionIdKey)
         error = nil
+        vacationSnapshot = nil
+        planningPausedWeekStart = nil
         critiqueText = ""
         lastExplanation = nil
         changedSlots = []
         isLoading = false
         isRefreshing = false
         isSending = false
+        isFinalizing = false
     }
 
     // MARK: - Shopping List
 
-    private func scheduleShoppingListUpdate() {
+    func scheduleShoppingListUpdate() {
         shoppingListTask?.cancel()
         shoppingListTask = Task { [weak self] in
             guard let self else { return }
@@ -498,7 +480,7 @@ public class MealPlanViewModel: ObservableObject {
     }
 
     private func updateShoppingList() async {
-        let plan = visiblePlan
+        let plan = eligiblePlan
         let totalEntries = plan.count
         let nilSlots = plan.filter { $0.mealId == nil }
         let mealIds = plan.compactMap { $0.mealId }

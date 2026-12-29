@@ -493,7 +493,8 @@ struct DashboardViewModelTests {
             history: [],
             isFinalized: true,
             createdAt: Date(timeIntervalSince1970: 1_700_000_000),
-            updatedAt: Date(timeIntervalSince1970: 1_700_000_000)
+            updatedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            weekStart: MealPlanWeekDate.currentWeekStart(for: now, calendar: .current)
         )
         let latestSession = MealPlanSession(
             id: "latest-session",
@@ -504,7 +505,8 @@ struct DashboardViewModelTests {
             history: [],
             isFinalized: true,
             createdAt: Date(timeIntervalSince1970: 1_700_000_000),
-            updatedAt: Date(timeIntervalSince1970: 1_700_000_000)
+            updatedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            weekStart: MealPlanWeekDate.currentWeekStart(for: now, calendar: .current)
         )
 
         let mock = MockAPIClient()
@@ -541,7 +543,8 @@ struct DashboardViewModelTests {
             history: [],
             isFinalized: true,
             createdAt: now,
-            updatedAt: now
+            updatedAt: now,
+            weekStart: MealPlanWeekDate.currentWeekStart(for: now, calendar: .current)
         )
         let apiClient = MockAPIClient()
         apiClient.shouldFail = true
@@ -654,7 +657,8 @@ struct DashboardViewModelTests {
             history: [],
             isFinalized: true,
             createdAt: Date(timeIntervalSince1970: 1_700_000_000),
-            updatedAt: Date(timeIntervalSince1970: 1_700_000_000)
+            updatedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            weekStart: MealPlanWeekDate.currentWeekStart(for: now, calendar: .current)
         )
         let mock = MockAPIClient()
         mock.mockLatestMealPlanSession = latestSession
@@ -688,7 +692,8 @@ struct DashboardViewModelTests {
                 Meal(id: id, name: id, mealType: .breakfast, effort: 1, hasRedMeat: false,
                      prepAhead: true, createdAt: now, updatedAt: now)
             },
-            history: [], isFinalized: true, createdAt: now, updatedAt: now
+            history: [], isFinalized: true, createdAt: now, updatedAt: now,
+            weekStart: MealPlanWeekDate.currentWeekStart(for: now, calendar: .current)
         )
         let vm = DashboardViewModel(
             apiClient: MockAPIClient(),
@@ -706,19 +711,21 @@ struct DashboardViewModelTests {
     func mealLoadingUsesCapturedLocalDate() async throws {
         let (calendar, locale) = try dashboardNewYorkCalendar()
         let plan = dashboardWeekdayMealPlan()
-        let session = MealPlanSession(
-            id: "finalized-week",
-            plan: plan,
-            mealsSnapshot: [],
-            history: [],
-            isFinalized: true,
-            createdAt: Date(timeIntervalSince1970: 1_700_000_000),
-            updatedAt: Date(timeIntervalSince1970: 1_700_000_000)
-        )
         for boundaryCase in dashboardDateBoundaryCases() {
             let instant = try dashboardFixedDate(boundaryCase.instant)
             let expectedLocalDayStart = try dashboardFixedDate(boundaryCase.localDayStart)
             let expectedWeekStart = try dashboardFixedDate(boundaryCase.weekStart)
+            let weekStart = try #require(MealPlanWeekDate.localDate(for: expectedWeekStart, calendar: calendar))
+            let session = MealPlanSession(
+                id: "finalized-week",
+                plan: plan,
+                mealsSnapshot: [],
+                history: [],
+                isFinalized: true,
+                createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+                updatedAt: Date(timeIntervalSince1970: 1_700_000_000),
+                weekStart: weekStart
+            )
             let apiClient = MockAPIClient()
             apiClient.mockLatestMealPlanSession = session
             let viewModel = DashboardViewModel(

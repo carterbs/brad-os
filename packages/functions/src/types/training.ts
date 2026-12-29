@@ -1,3 +1,5 @@
+import type { VacationPause, VacationSnapshot } from './vacation.js';
+
 export type Kind = 'lift' | 'ride' | 'stretch' | 'meditation';
 export interface Session {
   id: string;
@@ -10,6 +12,7 @@ export interface Session {
 export interface TrainingPlan extends Session {
   confirmedId?: string;
   skipped?: boolean;
+  startedAt?: string;
 }
 export interface HistoryInput {
   today: string;
@@ -17,14 +20,18 @@ export interface HistoryInput {
   verifiedThrough: string;
   plans: TrainingPlan[];
   sessions: Session[];
+  vacation?: VacationSnapshot | null;
+  vacationActivations?: Record<string, string>;
+  timeZone?: string;
 }
 export interface TrainingEntry extends Session {
-  status: 'completed' | 'missed' | 'pending' | 'planned' | 'fulfilled';
+  status: 'completed' | 'missed' | 'pending' | 'planned' | 'fulfilled' | 'paused';
   scheduledDate?: string;
   planId?: string;
   credit: number;
   reason: string;
   adherence: 'completed' | 'missed' | 'excluded';
+  vacationPause?: VacationPause;
 }
 export interface TrainingSummary {
   today: string;
@@ -34,6 +41,7 @@ export interface TrainingSummary {
   completed: number;
   resolved: number;
   pending: number;
+  paused: number;
   percent: number | null;
   revision: string;
   coverageStart: string | null;

@@ -7,8 +7,14 @@ import {
   critiqueOperationSchema,
   critiqueResponseSchema,
   createMealPlanSessionSchema,
+  finalizeMealPlanInputSchema,
+  generateMealPlanInputSchema,
+  addCivilDays,
+  mondayForCivilDate,
   mealPlanEntrySchema,
   mealPlanSessionSchema,
+  mealPlanSessionQuerySchema,
+  mealPlanWeekStartSchema,
   updateMealPlanSessionSchema,
 } from './mealplan.schema.js';
 
@@ -82,7 +88,7 @@ describe('critiqueContextSchema', () => {
   });
 
   it('accepts each explicit critique outcome without requiring it for legacy responses', () => {
-    for (const outcome of ['applied', 'no_change_requested', 'clarification_required', 'insufficient_evidence', 'infeasible', 'validation_failed']) {
+    for (const outcome of ['applied', 'no_change_requested', 'clarification_required', 'insufficient_evidence', 'infeasible', 'validation_failed', 'paused']) {
       expect(critiqueResponseSchema.safeParse({ explanation: 'Result', operations: [], outcome }).success).toBe(true);
     }
     expect(critiqueResponseSchema.safeParse({ explanation: 'Result', operations: [] }).success).toBe(true);
@@ -132,6 +138,66 @@ describe('critiqueInputSchema', () => {
 
     expect(missing.success).toBe(false);
     expect(numeric.success).toBe(false);
+  });
+
+  it('accepts an optional policy revision for stale-write protection without serializing legacy clients differently', () => {
+    expect(critiqueInputSchema.parse({ critique: 'Keep Tuesday' })).toEqual({
+      critique: 'Keep Tuesday',
+    });
+    expect(
+      critiqueInputSchema.parse({ critique: 'Keep Tuesday', policy_revision: 4 })
+    ).toEqual({ critique: 'Keep Tuesday', policy_revision: 4 });
+    expect(
+      critiqueInputSchema.safeParse({ critique: 'Keep Tuesday', policy_revision: -1 }).success
+    ).toBe(false);
+    expect(
+      critiqueInputSchema.safeParse({ critique: 'Keep Tuesday', policy_revision: '4' }).success
+    ).toBe(false);
+  });
+});
+
+describe('dated meal plan week contract', () => {
+  it('accepts only real Monday week_start values', () => {
+    expect(mealPlanWeekStartSchema.parse('2027-01-18')).toBe('2027-01-18');
+    for (const invalid of ['2027-01-17', '2027-01-19', '2026-02-30', '2026-09-21T00:00:00Z']) {
+      expect(mealPlanWeekStartSchema.safeParse(invalid).success).toBe(false);
+    }
+  });
+
+  it('uses calendar-day arithmetic across leap days and DST boundaries', () => {
+    expect(addCivilDays('2028-02-28', 1)).toBe('2028-02-29');
+    expect(addCivilDays('2028-02-29', 1)).toBe('2028-03-01');
+    expect(mondayForCivilDate('2028-02-29')).toBe('2028-02-28');
+    expect(addCivilDays('2027-03-14', 1)).toBe('2027-03-15');
+    expect(addCivilDays('2027-11-07', 1)).toBe('2027-11-08');
+  });
+
+  it('documents optional generate week and policy revision inputs', () => {
+    expect(generateMealPlanInputSchema.parse(undefined)).toEqual({});
+    expect(
+      generateMealPlanInputSchema.parse({ week_start: '2027-01-18', policy_revision: 0 })
+    ).toEqual({ week_start: '2027-01-18', policy_revision: 0 });
+    expect(
+      generateMealPlanInputSchema.safeParse({ week_start: '2027-01-19' }).success
+    ).toBe(false);
+    expect(
+      generateMealPlanInputSchema.safeParse({ week_start: '2027-01-18', policy_revision: 1.5 })
+        .success
+    ).toBe(false);
+    expect(generateMealPlanInputSchema.safeParse({ unexpected: true }).success).toBe(false);
+  });
+
+  it('documents dated latest lookup and finalize policy guard inputs', () => {
+    expect(mealPlanSessionQuerySchema.parse({})).toEqual({});
+    expect(mealPlanSessionQuerySchema.parse({ week_start: '2027-01-18' })).toEqual({
+      week_start: '2027-01-18',
+    });
+    expect(mealPlanSessionQuerySchema.safeParse({ week_start: '2027-01-19' }).success).toBe(false);
+    expect(finalizeMealPlanInputSchema.parse(undefined)).toEqual({});
+    expect(finalizeMealPlanInputSchema.parse({ policy_revision: 2 })).toEqual({
+      policy_revision: 2,
+    });
+    expect(finalizeMealPlanInputSchema.safeParse({ policy_revision: -1 }).success).toBe(false);
   });
 });
 
@@ -269,6 +335,31 @@ describe('meal plan session schemas', () => {
     }
   });
 
+  it('preserves an optional dated week and generation policy revision on new sessions', () => {
+    const result = mealPlanSessionSchema.safeParse({
+      ...sampleSession,
+      week_start: '2027-01-18',
+      policy_revision: 3,
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.week_start).toBe('2027-01-18');
+      expect(result.data.policy_revision).toBe(3);
+    }
+    expect(
+      mealPlanSessionSchema.safeParse({ ...sampleSession, week_start: '2027-01-19' }).success
+    ).toBe(false);
+  });
+
+  it('keeps legacy sessions without a week identity readable', () => {
+    const result = mealPlanSessionSchema.safeParse(sampleSession);
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.week_start).toBeUndefined();
+      expect(result.data.policy_revision).toBeUndefined();
+    }
+  });
+
   it('accepts a session payload with a null meal url', () => {
     const result = mealPlanSessionSchema.safeParse({
       ...sampleSession,
@@ -304,6 +395,8 @@ describe('meal plan session schemas', () => {
       meals_snapshot: sampleSession.meals_snapshot,
       history: [sampleMessage],
       is_finalized: false,
+      week_start: '2027-01-18',
+      policy_revision: 3,
     });
     const updateResult = updateMealPlanSessionSchema.safeParse({
       is_finalized: true,
@@ -311,6 +404,9 @@ describe('meal plan session schemas', () => {
     });
 
     expect(createResult.success).toBe(true);
+    if (createResult.success) {
+      expect(createResult.data.week_start).toBe('2027-01-18');
+    }
     expect(updateResult.success).toBe(true);
   });
 

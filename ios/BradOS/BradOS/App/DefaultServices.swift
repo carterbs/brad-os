@@ -29,7 +29,8 @@ enum ViewModelFactory {
         DashboardViewModel(
             apiClient: APIClient.shared,
             cacheService: MealPlanCacheProvider.current,
-            userDefaults: SyntheticQAConfiguration.isEnabled ? syntheticUserDefaults : UserDefaults.standard
+            userDefaults: SyntheticQAConfiguration.isEnabled ? syntheticUserDefaults : UserDefaults.standard,
+            vacationCacheService: VacationCacheService.shared
         )
     }
 
@@ -45,6 +46,13 @@ enum ViewModelFactory {
 
     static func makeBarcodeWalletViewModel() -> BarcodeWalletViewModel {
         BarcodeWalletViewModel(apiClient: APIClient.shared)
+    }
+
+    static func makeVacationViewModel() -> VacationViewModel {
+        VacationViewModel(
+            apiClient: APIClient.shared,
+            cacheService: VacationCacheService.shared
+        )
     }
 
     static func makeExercisesViewModel() -> ExercisesViewModel {
@@ -64,11 +72,21 @@ private enum MealPlanCacheProvider {
 
     @discardableResult
     static func activateCurrentScope(onScopeChange: () -> Void) -> Bool {
-        MealPlanCacheScopeActivation.activate(
+        let scope = APIClient.shared.configuration.mealPlanCacheScope
+        let mealChanged = MealPlanCacheScopeActivation.activate(
             cacheService: current,
-            scope: APIClient.shared.configuration.mealPlanCacheScope,
-            onScopeChange: onScopeChange
+            scope: scope,
+            onScopeChange: {}
         )
+        let vacationChanged = VacationCacheScopeActivation.activate(
+            cacheService: VacationCacheService.shared,
+            scope: scope,
+            onScopeChange: {}
+        )
+        if mealChanged || vacationChanged {
+            onScopeChange()
+        }
+        return mealChanged || vacationChanged
     }
 }
 
@@ -76,6 +94,21 @@ enum MealPlanCacheScopeActivation {
     @discardableResult
     static func activate(
         cacheService: MealPlanCacheServiceProtocol,
+        scope: MealPlanCacheScope?,
+        onScopeChange: () -> Void
+    ) -> Bool {
+        let changed = scope.map { cacheService.activate(scope: $0) } ?? cacheService.deactivateScope()
+        if changed {
+            onScopeChange()
+        }
+        return changed
+    }
+}
+
+enum VacationCacheScopeActivation {
+    @discardableResult
+    static func activate(
+        cacheService: VacationCacheServiceProtocol,
         scope: MealPlanCacheScope?,
         onScopeChange: () -> Void
     ) -> Bool {

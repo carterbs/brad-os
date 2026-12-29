@@ -16,6 +16,11 @@ struct TodayFocusView: View {
     let widgetSelection: MealPlanDaySelection?
     let recipeCache: RecipeCacheService
     let planWeekStartDate: String?
+    var isCurrentWeekVerified = true
+    var awayDayIndices: Set<Int> = []
+    var isArchivedPlan = false
+    var prepDuringVacationMealIds: Set<String> = []
+    var onViewSavedPlan: (() -> Void)?
 
     @State private var selectedMeal: MealPlanEntry?
     @State private var selection: TodayFocusSelectionState
@@ -31,6 +36,11 @@ struct TodayFocusView: View {
         widgetSelection: MealPlanDaySelection? = nil,
         recipeCache: RecipeCacheService = .shared,
         planWeekStartDate: String? = nil,
+        isCurrentWeekVerified: Bool = true,
+        awayDayIndices: Set<Int> = [],
+        isArchivedPlan: Bool = false,
+        prepDuringVacationMealIds: Set<String> = [],
+        onViewSavedPlan: (() -> Void)? = nil,
         now: Date = Date(),
         calendar: Calendar = .current,
         locale: Locale = .current
@@ -41,13 +51,18 @@ struct TodayFocusView: View {
         self.widgetSelection = widgetSelection
         self.recipeCache = recipeCache
         self.planWeekStartDate = planWeekStartDate
+        self.isCurrentWeekVerified = isCurrentWeekVerified
+        self.awayDayIndices = awayDayIndices
+        self.isArchivedPlan = isArchivedPlan
+        self.prepDuringVacationMealIds = prepDuringVacationMealIds
+        self.onViewSavedPlan = onViewSavedPlan
         let dateContext = MealPlanDateContext(instant: now, calendar: calendar, locale: locale)
         self.dateContext = dateContext
         self.dayNames = dateContext.weekdayNames(abbreviated: true)
         self.fullDayNames = dateContext.weekdayNames()
-        let planWeekIsCurrent = planWeekStartDate.map {
+        let planWeekIsCurrent = isCurrentWeekVerified && (planWeekStartDate.map {
             MealPlanWeekDate.isCurrentWeek($0, at: now, calendar: calendar)
-        } ?? true
+        } ?? true)
         _selection = State(
             initialValue: TodayFocusSelectionState(
                 todayDayIndex: dateContext.dayIndex,
@@ -80,19 +95,53 @@ struct TodayFocusView: View {
     @ViewBuilder
     private var focusCard: some View {
         let entries = entriesForDay(selectedDayIndex)
-
-        MealDayContent(
-            dayName: fullDayNames[selectedDayIndex],
-            meals: entries,
-            changedSlots: changedSlots,
-            prepAheadMealIds: prepAheadMealIds,
-            onMealTap: { selectedMeal = $0 }
-        )
+        Group {
+            if isAway(selectedDayIndex), !isArchivedPlan {
+                pausedDayContent
+            } else {
+                MealDayContent(
+                    dayName: fullDayNames[selectedDayIndex],
+                    meals: entries,
+                    changedSlots: changedSlots,
+                    prepAheadMealIds: prepAheadMealIds,
+                    prepDuringVacationMealIds: prepDuringVacationMealIds,
+                    isArchivedPlan: isArchivedPlan,
+                    onMealTap: { selectedMeal = $0 }
+                )
+            }
+        }
         .frame(maxWidth: .infinity, alignment: .leading)
         .stereoSection()
         .animation(.easeInOut(duration: 0.25), value: selectedDayIndex)
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("meal-plan-focused-day")
+        .accessibilityIdentifier(isAway(selectedDayIndex) ? "meal-plan-away-day" : "meal-plan-focused-day")
+    }
+
+    private var pausedDayContent: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.space3) {
+            Text(fullDayNames[selectedDayIndex])
+                .font(Theme.Font.section)
+                .foregroundColor(Theme.textPrimary)
+
+            VacationStatusBadge(
+                text: VacationMealCopy.pausedTitle,
+                systemImage: "pause.circle",
+                tone: .neutral
+            )
+
+            Text(onViewSavedPlan != nil
+                ? "Saved plan assignments stay unchanged. Meal planning resumes on the first day after vacation."
+                : "Meal planning is paused today. Normal meal planning resumes on the first day after vacation.")
+                .font(Theme.Font.subheadline)
+                .foregroundColor(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let onViewSavedPlan {
+                Button(VacationMealCopy.savedPlanButton, action: onViewSavedPlan)
+                    .buttonStyle(SecondaryButtonStyle())
+                    .accessibilityIdentifier("meal-plan-viewSavedPlan")
+            }
+        }
     }
 
     // MARK: - Day Chip Scroller
@@ -142,6 +191,7 @@ struct TodayFocusView: View {
         let entries = entriesForDay(dayIndex)
         let isSelected = dayIndex == selectedDayIndex
         let marksToday = isToday(dayIndex)
+        let away = isAway(dayIndex)
 
         VStack(alignment: .leading, spacing: 4) {
             HStack {
@@ -155,11 +205,20 @@ struct TodayFocusView: View {
                 }
             }
 
-            ForEach(entries) { entry in
-                Text(entry.mealName ?? "\u{2014}")
+            if away {
+                Label("Away", systemImage: "pause.circle")
                     .font(Theme.Font.badge)
                     .foregroundColor(Theme.textSecondary)
-                    .lineLimit(1)
+                Text(isArchivedPlan ? "Saved plan" : "Paused")
+                    .font(Theme.Font.badge)
+                    .foregroundColor(Theme.textTertiary)
+            } else {
+                ForEach(entries) { entry in
+                    Text(entry.mealName ?? "\u{2014}")
+                        .font(Theme.Font.badge)
+                        .foregroundColor(Theme.textSecondary)
+                        .lineLimit(1)
+                }
             }
         }
         .frame(width: 90, alignment: .leading)
@@ -175,7 +234,20 @@ struct TodayFocusView: View {
                 )
         )
         .accessibilityElement(children: .combine)
+        .accessibilityLabel(dayChipAccessibilityLabel(dayIndex: dayIndex, away: away, entries: entries))
         .accessibilityIdentifier("meal-plan-day-chip-\(dayIndex)")
+    }
+
+    private func dayChipAccessibilityLabel(dayIndex: Int, away: Bool, entries: [MealPlanEntry]) -> String {
+        var parts = [fullDayNames[dayIndex]]
+        if isToday(dayIndex) { parts.append("Today") }
+        if away {
+            parts.append("Away")
+            parts.append(isArchivedPlan ? "Saved plan" : "Meal planning paused")
+        } else {
+            parts.append(contentsOf: entries.compactMap(\.mealName))
+        }
+        return parts.joined(separator: ", ")
     }
 
     // MARK: - Helpers
@@ -185,10 +257,18 @@ struct TodayFocusView: View {
     }
 
     func isToday(_ dayIndex: Int) -> Bool {
-        let planWeekIsCurrent = planWeekStartDate.map {
+        let planWeekIsCurrent = isCurrentWeekVerified && (planWeekStartDate.map {
             MealPlanWeekDate.isCurrentWeek($0, at: dateContext.instant, calendar: dateContext.calendar)
-        } ?? true
+        } ?? true)
         return planWeekIsCurrent && selection.isToday(dayIndex)
+    }
+
+    func isAway(_ dayIndex: Int) -> Bool {
+        let hasVerifiedWeek = isCurrentWeekVerified && (planWeekStartDate.map {
+            MealPlanWeekDate.isCurrentWeek($0, at: dateContext.instant, calendar: dateContext.calendar)
+        } ?? true)
+        return VacationMealWeekState(awayDayIndices: awayDayIndices, hasVerifiedWeek: hasVerifiedWeek)
+            .isAway(dayIndex)
     }
     @ViewBuilder
     private func recipePreview(for entry: MealPlanEntry) -> some View {

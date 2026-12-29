@@ -19,6 +19,7 @@ public struct Workout: Identifiable, Codable, Hashable, Sendable {
     public var status: WorkoutStatus
     public var startedAt: Date?
     public var completedAt: Date?
+    public var vacationPause: WorkoutVacationPause?
 
     // Extended fields
     public var exercises: [WorkoutExercise]?
@@ -35,6 +36,7 @@ public struct Workout: Identifiable, Codable, Hashable, Sendable {
         case status
         case startedAt = "started_at"
         case completedAt = "completed_at"
+        case vacationPause = "vacation_pause"
         case exercises
         case planDayName = "plan_day_name"
         case sets
@@ -49,6 +51,7 @@ public struct Workout: Identifiable, Codable, Hashable, Sendable {
         status: WorkoutStatus,
         startedAt: Date? = nil,
         completedAt: Date? = nil,
+        vacationPause: WorkoutVacationPause? = nil,
         exercises: [WorkoutExercise]? = nil,
         planDayName: String? = nil,
         sets: [WorkoutSet]? = nil
@@ -61,6 +64,7 @@ public struct Workout: Identifiable, Codable, Hashable, Sendable {
         self.status = status
         self.startedAt = startedAt
         self.completedAt = completedAt
+        self.vacationPause = vacationPause
         self.exercises = exercises
         self.planDayName = planDayName
         self.sets = sets
