@@ -3,7 +3,15 @@ import Foundation
 // MARK: - Apple Health history
 
 extension MockAPIClient: HealthHistoryAPIProviding {
+    public var mockHealthHistoryStatusHandler: (@Sendable () async throws -> HealthHistorySyncStatus)? {
+        get { mockHealthExplorer.statusHandler }
+        set { mockHealthExplorer.statusHandler = newValue }
+    }
+
     public func getHealthHistoryStatus() async throws -> HealthHistorySyncStatus {
+        if let mockHealthHistoryStatusHandler {
+            return try await mockHealthHistoryStatusHandler()
+        }
         await simulateDelay()
         if let healthHistoryStatusError { throw healthHistoryStatusError }
         try checkForError()
@@ -99,10 +107,21 @@ extension MockAPIClient: HealthHistoryAPIProviding {
         await simulateDelay()
         if let healthHistoryStatusError { throw healthHistoryStatusError }
         try checkForError()
-        let sorted = mockImportedWorkouts.sorted { $0.startAt < $1.startAt }
+        let startDate = start.flatMap(HealthHistoryDates.parseInstant)
+        let endDate = end.flatMap(HealthHistoryDates.parseInstant)
+        let filtered = mockImportedWorkouts.filter { record in
+            guard let date = HealthHistoryDates.parseInstant(record.startAt) else { return false }
+            let afterStart = startDate.map { date >= $0 } ?? true
+            let beforeEnd = endDate.map { date <= $0 } ?? true
+            let afterCursor = cursor.map { workoutCursor(record) > $0 } ?? true
+            return afterStart && beforeEnd && afterCursor
+        }.sorted { workoutCursor($0) < workoutCursor($1) }
         let cap = limit ?? 100
-        let page = Array(sorted.prefix(cap))
-        return HealthHistoryPage(items: page, nextCursor: sorted.count > cap ? page.last?.startAt : nil)
+        let page = Array(filtered.prefix(cap))
+        return HealthHistoryPage(
+            items: page,
+            nextCursor: filtered.count > cap ? page.last.map(workoutCursor) : nil
+        )
     }
 
     public func getHealthHistoryMeasurements(
@@ -115,11 +134,32 @@ extension MockAPIClient: HealthHistoryAPIProviding {
         await simulateDelay()
         if let healthHistoryStatusError { throw healthHistoryStatusError }
         try checkForError()
-        let filtered = mockMeasurements.filter { recordType == nil || $0.recordType == recordType }
-        let sorted = filtered.sorted { $0.startAt < $1.startAt }
+        let startDate = start.flatMap(HealthHistoryDates.parseInstant)
+        let endDate = end.flatMap(HealthHistoryDates.parseInstant)
+        let filtered = mockMeasurements.filter { record in
+            guard recordType == nil || record.recordType == recordType,
+                  let date = HealthHistoryDates.parseInstant(record.startAt) else {
+                return false
+            }
+            let afterStart = startDate.map { date >= $0 } ?? true
+            let beforeEnd = endDate.map { date <= $0 } ?? true
+            let afterCursor = cursor.map { measurementCursor(record) > $0 } ?? true
+            return afterStart && beforeEnd && afterCursor
+        }.sorted { measurementCursor($0) < measurementCursor($1) }
         let cap = limit ?? 100
-        let page = Array(sorted.prefix(cap))
-        return HealthHistoryPage(items: page, nextCursor: sorted.count > cap ? page.last?.startAt : nil)
+        let page = Array(filtered.prefix(cap))
+        return HealthHistoryPage(
+            items: page,
+            nextCursor: filtered.count > cap ? page.last.map(measurementCursor) : nil
+        )
+    }
+
+    private func workoutCursor(_ record: ImportedWorkoutRecord) -> String {
+        "\(record.startAt)|\(record.sampleId)"
+    }
+
+    private func measurementCursor(_ record: DiscreteMeasurementRecord) -> String {
+        "\(record.startAt)|\(record.sampleId)"
     }
 
     public func getHealthHistoryOvernightVitals(

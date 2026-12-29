@@ -62,6 +62,7 @@ public final class MockAPIClient: APIClientProtocol, @unchecked Sendable {
     public var mockLegacyActivities: [LegacyActivityProjection] = []
     public var healthHistoryStatusError: APIError?
     public internal(set) var capturedHealthHistoryBatches: [HealthHistoryBatchRequest] = []
+    public let mockHealthExplorer = HealthExplorerMockStore()
 
     // MARK: - Initialization
 
