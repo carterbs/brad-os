@@ -21,9 +21,8 @@ const instantPattern =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|([+-])(\d{2}):(\d{2}))$/;
 // Day-key fields (dailyMovement.date, overnightVitals.wakeDate, coverage
 // bounds) are validated as real calendar dates. Instant intervals are validated
-// independently in normalized instant order with explicit duration bounds;
-// a bucket date never substitutes for interval bounds.
-const MAX_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
+// independently in normalized instant order. A bucket date never substitutes
+// for interval bounds.
 const MAX_MEASUREMENT_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const MAX_OVERNIGHT_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
@@ -172,6 +171,16 @@ export const workoutFixtureSchema = z.object({
     .default(null),
   reducerVersion: reducerVersionSchema,
   computedAt: instantSchema,
+}).superRefine((workout, ctx) => {
+  // HealthKit can store a reported workout duration independently of the
+  // timestamps. Keep both values from the source and validate their own bounds.
+  if (Date.parse(workout.endAt) < Date.parse(workout.startAt)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['endAt'],
+      message: 'Workout end must not precede start',
+    });
+  }
 });
 
 export const measurementContextSchema = z
@@ -365,29 +374,6 @@ export const healthHistoryBatchSchema = z
       }
     }
     if (value.writes) {
-      for (const item of value.writes.workouts ?? []) {
-        const startMs = Date.parse(item.startAt);
-        const endMs = Date.parse(item.endAt);
-        if (endMs < startMs) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: ['writes', 'workouts'],
-            message: 'Workout end must not precede start',
-          });
-        } else if (endMs - startMs > MAX_INTERVAL_MS) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: ['writes', 'workouts'],
-            message: 'Workout interval exceeds 7 days',
-          });
-        } else if (item.durationSeconds > (endMs - startMs) / 1000 + 1) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: ['writes', 'workouts'],
-            message: 'Reported workout duration exceeds its interval',
-          });
-        }
-      }
       for (const item of value.writes.measurements ?? []) {
         const startMs = Date.parse(item.startAt);
         const endMs = Date.parse(item.endAt);

@@ -386,6 +386,33 @@ describe('Health Sync history routes', () => {
     );
   });
 
+  it.each([
+    { endAt: '2026-03-01T12:15:00.000Z', durationSeconds: 1800 },
+    { endAt: '2026-03-09T13:00:00.000Z', durationSeconds: 600 },
+  ])('preserves HealthKit timing fields independently for $endAt', async ({ endAt, durationSeconds }) => {
+    const workout = {
+      sampleId: VALID_SAMPLE_ID,
+      activityType: 'cycling',
+      startAt: '2026-03-01T12:00:00.000Z',
+      endAt,
+      durationSeconds,
+      environment: 'outdoor',
+      reducerVersion: 'v1',
+      computedAt: '2026-03-10T04:00:00.000Z',
+    };
+    const response = await request(healthSyncApp)
+      .post('/history/v1/batches')
+      .send(batchBody({ writes: { workouts: [workout] } }));
+
+    expect(response.status).toBe(200);
+    expect(mockHistoryService.commitHealthHistoryBatch).toHaveBeenCalledWith(
+      SINGLE_OWNER_ID,
+      expect.objectContaining({
+        writes: { workouts: [expect.objectContaining(workout)] },
+      })
+    );
+  });
+
   it('rejects impossible ISO timestamps, invalid intervals, and missing sequence', async () => {
     const badInstants = [
       '2026-02-30T12:00:00.000Z',
@@ -425,7 +452,7 @@ describe('Health Sync history routes', () => {
       .send(missingSequence);
     expect(seqResponse.status).toBe(400);
 
-    const longWorkout = await request(healthSyncApp)
+    const reversedWorkout = await request(healthSyncApp)
       .post('/history/v1/batches')
       .send(
         batchBody({
@@ -435,7 +462,7 @@ describe('Health Sync history routes', () => {
                 sampleId: VALID_SAMPLE_ID,
                 activityType: 'walking',
                 startAt: '2026-03-01T12:00:00.000Z',
-                endAt: '2026-03-09T13:00:00.000Z',
+                endAt: '2026-03-01T11:00:00.000Z',
                 durationSeconds: 600,
                 distanceMeters: null,
                 environment: 'outdoor',
@@ -450,7 +477,10 @@ describe('Health Sync history routes', () => {
           },
         })
       );
-    expect(longWorkout.status).toBe(400);
+    expect(reversedWorkout.status).toBe(400);
+    expect(reversedWorkout.body.error.details).toEqual([
+      expect.objectContaining({ path: ['writes', 'workouts', 0, 'endAt'] }),
+    ]);
 
     const impossibleDay = await request(healthSyncApp)
       .post('/history/v1/batches')

@@ -641,7 +641,7 @@ describe('Apple Health history API (Integration)', () => {
               activityType: 'walking',
               startAt: '2026-06-01T12:00:00.000Z',
               endAt: '2026-06-01T12:30:00.000Z',
-              durationSeconds: 1800,
+              durationSeconds: 1860,
               distanceMeters: 2000,
               environment: 'outdoor',
               sourceBundle: null,
@@ -693,6 +693,11 @@ describe('Apple Health history API (Integration)', () => {
       nextCursor: string | null;
     }>).data!;
     expect(workoutData1.nextCursor).not.toBeNull();
+    expect(workoutData1.items[0]).toMatchObject({
+      startAt: '2026-06-01T12:00:00.000Z',
+      endAt: '2026-06-01T12:30:00.000Z',
+      durationSeconds: 1860,
+    });
     const workoutPage2 = await request(app)
       .get(`/api/dev/health-sync/history/v1/workouts?limit=1&cursor=${encodeURIComponent(workoutData1.nextCursor ?? '')}`);
     const workoutData2 = (workoutPage2.body as ApiResponse<{
