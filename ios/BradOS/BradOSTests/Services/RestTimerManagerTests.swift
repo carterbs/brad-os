@@ -307,6 +307,61 @@ struct RestTimerManagerTests {
         #expect(fixture.cuePlayer.playCount == 0)
     }
 
+    @Test("foreground expiry publishes one refresh with the existing deadline")
+    func foregroundExpiryPublishesOneRefresh() {
+        let fixture = RestTimerFixture()
+        var snapshots: [RestTimerSnapshot] = []
+        fixture.manager.onSnapshotChange = { snapshots.append($0) }
+        #expect(fixture.start(seconds: 12))
+        let initialSnapshot = fixture.manager.latestSnapshot
+        let original = fixture.manager.activeState
+        snapshots.removeAll()
+        fixture.clock.now = original?.deadline ?? fixture.clock.now
+
+        fixture.manager.tick()
+        fixture.manager.tick()
+        fixture.manager.handleBackground()
+        fixture.manager.handleSceneActive()
+        fixture.manager.handleForeground()
+
+        #expect(snapshots.count == 1)
+        #expect(snapshots.first?.timer == original)
+        #expect(snapshots.first?.revision == initialSnapshot.revision + 1)
+        #expect(snapshots.first?.revision == fixture.manager.latestSnapshot.revision)
+        #expect(fixture.scheduler.scheduled.count == 1)
+
+        #expect(fixture.start(seconds: 12, setNumber: 2))
+        let replacement = fixture.manager.activeState
+        snapshots.removeAll()
+        fixture.clock.now = replacement?.deadline ?? fixture.clock.now
+        fixture.manager.tick()
+
+        #expect(snapshots.count == 1)
+        #expect(snapshots.first?.timer == replacement)
+    }
+
+    @Test("backgrounding at expiry publishes one refresh without replaying a cue")
+    func backgroundingAtExpiryPublishesOneRefresh() {
+        let fixture = RestTimerFixture()
+        var snapshots: [RestTimerSnapshot] = []
+        fixture.manager.onSnapshotChange = { snapshots.append($0) }
+        #expect(fixture.start(seconds: 12))
+        let original = fixture.manager.activeState
+        snapshots.removeAll()
+        fixture.clock.now = original?.deadline ?? fixture.clock.now
+
+        fixture.manager.handleBackground()
+        fixture.manager.handleSceneActive()
+        fixture.manager.handleForeground()
+        fixture.manager.tick()
+
+        #expect(snapshots.count == 1)
+        #expect(snapshots.first?.timer == original)
+        #expect(fixture.scheduler.scheduled.count == 1)
+        #expect(fixture.scheduler.soundAvailabilityCheckCount == 0)
+        #expect(fixture.cuePlayer.playCount == 0)
+    }
+
     @Test("relaunch after expiry restores the persisted workout and timer without replay")
     func relaunchAfterExpiryPreservesPersistedIdentityWithoutCue() {
         let defaults = MockUserDefaults()

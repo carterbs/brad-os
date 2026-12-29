@@ -62,6 +62,7 @@ class WatchWorkoutController: NSObject, ObservableObject {
     private var restTimerSnapshotProvider: (() -> RestTimerSnapshot)?
     private var applicationContextState = WorkoutApplicationContext.empty
     private let applicationContextStorageKey = "brad_os_phone_watch_application_context"
+    let workoutReadCoordinator = WorkoutReadCoordinator()
 
     // MARK: - Initialization
 
@@ -70,14 +71,22 @@ class WatchWorkoutController: NSObject, ObservableObject {
     }
 
     convenience init(onWorkoutCompleted: @escaping (Workout) -> Void) {
-        self.init(defaults: .standard, session: nil)
-        self.onWorkoutCompleted = onWorkoutCompleted
+        self.init(
+            defaults: .standard,
+            session: nil,
+            onWorkoutCompleted: onWorkoutCompleted
+        )
         setupWatchConnectivity()
     }
 
-    init(defaults: UserDefaults, session: (any WatchWorkoutSession)?) {
+    init(
+        defaults: UserDefaults,
+        session: (any WatchWorkoutSession)?,
+        onWorkoutCompleted: ((Workout) -> Void)? = nil
+    ) {
         self.defaults = defaults
         wcSession = session
+        self.onWorkoutCompleted = onWorkoutCompleted
         super.init()
         if let data = defaults.data(forKey: applicationContextStorageKey),
            let storedState = try? JSONDecoder().decode(WorkoutApplicationContext.self, from: data) {
@@ -145,9 +154,17 @@ class WatchWorkoutController: NSObject, ObservableObject {
         pendingSetWrites[workoutId]?.isEmpty == false
     }
 
+    func isFinishingWorkout(_ workoutId: String) -> Bool {
+        finishingWorkoutIds.contains(workoutId)
+    }
+
     func beginSetWrite(workoutId: String, itemId: String) -> Bool {
         guard !finishingWorkoutIds.contains(workoutId) else { return false }
-        return pendingSetWrites[workoutId, default: []].insert(itemId).inserted
+        let inserted = pendingSetWrites[workoutId, default: []].insert(itemId).inserted
+        if inserted {
+            _ = workoutReadCoordinator.invalidateReads(for: workoutId)
+        }
+        return inserted
     }
 
     func endSetWrite(workoutId: String, itemId: String) {
@@ -160,6 +177,7 @@ class WatchWorkoutController: NSObject, ObservableObject {
         guard !isWritingSets(for: id), finishingWorkoutIds.insert(id).inserted else {
             throw WorkoutCompletionError.inProgress
         }
+        _ = workoutReadCoordinator.invalidateReads(for: id)
     }
 
     func skipWorkout(id: String, apiClient: any APIClientProtocol) async throws -> Workout {
@@ -195,6 +213,7 @@ class WatchWorkoutController: NSObject, ObservableObject {
         }
 
         guard completed.id == id, completed.status == .completed else { throw WorkoutCompletionError.unavailable }
+        _ = workoutReadCoordinator.invalidateReads(for: id)
         onWorkoutCompleted?(completed)
         completedWorkout = completed
         if let current = applicationContextState.workoutElapsedState,

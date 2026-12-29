@@ -1,5 +1,6 @@
 import AudioToolbox
 import Foundation
+import UIKit
 import UserNotifications
 import BradOSCore
 
@@ -190,11 +191,14 @@ final class RestTimerManager: ObservableObject {
     private let clock: () -> Date
     private let notificationScheduler: RestTimerNotificationScheduling
     private let completionCuePlayer: RestTimerCompletionCuePlaying
-    private var timer: Timer?
-    private var isForegroundActive = false
-    private var lifecycleRevision: UInt64 = 0
+    var timer: Timer?
+    var isForegroundActive = false
+    var lifecycleRevision: UInt64 = 0
     private var completionResolution: CompletionResolution?
     private var suppressedCompletionTimerID: UUID?
+    var expiryRefreshTimerID: UUID?
+    var expiryBackgroundTask = UIBackgroundTaskIdentifier.invalid
+    var hasRestLiveActivity: ((String) -> Bool)?
     var onSnapshotChange: ((RestTimerSnapshot) -> Void)?
 
     private enum CompletionPath: Equatable {
@@ -247,6 +251,10 @@ final class RestTimerManager: ObservableObject {
         exerciseName: String?,
         setNumber: Int
     ) -> Bool {
+        guard targetSeconds > 0 else {
+            dismiss(forWorkoutId: workoutId)
+            return false
+        }
         let start = clock()
         let state = RestTimerState(
             workoutId: workoutId,
@@ -270,6 +278,8 @@ final class RestTimerManager: ObservableObject {
 
         clearCompletionResolution()
         suppressedCompletionTimerID = nil
+        expiryRefreshTimerID = nil
+        endExpiryBackgroundTask()
         stopTimer()
         notificationScheduler.cancel()
         activeState = state
@@ -301,6 +311,7 @@ final class RestTimerManager: ObservableObject {
         guard let activeState else { return }
         guard !activeState.isComplete(at: currentTime) else {
             stopTimer()
+            publishExpiryRefreshIfNeeded(for: activeState, at: currentTime)
             if suppressedCompletionTimerID != activeState.id {
                 checkForegroundCompletion(for: activeState.id)
             }
@@ -314,6 +325,10 @@ final class RestTimerManager: ObservableObject {
     /// Mark the app scene active after its lifecycle transition has completed.
     func handleSceneActive() {
         let wasForegroundActive = isForegroundActive
+        if expiryBackgroundTask != .invalid {
+            stopTimer()
+            endExpiryBackgroundTask()
+        }
         isForegroundActive = true
         currentTime = clock()
         guard let activeState else { return }
@@ -322,6 +337,7 @@ final class RestTimerManager: ObservableObject {
                 suppressedCompletionTimerID = activeState.id
             }
             stopTimer()
+            publishExpiryRefreshIfNeeded(for: activeState, at: currentTime)
             return
         }
 
@@ -340,9 +356,15 @@ final class RestTimerManager: ObservableObject {
     /// Stop foreground completion handling while the scene is inactive or backgrounded.
     func handleBackground() {
         guard isForegroundActive else { return }
+        currentTime = clock()
+        if let activeState {
+            publishExpiryRefreshIfNeeded(for: activeState, at: currentTime)
+        }
         isForegroundActive = false
         lifecycleRevision &+= 1
-        stopTimer()
+        if !keepTimerUntilActivityExpiry() {
+            stopTimer()
+        }
 
         guard let resolution = completionResolution, resolution.path == nil else { return }
         completionResolution = nil
@@ -384,6 +406,7 @@ final class RestTimerManager: ObservableObject {
         if activeState?.id != state.id {
             clearCompletionResolution()
             suppressedCompletionTimerID = nil
+            expiryRefreshTimerID = nil
         }
         activeState = state
         if latestSnapshot.timer != state {
@@ -410,8 +433,10 @@ final class RestTimerManager: ObservableObject {
     }
 
     private func dismiss(workoutId: String?) {
+        endExpiryBackgroundTask()
         clearCompletionResolution()
         suppressedCompletionTimerID = nil
+        expiryRefreshTimerID = nil
         stopTimer()
         notificationScheduler.cancel()
         if let workoutId {
@@ -571,6 +596,13 @@ final class RestTimerManager: ObservableObject {
         onSnapshotChange?(snapshot)
     }
 
+    private func publishExpiryRefreshIfNeeded(for state: RestTimerState, at now: Date) {
+        guard state.isComplete(at: now),
+              expiryRefreshTimerID != state.id else { return }
+        expiryRefreshTimerID = state.id
+        publishSnapshot(timer: state)
+    }
+
     private func startTimer() {
         guard isForegroundActive else { return }
         stopTimer()
@@ -584,16 +616,20 @@ final class RestTimerManager: ObservableObject {
         }
     }
 
-    /// Refresh timer state for each foreground tick.
     func tick() {
         currentTime = clock()
-        guard isForegroundActive,
+        guard isForegroundActive || expiryBackgroundTask != .invalid,
               let activeState,
               activeState.isComplete(at: currentTime) else { return }
-        checkForegroundCompletion(for: activeState.id)
+        publishExpiryRefreshIfNeeded(for: activeState, at: currentTime)
+        if isForegroundActive {
+            checkForegroundCompletion(for: activeState.id)
+        } else {
+            stopTimer()
+        }
     }
 
-    private func stopTimer() {
+    func stopTimer() {
         timer?.invalidate()
         timer = nil
     }

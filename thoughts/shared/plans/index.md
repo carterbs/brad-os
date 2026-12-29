@@ -4,6 +4,7 @@
 
 | Plan | Summary | Created |
 |------|---------|---------|
+| [lifting-live-activity](active/2026-12-29-lifting-live-activity.md) | Fix workout refresh ordering and rest timer selection, then verify Lock Screen, Dynamic Island, and Watch lifecycle | 2026-12-29 |
 | [rust-migrate-qa-start](active/2026-02-26-rust-migrate-qa-start.md) | Migrate `scripts/qa-start.sh` orchestration engine to Rust with parity contracts and >=90% coverage gate | 2026-02-26 |
 | [rust-migrate-validate](active/2026-02-26-rust-migrate-validate.md) | Migrate `scripts/validate.sh` parallel validation pipeline to Rust with unchanged `.validate` contracts | 2026-02-26 |
 | [rust-migration-precommit-validate](active/2026-02-26-rust-migration-precommit-validate.md) | Rust migration plan for pre-commit + validate orchestration parity and rollout | 2026-02-26 |

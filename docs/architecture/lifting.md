@@ -25,6 +25,38 @@ View -> AppState/WorkoutStateManager -> APIClient -> Firebase Hosting -> Cloud R
   - `ios/BradOS/BradOSCore/Sources/BradOSCore/Models/Exercise.swift` — Exercise type
   - `ios/BradOS/BradOSCore/Sources/BradOSCore/Services/WorkoutStateManager.swift` — pending edits & rest timer
 
+## Lifting Live Activity
+
+The existing widget extension renders one local, read-only ActivityKit activity
+for the active workout. The Lock Screen and Dynamic Island use
+`brados://lifting/workout/<workout-id>` to reopen that exact workout. Dismissing
+an activity leaves the workout active and suppresses recreation for that workout.
+Finishing or skipping the workout ends its activity. The in-app workout remains
+usable when system Live Activities are disabled.
+
+- `WorkoutView+Actions.swift` obtains the server-confirmed workout. Accepted
+  reads are the source for the phone, Watch context, and Live Activity after
+  workout mutations. Optimistic set edits stay in the app until verified.
+- `RestTimerManager.swift` owns the persisted rest timer and the rest
+  notification. It sends revision-ordered `RestTimerSnapshot` values to the
+  Watch and coordinator. The timer’s absolute deadline is independent of the
+  ordering of exercises and sets.
+- `LiftingLiveActivityCoordinator.swift` serializes ActivityKit publication and
+  reconciles surviving activities on launch. `LiftingLiveActivityState.swift`
+  derives the next pending set from the verified workout, then pairs it with
+  valid rest for that workout. The extension renders the countdown and workout
+  elapsed from absolute timestamps. A rest within 15 seconds of expiry can
+  use limited iOS background time to publish Ready through the existing timer.
+  ActivityKit controls redraws while the app is suspended. The activity signals
+  when the workout status needs verification.
+- Profile’s **Show workout details on Lock Screen** preference defaults to off.
+  This omits exercise identity, name, weight, and reps from the payload. Set
+  position, rest status, and elapsed time remain visible. Disabling the setting
+  also redacts an existing activity.
+
+[Follow-up implementation plan](../../thoughts/shared/plans/active/2026-12-29-lifting-live-activity.md) ·
+[Synthetic simulator QA](../guides/ios-build-and-run.md#synthetic-offline-qa)
+
 ## Backend Layer
 - **Handlers:**
   - `packages/functions/src/handlers/exercises.ts` — exercise CRUD + history

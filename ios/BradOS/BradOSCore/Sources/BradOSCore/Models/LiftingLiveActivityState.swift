@@ -80,6 +80,7 @@ public enum LiftingLiveActivityStateReducer {
     public static func project(
         workout: Workout,
         timer: RestTimerState?,
+        previousWorkout: Workout? = nil,
         revision: UInt64,
         verifiedAt: Date,
         showsPrivateDetails: Bool
@@ -92,7 +93,12 @@ public enum LiftingLiveActivityStateReducer {
                 .map { OrderedSet(exercise: exercise, set: $0) }
         }
         let nextSet = orderedSets.first { $0.set.status == .pending }
-        let currentTimer = validTimer(timer, for: workout.id, in: orderedSets)
+        let currentTimer = validTimer(
+            timer,
+            for: workout,
+            in: orderedSets,
+            previousWorkout: previousWorkout
+        )
         let status: LiftingLiveActivityStatus
         if currentTimer != nil {
             status = .resting
@@ -170,6 +176,33 @@ public enum LiftingLiveActivityStateReducer {
         WorkoutElapsedState.nextRevision(at: date, after: previous)
     }
 
+    public static func isRestTimerSuperseded(
+        _ timer: RestTimerState,
+        after previousWorkout: Workout,
+        by workout: Workout
+    ) -> Bool {
+        guard timer.workoutId == workout.id,
+              previousWorkout.id == workout.id,
+              previousWorkout.status == .inProgress,
+              workout.status == .inProgress,
+              previousWorkout.exercises != nil,
+              workout.exercises != nil else { return false }
+
+        let previouslyCompletedIDs = Set(
+            flattenedSets(in: previousWorkout)
+                .filter { $0.status == .completed }
+                .map(\.id)
+        )
+        let newlyCompletedSets = flattenedSets(in: workout).filter {
+            $0.status == .completed && !previouslyCompletedIDs.contains($0.id)
+        }
+        guard !newlyCompletedSets.isEmpty else { return false }
+
+        return !newlyCompletedSets.contains { set in
+            set.exerciseId == timer.exerciseId && set.setNumber == timer.setNumber
+        }
+    }
+
     public static func staleDate(for content: LiftingLiveActivityContent) -> Date? {
         guard content.freshness != .unavailable,
               let verifiedAt = content.verifiedAt else { return nil }
@@ -188,6 +221,21 @@ public enum LiftingLiveActivityStateReducer {
         if let deadline = content.restDeadline,
            let verifiedAt = content.verifiedAt,
            verifiedAt < deadline {
+            return deadline
+        }
+        return staleDate(for: content)
+    }
+
+    /// Uses the rest deadline only while it is still ahead of the publication time.
+    /// A refresh published after expiry instead uses the existing freshness boundary.
+    public static func refreshDate(
+        for content: LiftingLiveActivityContent,
+        at publicationDate: Date
+    ) -> Date? {
+        if let deadline = content.restDeadline,
+           let verifiedAt = content.verifiedAt,
+           verifiedAt < deadline,
+           publicationDate < deadline {
             return deadline
         }
         return staleDate(for: content)
@@ -217,23 +265,33 @@ public enum LiftingLiveActivityStateReducer {
 
     private static func validTimer(
         _ timer: RestTimerState?,
-        for workoutId: String,
-        in orderedSets: [OrderedSet]
+        for workout: Workout,
+        in orderedSets: [OrderedSet],
+        previousWorkout: Workout?
     ) -> RestTimerState? {
         guard let timer,
-              timer.workoutId == workoutId,
-              timer.targetSeconds >= 0,
-              timer.deadline >= timer.startedAt,
-              let timerIndex = orderedSets.firstIndex(where: {
+              timer.workoutId == workout.id,
+              timer.targetSeconds > 0,
+              timer.deadline > timer.startedAt,
+              orderedSets.contains(where: {
                   $0.exercise.exerciseId == timer.exerciseId
                       && $0.set.setNumber == timer.setNumber
                       && $0.set.status == .completed
               }) else { return nil }
 
-        let laterCompletedSetExists = orderedSets.enumerated().contains { index, item in
-            index > timerIndex && item.set.status == .completed
+        if let previousWorkout,
+           isRestTimerSuperseded(timer, after: previousWorkout, by: workout) {
+            return nil
         }
-        return laterCompletedSetExists ? nil : timer
+        return timer
+    }
+
+    private static func flattenedSets(in workout: Workout) -> [WorkoutSet] {
+        (workout.exercises ?? []).flatMap { exercise in
+            exercise.sets.filter {
+                $0.workoutId == workout.id && $0.exerciseId == exercise.exerciseId
+            }
+        }
     }
 }
 

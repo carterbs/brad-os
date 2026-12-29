@@ -101,6 +101,79 @@ struct SyntheticFixtureURLProtocolTests {
         #expect(detailSets.map(\.status) == todaySets.map(\.status))
     }
 
+    @Test("out-of-order set logs and completion remain stateful through shared reads")
+    func outOfOrderSetLoggingAndCompletion() async throws {
+        SyntheticFixtureStore.shared.reset()
+        let client = makeClient()
+
+        let unloggedSecond = try await client.unlogSet(id: "synthetic-set-2")
+        #expect(unloggedSecond.status == .pending)
+        let afterUnlogSecond = try await client.getWorkout(id: SyntheticFixtureStore.workoutID)
+        let unlogSecondBench = try benchSets(in: afterUnlogSecond)
+        #expect(unlogSecondBench.map(\.status) == [.completed, .pending, .pending, .pending, .pending])
+        #expect(unlogSecondBench.first(where: { $0.status == .pending })?.id == "synthetic-set-2")
+
+        let loggedSecond = try await client.logSet(
+            id: "synthetic-set-2",
+            actualReps: 9,
+            actualWeight: 137.5
+        )
+        #expect(loggedSecond.status == .completed)
+        #expect(loggedSecond.actualReps == 9)
+        #expect(loggedSecond.actualWeight == 137.5)
+        let afterLogSecond = try await client.getWorkout(id: SyntheticFixtureStore.workoutID)
+        let loggedSecondBench = try benchSets(in: afterLogSecond)
+        #expect(loggedSecondBench.map(\.status) == [.completed, .completed, .pending, .pending, .pending])
+        #expect(loggedSecondBench.first(where: { $0.status == .pending })?.id == "synthetic-set-3")
+
+        let unloggedFirst = try await client.unlogSet(id: "synthetic-set-1")
+        #expect(unloggedFirst.status == .pending)
+        let afterUnlogFirst = try await client.getWorkout(id: SyntheticFixtureStore.workoutID)
+        let unlogFirstBench = try benchSets(in: afterUnlogFirst)
+        #expect(unlogFirstBench.map(\.status) == [.pending, .completed, .pending, .pending, .pending])
+        #expect(unlogFirstBench.first(where: { $0.status == .pending })?.id == "synthetic-set-1")
+
+        let loggedFirst = try await client.logSet(
+            id: "synthetic-set-1",
+            actualReps: 11,
+            actualWeight: 140
+        )
+        #expect(loggedFirst.status == .completed)
+        let afterLogFirst = try await client.getWorkout(id: SyntheticFixtureStore.workoutID)
+        let confirmedBench = try #require(
+            afterLogFirst.exercises?.first(where: { $0.exerciseId == "synthetic-bench" })
+        )
+        #expect(afterLogFirst.id == SyntheticFixtureStore.workoutID)
+        #expect(confirmedBench.sets.map(\.status) == [.completed, .completed, .pending, .pending, .pending])
+        #expect(confirmedBench.sets.map(\.actualReps) == [11, 9, nil, nil, nil])
+        #expect(confirmedBench.sets.first(where: { $0.status == .pending })?.id == "synthetic-set-3")
+        #expect(confirmedBench.restSeconds == 12)
+        #expect(!afterLogFirst.hasFinishedSets)
+
+        for (setID, reps, weight) in [
+            ("synthetic-set-3", 10, 135.0),
+            ("synthetic-set-4", 10, 135.0),
+            ("synthetic-set-5", 10, 135.0),
+            ("synthetic-overhead-set-1", 8, 95.0),
+            ("synthetic-overhead-set-2", 8, 95.0),
+        ] {
+            let logged = try await client.logSet(id: setID, actualReps: reps, actualWeight: weight)
+            #expect(logged.status == .completed)
+        }
+
+        let readyToComplete = try await client.getWorkout(id: SyntheticFixtureStore.workoutID)
+        #expect(readyToComplete.status == .inProgress)
+        #expect(readyToComplete.hasFinishedSets)
+
+        let completed = try await client.completeWorkout(id: SyntheticFixtureStore.workoutID)
+        #expect(completed.status == .completed)
+        #expect(completed.completedAt != nil)
+        let today = try #require(try await client.getTodaysWorkout())
+        #expect(today.id == SyntheticFixtureStore.workoutID)
+        #expect(today.status == .completed)
+        #expect(today.hasFinishedSets)
+    }
+
     @Test("the fixture reads both inline and streamed workout updates", arguments: [false, true])
     func workoutRequestBodies(streamed: Bool) async throws {
         SyntheticFixtureStore.shared.reset()
@@ -303,5 +376,12 @@ struct SyntheticFixtureURLProtocolTests {
 
         #expect(originalDinner?.mealId == SyntheticFixtureStore.originalDinnerID)
         #expect(restored.history.isEmpty)
+    }
+
+    private func benchSets(in workout: Workout) throws -> [WorkoutSet] {
+        let exercise = try #require(workout.exercises?.first(where: {
+            $0.exerciseId == "synthetic-bench"
+        }))
+        return exercise.sets
     }
 }

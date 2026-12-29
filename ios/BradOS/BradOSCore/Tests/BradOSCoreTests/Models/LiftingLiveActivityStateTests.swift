@@ -42,6 +42,208 @@ struct LiftingLiveActivityStateTests {
         #expect(content?.status == .resting)
     }
 
+    @Test("keeps the latest valid rest after out-of-order set logging")
+    func keepsRestAfterOutOfOrderSetLogging() throws {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let verifiedAt = start.addingTimeInterval(120)
+        let workout = makeWorkout(startedAt: start, exercises: [
+            makeExercise(id: "bench", name: "Bench Press", sets: [
+                makeSet(id: "bench-1", exerciseId: "bench", number: 1, status: .completed),
+                makeSet(id: "bench-2", exerciseId: "bench", number: 2, status: .completed),
+                makeSet(id: "bench-3", exerciseId: "bench", number: 3, reps: 6, weight: 145),
+            ])
+        ])
+        let timer = RestTimerState(
+            workoutId: workout.id,
+            startedAt: verifiedAt,
+            targetSeconds: 45,
+            exerciseId: "bench",
+            setNumber: 1
+        )
+        let latestSnapshot = RestTimerSnapshot(revision: 8, timer: timer)
+        let orderedSnapshot = RestTimerSnapshotReducer.apply(
+            RestTimerSnapshot(revision: 5, timer: nil),
+            to: latestSnapshot
+        )
+
+        let content = try #require(LiftingLiveActivityStateReducer.project(
+            workout: workout,
+            timer: orderedSnapshot.timer,
+            revision: 8,
+            verifiedAt: verifiedAt,
+            showsPrivateDetails: true
+        ))
+
+        #expect(orderedSnapshot == latestSnapshot)
+        #expect(content.status == .resting)
+        #expect(content.restDeadline == timer.deadline)
+        #expect(content.setNumber == 3)
+        #expect(LiftingLiveActivityStateReducer.displayedStatus(
+            for: content,
+            at: timer.deadline.addingTimeInterval(-1),
+            isStale: false
+        ) == .resting)
+        #expect(LiftingLiveActivityStateReducer.displayedStatus(
+            for: content,
+            at: timer.deadline,
+            isStale: false
+        ) == .ready)
+    }
+
+    @Test("keeps rest through exercise reordering and selects the new next set")
+    func keepsRestThroughExerciseReordering() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let original = makeWorkout(startedAt: now, exercises: [
+            makeExercise(id: "bench", name: "Bench Press", sets: [
+                makeSet(id: "bench-1", exerciseId: "bench", number: 1, status: .completed),
+                makeSet(id: "bench-2", exerciseId: "bench", number: 2),
+            ]),
+            makeExercise(id: "row", name: "Cable Row", sets: [
+                makeSet(id: "row-1", exerciseId: "row", number: 1, reps: 12, weight: 80),
+            ]),
+        ])
+        let reordered = makeWorkout(startedAt: now, exercises: Array((original.exercises ?? []).reversed()))
+        let timer = RestTimerState(
+            workoutId: original.id,
+            startedAt: now,
+            targetSeconds: 30,
+            exerciseId: "bench",
+            setNumber: 1
+        )
+
+        let content = try #require(LiftingLiveActivityStateReducer.project(
+            workout: reordered,
+            timer: timer,
+            previousWorkout: original,
+            revision: 9,
+            verifiedAt: now,
+            showsPrivateDetails: true
+        ))
+
+        #expect(content.status == .resting)
+        #expect(content.restDeadline == timer.deadline)
+        #expect(content.exerciseId == "row")
+        #expect(content.exerciseName == "Cable Row")
+        #expect(content.setNumber == 1)
+        #expect(LiftingLiveActivityStateReducer.displayedStatus(
+            for: content,
+            at: timer.deadline,
+            isStale: false
+        ) == .ready)
+    }
+
+    @Test("accepts a newly completed source set despite an earlier completed set in list order")
+    func acceptsNewSourceCompletionAfterOutOfOrderLog() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let previous = makeWorkout(startedAt: now, exercises: [
+            makeExercise(id: "bench", name: "Bench Press", sets: [
+                makeSet(id: "bench-1", exerciseId: "bench", number: 1),
+                makeSet(id: "bench-2", exerciseId: "bench", number: 2, status: .completed),
+                makeSet(id: "bench-3", exerciseId: "bench", number: 3),
+            ])
+        ])
+        let current = makeWorkout(startedAt: now, exercises: [
+            makeExercise(id: "bench", name: "Bench Press", sets: [
+                makeSet(id: "bench-1", exerciseId: "bench", number: 1, status: .completed),
+                makeSet(id: "bench-2", exerciseId: "bench", number: 2, status: .completed),
+                makeSet(id: "bench-3", exerciseId: "bench", number: 3),
+            ])
+        ])
+        let timer = RestTimerState(
+            workoutId: current.id,
+            startedAt: now.addingTimeInterval(60),
+            targetSeconds: 45,
+            exerciseId: "bench",
+            setNumber: 1
+        )
+
+        #expect(LiftingLiveActivityStateReducer.isRestTimerSuperseded(
+            timer,
+            after: previous,
+            by: current
+        ) == false)
+        let content = try #require(LiftingLiveActivityStateReducer.project(
+            workout: current,
+            timer: timer,
+            previousWorkout: previous,
+            revision: 10,
+            verifiedAt: timer.startedAt,
+            showsPrivateDetails: true
+        ))
+
+        #expect(content.status == .resting)
+        #expect(content.restDeadline == timer.deadline)
+        #expect(content.setNumber == 3)
+    }
+
+    @Test("rejects an older rest when a newer completion has a different source")
+    func rejectsRestSupersededByNewCompletion() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let previous = makeWorkout(startedAt: now, exercises: [
+            makeExercise(id: "bench", name: "Bench Press", sets: [
+                makeSet(id: "bench-1", exerciseId: "bench", number: 1, status: .completed),
+                makeSet(id: "bench-2", exerciseId: "bench", number: 2),
+                makeSet(id: "bench-3", exerciseId: "bench", number: 3),
+            ])
+        ])
+        let current = makeWorkout(startedAt: now, exercises: [
+            makeExercise(id: "bench", name: "Bench Press", sets: [
+                makeSet(id: "bench-1", exerciseId: "bench", number: 1, status: .completed),
+                makeSet(id: "bench-2", exerciseId: "bench", number: 2, status: .completed),
+                makeSet(id: "bench-3", exerciseId: "bench", number: 3),
+            ])
+        ])
+        let oldTimer = RestTimerState(
+            workoutId: current.id,
+            startedAt: now,
+            targetSeconds: 45,
+            exerciseId: "bench",
+            setNumber: 1
+        )
+        let currentTimer = RestTimerState(
+            workoutId: current.id,
+            startedAt: now.addingTimeInterval(60),
+            targetSeconds: 45,
+            exerciseId: "bench",
+            setNumber: 2
+        )
+
+        #expect(LiftingLiveActivityStateReducer.isRestTimerSuperseded(
+            oldTimer,
+            after: previous,
+            by: current
+        ))
+        #expect(LiftingLiveActivityStateReducer.isRestTimerSuperseded(
+            currentTimer,
+            after: previous,
+            by: current
+        ) == false)
+
+        let stale = try #require(LiftingLiveActivityStateReducer.project(
+            workout: current,
+            timer: oldTimer,
+            previousWorkout: previous,
+            revision: 11,
+            verifiedAt: currentTimer.startedAt,
+            showsPrivateDetails: true
+        ))
+        let replacement = try #require(LiftingLiveActivityStateReducer.project(
+            workout: current,
+            timer: currentTimer,
+            previousWorkout: previous,
+            revision: 12,
+            verifiedAt: currentTimer.startedAt,
+            showsPrivateDetails: true
+        ))
+
+        #expect(stale.status == .ready)
+        #expect(stale.restDeadline == nil)
+        #expect(stale.setNumber == 3)
+        #expect(replacement.status == .resting)
+        #expect(replacement.restDeadline == currentTimer.deadline)
+        #expect(replacement.setNumber == 3)
+    }
+
     @Test("rest expiry stays fresh long enough to display Ready")
     func restExpiryGracePeriod() throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
@@ -86,6 +288,63 @@ struct LiftingLiveActivityStateTests {
         #expect(LiftingLiveActivityStateReducer.refreshDate(for: readyAfterExpiry)
             == LiftingLiveActivityStateReducer.staleDate(for: readyAfterExpiry))
         #expect(LiftingLiveActivityStateReducer.refreshDate(for: unavailable) == nil)
+    }
+
+    @Test("publication after rest expiry uses the actual freshness boundary")
+    func expiryPublicationUsesFreshnessBoundary() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let workout = makeWorkout(startedAt: now, exercises: [
+            makeExercise(id: "bench", name: "Bench Press", sets: [
+                makeSet(id: "bench-1", exerciseId: "bench", number: 1, status: .completed),
+                makeSet(id: "bench-2", exerciseId: "bench", number: 2),
+            ])
+        ])
+        let timer = RestTimerState(
+            workoutId: workout.id,
+            startedAt: now,
+            targetSeconds: 45,
+            exerciseId: "bench",
+            setNumber: 1
+        )
+        let content = try #require(LiftingLiveActivityStateReducer.project(
+            workout: workout,
+            timer: timer,
+            revision: 1,
+            verifiedAt: now,
+            showsPrivateDetails: true
+        ))
+        let freshnessBoundary = try #require(
+            LiftingLiveActivityStateReducer.staleDate(for: content)
+        )
+
+        #expect(LiftingLiveActivityStateReducer.refreshDate(
+            for: content,
+            at: timer.deadline.addingTimeInterval(-1)
+        ) == timer.deadline)
+        #expect(LiftingLiveActivityStateReducer.refreshDate(
+            for: content,
+            at: timer.deadline
+        ) == freshnessBoundary)
+        #expect(LiftingLiveActivityStateReducer.refreshDate(
+            for: content,
+            at: timer.deadline.addingTimeInterval(1)
+        ) == freshnessBoundary)
+        #expect(freshnessBoundary > timer.deadline)
+        #expect(LiftingLiveActivityStateReducer.refreshDate(
+            for: content,
+            at: freshnessBoundary
+        ) == freshnessBoundary)
+        #expect(LiftingLiveActivityStateReducer.displayedStatus(
+            for: content,
+            at: freshnessBoundary.addingTimeInterval(-1),
+            isStale: false
+        ) == .ready)
+        #expect(LiftingLiveActivityStateReducer.displayedStatus(
+            for: content,
+            at: freshnessBoundary,
+            isStale: false
+        ) == nil)
+        #expect(LiftingLiveActivityStateReducer.refreshDate(for: content) == timer.deadline)
     }
 
     @Test("rest presentation changes to the confirmed next set at its deadline")
@@ -269,32 +528,156 @@ struct LiftingLiveActivityStateTests {
         #expect(content?.restDeadline == timer.deadline)
     }
 
-    @Test("ignores a timer for another workout or a set not confirmed completed")
+    @Test("ignores a timer for another workout or an unconfirmed source set")
     func rejectsMismatchedAndUnconfirmedTimer() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
-        let workout = makeWorkout(startedAt: now, exercises: [
+        let completedWorkout = makeWorkout(startedAt: now, exercises: [
+            makeExercise(id: "bench", name: "Bench Press", sets: [
+                makeSet(id: "bench-1", exerciseId: "bench", number: 1, status: .completed),
+            ])
+        ])
+        let pendingWorkout = makeWorkout(startedAt: now, exercises: [
             makeExercise(id: "bench", name: "Bench Press", sets: [
                 makeSet(id: "bench-1", exerciseId: "bench", number: 1),
             ])
         ])
-        let timer = RestTimerState(
+        let wronglyScopedTimer = RestTimerState(
             workoutId: "another-workout",
             startedAt: now,
             targetSeconds: 30,
             exerciseId: "bench",
             setNumber: 1
         )
+        let unconfirmedTimer = RestTimerState(
+            workoutId: pendingWorkout.id,
+            startedAt: now,
+            targetSeconds: 30,
+            exerciseId: "bench",
+            setNumber: 1
+        )
 
-        let content = LiftingLiveActivityStateReducer.project(
-            workout: workout,
-            timer: timer,
+        let wrongWorkout = LiftingLiveActivityStateReducer.project(
+            workout: completedWorkout,
+            timer: wronglyScopedTimer,
             revision: 1,
             verifiedAt: now,
             showsPrivateDetails: true
         )
+        let unconfirmed = LiftingLiveActivityStateReducer.project(
+            workout: pendingWorkout,
+            timer: unconfirmedTimer,
+            revision: 2,
+            verifiedAt: now,
+            showsPrivateDetails: true
+        )
 
-        #expect(content?.status == .ready)
-        #expect(content?.restDeadline == nil)
+        #expect(wrongWorkout?.status == .allSetsComplete)
+        #expect(wrongWorkout?.restDeadline == nil)
+        #expect(unconfirmed?.status == .ready)
+        #expect(unconfirmed?.restDeadline == nil)
+    }
+
+    @Test("ignores a zero-length, nonpositive-interval, or undone-source timer")
+    func rejectsInvalidSourceAndInterval() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let workout = makeWorkout(startedAt: now, exercises: [
+            makeExercise(id: "bench", name: "Bench Press", sets: [
+                makeSet(id: "bench-1", exerciseId: "bench", number: 1, status: .completed),
+            ])
+        ])
+        let zeroTimer = RestTimerState(
+            workoutId: workout.id,
+            startedAt: now,
+            targetSeconds: 0,
+            exerciseId: "bench",
+            setNumber: 1
+        )
+        let invalidInterval = RestTimerState(
+            workoutId: workout.id,
+            startedAt: now,
+            deadline: now,
+            targetSeconds: 30,
+            exerciseId: "bench",
+            setNumber: 1
+        )
+        let undoneWorkout = makeWorkout(startedAt: now, exercises: [
+            makeExercise(id: "bench", name: "Bench Press", sets: [
+                makeSet(id: "bench-1", exerciseId: "bench", number: 1),
+            ])
+        ])
+        let validTimer = RestTimerState(
+            workoutId: workout.id,
+            startedAt: now,
+            targetSeconds: 30,
+            exerciseId: "bench",
+            setNumber: 1
+        )
+
+        let zero = LiftingLiveActivityStateReducer.project(
+            workout: workout,
+            timer: zeroTimer,
+            revision: 1,
+            verifiedAt: now,
+            showsPrivateDetails: true
+        )
+        let invalidIntervalContent = LiftingLiveActivityStateReducer.project(
+            workout: workout,
+            timer: invalidInterval,
+            revision: 2,
+            verifiedAt: now,
+            showsPrivateDetails: true
+        )
+        let undone = LiftingLiveActivityStateReducer.project(
+            workout: undoneWorkout,
+            timer: validTimer,
+            revision: 3,
+            verifiedAt: now,
+            showsPrivateDetails: true
+        )
+
+        #expect(zero?.status == .allSetsComplete)
+        #expect(zero?.restDeadline == nil)
+        #expect(invalidIntervalContent?.status == .allSetsComplete)
+        #expect(invalidIntervalContent?.restDeadline == nil)
+        #expect(undone?.status == .ready)
+        #expect(undone?.restDeadline == nil)
+    }
+
+    @Test("decodes a version-one Live Activity payload")
+    func decodesVersionOnePayload() throws {
+        let payload = """
+        {
+          "workoutId": "workout-v1",
+          "revision": 9,
+          "freshness": "verified",
+          "status": "resting",
+          "verifiedAt": 0,
+          "startedAt": 0,
+          "hasNextSet": true,
+          "exerciseId": "bench",
+          "exerciseName": "Bench Press",
+          "setNumber": 2,
+          "totalSets": 3,
+          "targetReps": 8,
+          "targetWeight": 135,
+          "restStartedAt": 10,
+          "restDeadline": 55,
+          "showsPrivateDetails": true
+        }
+        """
+
+        let content = try JSONDecoder().decode(
+            LiftingLiveActivityContent.self,
+            from: Data(payload.utf8)
+        )
+
+        #expect(content.workoutId == "workout-v1")
+        #expect(content.revision == 9)
+        #expect(content.freshness == .verified)
+        #expect(content.status == .resting)
+        #expect(content.setNumber == 2)
+        #expect(content.restDeadline == Date(timeIntervalSinceReferenceDate: 55))
+        #expect(content.showsPrivateDetails)
     }
 
     @Test("clearing and replacing rest uses the latest confirmed timer")
