@@ -84,6 +84,17 @@ Current examples of preferred Rust-first delegation:
 | API Patterns | [docs/conventions/api-patterns.md](docs/conventions/api-patterns.md) | REST structure, BaseRepository, router factories |
 | Testing | [docs/conventions/testing.md](docs/conventions/testing.md) | TDD, vitest (not jest), never skip tests |
 
+## Telemetry for new features
+
+- Use the BradOS telemetry interface for OpenTelemetry events, traces, and metrics. Keep provider configuration in the Collector. Feature code must work with hosted export disabled and must never call Datadog directly.
+- In the Express API, import `getActiveTelemetry` or `runWithTelemetrySpan` from `packages/functions/src/runtime/telemetry/index.ts`. Use `recordEvent`, `count`, and `recordDuration` for typed signals. Register new names and dimensions in `packages/functions/src/types/telemetry.ts`, and update the server intake rules in `packages/functions/src/runtime/telemetry/contract.ts` when a client emits them. Extend the normalized route allowlist there when adding an API route that should appear in telemetry.
+- In the CLI, use the shared `ApiClient` for HTTP so spans and first-party trace headers are added once. Map new top-level commands in `Commands::telemetry_command` in `tools/brados-cli/src/main.rs` and register stable names in `tools/brados-cli/src/telemetry/contract.rs`. Test against loopback by setting `BRADOS_TELEMETRY_ENABLED=1` and `BRADOS_OTEL_BASE_URL` to the local Collector. Hosted export reuses the CLI’s existing App Check token.
+- In iPhone and Watch code, use the shared `Telemetry` facade in `ios/BradOS/BradOS/Shared/Telemetry/TelemetrySink.swift`. Register new names and attributes in `TelemetryContract.swift` in the same directory and mirror client-emitted values in the API intake contract. Use the regular iPhone `APIClient` for first-party trace propagation. On Watch, match the patterns in `ios/BradOS/BradOSWatch/WorkoutManager+Telemetry.swift` and use the shared sink so the phone can relay Watch-origin telemetry.
+- Instrument the operation boundary with a stable feature and operation name. Record success and expected failures using a fixed set of outcome or error classifications. Record duration when latency matters. Use the existing API and client request instrumentation for HTTP, and add a feature span only when it explains work within or across requests.
+- Declare new events and their permitted attributes in the implementation's telemetry contract. For signals from the CLI, iPhone, or Watch, update and test the API intake allowlist with the source definition. Preserve W3C trace context on first-party requests. Send Watch events through the companion relay and preserve the Watch service identity.
+- Use allowlisted, low-cardinality values such as route templates, command names, operation names, outcomes, and status codes. Use trace IDs for correlation. Keep health and workout measurements, food contents, prompts, IDs from records or devices, payloads, URLs with parameters, credentials, and raw error messages out of exported telemetry. Avoid dynamic values in metric names and tags.
+- Verify a success and a controlled failure through the feature's normal entry point using the local telemetry sink. Inspect the actual emitted data for service attribution, intended correlation, and excluded sensitive fields. Confirm the feature still works if telemetry export fails or is disabled. Use `npm run qa:start -- --id telemetry` for the local app and API or `npm run qa:synthetic` for the offline simulator. The session’s `otel/` directory contains `traces.jsonl`, `logs.jsonl`, and `metrics.jsonl`. Keep local and synthetic builds on their session-owned loopback sinks.
+
 ## Guides
 
 | Guide | File |
@@ -93,7 +104,7 @@ Current examples of preferred Rust-first delegation:
 | Debugging the Cloud Run API | [docs/guides/debugging-cloud-run.md](docs/guides/debugging-cloud-run.md) |
 | Deploying Cloud Run | [docs/guides/deploying-cloud-run.md](docs/guides/deploying-cloud-run.md) |
 | Progressive Overload | [docs/guides/progressive-overload.md](docs/guides/progressive-overload.md) |
-| Debug Telemetry | [docs/guides/debug-telemetry.md](docs/guides/debug-telemetry.md) |
+| Local Telemetry | [docs/guides/debug-telemetry.md](docs/guides/debug-telemetry.md) |
 
 ## Architecture Maps
 

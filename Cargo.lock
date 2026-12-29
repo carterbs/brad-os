@@ -119,10 +119,12 @@ name = "brados-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "getrandom 0.2.17",
  "serde",
  "serde_json",
  "time",
  "ureq",
+ "url",
 ]
 
 [[package]]
@@ -289,6 +291,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "url",
 ]
 
 [[package]]

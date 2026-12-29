@@ -49,6 +49,7 @@ class WorkoutManager: NSObject, ObservableObject {
     var restTimer: Timer?
     var workoutElapsedTimer: Timer?
     var wcSession: WCSession?
+    var workoutTraceContext: TelemetryTraceContext?
 
     let restTimerStorageKey = "brad_os_watch_rest_timer_snapshot"
     let workoutElapsedStorageKey = "brad_os_watch_workout_elapsed_state"
@@ -67,6 +68,8 @@ class WorkoutManager: NSObject, ObservableObject {
         reconcileRestTimer()
         reconcileWorkoutElapsedState()
         setupWatchConnectivity()
+        WatchTelemetryBootstrap.setup(session: wcSession)
+        WatchTelemetryBootstrap.setActiveSession(isWorkoutActive || workoutElapsedState?.isActive == true)
         requestHealthKitAuthorization()
     }
 
@@ -118,6 +121,7 @@ class WorkoutManager: NSObject, ObservableObject {
         }
         isStartingWorkout = true
         defer { isStartingWorkout = false }
+        let span = beginWorkoutSpan(operation: .start)
 
         // Reset state
         heartRate = 0
@@ -148,6 +152,7 @@ class WorkoutManager: NSObject, ObservableObject {
             session?.startActivity(with: workoutStartDate)
             try await builder?.beginCollection(at: workoutStartDate)
         } catch {
+            recordWorkoutFailure(operation: .start, errorType: .healthkit, span: span)
             throw error
         }
         #else
@@ -156,6 +161,7 @@ class WorkoutManager: NSObject, ObservableObject {
 
         isWorkoutActive = true
         startElapsedTimer()
+        recordWorkoutStarted(span: span)
         if let workoutId, let workoutElapsedState,
            !workoutElapsedState.isActive || workoutElapsedState.workoutId != workoutId {
             _ = try await endWorkout()
@@ -176,6 +182,7 @@ class WorkoutManager: NSObject, ObservableObject {
         maxHeartRate = 0
         activeCalories = 0
         elapsedTime = 0
+        let span = beginWorkoutSpan(operation: .start)
 
         do {
             session = try HKWorkoutSession(healthStore: healthStore, configuration: configuration)
@@ -196,12 +203,14 @@ class WorkoutManager: NSObject, ObservableObject {
 
             isWorkoutActive = true
             startElapsedTimer()
+            recordWorkoutStarted(span: span)
             sendStateToiPhone()
 
             #if DEBUG
             print("[WorkoutManager] Mirrored workout started")
             #endif
         } catch {
+            recordWorkoutFailure(operation: .start, errorType: .healthkit, span: span)
             throw error
         }
     }
@@ -212,10 +221,12 @@ class WorkoutManager: NSObject, ObservableObject {
         guard !isEndingWorkout, isWorkoutActive else { return WatchWorkoutSummary() }
         isEndingWorkout = true
         defer { isEndingWorkout = false }
+        let span = beginWorkoutSpan(operation: .end)
 
         #if !targetEnvironment(simulator)
         guard let builder = builder,
               let session = session else {
+            recordWorkoutFailure(operation: .end, errorType: .workout, span: span)
             throw NSError(domain: "WorkoutManager", code: 1, userInfo: [NSLocalizedDescriptionKey: "No active workout to end"])
         }
 
@@ -225,8 +236,13 @@ class WorkoutManager: NSObject, ObservableObject {
         session.stopActivity(with: endDate)
 
         // End collection and finish workout
-        try await builder.endCollection(at: endDate)
-        _ = try await builder.finishWorkout()
+        do {
+            try await builder.endCollection(at: endDate)
+            _ = try await builder.finishWorkout()
+        } catch {
+            recordWorkoutFailure(operation: .end, errorType: .healthkit, span: span)
+            throw error
+        }
         #endif
 
         // Calculate summary
@@ -241,6 +257,7 @@ class WorkoutManager: NSObject, ObservableObject {
 
         // Clean up
         stopElapsedTimer()
+        recordWorkoutEnded(span: span)
         isWorkoutActive = false
         workoutContext = nil
         currentExerciseIndex = 0

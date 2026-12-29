@@ -21,6 +21,10 @@ import {
   type ApiEnvironment,
 } from '../runtime/environment-context.js';
 import { logger } from '../runtime/logger.js';
+import {
+  activeTraceHeaders,
+  runWithTelemetrySpan,
+} from '../runtime/telemetry/runtime.js';
 
 const TAG = '[Strava Task]';
 const GOOGLE_OIDC_ISSUER = 'https://accounts.google.com';
@@ -143,6 +147,7 @@ export function buildStravaTaskRequest(
     eventId,
     event: activityEvent,
   };
+  const traceHeaders = activeTraceHeaders();
 
   return {
     parent,
@@ -153,6 +158,12 @@ export function buildStravaTaskRequest(
         url: targetUrl,
         headers: {
           'Content-Type': 'application/json',
+          ...(traceHeaders.traceparent !== undefined
+            ? { traceparent: traceHeaders.traceparent }
+            : {}),
+          ...(traceHeaders.tracestate !== undefined
+            ? { tracestate: traceHeaders.tracestate }
+            : {}),
         },
         body: Buffer.from(JSON.stringify(payload)).toString('base64'),
         oidcToken: {
@@ -170,34 +181,50 @@ export async function enqueueStravaTaskWithClient(
   environment: ApiEnvironment,
   event: StravaWebhookEventInput
 ): Promise<EnqueueStravaTaskResult> {
-  const request = buildStravaTaskRequest(client, config, environment, event);
-  const eventId = deriveStravaEventId(environment, event);
-  const expectedTaskName =
-    typeof request.task?.name === 'string' ? request.task.name : eventId;
+  return runWithTelemetrySpan(
+    {
+      name: 'external.dependency',
+      kind: 'client',
+      attributes: {
+        'brados.dependency': 'cloud_tasks',
+        'brados.operation': 'enqueue',
+        'brados.source': 'api',
+      },
+    },
+    async (span) => {
+      const request = buildStravaTaskRequest(client, config, environment, event);
+      const eventId = deriveStravaEventId(environment, event);
+      const expectedTaskName =
+        typeof request.task?.name === 'string' ? request.task.name : eventId;
 
-  try {
-    const [task] = await client.createTask(request, {
-      timeout: ENQUEUE_DEADLINE_MS,
-    });
-    return {
-      eventId,
-      taskName: task.name ?? expectedTaskName,
-      duplicate: false,
-    };
-  } catch (error) {
-    if (isAlreadyExistsError(error)) {
-      logger.info(`${TAG} Duplicate task already exists`, {
-        eventId,
-        environment,
-      });
-      return {
-        eventId,
-        taskName: expectedTaskName,
-        duplicate: true,
-      };
+      try {
+        const [task] = await client.createTask(request, {
+          timeout: ENQUEUE_DEADLINE_MS,
+        });
+        span.setOutcome('success');
+        return {
+          eventId,
+          taskName: task.name ?? expectedTaskName,
+          duplicate: false,
+        };
+      } catch (error) {
+        if (isAlreadyExistsError(error)) {
+          logger.info(`${TAG} Duplicate task already exists`, {
+            eventId,
+            environment,
+          });
+          span.setOutcome('success');
+          return {
+            eventId,
+            taskName: expectedTaskName,
+            duplicate: true,
+          };
+        }
+        span.setOutcome('error', 'network');
+        throw error;
+      }
     }
-    throw error;
-  }
+  );
 }
 
 let defaultCloudTasksClient: CloudTasksClient | undefined;
@@ -232,31 +259,46 @@ export async function verifyStravaTaskAuthorizationWithClient(
   verifier: Pick<OAuth2Client, 'verifyIdToken'>,
   config: StravaTaskConfig
 ): Promise<VerifiedStravaTaskIdentity> {
-  const token = extractBearerToken(authorizationHeader);
-  let ticket: LoginTicket;
+  return runWithTelemetrySpan(
+    {
+      name: 'external.dependency',
+      kind: 'client',
+      attributes: {
+        'brados.dependency': 'google_auth',
+        'brados.operation': 'verify',
+        'brados.source': 'api',
+      },
+    },
+    async (span) => {
+      const token = extractBearerToken(authorizationHeader);
+      let ticket: LoginTicket;
 
-  try {
-    ticket = await verifier.verifyIdToken({
-      idToken: token,
-      audience: config.oidcAudience,
-    });
-  } catch {
-    throw new StravaTaskAuthenticationError(
-      'Invalid task identity token',
-      'TASK_AUTH_INVALID',
-      401
-    );
-  }
+      try {
+        ticket = await verifier.verifyIdToken({
+          idToken: token,
+          audience: config.oidcAudience,
+        });
+      } catch {
+        span.setOutcome('error', 'auth');
+        throw new StravaTaskAuthenticationError(
+          'Invalid task identity token',
+          'TASK_AUTH_INVALID',
+          401
+        );
+      }
 
-  const payload = ticket.getPayload();
-  assertExactTaskIdentity(payload, config);
+      const payload = ticket.getPayload();
+      assertExactTaskIdentity(payload, config);
+      span.setOutcome('success');
 
-  return {
-    issuer: GOOGLE_OIDC_ISSUER,
-    audience: config.oidcAudience,
-    email: config.oidcServiceAccount,
-    subject: payload.sub,
-  };
+      return {
+        issuer: GOOGLE_OIDC_ISSUER,
+        audience: config.oidcAudience,
+        email: config.oidcServiceAccount,
+        subject: payload.sub,
+      };
+    }
+  );
 }
 
 let defaultOidcVerifier: OAuth2Client | undefined;

@@ -16,6 +16,7 @@ extension WorkoutManager: WCSessionDelegate {
                 #if DEBUG
                 print("[WorkoutManager] WCSession activation failed: \(error)")
                 #endif
+                self.recordConnectivityFailure(operation: .delivery)
             } else {
                 #if DEBUG
                 print("[WorkoutManager] WCSession activated: \(activationState.rawValue)")
@@ -122,8 +123,11 @@ extension WorkoutManager {
 
     @discardableResult
     func handleApplicationStateMessage(_ message: [String: Any]) -> Bool {
-        guard let data = message[WCMessageKey.applicationState] as? Data,
-              let context = try? JSONDecoder().decode(WorkoutApplicationContext.self, from: data) else {
+        guard let data = message[WCMessageKey.applicationState] as? Data else {
+            return false
+        }
+        guard let context = try? JSONDecoder().decode(WorkoutApplicationContext.self, from: data) else {
+            recordRestTimerSyncFailed(errorType: .decoding)
             return false
         }
         handleApplicationContext(context)
@@ -132,8 +136,11 @@ extension WorkoutManager {
 
     @discardableResult
     func handleRestTimerMessage(_ message: [String: Any]) -> Bool {
-        guard let timerData = message[WCMessageKey.restTimerEvent] as? Data,
-              let snapshot = try? JSONDecoder().decode(RestTimerSnapshot.self, from: timerData) else {
+        guard let timerData = message[WCMessageKey.restTimerEvent] as? Data else {
+            return false
+        }
+        guard let snapshot = try? JSONDecoder().decode(RestTimerSnapshot.self, from: timerData) else {
+            recordRestTimerSyncFailed(errorType: .decoding)
             return false
         }
         handleRestTimerSnapshot(snapshot)

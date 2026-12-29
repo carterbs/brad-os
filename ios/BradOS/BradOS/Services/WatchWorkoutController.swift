@@ -122,6 +122,7 @@ class WatchWorkoutController: NSObject, ObservableObject {
                     attributes: ["source": "WatchWorkoutController"]
                 )
                 Task { @MainActor in
+                    self?.recordConnectivityFailure(.start)
                     self?.finishWatchStart(workoutId: workoutId, started: false)
                 }
             }
@@ -221,6 +222,7 @@ class WatchWorkoutController: NSObject, ObservableObject {
                 "Failed to complete workout from Watch: \(error)",
                 attributes: ["source": "WatchWorkoutController"]
             )
+            recordConnectivityFailure(.end, errorType: .workout)
             return ["success": false, "error": "Brad OS couldn't save the workout. Try again."]
         }
     }
@@ -300,11 +302,15 @@ class WatchWorkoutController: NSObject, ObservableObject {
         do {
             let data = try JSONEncoder().encode(context)
             let message: [String: Any] = [WCMessageKey.workoutContext: data]
-            session.sendMessage(message, replyHandler: nil, errorHandler: { error in
+            session.sendMessage(message, replyHandler: nil, errorHandler: { [weak self] error in
                 DebugLogger.error("Failed to send workout context: \(error)", attributes: ["source": "WatchWorkoutController"])
+                Task { @MainActor in
+                    self?.recordConnectivityFailure(.delivery)
+                }
             })
         } catch {
             DebugLogger.error("Failed to encode workout context: \(error)", attributes: ["source": "WatchWorkoutController"])
+            recordConnectivityFailure(.delivery)
         }
 
         if startIfNeeded {
@@ -357,11 +363,14 @@ class WatchWorkoutController: NSObject, ObservableObject {
         guard let session = wcSession, session.isReachable,
               let data = try? JSONEncoder().encode(snapshot) else { return }
         let message: [String: Any] = [WCMessageKey.restTimerEvent: data]
-        session.sendMessage(message, replyHandler: nil, errorHandler: { error in
+        session.sendMessage(message, replyHandler: nil, errorHandler: { [weak self] error in
             DebugLogger.error(
                 "Failed to send rest timer snapshot: \(error)",
                 attributes: ["source": "WatchWorkoutController"]
             )
+            Task { @MainActor in
+                self?.recordConnectivityFailure(.delivery)
+            }
         })
     }
 
@@ -403,6 +412,7 @@ class WatchWorkoutController: NSObject, ObservableObject {
                 "Failed to encode workout application context",
                 attributes: ["source": "WatchWorkoutController"]
             )
+            recordConnectivityFailure(.delivery)
             return
         }
         defaults.set(data, forKey: applicationContextStorageKey)
@@ -413,11 +423,14 @@ class WatchWorkoutController: NSObject, ObservableObject {
         do {
             try session.updateApplicationContext(message)
             if session.isReachable {
-                session.sendMessage(message, replyHandler: nil, errorHandler: { error in
+                session.sendMessage(message, replyHandler: nil, errorHandler: { [weak self] error in
                     DebugLogger.error(
                         "Failed to send workout application context: \(error)",
                         attributes: ["source": "WatchWorkoutController"]
                     )
+                    Task { @MainActor in
+                        self?.recordConnectivityFailure(.delivery)
+                    }
                 })
             }
         } catch {
@@ -425,7 +438,24 @@ class WatchWorkoutController: NSObject, ObservableObject {
                 "Failed to publish workout application context: \(error)",
                 attributes: ["source": "WatchWorkoutController"]
             )
+            recordConnectivityFailure(.delivery)
         }
+    }
+
+    private func recordConnectivityFailure(
+        _ operation: TelemetryOperation,
+        errorType: TelemetryErrorCategory = .network
+    ) {
+        let attributes = TelemetryAttributes(
+            operation: operation,
+            outcome: .error,
+            errorType: errorType,
+            dependency: .watchConnectivity,
+            target: .watch,
+            source: .watchConnectivity
+        )
+        Telemetry.recordEvent(.iosWorkoutFailed, attributes: attributes)
+        Telemetry.count(.bradIosWorkouts, attributes: attributes)
     }
 }
 
@@ -441,6 +471,7 @@ extension WatchWorkoutController: WCSessionDelegate {
         Task { @MainActor in
             if let error = error {
                 DebugLogger.error("WCSession activation failed: \(error)", attributes: ["source": "WatchWorkoutController"])
+                self.recordConnectivityFailure(.delivery)
                 return
             }
 
@@ -489,6 +520,21 @@ extension WatchWorkoutController: WCSessionDelegate {
         }
     }
 
+    nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any]) {
+        Task { @MainActor in
+            _ = handleIncomingTelemetryMessage(userInfo)
+        }
+    }
+
+    @discardableResult
+    func handleIncomingTelemetryMessage(_ message: [String: Any]) -> Bool {
+        guard let telemetryData = message[WCMessageKey.telemetryBatch] as? Data else {
+            return false
+        }
+        TelemetryBootstrap.relayWatchTelemetry(telemetryData)
+        return true
+    }
+
     nonisolated func session(
         _ session: WCSession,
         didReceiveMessage message: [String: Any],
@@ -523,6 +569,9 @@ extension WatchWorkoutController: WCSessionDelegate {
 
     @MainActor
     private func handleIncomingMessage(_ message: [String: Any]) {
+        if handleIncomingTelemetryMessage(message) {
+            return
+        }
         if message["restTimerSyncRequest"] as? Bool == true {
             syncRestTimerSnapshot()
         }

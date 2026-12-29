@@ -1,0 +1,38 @@
+{
+  "resourceLogs": [
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "service.name",
+            "value": { "stringValue": "brad-os-smoke" }
+          },
+          { "key": "service.version", "value": { "stringValue": "smoke" } },
+          {
+            "key": "deployment.environment.name",
+            "value": { "stringValue": "qa" }
+          }
+        ]
+      },
+      "scopeLogs": [
+        {
+          "scope": { "name": "brad-os-smoke" },
+          "logRecords": [
+            {
+              "timeUnixNano": "1798500000000000000",
+              "observedTimeUnixNano": "1798500000000000000",
+              "severityNumber": 9,
+              "severityText": "INFO",
+              "body": { "stringValue": "brad-os collector smoke" },
+              "attributes": [
+                { "key": "event.name", "value": { "stringValue": "smoke" } }
+              ],
+              "traceId": "0af7651916cd43dd8448eb211c80319c",
+              "spanId": "b7ad6b7169203331"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

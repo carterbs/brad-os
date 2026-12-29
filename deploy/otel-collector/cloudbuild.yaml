@@ -1,0 +1,17 @@
+substitutions:
+  _OTEL_COLLECTOR_IMAGE: ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0
+  _COLLECTOR_IMAGE: us-central1-docker.pkg.dev/brad-os/brad-os-api/otel-collector:local
+
+steps:
+  - name: gcr.io/cloud-builders/docker
+    dir: deploy/otel-collector
+    args:
+      - build
+      - --build-arg
+      - OTEL_COLLECTOR_IMAGE=${_OTEL_COLLECTOR_IMAGE}
+      - --tag
+      - ${_COLLECTOR_IMAGE}
+      - .
+
+images:
+  - ${_COLLECTOR_IMAGE}

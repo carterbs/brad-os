@@ -51,11 +51,26 @@ struct MealPlanView: View {
                 guard hasFinishedInitialLoad, let delivery else { return }
                 applyMealPlanWidgetRoute(delivery)
             }
+            .onChange(of: viewModel.error) { _, error in
+                guard error != nil else { return }
+                recordMealPlanFailure()
+            }
             .onReceive(NotificationCenter.default.publisher(for: MealPlanCacheService.scopeDidChangeNotification)) { _ in
                 viewModel.resetForScopeChange()
                 widgetDaySelection = nil
             }
         }
+    }
+
+    private func recordMealPlanFailure() {
+        let attributes = TelemetryAttributes(
+            outcome: .error,
+            errorType: .mealplan,
+            target: .api,
+            source: .mealplan
+        )
+        Telemetry.recordEvent(.iosMealplanFailed, attributes: attributes)
+        Telemetry.count(.bradIosMealplans, attributes: attributes)
     }
 
     // MARK: - Empty State (No Session)

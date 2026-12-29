@@ -11,6 +11,8 @@
 
 This project uses a shared APIClient with App Check for all HTTP requests. Never create separate HTTP layers or bypass the shared APIClient. When wiring new features, always use the existing APIClient pattern.
 
+OTLP export uses an uninstrumented session constructed by `APIClient.makeTelemetrySession` to avoid exporting telemetry about its own requests. The transport attaches App Check for hosted intake, accepts explicit loopback configuration for local QA, and refuses redirects.
+
 ## UI / SwiftUI Conventions
 
 Always use the shared `Theme` and `ThemeColors` system for UI components. Never hardcode colors. Check for existing semantic tokens before creating new ones.

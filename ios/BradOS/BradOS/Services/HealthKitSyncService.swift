@@ -148,9 +148,15 @@ class HealthKitSyncService: ObservableObject {
     }
 
     private func runSync(mode: SyncMode) async {
+        let span = Telemetry.startSpan(TelemetrySpanDescriptor(
+            name: .iosHealthSync,
+            kind: .internal,
+            attributes: TelemetryAttributes(operation: .sync, target: .api, source: .healthkit)
+        ))
 
         if let setupIssue = await setupIssue(for: mode) {
             latestReport = setupReport(for: setupIssue)
+            finishHealthSyncTelemetry(report: latestReport, span: span)
             return
         }
 
@@ -172,10 +178,7 @@ class HealthKitSyncService: ObservableObject {
             lastSyncDate = Date()
             userDefaults.set(lastSyncDate, forKey: lastSyncKey)
         }
-        DebugLogger.info(
-            "Sync completed: \(latestReport.summary)",
-            attributes: ["source": "HealthKitSyncService"]
-        )
+        finishHealthSyncTelemetry(report: latestReport, span: span)
         if mode == .background {
             if latestReport.hasProblems {
                 HealthKitBackgroundLogger.error("Background health sync completed with issues")
@@ -344,9 +347,15 @@ class HealthKitSyncService: ObservableObject {
         _ metric: HealthSyncMetric,
         operation: () async -> HealthSyncOutcome
     ) async {
+        let span = Telemetry.startSpan(TelemetrySpanDescriptor(
+            name: .iosHealthSync,
+            kind: .internal,
+            attributes: TelemetryAttributes(operation: .sync, target: .api, source: .healthkit)
+        ))
 
         if let setupIssue = await setupIssue(for: .foreground) {
             latestReport = setupReport(for: setupIssue, metrics: [metric])
+            finishHealthSyncTelemetry(report: latestReport, span: span)
             return
         }
 
@@ -363,6 +372,48 @@ class HealthKitSyncService: ObservableObject {
         case .sleep:
             latestReport = HealthSyncReport(sleep: outcome)
         }
+        finishHealthSyncTelemetry(report: latestReport, span: span)
+    }
+
+    private func finishHealthSyncTelemetry(report: HealthSyncReport, span: TelemetrySpanHandle) {
+        let outcomes = HealthSyncMetric.allCases.compactMap { report.outcome(for: $0) }
+        let failed = outcomes.contains { outcome in
+            if case .failed = outcome { return true }
+            return false
+        }
+        let outcome: TelemetryOutcome
+        let errorType: TelemetryErrorCategory?
+        if failed {
+            outcome = .error
+            errorType = outcomes.compactMap { item -> TelemetryErrorCategory? in
+                switch item {
+                case .failed(.query): return .healthkit
+                case .failed(.upload), .failed(.history): return .network
+                default: return nil
+                }
+            }.first ?? .healthkit
+        } else if outcomes.contains(.unavailable) {
+            outcome = .unavailable
+            errorType = .healthkit
+        } else if outcomes.contains(.setupNeeded) {
+            outcome = .unavailable
+            errorType = .configuration
+        } else {
+            outcome = .success
+            errorType = nil
+        }
+        let attributes = TelemetryAttributes(
+            operation: .sync,
+            outcome: outcome,
+            errorType: errorType,
+            target: .api,
+            source: .healthkit
+        )
+        Telemetry.recordEvent(.iosHealthSyncCompleted, attributes: attributes, traceContext: span.traceContext)
+        Telemetry.count(.bradIosHealthSync, attributes: attributes)
+        span.setAttributes(TelemetryAttributes(outcome: outcome, errorType: errorType))
+        span.setOutcome(outcome, errorCategory: errorType)
+        span.end()
     }
 
     /// Reset backfill flags so next sync does a full 10-year backfill for all types

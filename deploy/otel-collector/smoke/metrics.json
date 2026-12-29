@@ -1,0 +1,47 @@
+{
+  "resourceMetrics": [
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "service.name",
+            "value": { "stringValue": "brad-os-smoke" }
+          },
+          { "key": "service.version", "value": { "stringValue": "smoke" } },
+          {
+            "key": "deployment.environment.name",
+            "value": { "stringValue": "qa" }
+          }
+        ]
+      },
+      "scopeMetrics": [
+        {
+          "scope": { "name": "brad-os-smoke" },
+          "metrics": [
+            {
+              "name": "brad.os.smoke.requests",
+              "unit": "1",
+              "sum": {
+                "dataPoints": [
+                  {
+                    "attributes": [
+                      {
+                        "key": "http.request.method",
+                        "value": { "stringValue": "GET" }
+                      }
+                    ],
+                    "startTimeUnixNano": "1798500000000000000",
+                    "timeUnixNano": "1798500001000000000",
+                    "asInt": "1"
+                  }
+                ],
+                "aggregationTemporality": 1,
+                "isMonotonic": true
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -4,6 +4,7 @@ mod commands;
 mod error;
 mod lifting;
 mod output;
+mod telemetry;
 mod types;
 
 use clap::Parser;
@@ -15,10 +16,26 @@ use cli::{
 };
 use client::ApiClient;
 use output::print_error;
+use telemetry::contract::CliCommand;
+use telemetry::Telemetry;
 
-fn run() -> Result<(), error::CliError> {
-    let cli = Cli::parse();
-    let client = ApiClient::from_env(cli.dev)?;
+impl Commands {
+    fn telemetry_command(&self) -> CliCommand {
+        match self {
+            Commands::Training(_) => CliCommand::Training,
+            Commands::Lifting(_) => CliCommand::Lifting,
+            Commands::Mealplan(_) => CliCommand::Mealplan,
+            Commands::Meals(_) => CliCommand::Meals,
+            Commands::HealthSync(_) => CliCommand::HealthSync,
+            Commands::Shoppinglist(_) => CliCommand::Shoppinglist,
+            Commands::Recipes(_) => CliCommand::Recipes,
+            Commands::Ingredients(_) => CliCommand::Ingredients,
+        }
+    }
+}
+
+fn run_command(cli: Cli, telemetry: &Telemetry) -> Result<(), error::CliError> {
+    let client = ApiClient::from_env_with_telemetry(cli.dev, telemetry.clone())?;
 
     match cli.command {
         Commands::Training(action) => commands::training::run(&client, action)?,
@@ -245,12 +262,56 @@ fn run() -> Result<(), error::CliError> {
     Ok(())
 }
 
+fn run() -> Result<(), error::CliError> {
+    let cli = Cli::parse();
+    let telemetry = Telemetry::from_env(cli.dev);
+    let command_span = telemetry.start_command(cli.command.telemetry_command());
+    let result = run_command(cli, &telemetry);
+    command_span.finish(&result);
+    telemetry.finish();
+    result
+}
+
 fn main() {
     match run() {
         Ok(()) => process::exit(0),
         Err(err) => {
             print_error(&err);
             process::exit(1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_command_maps_to_an_allowlisted_telemetry_name() {
+        for (args, expected) in [
+            (
+                vec!["brados", "training", "consistency"],
+                CliCommand::Training,
+            ),
+            (vec!["brados", "exercises", "list"], CliCommand::Lifting),
+            (vec!["brados", "mealplan", "latest"], CliCommand::Mealplan),
+            (vec!["brados", "meals", "list"], CliCommand::Meals),
+            (
+                vec!["brados", "health-sync", "status"],
+                CliCommand::HealthSync,
+            ),
+            (
+                vec!["brados", "shoppinglist", "generate"],
+                CliCommand::Shoppinglist,
+            ),
+            (vec!["brados", "recipes", "list"], CliCommand::Recipes),
+            (
+                vec!["brados", "ingredients", "list"],
+                CliCommand::Ingredients,
+            ),
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            assert_eq!(cli.command.telemetry_command(), expected);
         }
     }
 }

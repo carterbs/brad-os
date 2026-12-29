@@ -10,6 +10,7 @@ enum WCMessageKey {
     static let applicationState = "workoutApplicationState"
     static let setLogRequest = "setLogRequest"
     static let completeWorkoutRequest = "completeWorkoutRequest"
+    static let telemetryBatch = "watchTelemetryBatch"
 }
 
 // MARK: - iPhone → Watch: Full Workout Context

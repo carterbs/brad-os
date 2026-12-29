@@ -91,10 +91,22 @@ struct BradOSApp: App {
             FirebaseApp.configure()
         }
 
-        // Synthetic QA stays offline and does not initialize telemetry exporters.
-        if !isSyntheticQA {
-            DebugTelemetry.shared.setup()
-        }
+        // Synthetic QA can only use its explicit loopback collector.
+        TelemetryBootstrap.setup(isSyntheticQA: isSyntheticQA)
+        let launchAttributes = TelemetryAttributes(
+            operation: .launch,
+            outcome: .success,
+            target: .iphone,
+            source: .ios
+        )
+        let launchSpan = Telemetry.startSpan(TelemetrySpanDescriptor(
+            name: .iosAppLaunch,
+            kind: .internal,
+            attributes: launchAttributes
+        ))
+        Telemetry.recordEvent(.iosAppLaunch, attributes: launchAttributes, traceContext: launchSpan.traceContext)
+        launchSpan.setOutcome(.success)
+        launchSpan.end()
         return isTestHost
     }
 
@@ -212,7 +224,7 @@ struct BradOSApp: App {
         case .background:
             restTimerManager.handleBackground()
             // Flush pending telemetry before backgrounding
-            DebugTelemetry.shared.flush()
+            TelemetryBootstrap.flush()
         case .inactive:
             restTimerManager.handleBackground()
         @unknown default:

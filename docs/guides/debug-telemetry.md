@@ -1,170 +1,53 @@
-# Debug Telemetry
+# Local telemetry
 
-## Overview
+BradOS uses OpenTelemetry for diagnostic logs, traces, and operational metrics.
+Local QA writes structured JSONL to its own session directory. Hosted telemetry
+uses the OpenTelemetry Collector and is enabled in the release configuration.
+See the [deployment runbook](deploying-otel-collector.md) and the
+[feature instrumentation instructions](../../AGENTS.md#telemetry-for-new-features).
 
-Debug-only OpenTelemetry instrumentation for structured iOS app observability. The system emits traces for network calls and structured logs for app events, writing JSONL files that Claude can query with Grep.
-
-All telemetry is **no-op in release builds** — guarded by `#if DEBUG` in the SDK layer.
-
-```
-iOS App (OTel SDK) --> HTTP POST --> Local Collector --> session otel/*.jsonl --> Claude reads via Grep
-```
-
-## Quick Start (Recommended)
+## Local and offline QA
 
 ```bash
-# Start full isolated loop (includes OTel)
 npm run qa:start -- --id telemetry
 
-# Query traces
-grep 'error' /tmp/brad-os-qa/sessions/telemetry/otel/traces.jsonl
-grep 'APIClient' /tmp/brad-os-qa/sessions/telemetry/otel/logs.jsonl
+rg '"status":"error"' /tmp/brad-os-qa/sessions/telemetry/otel/traces.jsonl
+rg 'ios.api.request.completed' /tmp/brad-os-qa/sessions/telemetry/otel/logs.jsonl
+rg 'brad.api.requests' /tmp/brad-os-qa/sessions/telemetry/otel/metrics.jsonl
 
-# Stop full loop
 npm run qa:stop -- --id telemetry
 ```
 
-## Advanced Collector-Only Flow (Troubleshooting)
+For the disposable simulator and fixture API, run `npm run qa:synthetic`.
+It prints its artifact directory. Read all three files under that directory's
+`otel/` subdirectory. Both workflows use session-owned loopback intake. The
+ordinary QA app gets `BRAD_OS_OTEL_BASE_URL` and `BRAD_OS_QA_ID` at launch.
 
-Use only when debugging telemetry plumbing without the full `qa:start` loop.
+Each line is one span, log record, or metric point. Filter on
+`resource["service.name"]` to distinguish API, CLI, iPhone, and Watch. Spans and
+correlated logs share a `traceId`. Look at `attributes["http.route"]` for the
+route template and `durationMs` for span timing. Log bodies are stable event
+names. The metric file includes counters and histogram points with their
+attributes.
+
+## Collector-only troubleshooting
 
 ```bash
 npm run advanced:otel:start
-OTEL_COLLECTOR_PORT=15444 OTEL_OUTPUT_DIR=.qa/alice/otel npm run advanced:otel:start
+
+BRADOS_TELEMETRY_ENABLED=1 BRADOS_OTEL_BASE_URL=http://127.0.0.1:4318 \
+  brados --dev exercises list
+
 npm run advanced:otel:stop
-npm run advanced:otel:clean
 ```
 
-## Querying Telemetry (for Claude)
+The collector-only command defaults to port `4318` and the `.otel/` directory.
+To open a separate instance, set `OTEL_COLLECTOR_PORT` and `OTEL_OUTPUT_DIR`
+when starting it. Pass the same port to `advanced:otel:stop`. Set
+`BRAD_OS_OTEL_BASE_URL` for the simulator or `BRADOS_OTEL_BASE_URL` for the CLI
+to pick that instance.
 
-Use the Grep tool to search JSONL files. Each line is a self-contained JSON object.
-Default `qa:start -- --id <id>` files are under `/tmp/brad-os-qa/sessions/<id>/otel/`.
-
-**Find all API errors:**
-```
-Grep pattern="\"status\":\"error\"" path="/tmp/brad-os-qa/sessions/telemetry/otel/traces.jsonl"
-```
-
-**Find error-level logs:**
-```
-Grep pattern="ERROR" path="/tmp/brad-os-qa/sessions/telemetry/otel/logs.jsonl"
-```
-
-**Filter by simulator UDID:**
-```
-Grep pattern="simulator.udid.*AAAA" path="/tmp/brad-os-qa/sessions/telemetry/otel/traces.jsonl"
-```
-
-**Find slow requests (1000ms+):**
-```
-Grep pattern="durationMs\":[0-9]{4,}" path="/tmp/brad-os-qa/sessions/telemetry/otel/traces.jsonl"
-```
-
-**Find by source service:**
-```
-Grep pattern="\"source\":\"HealthKitSyncService\"" path="/tmp/brad-os-qa/sessions/telemetry/otel/logs.jsonl"
-```
-
-## Adding Instrumentation
-
-### Structured Logging
-
-`DebugLogger` is no-op in release builds. No `#if DEBUG` needed at call sites.
-
-```swift
-// Info-level log
-DebugLogger.info("Sync completed", attributes: ["source": "HealthKitSync"])
-
-// Warning
-DebugLogger.warn("Token expired", attributes: ["source": "APIClient"])
-
-// Error with attached error object
-DebugLogger.error("Failed to decode", error: decodingError, attributes: ["source": "APIClient"])
-```
-
-### Network Spans
-
-Wrap network calls in spans to capture timing and status.
-
-```swift
-let span = DebugTracing.startSpan("GET /api/exercises", kind: .client)
-defer { span.end() }
-
-span.setAttribute(key: "http.method", value: "GET")
-// ... perform request ...
-span.setAttribute(key: "http.status_code", value: "\(statusCode)")
-```
-
-## JSONL Output Format
-
-### traces.jsonl
-
-One JSON object per line. Each object represents a completed span.
-
-```json
-{
-  "name": "GET /api/dev/exercises",
-  "traceId": "abc123",
-  "spanId": "def456",
-  "startTime": "2026-02-23T20:30:00.000Z",
-  "endTime": "2026-02-23T20:30:00.234Z",
-  "durationMs": 234,
-  "status": "ok",
-  "kind": "client",
-  "attributes": {
-    "http.method": "GET",
-    "http.status_code": "200"
-  },
-  "resource": {
-    "service.name": "brad-os-ios",
-    "simulator.udid": "AAAA-BBBB",
-    "simulator.name": "iPhone 17 Pro"
-  }
-}
-```
-
-### logs.jsonl
-
-One JSON object per line. Each log may reference a trace/span for correlation.
-
-```json
-{
-  "timestamp": "2026-02-23T20:30:00.000Z",
-  "severity": "ERROR",
-  "body": "Failed to decode exercises response",
-  "attributes": {
-    "source": "APIClient",
-    "error": "..."
-  },
-  "traceId": "abc123",
-  "spanId": "def456",
-  "resource": {
-    "service.name": "brad-os-ios",
-    "simulator.udid": "AAAA-BBBB"
-  }
-}
-```
-
-## Multi-Simulator Support
-
-- Each simulator's UDID is included in `resource` attributes on every trace and log entry.
-- Filter by UDID to isolate one simulator's data when running multiple simulators.
-- The collector appends to shared JSONL files — all simulators write to the same `traces.jsonl` and `logs.jsonl`.
-- Set `BRAD_OS_OTEL_BASE_URL` in simulator env to send a simulator to a different collector (for full file/process isolation).
-
-## npm Scripts Reference
-
-| Script | Purpose |
-|--------|---------|
-| `npm run advanced:otel:start` | Start collector on port 4318 |
-| `npm run advanced:otel:stop` | Kill collector process |
-| `npm run advanced:otel:clean` | Delete `.otel/` directory |
-| `npm run qa:start` | Start simulator + standalone API + OTel + build + launch |
-| `npm run qa:stop` | Stop isolated loop and unset simulator env |
-
-## Troubleshooting
-
-- **Collector not receiving data:** Check port 4318 is free (`lsof -i :4318`). Verify the iOS app is built in DEBUG configuration and the simulator has network access to localhost.
-- **Empty JSONL files:** The app must be running in DEBUG configuration. Release builds use no-op stubs.
-- **Collector crashes:** Check Node.js version and ensure `tsx` is available (`npx tsx --version`).
-- **Stale data:** Run `npm run advanced:otel:clean` to wipe old JSONL files before a fresh debugging session.
+If the files stay empty, check that the intended process is listening on the
+session port and that the app or CLI points to that address. Run a fresh
+request and allow time for batches to flush. For a failed request, check
+the collector log for an invalid event, attribute, or payload size.

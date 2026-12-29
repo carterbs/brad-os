@@ -27,6 +27,16 @@ impl fmt::Display for CliError {
 }
 
 impl CliError {
+    pub fn telemetry_category(&self) -> crate::telemetry::contract::ErrorCategory {
+        use crate::telemetry::contract::ErrorCategory as Category;
+        match self {
+            CliError::MissingConfig(_) => Category::Configuration,
+            CliError::Http(message) => classify_http_error(message),
+            CliError::Api { code, .. } => classify_api_code(code),
+            CliError::Deserialize(_) => Category::Decoding,
+        }
+    }
+
     /// Return a JSON representation suitable for structured error output.
     pub fn to_json(&self) -> serde_json::Value {
         let (code, message) = match self {
@@ -45,6 +55,42 @@ impl CliError {
             }
         })
     }
+}
+
+fn classify_http_error(message: &str) -> crate::telemetry::contract::ErrorCategory {
+    use crate::telemetry::contract::ErrorCategory as Category;
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("timed out") || lower.contains("timeout") {
+        return Category::Timeout;
+    }
+    if lower.contains("http status: 4") {
+        return Category::Http4xx;
+    }
+    if lower.contains("http status: 5") {
+        return Category::Http5xx;
+    }
+    if lower.contains("deserialize") || lower.contains("json") || lower.contains("decode") {
+        return Category::Decoding;
+    }
+    Category::Network
+}
+
+fn classify_api_code(code: &str) -> crate::telemetry::contract::ErrorCategory {
+    use crate::telemetry::contract::ErrorCategory as Category;
+    let upper = code.to_ascii_uppercase();
+    if upper.contains("AUTH") || upper.contains("FORBIDDEN") || upper.contains("UNAUTHORIZED") {
+        return Category::Auth;
+    }
+    if upper.contains("NOT_FOUND") {
+        return Category::NotFound;
+    }
+    if upper.contains("CONFLICT") {
+        return Category::Conflict;
+    }
+    if upper.contains("VALID") || upper.contains("INVALID") || upper.contains("BAD_REQUEST") {
+        return Category::Validation;
+    }
+    Category::Unknown
 }
 
 #[cfg(test)]
@@ -116,6 +162,53 @@ mod tests {
             // Should be valid JSON — re-serialize to string and parse back
             let s = serde_json::to_string(&json).unwrap();
             let _parsed: serde_json::Value = serde_json::from_str(&s).unwrap();
+        }
+    }
+
+    #[test]
+    fn telemetry_categories_are_coarse_and_never_include_messages() {
+        use crate::telemetry::contract::ErrorCategory as Category;
+        assert_eq!(
+            CliError::MissingConfig("X".into()).telemetry_category(),
+            Category::Configuration
+        );
+        assert_eq!(
+            CliError::Http("timed out".into()).telemetry_category(),
+            Category::Timeout
+        );
+        assert_eq!(
+            CliError::Http("http status: 404 Not Found".into()).telemetry_category(),
+            Category::Http4xx
+        );
+        assert_eq!(
+            CliError::Http("http status: 503 Service Unavailable".into()).telemetry_category(),
+            Category::Http5xx
+        );
+        assert_eq!(
+            CliError::Http("deserialize failed".into()).telemetry_category(),
+            Category::Decoding
+        );
+        assert_eq!(
+            CliError::Http("connection refused".into()).telemetry_category(),
+            Category::Network
+        );
+        assert_eq!(
+            CliError::Deserialize("bad json".into()).telemetry_category(),
+            Category::Decoding
+        );
+        for (code, expected) in [
+            ("UNAUTHORIZED", Category::Auth),
+            ("FORBIDDEN", Category::Auth),
+            ("NOT_FOUND", Category::NotFound),
+            ("CONFLICT", Category::Conflict),
+            ("INVALID_REQUEST", Category::Validation),
+            ("UNKNOWN", Category::Unknown),
+        ] {
+            let error = CliError::Api {
+                code: code.to_string(),
+                message: "private message".to_string(),
+            };
+            assert_eq!(error.telemetry_category(), expected, "{code}");
         }
     }
 }

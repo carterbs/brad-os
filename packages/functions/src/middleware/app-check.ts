@@ -37,6 +37,21 @@ function shouldBypassAppCheck(): boolean {
   return true;
 }
 
+export interface VerifiedAppCheckToken {
+  appId: string;
+}
+
+export function isAppCheckBypassEnabled(): boolean {
+  return shouldBypassAppCheck();
+}
+
+export async function verifyAppCheckToken(
+  token: string
+): Promise<VerifiedAppCheckToken> {
+  const ticket = await getAppCheck().verifyToken(token);
+  return { appId: ticket.appId };
+}
+
 /**
  * Middleware to verify Firebase App Check token.
  * Rejects requests without a valid token.

@@ -17,12 +17,15 @@ import {
 } from '../services/strava-task.service.js';
 import { runWithEnvironment } from '../runtime/environment-context.js';
 import { logger } from '../runtime/logger.js';
+import { createInternalTaskTelemetryMiddleware } from '../runtime/telemetry/request.js';
 import { reconcileTraining } from '../services/training-reconcile.service.js';
 import { processStravaActivityEvent } from './strava-webhook.js';
 
 const TAG = '[Internal Tasks]';
 
 const app = express();
+
+app.use(createInternalTaskTelemetryMiddleware());
 
 /**
  * Authenticate before parsing a caller-controlled request body. Cloud Run is

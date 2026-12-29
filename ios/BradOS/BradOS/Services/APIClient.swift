@@ -248,16 +248,55 @@ final class APIClient: APIClientProtocol {
 
     func performDataTask(for request: URLRequest) async throws -> (Data, URLResponse) {
         var request = request
-        let requestStart = CFAbsoluteTimeGetCurrent()
-        let method = request.httpMethod ?? "?"
-        let urlString = request.url?.absoluteString ?? "?"
-        let path = request.url?.path ?? "?"
-        let span = DebugTracing.startSpan("\(method) \(path)", kind: .client, attributes: [
-            "http.method": method,
-            "http.url": urlString
-        ])
-        let appCheckStart = CFAbsoluteTimeGetCurrent()
+        let method = TelemetryHttpMethod(rawValue: (request.httpMethod ?? "GET").uppercased())
+        let span = Telemetry.startSpan(TelemetrySpanDescriptor(
+            name: .httpClientRequest,
+            kind: .client,
+            attributes: telemetryAttributes(for: APIRequestTelemetry(request: request, method: method))
+        ))
+        TelemetryPropagation.inject(
+            traceContext: span.traceContext,
+            into: &request,
+            apiBaseURL: configuration.baseURL
+        )
+        await attachAppCheckToken(to: &request)
+        do {
+            let (data, response) = try await session.data(
+                for: request,
+                delegate: TelemetryRedirectDelegate(origin: configuration.baseURL)
+            )
+            let statusCode = (response as? HTTPURLResponse)?.statusCode
+            let outcome = statusCode.map(TelemetryErrorMapping.outcome(forStatusCode:)) ?? .success
+            let errorType = statusCode.flatMap(TelemetryErrorMapping.category(forStatusCode:))
+            let telemetry = APIRequestTelemetry(
+                request: request,
+                method: method,
+                outcome: outcome,
+                errorType: errorType,
+                statusCode: statusCode,
+                traceContext: span.traceContext
+            )
+            recordAPIRequest(telemetry)
+            finishSpan(span, outcome: outcome, errorType: errorType, statusCode: statusCode)
+            return (data, response)
+        } catch {
+            let outcome = TelemetryErrorMapping.outcome(for: error)
+            let errorType = TelemetryErrorMapping.category(for: error, fallback: .network)
+            let telemetry = APIRequestTelemetry(
+                request: request,
+                method: method,
+                outcome: outcome,
+                errorType: errorType,
+                statusCode: nil,
+                traceContext: span.traceContext
+            )
+            recordAPIRequest(telemetry)
+            finishSpan(span, outcome: outcome, errorType: errorType, statusCode: nil)
+            throw APIError.network(error)
+        }
+    }
 
+    private func attachAppCheckToken(to request: inout URLRequest) async {
         let isTestHost = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
         let isSyntheticQA = SyntheticQAConfiguration.isEnabled
         let hasFirebaseApp = !isSyntheticQA && FirebaseApp.app() != nil
@@ -272,36 +311,30 @@ final class APIClient: APIClientProtocol {
             } else {
                 DebugLogger.warn("Skipping App Check because FirebaseApp is not configured", attributes: ["source": "APIClient"])
             }
-        } else {
-            do {
-                let token = try await AppCheck.appCheck().token(forcingRefresh: false)
-                request.setValue(token.token, forHTTPHeaderField: "X-Firebase-AppCheck")
-            } catch {
-                // Log warning but continue - server will reject if enforcement is on
-                DebugLogger.error("Failed to get App Check token: \(error.localizedDescription)", attributes: ["source": "APIClient"])
-            }
+            return
         }
-        let appCheckMs = Int((CFAbsoluteTimeGetCurrent() - appCheckStart) * 1000)
-        span.setAttribute(key: "app_check.elapsed_ms", value: "\(appCheckMs)")
-
-        DebugLogger.info("\(method) \(urlString)", attributes: ["source": "APIClient"])
         do {
-            let (data, response) = try await session.data(for: request)
-            let totalMs = Int((CFAbsoluteTimeGetCurrent() - requestStart) * 1000)
-            span.setAttribute(key: "client.elapsed_ms", value: "\(totalMs)")
-            if let httpResponse = response as? HTTPURLResponse {
-                span.setAttribute(key: "http.status_code", value: "\(httpResponse.statusCode)")
-                span.setAttribute(key: "http.response_bytes", value: "\(data.count)")
-                DebugLogger.info("Response: \(httpResponse.statusCode) (\(data.count) bytes)", attributes: ["source": "APIClient"])
-            }
-            span.end()
-            return (data, response)
+            let token = try await AppCheck.appCheck().token(forcingRefresh: false)
+            request.setValue(token.token, forHTTPHeaderField: "X-Firebase-AppCheck")
         } catch {
-            span.setError(error)
-            span.end()
-            DebugLogger.error("Network error: \(error.localizedDescription)", attributes: ["source": "APIClient"])
-            throw APIError.network(error)
+            // Log warning but continue - server will reject if enforcement is on
+            DebugLogger.error("Failed to get App Check token: \(error.localizedDescription)", attributes: ["source": "APIClient"])
         }
+    }
+
+    private func finishSpan(
+        _ span: TelemetrySpanHandle,
+        outcome: TelemetryOutcome,
+        errorType: TelemetryErrorCategory?,
+        statusCode: Int?
+    ) {
+        span.setAttributes(TelemetryAttributes(
+            httpResponseStatusCode: statusCode,
+            outcome: outcome,
+            errorType: errorType
+        ))
+        span.setOutcome(outcome, errorCategory: errorType)
+        span.end()
     }
 
     func performRequest<T: Decodable>(_ request: URLRequest, cacheTTL: TimeInterval? = nil) async throws -> T {
@@ -330,11 +363,7 @@ final class APIClient: APIClientProtocol {
             let apiResponse = try decoder.decode(APIResponse<T>.self, from: data)
             return apiResponse.data
         } catch let decodingError {
-            // Log the raw response for debugging
-            if let jsonString = String(data: data, encoding: .utf8) {
-                DebugLogger.error("Failed to decode response: \(jsonString)", attributes: ["source": "APIClient"])
-                DebugLogger.error("Decoding error: \(decodingError)", attributes: ["source": "APIClient"])
-            }
+            recordDecodingFailure(for: request)
             throw APIError.decoding(decodingError)
         }
     }
@@ -408,5 +437,127 @@ final class APIClient: APIClientProtocol {
         default:
             throw APIError.unknown(message, statusCode: httpResponse.statusCode)
         }
+    }
+
+    private struct APIRequestTelemetry {
+        let request: URLRequest
+        let method: TelemetryHttpMethod?
+        var outcome: TelemetryOutcome?
+        var errorType: TelemetryErrorCategory?
+        var statusCode: Int?
+        var traceContext: TelemetryTraceContext?
+    }
+
+    private func telemetryAttributes(for telemetry: APIRequestTelemetry) -> TelemetryAttributes {
+        TelemetryAttributes(
+            httpRequestMethod: telemetry.method,
+            httpRoute: TelemetryRoute.normalizeHTTPRoute(rawPath: telemetry.request.url?.path ?? ""),
+            httpResponseStatusCode: telemetry.statusCode,
+            apiEnvironment: TelemetryValidation.apiEnvironment(from: configuration.baseURL),
+            operation: .request,
+            outcome: telemetry.outcome,
+            errorType: telemetry.errorType,
+            target: .api,
+            source: .ios
+        )
+    }
+
+    private func recordAPIRequest(_ telemetry: APIRequestTelemetry) {
+        let attributes = telemetryAttributes(for: telemetry)
+        Telemetry.recordEvent(.iosApiRequestCompleted, attributes: attributes, traceContext: telemetry.traceContext)
+        let metricAttributes = TelemetryAttributes(
+            httpRequestMethod: telemetry.method,
+            httpRoute: attributes.httpRoute,
+            apiEnvironment: attributes.apiEnvironment,
+            operation: .request,
+            outcome: telemetry.outcome,
+            target: .api,
+            source: .ios
+        )
+        Telemetry.count(.bradIosApiRequests, attributes: metricAttributes)
+        if telemetry.outcome == .error || telemetry.outcome == .cancelled {
+            let errorAttributes = TelemetryAttributes(
+                httpRequestMethod: telemetry.method,
+                httpRoute: attributes.httpRoute,
+                apiEnvironment: attributes.apiEnvironment,
+                operation: .request,
+                outcome: telemetry.outcome,
+                errorType: telemetry.errorType ?? .unknown,
+                target: .api,
+                source: .ios
+            )
+            Telemetry.count(.bradIosApiErrors, attributes: errorAttributes)
+        }
+    }
+
+    private func recordDecodingFailure(for request: URLRequest) {
+        let method = TelemetryHttpMethod(rawValue: (request.httpMethod ?? "GET").uppercased())
+        let telemetry = APIRequestTelemetry(
+            request: request,
+            method: method,
+            outcome: .error,
+            errorType: .decoding,
+            statusCode: nil,
+            traceContext: nil
+        )
+        let attributes = telemetryAttributes(for: telemetry)
+        Telemetry.recordEvent(.iosApiRequestCompleted, attributes: attributes, traceContext: nil)
+        Telemetry.count(.bradIosApiErrors, attributes: TelemetryAttributes(
+            httpRequestMethod: method,
+            httpRoute: attributes.httpRoute,
+            apiEnvironment: attributes.apiEnvironment,
+            operation: .request,
+            outcome: .error,
+            errorType: .decoding,
+            target: .api,
+            source: .ios
+        ))
+    }
+}
+
+extension APIClient {
+    typealias TelemetrySession = URLSession
+
+    static func makeTelemetrySession(timeout: TimeInterval) -> TelemetrySession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = timeout
+        configuration.connectionProxyDictionary = [:]
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: configuration, delegate: TelemetryExportRedirectDelegate(), delegateQueue: nil)
+    }
+}
+
+final class TelemetryExportRedirectDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+}
+
+final class TelemetryRedirectDelegate: NSObject, URLSessionTaskDelegate {
+    private let origin: URL
+
+    init(origin: URL) {
+        self.origin = origin
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        var redirected = request
+        let destination = redirected.url ?? task.originalRequest?.url
+        if let destination, !TelemetryPropagation.shouldPropagate(from: origin, to: destination) {
+            TelemetryPropagation.stripSensitiveHeaders(from: &redirected)
+        }
+        completionHandler(redirected)
     }
 }
