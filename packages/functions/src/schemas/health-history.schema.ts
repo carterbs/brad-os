@@ -11,6 +11,12 @@ const externalIdPattern = /^[A-Za-z0-9._:-]{1,128}$/;
 // characters and bounding code points.
 const labelPattern = /^[\p{L}\p{M}\p{N}\p{P}\p{S}\p{Zs}]{0,128}$/u;
 const revisionPattern = /^[A-Za-z0-9._:-]{1,64}$/;
+// HealthKit product types use a comma between the Watch model and variant.
+const wristTemperatureDeviceRevisionSchema = z.string()
+  .max(64)
+  .regex(/^(?:[A-Za-z0-9._:-]+|watch[0-9]+,[0-9]+)$/i)
+  .nullable()
+  .default(null);
 const instantPattern =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|([+-])(\d{2}):(\d{2}))$/;
 // Day-key fields (dailyMovement.date, overnightVitals.wakeDate, coverage
@@ -255,7 +261,7 @@ export const overnightVitalsSchema = z.object({
   wristTemperatureCelsius: z.number().min(20).max(45).finite().nullable().default(null),
   sourceName: boundedLabelSchema.default(null),
   sourceBundle: boundedLabelSchema.default(null),
-  wristTemperatureDeviceRevision: z.string().regex(revisionPattern).nullable().default(null),
+  wristTemperatureDeviceRevision: wristTemperatureDeviceRevisionSchema,
   reducerVersion: reducerVersionSchema,
   computedAt: instantSchema,
 });

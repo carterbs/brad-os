@@ -85,7 +85,7 @@ function batchBody(
           wristTemperatureCelsius: 35.8,
           sourceName: 'Apple Watch',
           sourceBundle: 'com.apple.health',
-          wristTemperatureDeviceRevision: null,
+          wristTemperatureDeviceRevision: 'watch9,1',
           reducerVersion: 'v1',
           computedAt: '2026-03-09T04:00:00.000Z',
         },
@@ -347,7 +347,9 @@ describe('Apple Health history API (Integration)', () => {
     expect((workoutsAfter.body as ApiResponse<{ items: unknown[] }>).data!.items).toHaveLength(0);
     const vitals = await request(app)
       .get('/api/dev/health-sync/history/v1/overnight-vitals');
-    expect((vitals.body as ApiResponse<{ items: unknown[] }>).data!.items).toHaveLength(1);
+    expect((vitals.body as ApiResponse<{ items: unknown[] }>).data!.items).toEqual([
+      expect.objectContaining({ wristTemperatureDeviceRevision: 'watch9,1' }),
+    ]);
 
     // Re-enrollment increments generation and invalidates previous writer.
     const reenrolled = await request(app)
