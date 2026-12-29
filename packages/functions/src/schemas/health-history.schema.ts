@@ -119,11 +119,13 @@ const coverageSchema = z.enum(['full', 'partial', 'none']);
 
 const reducerVersionSchema = z.string().regex(revisionPattern, 'Invalid reducer version');
 
+// Swift omits nil properties. Normalize those omissions to the existing
+// explicit-null representation before validation and storage.
 export const dailyMovementSchema = z.object({
   date: dateSchema,
   reportingTimeZone: timeZoneSchema,
-  steps: z.number().int().min(0).max(10_000_000).finite().nullable(),
-  walkingMinutes: z.number().min(0).max(1440).finite().nullable(),
+  steps: z.number().int().min(0).max(10_000_000).finite().nullable().default(null),
+  walkingMinutes: z.number().min(0).max(1440).finite().nullable().default(null),
   coverage: coverageSchema,
   reducerVersion: reducerVersionSchema,
   computedAt: instantSchema,
@@ -144,14 +146,15 @@ export const workoutFixtureSchema = z.object({
   startAt: instantSchema,
   endAt: instantSchema,
   durationSeconds: z.number().min(0).max(604_800).finite(),
-  distanceMeters: z.number().min(0).max(10_000_000).finite().nullable(),
+  distanceMeters: z.number().min(0).max(10_000_000).finite().nullable().default(null),
   environment: z.enum(['indoor', 'outdoor', 'unknown']),
-  sourceBundle: boundedLabelSchema,
-  sourceName: boundedLabelSchema,
+  sourceBundle: boundedLabelSchema.default(null),
+  sourceName: boundedLabelSchema.default(null),
   externalId: z
     .string()
     .regex(externalIdPattern, 'External ID is not allowlisted')
-    .nullable(),
+    .nullable()
+    .default(null),
   canonicalMatch: z
     .object({
       provider: z.enum(['brados', 'strava']),
@@ -159,7 +162,8 @@ export const workoutFixtureSchema = z.object({
       canonicalType: z.enum(['lift', 'ride']),
       confidence: z.enum(['high', 'medium', 'low']),
     })
-    .nullable(),
+    .nullable()
+    .default(null),
   reducerVersion: reducerVersionSchema,
   computedAt: instantSchema,
 });
@@ -185,13 +189,13 @@ const measurementBaseSchema = z.object({
   sampleId: uuidSchema,
   startAt: instantSchema,
   endAt: instantSchema,
-  sourceName: boundedLabelSchema,
-  sourceBundle: boundedLabelSchema,
-  fatPercentagePoints: z.number().min(0).max(75).finite().nullable(),
-  leanMassKg: z.number().min(0).max(500).finite().nullable(),
-  vo2MaxMlKgMin: z.number().min(0).max(150).finite().nullable(),
-  heartRateRecoveryBpm: z.number().min(0).max(250).finite().nullable(),
-  context: measurementContextSchema.nullable(),
+  sourceName: boundedLabelSchema.default(null),
+  sourceBundle: boundedLabelSchema.default(null),
+  fatPercentagePoints: z.number().min(0).max(75).finite().nullable().default(null),
+  leanMassKg: z.number().min(0).max(500).finite().nullable().default(null),
+  vo2MaxMlKgMin: z.number().min(0).max(150).finite().nullable().default(null),
+  heartRateRecoveryBpm: z.number().min(0).max(250).finite().nullable().default(null),
+  context: measurementContextSchema.nullable().default(null),
   computedAt: instantSchema,
 });
 
@@ -244,14 +248,14 @@ export const discreteMeasurementSchema = measurementBaseSchema.superRefine((valu
 export const overnightVitalsSchema = z.object({
   wakeDate: dateSchema,
   reportingTimeZone: timeZoneSchema,
-  sleepStartAt: instantSchema.nullable(),
-  sleepEndAt: instantSchema.nullable(),
-  respiratoryRateMedianBreathsPerMin: z.number().min(0).max(100).finite().nullable(),
-  respiratoryRateSampleCount: z.number().int().min(0).max(10_000).nullable(),
-  wristTemperatureCelsius: z.number().min(20).max(45).finite().nullable(),
-  sourceName: boundedLabelSchema,
-  sourceBundle: boundedLabelSchema,
-  wristTemperatureDeviceRevision: z.string().regex(revisionPattern).nullable(),
+  sleepStartAt: instantSchema.nullable().default(null),
+  sleepEndAt: instantSchema.nullable().default(null),
+  respiratoryRateMedianBreathsPerMin: z.number().min(0).max(100).finite().nullable().default(null),
+  respiratoryRateSampleCount: z.number().int().min(0).max(10_000).nullable().default(null),
+  wristTemperatureCelsius: z.number().min(20).max(45).finite().nullable().default(null),
+  sourceName: boundedLabelSchema.default(null),
+  sourceBundle: boundedLabelSchema.default(null),
+  wristTemperatureDeviceRevision: z.string().regex(revisionPattern).nullable().default(null),
   reducerVersion: reducerVersionSchema,
   computedAt: instantSchema,
 });
@@ -264,10 +268,10 @@ const progressSchema = z.object({
     'overnightVitals',
   ]),
   availability: z.enum(['full', 'partial', 'none', 'unsupported', 'error']),
-  coverageStart: dateSchema.nullable(),
-  coverageEnd: dateSchema.nullable(),
-  reducerVersion: reducerVersionSchema.nullable(),
-  progress: z.string().max(512).nullable(),
+  coverageStart: dateSchema.nullable().default(null),
+  coverageEnd: dateSchema.nullable().default(null),
+  reducerVersion: reducerVersionSchema.nullable().default(null),
+  progress: z.string().max(512).nullable().default(null),
 });
 
 const deleteMeasurementSchema = z.object({

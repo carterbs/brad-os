@@ -19,6 +19,7 @@ export function createCloudRunApp(
   const app = express();
   app.disable('x-powered-by');
   app.enable('strict routing');
+  app.use(createRequestLogger());
 
   app.get('/healthz', (_req, res) => {
     res.json({
@@ -41,7 +42,6 @@ export function createCloudRunApp(
   app.use(
     '/api/dev',
     withEnvironment('dev'),
-    createRequestLogger('dev'),
     createApiRouter()
   );
   if (options.developmentOnly !== true) {
@@ -55,7 +55,6 @@ export function createCloudRunApp(
     app.use(
       '/api/prod',
       withEnvironment('prod'),
-      createRequestLogger('prod'),
       createApiRouter()
     );
   }

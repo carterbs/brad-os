@@ -87,6 +87,38 @@ export const TELEMETRY_ERROR_CATEGORIES = [
 export type TelemetryErrorCategory =
   (typeof TELEMETRY_ERROR_CATEGORIES)[number];
 
+export const TELEMETRY_API_ERROR_CODES = [
+  'APP_CHECK_INVALID', 'APP_CHECK_MISSING', 'APP_IDENTITY_MISMATCH', 'CONFIG_ERROR', 'CONFLICT',
+  'DELETION_PENDING', 'ENQUEUE_FAILED', 'FORBIDDEN', 'INSUFFICIENT_MEALS',
+  'INTERNAL_ERROR', 'INTERVALS_UNAVAILABLE', 'JEV_INVALID_CONFIG',
+  'JEV_INVALID_REQUEST', 'JEV_INVALID_RESPONSE', 'JEV_REQUEST_REJECTED',
+  'JEV_REQUEST_TOO_LARGE', 'JEV_TIMEOUT', 'JEV_UNAVAILABLE', 'MISSING_API_KEY',
+  'NOT_ENROLLED', 'NOT_FOUND', 'PAYLOAD_TOO_LARGE', 'RECOVERY_NOT_SYNCED',
+  'REPORTING_TIME_ZONE_MISMATCH', 'SEQUENCE_GAP', 'SESSION_CONFLICT',
+  'STALE_GENERATION', 'TASK_ALREADY_PROCESSING', 'TASK_AUTH_FORBIDDEN',
+  'TASK_AUTH_INVALID', 'TASK_AUTH_MISSING', 'TASK_EVENT_ID_INVALID',
+  'TASK_PAYLOAD_INVALID', 'TASK_ROUTE_NOT_FOUND', 'TELEMETRY_IDENTITY_UNAVAILABLE',
+  'TELEMETRY_PAYLOAD_INVALID', 'TELEMETRY_PAYLOAD_TOO_LARGE', 'TELEMETRY_UNAVAILABLE',
+  'UNCLASSIFIED', 'VALIDATION_ERROR',
+] as const;
+export type TelemetryApiErrorCode = (typeof TELEMETRY_API_ERROR_CODES)[number];
+
+// Only static schema property names may leave the API. Dynamic keys and
+// collection indices can contain user or record identifiers.
+export const TELEMETRY_VALIDATION_FIELDS: ReadonlySet<string> = new Set([
+  'activityType', 'availability', 'canonicalId', 'canonicalMatch', 'computedAt',
+  'context', 'coverage', 'coverageEnd', 'coverageStart', 'cursor', 'date',
+  'deletes', 'deviceRevision', 'distanceMeters', 'durationSeconds', 'end',
+  'endAt', 'environment', 'externalId', 'fatPercentagePoints', 'generation',
+  'group', 'heartRateRecoveryBpm', 'id', 'leanMassKg', 'limit', 'name',
+  'progress', 'recordType', 'reducerVersion', 'reportingTimeZone', 'requestId',
+  'respiratoryRateMedianBreathsPerMin', 'respiratoryRateSampleCount', 'sampleId',
+  'schemaVersion', 'sequence', 'sleepEndAt', 'sleepStartAt', 'sourceBundle',
+  'sourceName', 'start', 'startAt', 'steps', 'vo2MaxMlKgMin', 'wakeDate',
+  'walkingMinutes', 'wristTemperatureCelsius', 'wristTemperatureDeviceRevision',
+  'dailyMovement', 'workouts', 'measurements', 'overnightVitals', 'writes',
+]);
+
 export const TELEMETRY_DEPENDENCIES = [
   'firestore',
   'cloud_tasks',
@@ -220,6 +252,10 @@ export const TELEMETRY_ATTRIBUTE_KEYS = [
   'brados.command',
   'brados.signal',
   'brados.reason',
+  'brados.api.error_code',
+  'brados.api.validation_issues',
+  'brados.api.validation_fields',
+  'brados.api.duration_ms',
 ] as const;
 export type TelemetryAttributeKey = (typeof TELEMETRY_ATTRIBUTE_KEYS)[number];
 
@@ -257,6 +293,10 @@ export interface TelemetryAttributes {
   'brados.command'?: TelemetryCliCommand;
   'brados.signal'?: TelemetrySignal;
   'brados.reason'?: TelemetryDropReason;
+  'brados.api.error_code'?: TelemetryApiErrorCode;
+  'brados.api.validation_issues'?: string;
+  'brados.api.validation_fields'?: string;
+  'brados.api.duration_ms'?: number;
 }
 
 export interface TelemetrySpanDescriptor {

@@ -330,9 +330,12 @@ class RuntimeTelemetrySink implements TelemetrySink {
       (activeSpan !== undefined
         ? trace.setSpan(context.active(), activeSpan)
         : context.active());
+    const status = attributes['http.response.status_code'] ?? 0;
+    const severityNumber = status >= 500 ? SeverityNumber.ERROR
+      : status >= 400 ? SeverityNumber.WARN : SeverityNumber.INFO;
     this.state.otelLogger.emit({
-      severityNumber: SeverityNumber.INFO,
-      severityText: 'INFO',
+      severityNumber,
+      severityText: SeverityNumber[severityNumber],
       body: name,
       attributes: safeAttributes(attributes),
       context: logContext,

@@ -9,7 +9,7 @@
 
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { info } from 'firebase-functions/logger';
-import type { ZodType } from 'zod';
+import type { ZodType, ZodTypeDef } from 'zod';
 import { asyncHandler } from '../middleware/async-handler.js';
 import {
   dailyMovementQuerySchema,
@@ -41,7 +41,7 @@ function validationError(res: Response, details: unknown): void {
 }
 
 function parseOrRespond<T>(
-  schema: ZodType<T>,
+  schema: ZodType<T, ZodTypeDef, unknown>,
   value: unknown,
   res: Response
 ): T | null {
