@@ -30,6 +30,14 @@ route template and `durationMs` for span timing. Log bodies are stable event
 names. The metric file includes counters and histogram points with their
 attributes.
 
+For hosted endpoint failures, filter Datadog logs by `service:brad-os-api`
+and `@http.response.status_code:[400 TO 599]`. The
+`api.request.completed` and `api.internal_task.completed` events include the
+normalized route, status and duration. On failures, check
+`@brados.api.error_code`, `@brados.api.validation_issues` and
+`@brados.api.validation_fields`. Use the trace ID to find the matching client
+request. Validation field names and error codes come from allowlists.
+
 ## Collector-only troubleshooting
 
 ```bash

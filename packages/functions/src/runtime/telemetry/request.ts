@@ -1,4 +1,4 @@
-import type { NextFunction, Request, RequestHandler, Response } from 'express';
+import type { NextFunction, Request, Response } from 'express';
 import {
   TELEMETRY_HTTP_METHODS,
   type TelemetryApiEnvironment,
@@ -18,7 +18,7 @@ import {
   getActiveTelemetry,
   withTelemetrySpanContext,
 } from './runtime.js';
-import { logger } from '../logger.js';
+import { summarizeHttpError, type HttpErrorDiagnostics } from './http-error.js';
 
 export interface HttpTelemetryCompletion {
   status: number;
@@ -27,6 +27,7 @@ export interface HttpTelemetryCompletion {
   environment: TelemetryApiEnvironment | undefined;
   outcome: TelemetryOutcome;
   errorCategory: TelemetryErrorCategory | undefined;
+  diagnostics: HttpErrorDiagnostics | undefined;
   traceId: string | undefined;
   spanId: string | undefined;
   aborted: boolean;
@@ -125,6 +126,13 @@ export function instrumentHttpRequest(
         : {}),
     },
     (span, activeTraceContext) => {
+      let diagnostics: HttpErrorDiagnostics | undefined;
+      const sendJson = response.json.bind(response);
+      response.json = (body?: unknown): Response => {
+        if (response.statusCode >= 400) diagnostics = summarizeHttpError(body);
+        return sendJson(body);
+      };
+
       let completed = false;
       const complete = (aborted: boolean): void => {
         if (completed) return;
@@ -169,7 +177,17 @@ export function instrumentHttpRequest(
         span.setOutcome(outcome, errorCategory);
         const telemetry = getActiveTelemetry();
         const correlation = activeTraceContext;
-        telemetry.recordEvent(options.eventName, attributes, correlation);
+        const failure = outcome === 'error'
+          ? diagnostics ?? { code: 'UNCLASSIFIED' as const }
+          : undefined;
+        if (failure !== undefined) span.setAttribute('brados.api.error_code', failure.code);
+        telemetry.recordEvent(options.eventName, {
+          ...attributes,
+          'brados.api.duration_ms': Math.round(elapsedMs),
+          'brados.api.error_code': failure?.code,
+          'brados.api.validation_issues': failure?.validationIssues,
+          'brados.api.validation_fields': failure?.validationFields,
+        }, correlation);
         telemetry.count('brad.api.requests', 1, attributes);
         telemetry.recordDuration(
           'brad.api.request.duration',
@@ -186,6 +204,7 @@ export function instrumentHttpRequest(
           environment,
           outcome,
           errorCategory,
+          diagnostics: failure,
           traceId: correlation?.traceId,
           spanId: correlation?.spanId,
           aborted,
@@ -197,28 +216,4 @@ export function instrumentHttpRequest(
       next();
     }
   );
-}
-
-export function createInternalTaskTelemetryMiddleware(): RequestHandler {
-  return (request: Request, response: Response, next: NextFunction): void => {
-    instrumentHttpRequest(request, response, next, {
-      spanName: 'internal.task',
-      eventName: 'api.internal_task.completed',
-      resolveRoute: resolveInternalTaskRoute,
-      operation: 'request',
-      source: 'api',
-      onComplete: (info) => {
-        logger.info('Internal task completed', {
-          method: request.method,
-          route: info.route ?? 'unmatched',
-          environment: info.environment,
-          status: info.status,
-          elapsedMs: Math.round(info.elapsedMs),
-          outcome: info.outcome,
-          traceId: info.traceId,
-          spanId: info.spanId,
-        });
-      },
-    });
-  };
 }

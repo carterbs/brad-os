@@ -411,7 +411,7 @@ describe('W3C propagation and route normalization', () => {
     expect(normalizeHttpRoute('/api/prod/meals/meal-123')).toBe('/api/prod/meals/{id}');
     expect(isAllowedHttpRoute('/api/prod/workouts/abc-123')).toBe(false);
     expect(isAllowedHttpRoute('/api/dev/health')).toBe(true);
-    expect(isAllowedHttpRoute('/healthz')).toBe(false);
+    expect(isAllowedHttpRoute('/healthz')).toBe(true);
   });
 
   it('exposes a finite enum of typed event names for clients and intake', () => {

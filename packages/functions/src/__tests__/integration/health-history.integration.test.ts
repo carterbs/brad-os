@@ -150,8 +150,7 @@ describe('Apple Health history API (Integration)', () => {
                 date: '2026-02-01',
                 reportingTimeZone: 'America/New_York',
                 steps: 4321,
-                walkingMinutes: 12,
-                coverage: 'full',
+                coverage: 'partial',
                 reducerVersion: 'v1',
                 computedAt: '2026-02-02T04:00:00.000Z',
               },
@@ -169,6 +168,7 @@ describe('Apple Health history API (Integration)', () => {
       .get();
     expect(ownerRecord.exists).toBe(true);
     expect(ownerRecord.data()?.['steps']).toBe(4321);
+    expect(ownerRecord.data()?.['walkingMinutes']).toBeNull();
     const spoofedState = await db
       .collection('dev_users')
       .doc(spoofedOwner)

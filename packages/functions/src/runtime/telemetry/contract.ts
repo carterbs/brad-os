@@ -1,4 +1,6 @@
+import { ZodIssueCode } from 'zod';
 import {
+  TELEMETRY_API_ERROR_CODES,
   TELEMETRY_ATTRIBUTE_KEYS,
   TELEMETRY_CLI_COMMANDS,
   TELEMETRY_DEPENDENCIES,
@@ -14,6 +16,7 @@ import {
   TELEMETRY_SOURCES,
   TELEMETRY_SPAN_NAMES,
   TELEMETRY_TARGETS,
+  TELEMETRY_VALIDATION_FIELDS,
   type TelemetryAttributeKey,
   type TelemetryCliCommand,
   type TelemetryDependency,
@@ -38,6 +41,9 @@ export const TELEMETRY_STATIC_ROUTE_SEGMENTS = new Set<string>([
   'dev',
   'prod',
   'telemetry',
+  'logs',
+  'metrics',
+  'traces',
   'ios',
   'watch',
   'cli',
@@ -159,6 +165,7 @@ export class TelemetryPayloadError extends Error {
 }
 
 export function isAllowedHttpRoute(route: string): boolean {
+  if (route === '/healthz') return true;
   if (route.length === 0 || route.length > 160) return false;
   if (!route.startsWith('/') || route.includes('?') || route.includes('#')) {
     return false;
@@ -181,6 +188,7 @@ export function isAllowedHttpRoute(route: string): boolean {
 
 export function normalizeHttpRoute(rawPath: string): string | undefined {
   const pathname = rawPath.split(/[?#]/, 1)[0] ?? '';
+  if (pathname === '/healthz') return pathname;
   if (!pathname.startsWith('/')) return undefined;
   const segments = pathname.split('/').filter((segment) => segment.length > 0);
   if (segments.length === 0) return undefined;
@@ -264,6 +272,10 @@ function includesString(values: readonly string[], candidate: string): boolean {
   return values.includes(candidate);
 }
 
+export const telemetryValidationIssueCodes: ReadonlySet<string> = new Set(
+  Object.values(ZodIssueCode)
+);
+
 export function validateTelemetryAttribute(
   key: string,
   value: unknown
@@ -276,7 +288,9 @@ export function validateTelemetryAttribute(
     throw new TelemetryPayloadError('attribute_type_invalid', `Attribute ${key} does not allow boolean values`);
   }
   if (typeof value === 'number') {
-    if (attributeKey !== 'http.response.status_code' || !Number.isInteger(value) || value < 100 || value > 599) {
+    const validStatus = attributeKey === 'http.response.status_code' && value >= 100 && value <= 599;
+    const validDuration = attributeKey === 'brados.api.duration_ms' && value >= 0;
+    if (!Number.isSafeInteger(value) || (!validStatus && !validDuration)) {
       throw new TelemetryPayloadError('attribute_value_invalid', `Attribute ${key} has an invalid numeric value`);
     }
     return { key: attributeKey, value };
@@ -310,6 +324,12 @@ export function validateTelemetryAttribute(
         return includesString(TELEMETRY_SIGNALS, value);
       case 'brados.reason':
         return includesString(TELEMETRY_DROP_REASONS, value);
+      case 'brados.api.error_code':
+        return includesString(TELEMETRY_API_ERROR_CODES, value);
+      case 'brados.api.validation_issues':
+        return value.split(',').every((issue) => telemetryValidationIssueCodes.has(issue));
+      case 'brados.api.validation_fields':
+        return value.split(',').every((field) => TELEMETRY_VALIDATION_FIELDS.has(field));
       default:
         return false;
     }

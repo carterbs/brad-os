@@ -28,7 +28,6 @@ import { createMeal, createMealPlanSession } from '../../__tests__/utils/index.j
 import { createCloudRunApp } from '../../cloud-run-app.js';
 import { loadTelemetryConfig } from './config.js';
 import { initializeTelemetry, shutdownTelemetry } from './runtime.js';
-import { createInternalTaskTelemetryMiddleware } from './request.js';
 
 const traceId = '1'.repeat(32);
 const spanId = '2'.repeat(16);
@@ -202,18 +201,25 @@ describe('first-party telemetry intake and API instrumentation', () => {
     expect(accepted.status).toBe(200);
     await shutdownTelemetry(500);
 
-    expect(requests).toHaveLength(1);
-    expect(requests[0]?.url).toBe('https://collector.example.test/v1/traces');
-    expect(requests[0]?.headers).toMatchObject({
+    const clientTraces = requests.filter(({ url, body }) =>
+      url.endsWith('/v1/traces') && JSON.stringify(body).includes('brad-os-ios'));
+    expect(clientTraces).toHaveLength(1);
+    expect(clientTraces[0]?.url).toBe('https://collector.example.test/v1/traces');
+    expect(clientTraces[0]?.headers).toMatchObject({
       Authorization: 'Bearer synthetic-id-token',
     });
-    const forwarded = JSON.stringify(requests[0]?.body);
+    const forwarded = JSON.stringify(clientTraces[0]?.body);
     expect(forwarded).not.toContain('spoofed-service');
     expect(forwarded).not.toContain('private@example.test');
     expect(forwarded).toContain('brad-os-ios');
     expect(forwarded).toContain('brados.api.environment');
     expect(forwarded).toContain('"prod"');
     expect(forwarded).toContain(traceId);
+    const apiLogs = JSON.stringify(requests.filter(({ url }) => url.endsWith('/v1/logs')));
+    expect(apiLogs).toContain('/api/prod/telemetry/ios/v1/traces');
+    expect(apiLogs).toContain('APP_CHECK_MISSING');
+    expect(apiLogs).toContain('APP_IDENTITY_MISMATCH');
+    expect(apiLogs).not.toContain('private@example.test');
   });
 
   it('rejects oversized intake bodies with a bounded response', async () => {
@@ -274,14 +280,63 @@ describe('first-party telemetry intake and API instrumentation', () => {
     expect(serializedTraces).not.toContain('synthetic-request-id');
     expect(serializedTraces).toContain('brad-os-api');
     expect(serializedTraces).toContain('"dev"');
-    expect(serializedTraces).not.toContain('healthz');
+    expect(serializedTraces).toContain('/healthz');
     expect(serializedTraces).not.toContain('Synthetic lentil soup');
     expect(serializedLogs).toContain('api.request.completed');
+    expect(serializedLogs).toContain('brados.api.duration_ms');
     expect(serializedLogs).toContain(traceId);
     expect(serializedLogs).not.toContain('synthetic-request-id');
     expect(serializedLogs).not.toContain('Synthetic lentil soup');
     expect(serializedMetrics).toContain('brad.api.requests');
     expect(serializedMetrics).toContain('brad.api.request.duration');
+  });
+
+  it('exports validation reasons from the API without the rejected input', async () => {
+    const { requests, fetchImpl } = captureCollector();
+    initializeTelemetry(enabledConfig(), { fetchImpl });
+    const app = createCloudRunApp();
+    const route = '/api/prod/health-sync/history/v1/batches';
+    const privateValue = 'synthetic-private-health-value';
+    const response = await request(app)
+      .post(route)
+      .set('x-firebase-appcheck', 'synthetic-token')
+      .set('traceparent', `00-${traceId}-${parentSpanId}-01`)
+      .send({
+        schemaVersion: 1,
+        generation: 1,
+        requestId: 'synthetic-batch-id',
+        sequence: 1,
+        reportingTimeZone: 'UTC',
+        writes: {
+          dailyMovement: [{
+            date: '2026-12-28',
+            reportingTimeZone: 'UTC',
+            steps: 100,
+            walkingMinutes: privateValue,
+            coverage: 'partial',
+            reducerVersion: 'health-history-v1',
+            computedAt: '2026-12-29T01:06:00Z',
+          }],
+        },
+        [privateValue]: privateValue,
+      });
+    expect(response.status).toBe(400);
+    expect(response.body.error.code).toBe('VALIDATION_ERROR');
+    await request(app).get(`/${privateValue}`).expect(404);
+    await shutdownTelemetry(500);
+
+    const logs = JSON.stringify(requests.filter(({ url }) => url.endsWith('/v1/logs')));
+    expect(logs).toContain(traceId);
+    expect(logs).toContain(route);
+    expect(logs).toContain('brados.api.error_code');
+    expect(logs).toContain('VALIDATION_ERROR');
+    expect(logs).toContain('NOT_FOUND');
+    expect(logs).toContain('brados.api.validation_fields');
+    expect(logs).toContain('walkingMinutes');
+    expect(logs).toContain('invalid_type');
+    expect(logs).toContain('WARN');
+    expect(JSON.stringify(requests)).not.toContain(privateValue);
+    expect(JSON.stringify(requests)).not.toContain('synthetic-batch-id');
   });
 
   it('serves normal API responses even when the collector is unavailable', async () => {
@@ -302,12 +357,10 @@ describe('first-party telemetry intake and API instrumentation', () => {
     const { requests, fetchImpl } = captureCollector();
     initializeTelemetry(enabledConfig(), { fetchImpl });
     const taskApp = express();
-    taskApp.use(createInternalTaskTelemetryMiddleware());
     taskApp.post('/:environment/strava-activity', (_req, res) => {
       res.json({ success: true, data: { status: 'completed' } });
     });
-    const app = express();
-    app.use('/internal/tasks', taskApp);
+    const app = createCloudRunApp({ internalTaskApp: taskApp });
 
     const response = await request(app)
       .post('/internal/tasks/prod/strava-activity')

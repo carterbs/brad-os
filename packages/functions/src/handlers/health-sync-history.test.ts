@@ -151,6 +151,64 @@ describe('Health Sync history routes', () => {
     );
   });
 
+  it('normalizes nullable fields omitted by the iPhone batch encoder', async () => {
+    const reportingTimeZone = 'America/New_York';
+    const date = '2026-03-08';
+    const record = { reducerVersion: 'v1', computedAt: '2026-03-09T04:00:00.000Z' };
+    const startAt = '2026-03-08T12:00:00.000Z';
+    const writes = {
+      dailyMovement: [
+        { ...record, date, reportingTimeZone, steps: 8123, coverage: 'partial' },
+      ],
+      workouts: [
+        {
+          ...record, sampleId: VALID_SAMPLE_ID, activityType: 'strength',
+          startAt, endAt: '2026-03-08T12:30:00.000Z', durationSeconds: 1800,
+          environment: 'indoor',
+        },
+      ],
+      measurements: [
+        {
+          computedAt: record.computedAt, sampleId: VALID_SAMPLE_ID, startAt,
+          endAt: startAt, recordType: 'vo2Max', vo2MaxMlKgMin: 42,
+        },
+      ],
+      overnightVitals: [
+        { ...record, wakeDate: date, reportingTimeZone, wristTemperatureCelsius: 35 },
+      ],
+    };
+    const response = await request(healthSyncApp)
+      .post('/history/v1/batches')
+      .send(batchBody({ writes, progress: { group: 'dailyMovement', availability: 'partial' } }));
+
+    expect(response.status).toBe(200);
+    expect(mockHistoryService.commitHealthHistoryBatch).toHaveBeenCalledWith(
+      SINGLE_OWNER_ID,
+      expect.objectContaining({
+        progress: {
+          group: 'dailyMovement', availability: 'partial',
+          coverageStart: null, coverageEnd: null, reducerVersion: null, progress: null,
+        },
+        writes: {
+          dailyMovement: [{ ...writes.dailyMovement[0], walkingMinutes: null }],
+          workouts: [{
+            ...writes.workouts[0], distanceMeters: null, sourceName: null,
+            sourceBundle: null, externalId: null, canonicalMatch: null,
+          }],
+          measurements: [{
+            ...writes.measurements[0], sourceName: null, sourceBundle: null,
+            fatPercentagePoints: null, leanMassKg: null, heartRateRecoveryBpm: null, context: null,
+          }],
+          overnightVitals: [{
+            ...writes.overnightVitals[0], sleepStartAt: null, sleepEndAt: null,
+            respiratoryRateMedianBreathsPerMin: null, respiratoryRateSampleCount: null,
+            sourceName: null, sourceBundle: null, wristTemperatureDeviceRevision: null,
+          }],
+        },
+      })
+    );
+  });
+
   it('rejects impossible dates, non-UUIDs, wrong value units, and oversized batches', async () => {
     const impossibleDate = await request(healthSyncApp)
       .post('/history/v1/batches')
