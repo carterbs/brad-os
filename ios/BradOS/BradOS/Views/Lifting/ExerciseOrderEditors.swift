@@ -55,7 +55,6 @@ struct WorkoutExerciseOrderEditor: View {
                             saveError = "Order wasn't saved. Your draft is still here; try again."
                         }
                     }
-                    .fontWeight(.semibold)
                     .disabled(exerciseIds.count < 2 || exerciseIds == exercises.map(\.exerciseId))
                     .accessibilityIdentifier("workout-order-save")
                 }
@@ -172,7 +171,6 @@ struct PlanDayExerciseOrderEditor: View {
                     Button("Save Program Order") {
                         Task { await saveOrder() }
                     }
-                    .fontWeight(.semibold)
                     .disabled(isSaving || exerciseIds.count < 2 || exerciseIds == initialOrder)
                     .accessibilityIdentifier("program-order-save")
                 }

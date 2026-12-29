@@ -81,7 +81,6 @@ struct PreviousOnlySetRow: View {
         HStack(spacing: Theme.Spacing.space1) {
             Text("\(set.setNumber)")
                 .font(Theme.Font.caption)
-                .fontWeight(.medium)
                 .monospacedDigit()
                 .frame(width: Theme.Dimensions.setNumberWidth)
                 .frame(minHeight: Theme.Dimensions.inputHeight)

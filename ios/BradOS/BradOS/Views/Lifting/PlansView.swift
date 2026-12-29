@@ -143,7 +143,7 @@ struct PlanCard: View {
                     }
                 }
             }
-            .daymarkSection(padding: Theme.Spacing.space4)
+            .stereoSection(padding: Theme.Spacing.space4)
         }
         .buttonStyle(PlainButtonStyle())
     }
@@ -286,7 +286,7 @@ struct PlanDetailView: View {
                 statColumn(value: "\(totalExercises)", label: "exercises")
             }
             .frame(maxWidth: .infinity)
-            .daymarkListGroup()
+            .stereoListGroup()
         }
     }
 
@@ -295,7 +295,6 @@ struct PlanDetailView: View {
         VStack {
             Text(value)
                 .font(Theme.Font.title)
-                .fontWeight(.bold)
                 .foregroundColor(Theme.interactivePrimary)
                 .monospacedDigit()
             Text(label)
@@ -332,7 +331,7 @@ struct PlanDetailView: View {
                 .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
                 .frame(maxWidth: .infinity)
-                .daymarkSection(padding: Theme.Spacing.space4)
+                .stereoSection(padding: Theme.Spacing.space4)
             } else {
                 Button(
                     action: { /* Start mesocycle with this plan */ },

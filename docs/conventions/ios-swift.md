@@ -36,14 +36,10 @@ Use named opaque fills (`successFill`, `warningFill`, `dangerFill`, `infoFill`, 
 
 Normal text must reach 4.5:1 contrast and essential shapes 3:1. `ThemeColorsContrastTests` verifies every Stereo text and shape pair declared in the token file, plus the frozen extension palette. Do not add ad hoc alpha blends when a named fill exists.
 
-### Compatibility names
+### Shared Stereo entry points
 
-Keep these source-compatible entry points while applying Stereo:
-
-- `daymarkSection` and `daymarkListGroup` render Stereo editorial hairlines; the names are retained for existing call sites.
-- `glassCard` and `GlassCardModifier` render solid Stereo surfaces and strokes without material blur.
-- `PrimaryButtonStyle` and `SecondaryButtonStyle` wrap the solid Stereo action and surface button treatments. `GlassPrimaryButtonStyle` and `GlassSecondaryButtonStyle` remain compatibility wrappers.
-- `AppBackground` replaces the removed `AuroraBackground`; `auroraGlow` was removed because it had no rendered effect.
+- `stereoSection` and `stereoListGroup` render Stereo editorial hairlines.
+- `PrimaryButtonStyle` and `SecondaryButtonStyle` provide the solid Stereo action and surface button treatments.
 
 ## SwiftLint Rules
 

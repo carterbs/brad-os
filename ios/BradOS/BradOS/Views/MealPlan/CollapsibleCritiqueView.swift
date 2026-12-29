@@ -25,7 +25,7 @@ struct CollapsibleCritiqueView: View {
                 }
                 .padding(.horizontal, Theme.Spacing.space4)
                 .padding(.vertical, Theme.Spacing.space2)
-                .daymarkListGroup()
+                .stereoListGroup()
             })
             .buttonStyle(PlainButtonStyle())
 

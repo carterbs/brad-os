@@ -178,14 +178,13 @@ struct BarcodeCardRow: View {
 
                 Text(barcode.label)
                     .font(Theme.Font.subheadline)
-                    .fontWeight(.medium)
                     .foregroundColor(Theme.textPrimary)
 
                 Spacer()
             }
             .padding(Theme.Spacing.space4)
         }
-        .daymarkListGroup()
+        .stereoListGroup()
         .contextMenu {
             Button(action: onEdit) {
                 Label("Edit", systemImage: "pencil")

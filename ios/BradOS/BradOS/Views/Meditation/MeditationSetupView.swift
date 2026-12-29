@@ -23,7 +23,6 @@ struct MeditationSetupView: View {
 
             Text("Mindful Breathing")
                 .font(Theme.Font.title)
-                .fontWeight(.bold)
                 .foregroundColor(Theme.textPrimary)
 
             Text("Focus on your breath to calm your mind")
@@ -96,7 +95,6 @@ struct MeditationSetupView: View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
             Text("Duration")
                 .font(Theme.Font.subheadline)
-                .fontWeight(.medium)
                 .foregroundColor(Theme.textSecondary)
 
             HStack(spacing: Theme.Spacing.space4) {
@@ -123,7 +121,7 @@ struct MeditationSetupView: View {
                 .font(Theme.Font.caption)
                 .foregroundColor(Theme.textSecondary)
         }
-        .daymarkSection(padding: Theme.Spacing.space4)
+        .stereoSection(padding: Theme.Spacing.space4)
     }
 
     private func formattedDate(_ date: Date) -> String {
@@ -144,7 +142,6 @@ struct MeditationDurationOption: View {
             VStack(spacing: 4) {
                 Text("\(duration.rawValue)")
                     .font(Theme.Font.title)
-                    .fontWeight(.bold)
                     .foregroundColor(isSelected ? Theme.meditation : Theme.textPrimary)
 
                 Text("min")

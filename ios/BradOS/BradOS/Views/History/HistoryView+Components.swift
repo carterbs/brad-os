@@ -74,14 +74,13 @@ struct MonthCalendarView: View {
             }
             .padding(.horizontal, Theme.Spacing.space2)
             .padding(.vertical, Theme.Spacing.space2)
-            .daymarkListGroup()
+            .stereoListGroup()
 
             // Days of Week Header
             HStack {
                 ForEach(daysOfWeek, id: \.self) { day in
                     Text(day)
                         .font(Theme.Font.caption)
-                        .fontWeight(.medium)
                         .foregroundColor(Theme.textSecondary)
                         .frame(maxWidth: .infinity)
                 }
@@ -90,7 +89,7 @@ struct MonthCalendarView: View {
             // Calendar Grid
             calendarGrid
         }
-        .daymarkSection()
+        .stereoSection()
     }
 
     @ViewBuilder

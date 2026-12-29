@@ -97,7 +97,7 @@ struct ExerciseHistoryView: View {
             .font(Theme.Font.caption)
             .foregroundColor(Theme.textSecondary)
         }
-        .daymarkSection()
+        .stereoSection()
     }
 
     // MARK: - Chart Section
@@ -146,7 +146,7 @@ struct ExerciseHistoryView: View {
             }
         }
         .frame(height: 200)
-        .daymarkSection()
+        .stereoSection()
     }
 
     @ViewBuilder
@@ -156,7 +156,6 @@ struct ExerciseHistoryView: View {
             VStack(alignment: .leading) {
                 Text("\(LiftingWeightFormatter.format(point.weight)) lbs")
                     .font(Theme.Font.title2)
-                    .fontWeight(.bold)
                     .foregroundColor(Theme.interactivePrimary)
                     .monospacedDigit()
                 Text(
@@ -172,7 +171,7 @@ struct ExerciseHistoryView: View {
                 .font(Theme.Font.caption)
                 .foregroundColor(Theme.textSecondary)
         }
-        .daymarkSection()
+        .stereoSection()
     }
 
     // MARK: - History Table Section
@@ -193,7 +192,6 @@ struct ExerciseHistoryView: View {
                     .frame(width: 40, alignment: .trailing)
             }
             .font(Theme.Font.caption)
-            .fontWeight(.medium)
             .foregroundColor(Theme.textSecondary)
             .padding(.horizontal, Theme.Spacing.space4)
 
@@ -217,7 +215,7 @@ struct ExerciseHistoryView: View {
                 }
                 .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textPrimary)
-                .daymarkSection()
+                .stereoSection()
             }
         }
     }
@@ -294,7 +292,6 @@ struct EditExerciseSheet: View {
                             }
                         }
                     }
-                    .fontWeight(.semibold)
                     .foregroundColor(Theme.interactivePrimary)
                     .disabled(
                         viewModel.isUpdating

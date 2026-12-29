@@ -15,7 +15,6 @@ struct MeditationCategoryView: View {
 
             Text("Meditation")
                 .font(Theme.Font.title)
-                .fontWeight(.bold)
                 .foregroundColor(Theme.textPrimary)
 
             Text("Choose your practice")
@@ -49,7 +48,7 @@ struct MeditationCategoryView: View {
                             .font(.system(.caption))
                             .foregroundColor(Theme.textSecondary)
                     }
-                    .daymarkSection()
+                    .stereoSection()
                 }
                 .buttonStyle(PlainButtonStyle())
 
@@ -76,7 +75,7 @@ struct MeditationCategoryView: View {
                             .font(.system(.caption))
                             .foregroundColor(Theme.textSecondary)
                     }
-                    .daymarkSection()
+                    .stereoSection()
                 }
                 .buttonStyle(PlainButtonStyle())
             }

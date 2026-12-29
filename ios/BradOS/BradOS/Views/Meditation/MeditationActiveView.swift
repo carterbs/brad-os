@@ -195,7 +195,6 @@ struct MeditationActiveView: View {
         VStack(spacing: Theme.Spacing.space2) {
             Text(breathingPhase.rawValue)
                 .font(Theme.Font.title2)
-                .fontWeight(.medium)
                 .foregroundColor(Theme.meditation)
                 .accessibilityLabel(breathingPhase.accessibilityLabel)
                 .onChange(of: breathingPhase) { oldPhase, newPhase in

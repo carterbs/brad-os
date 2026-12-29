@@ -28,7 +28,7 @@ struct StretchSetupView: View {
                         }
                         .frame(maxWidth: .infinity)
                         .padding(Theme.Spacing.space3)
-                        .daymarkSection(padding: Theme.Spacing.space3)
+                        .stereoSection(padding: Theme.Spacing.space3)
                     } else if hasDataError {
                         HStack(spacing: Theme.Spacing.space2) {
                             Image(systemName: "exclamationmark.triangle.fill")
@@ -45,7 +45,7 @@ struct StretchSetupView: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(Theme.Spacing.space3)
-                        .daymarkSection(padding: Theme.Spacing.space3)
+                        .stereoSection(padding: Theme.Spacing.space3)
                     }
 
                     // Region Selection with reordering
@@ -275,7 +275,6 @@ struct RegionToggleCard: View {
                     Button(action: onDurationToggle) {
                         Text("\(durationSeconds / 60)m")
                             .font(Theme.Font.caption)
-                            .fontWeight(.medium)
                             .padding(.horizontal, Theme.Spacing.space2)
                             .padding(.vertical, Theme.Spacing.space1)
                             .background(Theme.Background.deep)
@@ -395,7 +394,6 @@ struct DurationOption: View {
             VStack(spacing: 4) {
                 Text("\(duration / 60)")
                     .font(Theme.Font.title)
-                    .fontWeight(.bold)
                     .foregroundColor(isSelected ? Theme.stretch : Theme.textPrimary)
 
                 Text(duration == 60 ? "minute" : "minutes")

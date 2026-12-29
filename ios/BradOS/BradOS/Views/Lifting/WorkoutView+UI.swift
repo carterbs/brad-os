@@ -30,7 +30,6 @@ extension WorkoutView {
             skipButton
         }
         .padding(.horizontal, Theme.Spacing.space4)
-        .padding(.bottom, Theme.Spacing.space4)
     }
 
     @ViewBuilder
@@ -59,7 +58,6 @@ extension WorkoutView {
             skipButton
         }
         .padding(.horizontal, Theme.Spacing.space4)
-        .padding(.bottom, Theme.Spacing.space4)
     }
 
     @ViewBuilder

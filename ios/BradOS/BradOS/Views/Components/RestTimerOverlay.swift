@@ -12,54 +12,63 @@ struct RestTimerOverlay: View {
             Theme.scrimStandard
                 .ignoresSafeArea()
 
-            VStack(spacing: Theme.Spacing.space5) {
-                Spacer()
-
-                VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
-                    Text(timeString)
-                        .font(Theme.Font.timer)
-                        .foregroundColor(timeColor)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.6)
-                        .accessibilityLabel(accessibilityTime)
-
-                    RestTimerScale(progress: progress, isCompact: false)
-                        .animation(.easeInOut(duration: 0.3), value: progress)
-
-                    Text(statusText)
-                        .font(Theme.Font.detail)
-                        .foregroundColor(isComplete ? Theme.success : (isWarning ? Theme.warning : Theme.onPanel))
-
-                    if isComplete {
-                        HStack(spacing: Theme.Spacing.space2) {
-                            Image(systemName: "checkmark.circle.fill")
-                                .font(.system(.body))
-                            Text("Ready for Next Set")
-                                .font(Theme.Font.headline)
-                        }
-                        .foregroundColor(Theme.success)
-                    }
+            GeometryReader { geometry in
+                ScrollView {
+                    timerPanel
+                        .padding(.horizontal, Theme.Dimensions.pageInset)
+                        .padding(.vertical, Theme.Spacing.space5)
+                        .frame(
+                            maxWidth: .infinity,
+                            minHeight: geometry.size.height,
+                            alignment: .center
+                        )
                 }
-                .padding(Theme.Spacing.space6)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.Background.panel)
-                .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.lg, style: .continuous))
-                .padding(.horizontal, Theme.Dimensions.pageInset)
-
-                Spacer()
-
-                Button(action: onDismiss) {
-                    HStack(spacing: Theme.Spacing.space2) {
-                        Image(systemName: "xmark")
-                        Text("Dismiss")
-                    }
-                }
-                .buttonStyle(SecondaryButtonStyle())
-                .padding(.horizontal, Theme.Dimensions.pageInset)
-                .padding(.bottom, Theme.Spacing.space7)
+                .scrollIndicators(.hidden)
+                .scrollBounceBehavior(.basedOnSize)
             }
         }
         .transition(.opacity)
+    }
+
+    private var timerPanel: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
+            Text(timeString)
+                .font(Theme.Font.timer)
+                .foregroundColor(timeColor)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .accessibilityLabel(accessibilityTime)
+
+            RestTimerScale(progress: progress, isCompact: false)
+                .animation(.easeInOut(duration: 0.3), value: progress)
+
+            Text(statusText)
+                .font(Theme.Font.detail)
+                .foregroundColor(isComplete ? Theme.success : (isWarning ? Theme.warning : Theme.onPanel))
+
+            if isComplete {
+                HStack(spacing: Theme.Spacing.space2) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(.body))
+                    Text("Ready for Next Set")
+                        .font(Theme.Font.headline)
+                }
+                .foregroundColor(Theme.success)
+            }
+
+            Button(action: onDismiss) {
+                HStack(spacing: Theme.Spacing.space2) {
+                    Image(systemName: "xmark")
+                    Text("Dismiss")
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(SecondaryButtonStyle())
+        }
+        .padding(Theme.Spacing.space6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.Background.panel)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.lg, style: .continuous))
     }
 
     private var progress: Double {

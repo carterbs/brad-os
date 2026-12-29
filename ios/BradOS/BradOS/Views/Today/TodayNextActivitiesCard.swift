@@ -78,7 +78,7 @@ struct TodayNextActivitiesCard: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .daymarkSection()
+        .stereoSection()
     }
 
     @ViewBuilder

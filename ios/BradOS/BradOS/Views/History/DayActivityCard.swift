@@ -44,7 +44,7 @@ struct DayActivityCard: View {
 
                 activityDetails
             }
-            .daymarkSection()
+            .stereoSection()
         }
         .buttonStyle(PlainButtonStyle())
     }

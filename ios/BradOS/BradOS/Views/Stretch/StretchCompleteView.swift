@@ -29,7 +29,6 @@ struct StretchCompleteView: View {
 
                         Text("Great Stretch!")
                             .font(Theme.Font.largeTitle)
-                            .fontWeight(.bold)
                             .foregroundColor(Theme.textPrimary)
                             .opacity(showSuccessAnimation ? 1.0 : 0.0)
                     }
@@ -140,7 +139,7 @@ struct StretchCompleteView: View {
                 .accessibilityLabel(stretchAccessibilityLabel(for: completed))
             }
         }
-        .daymarkSection()
+        .stereoSection()
     }
 
     // MARK: - Sync Status
@@ -233,7 +232,6 @@ struct StatCard: View {
 
             Text(value)
                 .font(Theme.Font.title2)
-                .fontWeight(.semibold)
                 .foregroundColor(valueColor)
                 .monospacedDigit()
 
@@ -242,7 +240,7 @@ struct StatCard: View {
                 .foregroundColor(Theme.textSecondary)
         }
         .frame(maxWidth: .infinity)
-        .daymarkSection()
+        .stereoSection()
     }
 }
 
@@ -259,8 +257,7 @@ struct StatRow: View {
                 .foregroundColor(Theme.textSecondary)
             Spacer()
             Text(value)
-                .font(Theme.Font.subheadline)
-                .fontWeight(.semibold)
+                .font(Theme.Font.headline)
                 .foregroundColor(valueColor)
         }
     }

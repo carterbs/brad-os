@@ -20,7 +20,6 @@ struct AppReturnWaitView: View {
 
             Text(hasSpotify ? "Opening Spotify..." : "Get Ready!")
                 .font(Theme.Font.title2)
-                .fontWeight(.semibold)
                 .foregroundColor(Theme.textPrimary)
 
             Text(hasSpotify
@@ -71,7 +70,6 @@ struct StretchPreparationView: View {
 
             Text("Preparing Audio...")
                 .font(Theme.Font.section)
-                .fontWeight(.semibold)
                 .foregroundColor(Theme.textPrimary)
 
             VStack(spacing: Theme.Spacing.space2) {

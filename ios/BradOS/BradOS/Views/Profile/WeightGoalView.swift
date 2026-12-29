@@ -132,7 +132,7 @@ struct WeightGoalView: View {
             }
             .padding(Theme.Spacing.space4)
             .frame(minHeight: Theme.Dimensions.listRowMinHeight)
-            .daymarkListGroup()
+            .stereoListGroup()
         }
     }
 
@@ -174,7 +174,7 @@ struct WeightGoalView: View {
                 .padding(Theme.Spacing.space4)
                 .frame(minHeight: Theme.Dimensions.listRowMinHeight)
             }
-            .daymarkListGroup()
+            .stereoListGroup()
 
             // Save Button
             Button {
@@ -237,7 +237,6 @@ struct WeightGoalView: View {
 
                 Text("\(trend.windowDays)d")
                     .font(Theme.Font.caption)
-                    .fontWeight(.medium)
                     .foregroundStyle(Theme.textSecondary)
             }
 
@@ -332,7 +331,7 @@ struct WeightGoalView: View {
                 .padding(Theme.Spacing.space4)
                 .frame(minHeight: Theme.Dimensions.listRowMinHeight)
             }
-            .daymarkListGroup()
+            .stereoListGroup()
         }
     }
 
@@ -354,7 +353,6 @@ struct WeightGoalView: View {
                     Spacer()
                     Text(viewModel.rateLabel)
                         .font(Theme.Font.caption)
-                        .fontWeight(.medium)
                         .padding(.horizontal, Theme.Spacing.space2)
                         .padding(.vertical, Theme.Spacing.space1)
                         .background(rateFill)
@@ -379,7 +377,7 @@ struct WeightGoalView: View {
                     .padding(Theme.Spacing.space4)
                 }
             }
-            .daymarkListGroup()
+            .stereoListGroup()
         }
     }
 

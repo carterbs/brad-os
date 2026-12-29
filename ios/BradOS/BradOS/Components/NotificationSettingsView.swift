@@ -38,7 +38,7 @@ struct NotificationSettingsView: View {
                 confirmationBanner
             }
         }
-        .daymarkListGroup()
+        .stereoListGroup()
         .task {
             await notificationManager.refreshAuthorizationStatus()
         }

@@ -130,7 +130,7 @@ struct MesoView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(Theme.Spacing.space6)
-        .daymarkSection(padding: Theme.Spacing.space5)
+        .stereoSection(padding: Theme.Spacing.space5)
     }
 
     private var noActiveMesocycleCard: some View {
@@ -152,7 +152,6 @@ struct MesoView: View {
                 action: { showingNewMesocycleSheet = true },
                 label: {
                     Text("Start Mesocycle")
-                        .fontWeight(.medium)
                 }
             )
             .buttonStyle(PrimaryButtonStyle())
@@ -160,7 +159,7 @@ struct MesoView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(Theme.Spacing.space6)
-        .daymarkSection(padding: Theme.Spacing.space5)
+        .stereoSection(padding: Theme.Spacing.space5)
     }
 
     // MARK: - Completed Mesocycles Section
@@ -301,7 +300,7 @@ struct ActiveMesocycleCard: View {
                 .frame(height: Theme.Dimensions.progressBarHeight)
             }
         }
-        .daymarkSection(padding: Theme.Spacing.space5)
+        .stereoSection(padding: Theme.Spacing.space5)
     }
 
     private var formattedStartDate: String {

@@ -109,7 +109,7 @@ struct HealthMetricHistoryView: View {
             }
             .padding(Theme.Spacing.space4)
             .frame(minHeight: Theme.Dimensions.listRowMinHeight)
-            .daymarkListGroup()
+            .stereoListGroup()
         }
     }
 
@@ -171,7 +171,7 @@ struct HealthMetricHistoryView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(Theme.Spacing.space4)
-            .daymarkListGroup()
+            .stereoListGroup()
         }
     }
 
@@ -220,8 +220,7 @@ struct HealthMetricHistoryView: View {
                             .font(Theme.Font.caption)
                             .foregroundStyle(Theme.textSecondary)
                         Text(String(format: "%.\(metric.precision)f \(metric.unit)", nearest.value))
-                            .font(Theme.Font.caption)
-                            .fontWeight(.semibold)
+                            .font(Theme.Font.badge)
                             .monospacedDigit()
                             .foregroundStyle(metric.color)
                     }
@@ -348,7 +347,7 @@ struct HealthMetricHistoryView: View {
                     }
                 }
             }
-            .daymarkSection()
+            .stereoSection()
         }
     }
 

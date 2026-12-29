@@ -52,7 +52,7 @@ struct ProfileView: View {
                 .contentShape(Rectangle())
                 .buttonStyle(.plain)
             }
-            .daymarkListGroup()
+            .stereoListGroup()
         }
     }
 
@@ -130,7 +130,7 @@ struct ProfileView: View {
                 .contentShape(Rectangle())
                 .buttonStyle(.plain)
             }
-            .daymarkListGroup()
+            .stereoListGroup()
         }
     }
 
@@ -216,7 +216,7 @@ struct ProfileView: View {
                 .contentShape(Rectangle())
                 .buttonStyle(.plain)
             }
-            .daymarkListGroup()
+            .stereoListGroup()
 
             NotificationSettingsView()
         }
@@ -241,7 +241,7 @@ struct ProfileView: View {
                         .foregroundColor(Theme.textSecondary)
                 }
             }
-            .daymarkListGroup()
+            .stereoListGroup()
         }
     }
 }

@@ -133,7 +133,7 @@ struct ReadinessCard: View {
                 .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
         }
-        .daymarkSection()
+        .stereoSection()
     }
 
     // MARK: - Setup and Availability States
@@ -157,7 +157,7 @@ struct ReadinessCard: View {
                 .foregroundColor(Theme.interactivePrimary)
             }
         }
-        .daymarkSection()
+        .stereoSection()
     }
 
     private var unavailableState: some View {
@@ -169,7 +169,7 @@ struct ReadinessCard: View {
                 .foregroundColor(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .daymarkSection()
+        .stereoSection()
     }
 
     private var failedState: some View {
@@ -184,7 +184,7 @@ struct ReadinessCard: View {
                 statusNotice(localIssue)
             }
         }
-        .daymarkSection()
+        .stereoSection()
     }
 
     // MARK: - No Data State
@@ -202,7 +202,7 @@ struct ReadinessCard: View {
                 statusNotice(localIssue)
             }
         }
-        .daymarkSection()
+        .stereoSection()
     }
 
     // MARK: - Recovery Content

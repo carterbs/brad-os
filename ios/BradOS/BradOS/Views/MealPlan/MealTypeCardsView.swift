@@ -56,8 +56,7 @@ struct MealTypeCardsView: View {
                 }
             } header: {
                 Text(title)
-                    .font(Theme.Font.caption)
-                    .fontWeight(.semibold)
+                    .font(Theme.Font.badge)
                     .foregroundColor(Theme.textSecondary)
                     .textCase(nil)
             }

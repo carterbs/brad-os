@@ -22,7 +22,6 @@ struct MeditationCompleteView: View {
 
             Text(session.completedFully ? "Well Done!" : "Session Ended")
                 .font(Theme.Font.largeTitle)
-                .fontWeight(.bold)
                 .foregroundColor(Theme.textPrimary)
 
             Text(meditationTitle)
@@ -43,7 +42,7 @@ struct MeditationCompleteView: View {
                 StatRow(label: "Actual Duration", value: session.formattedActualDuration)
                 StatRow(label: "Completed", value: session.completedFully ? "Yes" : "Ended Early")
             }
-            .daymarkSection()
+            .stereoSection()
 
             // Sync Status
             syncStatusView

@@ -101,7 +101,7 @@ struct RecoveryDetailView: View {
                 color: Theme.interactiveSecondary
             )
         }
-        .daymarkSection(padding: Theme.Spacing.space4)
+        .stereoSection(padding: Theme.Spacing.space4)
     }
 
     private func scoreComponent(label: String, weight: String, icon: String, color: Color) -> some View {
@@ -197,7 +197,7 @@ struct RecoveryDetailView: View {
             }
             .buttonStyle(.plain)
         }
-        .daymarkListGroup()
+        .stereoListGroup()
     }
 
     struct MetricDetailConfig {

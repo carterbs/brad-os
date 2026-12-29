@@ -89,7 +89,7 @@ struct TodayFocusView: View {
             onMealTap: { selectedMeal = $0 }
         )
         .frame(maxWidth: .infinity, alignment: .leading)
-        .daymarkSection()
+        .stereoSection()
         .animation(.easeInOut(duration: 0.25), value: selectedDayIndex)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("meal-plan-focused-day")
@@ -146,8 +146,7 @@ struct TodayFocusView: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(dayNames[dayIndex])
-                    .font(Theme.Font.caption)
-                    .fontWeight(.semibold)
+                    .font(Theme.Font.badge)
                     .foregroundColor(isSelected ? Theme.mealPlan : Theme.textPrimary)
                 if marksToday {
                     Circle()

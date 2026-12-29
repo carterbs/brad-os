@@ -50,7 +50,7 @@ struct TextToSpeechView: View {
                 }
             }
             .stereoField()
-            .daymarkSection()
+            .stereoSection()
         }
     }
 
@@ -125,7 +125,7 @@ struct TextToSpeechView: View {
                 Spacer()
             }
             .padding(Theme.Spacing.space4)
-            .daymarkSection()
+            .stereoSection()
         }
     }
 
@@ -171,7 +171,6 @@ struct TextToSpeechView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Audio Session State")
                         .font(Theme.Font.caption)
-                        .fontWeight(.medium)
                         .foregroundColor(Theme.textSecondary)
 
                     HStack(spacing: Theme.Spacing.space2) {
@@ -209,7 +208,6 @@ struct TextToSpeechView: View {
                     HStack {
                         Text("Event Log")
                             .font(Theme.Font.caption)
-                            .fontWeight(.medium)
                             .foregroundColor(Theme.textSecondary)
                         Spacer()
                         if !duckingHarness.events.isEmpty {
@@ -240,7 +238,7 @@ struct TextToSpeechView: View {
                 }
             }
             .padding(Theme.Spacing.space3)
-            .daymarkSection()
+            .stereoSection()
         }
     }
     #endif

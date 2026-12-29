@@ -24,7 +24,7 @@ extension HealthSyncView {
 
                 historyStatusContent
             }
-            .daymarkSection()
+            .stereoSection()
         }
     }
 
@@ -105,7 +105,7 @@ extension HealthSyncView {
                     previewGroupRow(group)
                 }
             }
-            .daymarkListGroup()
+            .stereoListGroup()
         }
     }
 
@@ -114,7 +114,6 @@ extension HealthSyncView {
             HStack {
                 Text(group.group.title)
                     .font(Theme.Font.subheadline)
-                    .fontWeight(.medium)
                     .foregroundColor(Theme.textPrimary)
                 Spacer()
                 Text(availabilityLabel(group.availability))
@@ -147,7 +146,6 @@ extension HealthSyncView {
                     .foregroundColor(isStale ? Theme.warning : Theme.success)
                 Text(statusHeadline(isStale: isStale))
                     .font(Theme.Font.subheadline)
-                    .fontWeight(.medium)
                     .foregroundColor(Theme.textPrimary)
                 Spacer()
             }
@@ -236,7 +234,7 @@ extension HealthSyncView {
                 groupStatusRow(group)
             }
         }
-        .daymarkListGroup()
+        .stereoListGroup()
     }
 
     func groupStatusRow(_ group: HealthHistoryGroup) -> some View {

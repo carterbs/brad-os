@@ -92,7 +92,6 @@ struct StretchActiveView: View {
 
             Text(stretch.name)
                 .font(Theme.Font.title2)
-                .fontWeight(.bold)
                 .foregroundColor(Theme.textPrimary)
                 .multilineTextAlignment(.center)
 

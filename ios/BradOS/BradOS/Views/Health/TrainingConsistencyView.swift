@@ -89,7 +89,9 @@ struct TrainingConsistencyView: View {
             VStack(alignment: .leading, spacing: 0) {
                 Text("CURRENT STREAK").font(Theme.Font.badge).tracking(1)
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text("\(data.current)").font(Theme.Font.score)
+                    Text("\(data.current)")
+                        .font(Theme.Font.title)
+                        .monospacedDigit()
                     Text(data.current == 1 ? "session" : "sessions").font(Theme.Font.subheadline)
                 }
             }

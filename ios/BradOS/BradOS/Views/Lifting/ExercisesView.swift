@@ -59,7 +59,6 @@ struct ExercisesView: View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space2) {
             Text("Add Exercise")
                 .font(Theme.Font.subheadline)
-                .fontWeight(.medium)
                 .foregroundColor(Theme.textPrimary)
 
             // Name field
@@ -100,7 +99,6 @@ struct ExercisesView: View {
                             Text(viewModel.isCreating ? "Adding..." : "Add Exercise")
                         }
                         .font(Theme.Font.subheadline)
-                        .fontWeight(.medium)
                     }
                 )
                 .buttonStyle(PrimaryButtonStyle())
@@ -125,7 +123,7 @@ struct ExercisesView: View {
                     .foregroundColor(Theme.destructive)
             }
         }
-        .daymarkSection()
+        .stereoSection()
     }
 
     // MARK: - Empty State
@@ -232,7 +230,7 @@ struct ExerciseRow: View {
                     .font(.system(.caption))
                     .foregroundColor(Theme.textSecondary)
             }
-            .daymarkSection()
+            .stereoSection()
         }
         .buttonStyle(PlainButtonStyle())
         .alert("Delete Exercise?", isPresented: $showingDeleteAlert) {

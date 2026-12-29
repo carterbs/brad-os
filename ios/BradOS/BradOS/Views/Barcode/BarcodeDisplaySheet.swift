@@ -64,7 +64,6 @@ struct BarcodeDisplaySheet: View {
                 // Label on colored background
                 Text(barcode.label)
                     .font(Theme.Font.title2)
-                    .fontWeight(.bold)
                     .foregroundColor(Theme.textOnAccent)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, Theme.Spacing.space6)

@@ -32,7 +32,7 @@ extension RecoveryDetailView {
 
             sleepBar
         }
-        .daymarkSection()
+        .stereoSection()
     }
 
     func sleepStat(value: String, unit: String, label: String) -> some View {
@@ -113,7 +113,7 @@ extension RecoveryDetailView {
                 .foregroundColor(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .daymarkSection()
+        .stereoSection()
     }
 
     // MARK: - Helpers

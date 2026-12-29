@@ -109,7 +109,7 @@ struct TrainingDayDetail: View {
             }
         }
         .foregroundStyle(Theme.textPrimary)
-        .daymarkSection()
+        .stereoSection()
         .background(Theme.Background.surface)
         .accessibilityIdentifier("training.dayDetail")
     }

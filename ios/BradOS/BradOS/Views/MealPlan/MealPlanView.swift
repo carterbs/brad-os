@@ -314,7 +314,6 @@ struct MealPlanView: View {
                 .foregroundColor(Theme.info)
             Text("Finalized")
                 .font(Theme.Font.caption)
-                .fontWeight(.medium)
                 .foregroundColor(Theme.textPrimary)
         }
         .padding(.horizontal, Theme.Spacing.space2)

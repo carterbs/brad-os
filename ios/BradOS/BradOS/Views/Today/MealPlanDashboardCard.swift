@@ -151,7 +151,7 @@ struct MealPlanDashboardCard: View {
                 .foregroundColor(Theme.textTertiary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .daymarkSection()
+        .stereoSection()
     }
 
     // MARK: - Meal Content
@@ -195,7 +195,7 @@ struct MealPlanDashboardCard: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .daymarkSection()
+        .stereoSection()
     }
 
     // MARK: - Prep Ahead Section

@@ -4,7 +4,20 @@ A personal operating system for tracking wellness and fitness. Built as a learni
 
 ## Design
 
-The iPhone app uses the Stereo light visual system: a cool flat canvas, restrained inset surfaces, Avenir Next typography, text-only navigation, and a small orange selection marker. See the [Stereo visual system](docs/design/stereo.md) and [design tokens](docs/design/stereo.tokens.json). The [screenshot capture guide](docs/guides/ios-screenshot-capture.md) covers repeatable native captures once simulator QA is run.
+The iPhone app uses the Stereo light visual system with a cool flat canvas, restrained inset surfaces, Avenir Next typography, text-only navigation, and a small orange selection marker. See the [Stereo visual system](docs/design/stereo.md) and [design tokens](docs/design/stereo.tokens.json).
+
+<p align="center">
+  <img src="docs/screenshots/stereo/today.png" width="30%" alt="Today with a synthetic workout and Recovery unavailable" />
+  <img src="docs/screenshots/stereo/health.png" width="30%" alt="Health activities and metrics" />
+  <img src="docs/screenshots/stereo/meals.png" width="30%" alt="Editable Dinner meal plan" />
+</p>
+<p align="center">
+  <img src="docs/screenshots/stereo/profile.png" width="30%" alt="Profile" />
+  <img src="docs/screenshots/stereo/lifting.png" width="30%" alt="Editable Bench Press sets in a synthetic lifting workout" />
+  <img src="docs/screenshots/stereo/rest.png" width="30%" alt="Expanded rest countdown" />
+</p>
+
+Captured in the iOS Simulator with synthetic data. See the [screenshot capture guide](docs/guides/ios-screenshot-capture.md) for repeatable setup.
 
 ## Features
 

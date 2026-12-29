@@ -62,7 +62,7 @@ struct RecipeServingPreviewView: View {
                         .foregroundColor(Theme.textSecondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(Theme.Spacing.space4)
-                        .daymarkSection()
+                        .stereoSection()
                 } else {
                     VStack(alignment: .leading, spacing: Theme.Spacing.space3) {
                         Text("Ingredients")
@@ -78,7 +78,7 @@ struct RecipeServingPreviewView: View {
                         }
                     }
                     .padding(Theme.Spacing.space4)
-                    .daymarkSection()
+                    .stereoSection()
                 }
             }
             .padding(Theme.Spacing.space4)
@@ -112,7 +112,7 @@ struct RecipeServingPreviewView: View {
             .accessibilityIdentifier("recipePreviewServings")
         }
         .padding(Theme.Spacing.space4)
-        .daymarkSection()
+        .stereoSection()
     }
 
     private func ingredientRow(_ recipeIngredient: RecipeIngredient) -> some View {

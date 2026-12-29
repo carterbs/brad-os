@@ -90,7 +90,7 @@ struct StretchSessionDetailView: View {
                 }
             }
         }
-        .daymarkSection()
+        .stereoSection()
     }
 
     @ViewBuilder
@@ -105,7 +105,7 @@ struct StretchSessionDetailView: View {
                 stretchRow(stretch)
             }
         }
-        .daymarkSection()
+        .stereoSection()
     }
 
     @ViewBuilder
@@ -131,7 +131,6 @@ struct StretchSessionDetailView: View {
             completionIndicator(for: stretch)
         }
         .padding(.vertical, 4)
-        .opacity(stretch.skippedSegments == 2 ? 0.6 : 1.0)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(stretchAccessibilityLabel(for: stretch))
     }

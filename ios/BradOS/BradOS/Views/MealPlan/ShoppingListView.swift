@@ -49,8 +49,7 @@ struct ShoppingListView: View {
             // Section header
             HStack {
                 Text(section.name)
-                    .font(Theme.Font.subheadline)
-                    .fontWeight(.bold)
+                    .font(Theme.Font.headline)
                     .foregroundColor(Theme.textPrimary)
 
                 Spacer()
@@ -80,7 +79,7 @@ struct ShoppingListView: View {
                     .padding(.leading, Theme.Spacing.space1)
             }
         }
-        .daymarkSection(padding: Theme.Spacing.space4)
+        .stereoSection(padding: Theme.Spacing.space4)
     }
 
     // MARK: - Save to Grocery List Button
@@ -115,8 +114,7 @@ struct SaveToGroceryListButton: View {
                         Text("Save to Grocery List")
                     }
                 }
-                .font(Theme.Font.subheadline)
-                .fontWeight(.semibold)
+                .font(Theme.Font.headline)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, Theme.Spacing.space2)
             })

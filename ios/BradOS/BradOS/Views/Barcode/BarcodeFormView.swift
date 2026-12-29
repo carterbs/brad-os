@@ -71,7 +71,6 @@ struct BarcodeFormView: View {
                         Task { await save() }
                     }
                     .foregroundColor(isFormValid ? Theme.interactivePrimary : Theme.textDisabled)
-                    .fontWeight(.semibold)
                     .disabled(!isFormValid || viewModel.isSaving)
                 }
             }
@@ -136,7 +135,7 @@ struct BarcodeFormView: View {
                     .padding(.horizontal, Theme.Spacing.space4)
                     .padding(.bottom, Theme.Spacing.space4)
             }
-            .daymarkSection(padding: 0)
+            .stereoSection(padding: 0)
         }
     }
 
@@ -149,7 +148,6 @@ struct BarcodeFormView: View {
             VStack(alignment: .leading, spacing: Theme.Spacing.space2) {
                 Text("Label")
                     .font(Theme.Font.subheadline)
-                    .fontWeight(.medium)
                     .foregroundColor(Theme.textPrimary)
                 TextField("e.g. Gym, Library", text: $label)
                     .modifier(StereoFieldModifier())
@@ -159,7 +157,6 @@ struct BarcodeFormView: View {
             VStack(alignment: .leading, spacing: Theme.Spacing.space2) {
                 Text("Barcode Value")
                     .font(Theme.Font.subheadline)
-                    .fontWeight(.medium)
                     .foregroundColor(Theme.textPrimary)
                 TextField("e.g. 657701658", text: $value)
                     .modifier(StereoFieldModifier())
@@ -181,7 +178,6 @@ struct BarcodeFormView: View {
             VStack(alignment: .leading, spacing: Theme.Spacing.space2) {
                 Text("Barcode Type")
                     .font(Theme.Font.subheadline)
-                    .fontWeight(.medium)
                     .foregroundColor(Theme.textPrimary)
 
                 HStack(spacing: Theme.Spacing.space2) {
@@ -190,7 +186,6 @@ struct BarcodeFormView: View {
                         Button(action: { barcodeType = type }, label: {
                             Text(type.displayName)
                                 .font(Theme.Font.caption)
-                                .fontWeight(.medium)
                                 .foregroundColor(isSelected ? Theme.textOnAccent : Theme.textSecondary)
                                 .padding(.horizontal, Theme.Spacing.space4)
                                 .padding(.vertical, Theme.Spacing.space2)
@@ -218,7 +213,6 @@ struct BarcodeFormView: View {
             VStack(alignment: .leading, spacing: Theme.Spacing.space2) {
                 Text("Color")
                     .font(Theme.Font.subheadline)
-                    .fontWeight(.medium)
                     .foregroundColor(Theme.textPrimary)
 
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: Theme.Spacing.space2) {

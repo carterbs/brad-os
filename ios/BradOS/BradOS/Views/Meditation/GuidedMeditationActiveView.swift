@@ -68,7 +68,6 @@ struct GuidedMeditationActiveView: View {
             VStack(spacing: Theme.Spacing.space2) {
                 Text(phaseDisplayName)
                     .font(Theme.Font.title2)
-                    .fontWeight(.medium)
                     .foregroundColor(Theme.meditation)
 
                 if !pipeline.isPlaying {
@@ -82,7 +81,6 @@ struct GuidedMeditationActiveView: View {
             VStack(spacing: Theme.Spacing.space2) {
                 Text(script.title)
                     .font(Theme.Font.subheadline)
-                    .fontWeight(.medium)
                     .foregroundColor(Theme.textPrimary)
                 Text(script.subtitle)
                     .font(Theme.Font.caption)

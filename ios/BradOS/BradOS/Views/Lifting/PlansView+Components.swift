@@ -16,7 +16,6 @@ struct PlanDayCard: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(day.name)
                             .font(Theme.Font.subheadline)
-                            .fontWeight(.medium)
                             .foregroundColor(Theme.textPrimary)
 
                         Text(day.dayOfWeekName)
@@ -84,7 +83,7 @@ struct PlanDayCard: View {
                 .accessibilityIdentifier("plan-day-order-button-\(day.id)")
             }
         }
-        .daymarkListGroup()
+        .stereoListGroup()
     }
 }
 
@@ -150,7 +149,6 @@ struct CreatePlanSheet: View {
                         Button("Create") {
                             Task { await createPlan() }
                         }
-                        .fontWeight(.semibold)
                         .disabled(planName.isEmpty)
                     }
                 }

@@ -63,7 +63,6 @@ struct GuidedMeditationBrowserView: View {
                 VStack(spacing: Theme.Spacing.space2) {
                     Text("Reactivity Series")
                         .font(Theme.Font.title2)
-                        .fontWeight(.bold)
                         .foregroundColor(Theme.textPrimary)
                     Text("14 guided meditations for parents")
                         .font(Theme.Font.subheadline)
@@ -72,7 +71,6 @@ struct GuidedMeditationBrowserView: View {
                     if !completedScriptIds.isEmpty {
                         Text("\(completedScriptIds.count)/\(service.scripts.count) completed")
                             .font(Theme.Font.caption)
-                            .fontWeight(.medium)
                             .foregroundColor(Theme.meditation)
                             .padding(.top, 2)
                     }
@@ -96,7 +94,6 @@ struct GuidedMeditationBrowserView: View {
                                     } else {
                             Text("\(index + 1)")
                                 .font(Theme.Font.section)
-                                .fontWeight(.bold)
                                 .foregroundColor(Theme.meditation)
                                             .frame(width: 32)
                                     }
@@ -105,7 +102,6 @@ struct GuidedMeditationBrowserView: View {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(script.title)
                                             .font(Theme.Font.subheadline)
-                                            .fontWeight(.medium)
                                             .foregroundColor(Theme.textPrimary)
                                             .lineLimit(1)
                                         Text(script.subtitle)
@@ -119,7 +115,6 @@ struct GuidedMeditationBrowserView: View {
                                     // Duration badge
                                     Text(script.formattedDuration)
                                         .font(Theme.Font.caption)
-                                        .fontWeight(.medium)
                                         .foregroundColor(Theme.textSecondary)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
@@ -130,7 +125,7 @@ struct GuidedMeditationBrowserView: View {
                                         .font(.system(.caption))
                                         .foregroundColor(Theme.textSecondary)
                                 }
-                                .daymarkSection()
+                                .stereoSection()
                             })
                             .buttonStyle(PlainButtonStyle())
                         }

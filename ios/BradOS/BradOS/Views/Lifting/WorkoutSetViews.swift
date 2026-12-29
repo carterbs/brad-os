@@ -111,7 +111,7 @@ struct ExerciseCard: View {
                 }
             }
         }
-        .daymarkSection(padding: Theme.Spacing.space4)
+        .stereoSection(padding: Theme.Spacing.space4)
         .sheet(isPresented: $showingComparisonSheet) {
             PreviousExerciseSessionSheet(
                 exercise: exercise,

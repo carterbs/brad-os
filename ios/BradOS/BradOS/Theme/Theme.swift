@@ -176,7 +176,7 @@ struct Theme {
     static func configureAppearance() {
         let titleFont = scaledFont("AvenirNext-DemiBold", size: 17, relativeTo: .headline)
         let largeTitleFont = scaledFont("AvenirNext-Bold", size: 34, relativeTo: .largeTitle)
-        let actionFont = scaledFont("AvenirNext-Medium", size: 17, relativeTo: .headline)
+        let actionFont = scaledFont("AvenirNext-DemiBold", size: 17, relativeTo: .headline)
         let appearance = UINavigationBarAppearance()
 
         appearance.configureWithOpaqueBackground()
@@ -220,64 +220,7 @@ struct Theme {
     }
 }
 
-// MARK: - Compatibility Surface Level
-
-enum GlassLevel {
-    case card
-    case elevated
-    case chrome
-    case overlay
-
-    var fillColor: Color {
-        switch self {
-        case .chrome: return Theme.Background.deep
-        case .card, .elevated, .overlay: return Theme.Background.surface
-        }
-    }
-
-    var strokeColor: Color {
-        switch self {
-        case .card: return Theme.strokeSubtle
-        case .elevated, .chrome, .overlay: return Theme.strokeMedium
-        }
-    }
-
-    var defaultRadius: CGFloat {
-        switch self {
-        case .card, .elevated: return Theme.CornerRadius.lg
-        case .chrome: return Theme.CornerRadius.xxl
-        case .overlay: return Theme.CornerRadius.xl
-        }
-    }
-}
-
 // MARK: - Shared Surface Modifiers
-
-struct GlassCardModifier: ViewModifier {
-    let level: GlassLevel
-    let radius: CGFloat?
-    let padding: CGFloat?
-
-    init(level: GlassLevel = .card, radius: CGFloat? = nil, padding: CGFloat? = nil) {
-        self.level = level
-        self.radius = radius
-        self.padding = padding
-    }
-
-    private var cornerRadius: CGFloat { radius ?? level.defaultRadius }
-    private var cardPadding: CGFloat { padding ?? Theme.Spacing.space4 }
-
-    func body(content: Content) -> some View {
-        content
-            .padding(cardPadding)
-            .background(level.fillColor)
-            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .stroke(level.strokeColor, lineWidth: 1)
-            )
-    }
-}
 
 struct StereoPanelModifier: ViewModifier {
     let padding: CGFloat
@@ -407,18 +350,6 @@ struct DestructiveButtonStyle: ButtonStyle {
     }
 }
 
-struct GlassPrimaryButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        PrimaryButtonStyle().makeBody(configuration: configuration)
-    }
-}
-
-struct GlassSecondaryButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        SecondaryButtonStyle().makeBody(configuration: configuration)
-    }
-}
-
 struct StereoCircleButtonStyle: ButtonStyle {
     let size: CGFloat
 
@@ -456,25 +387,18 @@ struct StereoPrimaryCircleButtonStyle: ButtonStyle {
     }
 }
 
-typealias GlassCircleButtonStyle = StereoCircleButtonStyle
-typealias GlassPrimaryCircleButtonStyle = StereoPrimaryCircleButtonStyle
-
 // MARK: - View Extensions
 
 extension View {
-    func glassCard(_ level: GlassLevel = .card, radius: CGFloat? = nil, padding: CGFloat? = nil) -> some View {
-        modifier(GlassCardModifier(level: level, radius: radius, padding: padding))
-    }
-
     func stereoPanel(padding: CGFloat = Theme.Spacing.space5) -> some View {
         modifier(StereoPanelModifier(padding: padding))
     }
 
-    func daymarkSection(padding: CGFloat = Theme.Spacing.space5) -> some View {
+    func stereoSection(padding: CGFloat = Theme.Spacing.space5) -> some View {
         modifier(StereoSectionModifier(padding: padding))
     }
 
-    func daymarkListGroup() -> some View {
+    func stereoListGroup() -> some View {
         modifier(StereoListGroupModifier())
     }
 

@@ -15,12 +15,12 @@ extension HealthView {
                     .foregroundColor(Theme.textSecondary)
                     .padding(Theme.Spacing.space4)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .daymarkListGroup()
+                    .stereoListGroup()
             } else if healthHistoryViewModel.isLoading && healthHistoryViewModel.dailyMovement.isEmpty {
                 VStack(spacing: 0) {
                     RecentActivityRowPlaceholder()
                 }
-                .daymarkListGroup()
+                .stereoListGroup()
             } else {
                 let recent = healthHistoryViewModel.recentMovementDays(count: 7)
                 VStack(alignment: .leading, spacing: Theme.Spacing.space3) {
@@ -35,7 +35,7 @@ extension HealthView {
                             movementRow(entry)
                         }
                     }
-                    .daymarkListGroup()
+                    .stereoListGroup()
                     NavigationLink(destination: DailyMovementHistoryView()) {
                         HStack {
                             Text("View 30-day movement")
@@ -64,7 +64,6 @@ extension HealthView {
             VStack(alignment: .leading, spacing: 2) {
                 Text(movementDayLabel(entry.date))
                     .font(Theme.Font.subheadline)
-                    .fontWeight(.medium)
                     .foregroundColor(Theme.textPrimary)
                 if let record = entry.record {
                     Text("Steps: \(record.steps.map { String($0) } ?? "—") · Walked: \(record.walkingMinutes.map { String(format: "%.1f min", $0) } ?? "—")")
@@ -125,8 +124,7 @@ extension HealthView {
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(weekRangeLabel)
-                            .font(Theme.Font.subheadline)
-                            .fontWeight(.semibold)
+                            .font(Theme.Font.headline)
                             .foregroundColor(Theme.textPrimary)
                         Text("Total recorded duration: \(formattedDuration(totalDuration))")
                             .font(Theme.Font.caption)
@@ -154,7 +152,7 @@ extension HealthView {
                         .padding(Theme.Spacing.space4)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .frame(minHeight: Theme.Dimensions.listRowMinHeight)
-                        .daymarkListGroup()
+                        .stereoListGroup()
                 } else {
                     VStack(spacing: 0) {
                         ForEach(Array(weekActivities.enumerated()), id: \.offset) { index, activity in
@@ -164,7 +162,7 @@ extension HealthView {
                             reconciledActivityRow(activity)
                         }
                     }
-                    .daymarkListGroup()
+                    .stereoListGroup()
                 }
             }
         }
@@ -190,7 +188,6 @@ extension HealthView {
                 HStack(spacing: Theme.Spacing.space2) {
                     Text(activity.title)
                         .font(Theme.Font.subheadline)
-                        .fontWeight(.medium)
                         .foregroundColor(Theme.textPrimary)
                     if activity.isMatched {
                         Text("Matched")

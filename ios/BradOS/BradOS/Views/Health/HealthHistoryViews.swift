@@ -19,7 +19,7 @@ struct DailyMovementHistoryView: View {
                         .font(Theme.Font.caption)
                         .foregroundColor(Theme.textSecondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .daymarkSection()
+                        .stereoSection()
                 }
                 if viewModel.isLoading && viewModel.dailyMovement.isEmpty {
                     ProgressView().tint(Theme.textSecondary)
@@ -49,7 +49,7 @@ struct DailyMovementHistoryView: View {
                 .foregroundColor(Theme.textSecondary)
             Spacer()
         }
-        .daymarkSection()
+        .stereoSection()
     }
 
     private var movementChart: some View {
@@ -67,7 +67,7 @@ struct DailyMovementHistoryView: View {
                     .foregroundColor(Theme.textSecondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .frame(minHeight: Theme.Dimensions.listRowMinHeight)
-                    .daymarkListGroup()
+                    .stereoListGroup()
             } else {
                 Chart {
                     ForEach(Array(points.enumerated()), id: \.offset) { _, point in
@@ -80,7 +80,7 @@ struct DailyMovementHistoryView: View {
                     }
                 }
                 .frame(height: 180)
-                .daymarkSection()
+                .stereoSection()
             }
         }
     }
@@ -120,7 +120,7 @@ struct DailyMovementHistoryView: View {
                     .frame(minHeight: Theme.Dimensions.listRowMinHeight)
                 }
             }
-            .daymarkListGroup()
+            .stereoListGroup()
         }
     }
 

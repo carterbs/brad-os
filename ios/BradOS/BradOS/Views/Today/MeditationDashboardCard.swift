@@ -33,7 +33,7 @@ struct MeditationDashboardCard: View {
                 .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
         }
-        .daymarkSection()
+        .stereoSection()
     }
 
     // MARK: - Meditation Content
@@ -75,7 +75,7 @@ struct MeditationDashboardCard: View {
                 actionLink
             }
         }
-        .daymarkSection()
+        .stereoSection()
     }
 
     // MARK: - Card Header

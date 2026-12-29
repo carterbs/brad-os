@@ -64,10 +64,10 @@ ios/BradOS/BradOS/Views/History/HistoryView.swift
 - `FilterChip(title:, color:, isSelected:, action:)` — range picker chip. The `color` param defaults to `Theme.interactivePrimary`; pass a custom color for non-default accents.
 
 ```
-ios/BradOS/BradOS/Components/GlassCard.swift
+ios/BradOS/BradOS/Theme/Theme.swift
 ```
 
-- `.glassCard()` / `.glassCard(.card, padding: 0)` view modifier
+- `stereoSection`, `stereoListGroup`, and `stereoPanel` view modifiers
 
 ## Step 1: Create the ViewModel
 
@@ -240,7 +240,7 @@ private var loadingState: some View {
 - `SectionHeader(title: "Current {Metric}")` or `"Last Night"` for sleep-like metrics
 - HStack with SF Symbol icon, large value (`Theme.Font.title`, `.monospacedDigit()`), unit label
 - Empty state with dimmed icon + "No {metric} data"
-- Wrapped in `.glassCard(.card, padding: 0)`
+- Value row uses `.stereoListGroup()`
 
 #### Trend Chart
 
@@ -258,7 +258,7 @@ private var loadingState: some View {
   - `.frame(height: 200)`
 - Drag gesture overlay for selection (clear rectangle, DragGesture, `chart.value(atX:)`)
 - Legend: Daily dot + 7-Day Avg line
-- Entire chart section wrapped in `.glassCard()`
+- Entire chart section wrapped in `.stereoSection()`
 
 #### Nearest Point Helper
 
@@ -284,7 +284,7 @@ private func nearestPoint(to date: Date) -> HealthMetricChartPoint? {
 
 Add these only when the metric has richer data:
 
-- **Stage/component breakdown** (like Sleep's deep/core/REM) — list of rows with colored icons, labels, and 7-day average values in a `.glassCard(.card, padding: 0)` with dividers
+- **Stage/component breakdown** (like Sleep's deep/core/REM) — list of rows with colored icons, labels, and 7-day average values in a `.stereoListGroup()` with dividers
 - **Summary stats card** — average values over 7 days
 
 ## Step 3: Wire Up Navigation

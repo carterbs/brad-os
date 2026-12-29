@@ -112,7 +112,7 @@ struct WorkoutDashboardCard: View {
                 .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
         }
-        .daymarkSection()
+        .stereoSection()
     }
 
     // MARK: - No Workout State
@@ -125,7 +125,7 @@ struct WorkoutDashboardCard: View {
                 .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
         }
-        .daymarkSection()
+        .stereoSection()
     }
 
     // MARK: - Workout Content
@@ -166,7 +166,7 @@ struct WorkoutDashboardCard: View {
             // Action link
             actionLink(for: workout.status)
         }
-        .daymarkSection()
+        .stereoSection()
     }
 
     // MARK: - Card Header

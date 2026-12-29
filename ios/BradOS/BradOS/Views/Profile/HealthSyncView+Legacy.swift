@@ -54,7 +54,7 @@ extension HealthSyncView {
                 }
             }
         }
-        .daymarkSection()
+        .stereoSection()
     }
 
     // MARK: - Sync Buttons
@@ -122,7 +122,7 @@ extension HealthSyncView {
                     type: .sleep
                 )
             }
-            .daymarkListGroup()
+            .stereoListGroup()
         }
     }
 
@@ -201,7 +201,7 @@ extension HealthSyncView {
                 }
                 .buttonStyle(.plain)
             }
-            .daymarkListGroup()
+            .stereoListGroup()
         }
     }
 

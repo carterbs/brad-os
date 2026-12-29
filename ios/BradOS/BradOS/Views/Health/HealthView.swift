@@ -73,7 +73,7 @@ struct HealthView: View {
                     appState.isShowingMeditation = true
                 }
             }
-            .daymarkListGroup()
+            .stereoListGroup()
         }
     }
 
@@ -96,7 +96,7 @@ struct HealthView: View {
                         RecentActivityRowPlaceholder()
                     }
                 }
-                .daymarkListGroup()
+                .stereoListGroup()
             } else {
                 let activities = viewModel.recentActivities(limit: 3)
                 if activities.isEmpty {
@@ -106,7 +106,7 @@ struct HealthView: View {
                         .padding(Theme.Spacing.space4)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .frame(minHeight: Theme.Dimensions.listRowMinHeight)
-                        .daymarkListGroup()
+                        .stereoListGroup()
                 } else {
                     VStack(spacing: 0) {
                         ForEach(activities.indices, id: \.self) { index in
@@ -116,7 +116,7 @@ struct HealthView: View {
                             RecentActivityRow(activity: activities[index])
                         }
                     }
-                    .daymarkListGroup()
+                    .stereoListGroup()
                 }
             }
         }
@@ -259,7 +259,7 @@ struct HealthView: View {
                 .contentShape(Rectangle())
                 .buttonStyle(.plain)
             }
-            .daymarkListGroup()
+            .stereoListGroup()
         }
     }
 
@@ -342,8 +342,7 @@ struct RecentActivityRow: View {
     private var activityDetails: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space1) {
             Text(activityTitle)
-                .font(Theme.Font.headline)
-                .fontWeight(.medium)
+                .font(Theme.Font.entry)
                 .foregroundColor(Theme.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
 

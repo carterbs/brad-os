@@ -20,7 +20,6 @@ struct GuidedMeditationPreparingView: View {
 
             Text(script.title)
                 .font(Theme.Font.title2)
-                .fontWeight(.bold)
                 .foregroundColor(Theme.textPrimary)
                 .multilineTextAlignment(.center)
 

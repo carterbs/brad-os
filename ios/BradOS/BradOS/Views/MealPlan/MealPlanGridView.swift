@@ -37,7 +37,6 @@ private struct DayCard: View {
             // Day header
             Text(dayName)
                 .font(Theme.Font.headline)
-                .fontWeight(.semibold)
                 .foregroundColor(Theme.interactivePrimary)
                 .padding(.horizontal, Theme.Spacing.space4)
                 .padding(.top, Theme.Spacing.space2)
@@ -56,7 +55,7 @@ private struct DayCard: View {
                 }
             }
         }
-        .daymarkListGroup()
+        .stereoListGroup()
     }
 }
 

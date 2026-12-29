@@ -33,7 +33,7 @@ struct StretchDashboardCard: View {
                 .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
         }
-        .daymarkSection()
+        .stereoSection()
     }
 
     // MARK: - Stretch Content
@@ -56,7 +56,7 @@ struct StretchDashboardCard: View {
                 actionLink
             }
         }
-        .daymarkSection()
+        .stereoSection()
     }
 
     // MARK: - Card Header

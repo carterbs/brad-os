@@ -154,7 +154,7 @@ struct HistoryView: View {
                 .contentShape(Rectangle())
                 .buttonStyle(.plain)
             }
-            .daymarkListGroup()
+            .stereoListGroup()
         }
     }
 
@@ -203,7 +203,7 @@ struct HistoryView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .daymarkSection()
+        .stereoSection()
     }
 }
 

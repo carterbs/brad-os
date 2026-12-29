@@ -35,7 +35,7 @@ extension StravaConnectionView {
                 .padding(Theme.Spacing.space4)
                 .frame(minHeight: Theme.Dimensions.listRowMinHeight)
             }
-            .daymarkListGroup()
+            .stereoListGroup()
         }
     }
 
@@ -196,7 +196,7 @@ extension StravaConnectionView {
                     .padding(Theme.Spacing.space4)
                 }
             }
-            .daymarkListGroup()
+            .stereoListGroup()
         }
     }
 
@@ -281,7 +281,7 @@ extension StravaConnectionView {
                 }
             }
             .padding(Theme.Spacing.space6)
-            .daymarkSection()
+            .stereoSection()
         }
     }
 
@@ -316,7 +316,7 @@ extension StravaConnectionView {
                     text: "Ride duration and date"
                 )
             }
-            .daymarkListGroup()
+            .stereoListGroup()
         }
     }
 }

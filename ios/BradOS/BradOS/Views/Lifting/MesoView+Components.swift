@@ -32,8 +32,7 @@ struct WeekCard: View {
     private var weekHeader: some View {
         HStack {
             Text(week.isDeload ? "Deload Week" : "Week \(week.weekNumber)")
-                .font(Theme.Font.subheadline)
-                .fontWeight(.semibold)
+                .font(Theme.Font.headline)
                 .foregroundColor(
                     isActiveWeek ? Theme.interactivePrimary : Theme.textPrimary
                 )
@@ -50,7 +49,6 @@ struct WeekCard: View {
             if isActiveWeek {
                 Text("Active")
                     .font(Theme.Font.badge)
-                    .fontWeight(.semibold)
                     .foregroundColor(Theme.textOnAccent)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
@@ -67,11 +65,10 @@ struct WeekCard: View {
 
     private func workoutStatusBadge(for status: WorkoutStatus) -> some View {
         Text(statusText(for: status))
-            .font(Theme.Font.caption)
-            .fontWeight(.medium)
+            .font(Theme.Font.badge)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .background(statusColor(for: status).opacity(0.2))
+            .background(statusFill(for: status))
             .foregroundColor(statusColor(for: status))
             .clipShape(
                 RoundedRectangle(
@@ -95,7 +92,11 @@ struct WeekCard: View {
 
             Text(workout.dayName)
                 .font(Theme.Font.subheadline)
-                .foregroundColor(Theme.textPrimary)
+                .foregroundColor(
+                    workout.status == .pending && !canStart
+                        ? Theme.textSecondary
+                        : Theme.textPrimary
+                )
 
             Spacer()
 
@@ -109,7 +110,6 @@ struct WeekCard: View {
         }
         .padding(.vertical, 4)
         .contentShape(Rectangle())
-        .opacity(workout.status == .pending && !canStart ? 0.5 : 1.0)
         .onTapGesture {
             if isTappable {
                 navigationPath.append(
@@ -129,7 +129,16 @@ struct WeekCard: View {
         case .completed: return Theme.success
         case .skipped: return Theme.neutral
         case .inProgress: return Theme.warning
-        case .pending: return Theme.Background.surface
+        case .pending: return Theme.info
+        }
+    }
+
+    private func statusFill(for status: WorkoutStatus) -> Color {
+        switch status {
+        case .completed: return Theme.successFill
+        case .skipped: return Theme.neutralFill
+        case .inProgress: return Theme.warningFill
+        case .pending: return Theme.infoFill
         }
     }
 
@@ -152,7 +161,6 @@ struct CompletedMesocycleCard: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(mesocycle.planName ?? "Mesocycle")
                     .font(Theme.Font.subheadline)
-                    .fontWeight(.medium)
                     .foregroundColor(Theme.textPrimary)
 
                 Text(dateRange)
@@ -181,7 +189,7 @@ struct CompletedMesocycleCard: View {
                 .monospacedDigit()
             }
         }
-        .daymarkSection(padding: Theme.Spacing.space4)
+        .stereoSection(padding: Theme.Spacing.space4)
     }
 
     private var dateRange: String {
@@ -241,7 +249,6 @@ struct NewMesocycleSheet: View {
                     Button("Start") {
                         dismiss()
                     }
-                    .fontWeight(.semibold)
                     .disabled(selectedPlan == nil)
                 }
             }

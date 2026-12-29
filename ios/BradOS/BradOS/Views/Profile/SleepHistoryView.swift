@@ -104,7 +104,7 @@ struct SleepHistoryView: View {
             }
             .padding(Theme.Spacing.space4)
             .frame(minHeight: Theme.Dimensions.listRowMinHeight)
-            .daymarkListGroup()
+            .stereoListGroup()
         }
     }
 
@@ -139,8 +139,7 @@ struct SleepHistoryView: View {
                             .font(Theme.Font.caption)
                             .foregroundStyle(Theme.textSecondary)
                         Text(String(format: "%.1f hrs", nearest.totalHours))
-                            .font(Theme.Font.caption)
-                            .fontWeight(.semibold)
+                            .font(Theme.Font.badge)
                             .monospacedDigit()
                             .foregroundStyle(Theme.interactiveSecondary)
                     }
@@ -249,7 +248,7 @@ struct SleepHistoryView: View {
                     }
                 }
             }
-            .daymarkSection()
+            .stereoSection()
         }
     }
 
@@ -315,7 +314,7 @@ struct SleepHistoryView: View {
                     )
                 }
             }
-            .daymarkListGroup()
+            .stereoListGroup()
         }
     }
 
@@ -333,8 +332,7 @@ struct SleepHistoryView: View {
             Spacer()
 
             Text(value)
-                .font(Theme.Font.subheadline)
-                .fontWeight(.semibold)
+                .font(Theme.Font.headline)
                 .monospacedDigit()
                 .foregroundStyle(Theme.textSecondary)
         }

@@ -37,8 +37,7 @@ extension WeightGoalView {
                             .font(Theme.Font.caption)
                             .foregroundStyle(Theme.textSecondary)
                         Text("\(WeightGoalView.formatWeightValue(nearest.weight)) lbs")
-                            .font(Theme.Font.caption)
-                            .fontWeight(.semibold)
+                            .font(Theme.Font.badge)
                             .monospacedDigit()
                             .foregroundStyle(Theme.interactivePrimary)
                     }
@@ -88,7 +87,6 @@ extension WeightGoalView {
                             .annotation(position: .trailing, alignment: .leading) {
                                 Text("Goal")
                                     .font(Theme.Font.caption)
-                                    .fontWeight(.medium)
                                     .foregroundStyle(Theme.success)
                             }
                     }
@@ -152,7 +150,7 @@ extension WeightGoalView {
                 // Legend
                 chartLegend
             }
-            .daymarkSection()
+            .stereoSection()
         }
     }
 
@@ -213,7 +211,7 @@ extension WeightGoalView {
                 Divider().background(Theme.divider)
                 projectionWeightRow(projected: projected)
             }
-            .daymarkListGroup()
+            .stereoListGroup()
         }
     }
 
@@ -280,7 +278,7 @@ extension WeightGoalView {
                 // On track / off track banner
                 predictionBanner(prediction)
             }
-            .daymarkListGroup()
+            .stereoListGroup()
         }
     }
 
