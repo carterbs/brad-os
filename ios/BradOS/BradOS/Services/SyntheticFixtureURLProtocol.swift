@@ -81,6 +81,9 @@ final class SyntheticFixtureStore: @unchecked Sendable {
             if let fixture = TabUXScenario.healthFixture(for: path) {
                 return try Self.encodeEnvelope(fixture)
             }
+            if path == "/recipes", ProcessInfo.processInfo.arguments.contains("-missingMealRecipe") {
+                return try Self.encodeEnvelope(Self.recipes().filter { $0.mealId != "synthetic-breakfast" })
+            }
             if path == "/mealplans/latest" || path == "/mealplans/\(Self.sessionID)" {
                 if path == "/mealplans/latest", hasServedFinalizedPlan,
                    ProcessInfo.processInfo.arguments.contains("-newerMealDraft") {

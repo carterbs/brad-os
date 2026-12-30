@@ -366,6 +366,9 @@ struct MealPlanView: View {
 
                     if viewModel.isCurrentWeekVerified { cacheStatusBanner }
                     if !viewModel.isShowingCachedData, !isViewingSavedPlan {
+                        if let warning = viewModel.shoppingListWarning {
+                            GroceryListWarning(message: warning)
+                        }
                         SaveToGroceryListButton(viewModel: viewModel)
                         newPlanButton
                     }
@@ -408,7 +411,7 @@ struct MealPlanView: View {
 
     @ViewBuilder
     private var cacheStatusBanner: some View {
-        if let snapshot = viewModel.cachedSnapshot, viewModel.isShowingCachedData || viewModel.error != nil {
+        if let snapshot = viewModel.cachedSnapshot, viewModel.isShowingCachedData || cacheDetailText != nil {
             VStack(alignment: .leading, spacing: Theme.Spacing.space1) {
                 Label(cacheStatusText(snapshot), systemImage: "clock.arrow.circlepath")
                 .font(Theme.Font.caption)
@@ -418,7 +421,6 @@ struct MealPlanView: View {
                     Text(detail)
                         .font(Theme.Font.caption)
                         .foregroundColor(Theme.textSecondary)
-                        .accessibilityLabel(viewModel.error ?? detail)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -453,11 +455,8 @@ extension MealPlanView {
     }
 
     fileprivate var cacheDetailText: String? {
-        if let error = viewModel.error {
-            return MealPlanSavedPlanCopy.cacheDetail(error: error, isOffline: viewModel.isOffline)
-        }
-        guard viewModel.isOffline else { return nil }
-        return MealPlanSavedPlanCopy.cacheDetail(error: nil, isOffline: true)
+        guard viewModel.refreshError != nil || viewModel.isOffline else { return nil }
+        return MealPlanSavedPlanCopy.cacheDetail(error: viewModel.refreshError, isOffline: viewModel.isOffline)
     }
 
     fileprivate func cacheStatusText(_ snapshot: MealPlanCacheSnapshot) -> String {

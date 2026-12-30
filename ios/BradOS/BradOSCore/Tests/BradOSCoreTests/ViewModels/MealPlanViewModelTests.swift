@@ -132,7 +132,11 @@ struct MealPlanViewModelTests {
         #expect(vm.isShowingCachedData)
         #expect(vm.cachedSnapshot?.session.id == cachedSession.id)
         #expect(vm.isLoading == false)
-        // error may be set for missing recipes (shouldFail=true prevents recipe cache loading)
+        await vm.prepareShoppingList()
+        #expect(vm.error == nil)
+        #expect(vm.shoppingListWarning == "Couldn’t load recipes or ingredients. Refresh the meal plan to try again.")
+        vm.resetForScopeChange()
+        #expect(vm.shoppingListWarning == nil)
     }
 
     @Test("cached session displays before shopping list hydration finishes")
@@ -592,7 +596,10 @@ struct MealPlanViewModelTests {
         #expect(cacheService.screenInvalidateCallCount == 0)
         #expect(vm.isShowingCachedData)
         #expect(vm.isRefreshing == false)
+        await vm.prepareShoppingList()
         #expect(vm.error == "Failed to refresh meal plan")
+        #expect(vm.refreshError == "Failed to refresh meal plan")
+        #expect(vm.shoppingListWarning != nil)
     }
 
     @Test("empty cache and failed fetch have a distinct no-saved-data state")
@@ -1068,9 +1075,39 @@ struct MealPlanViewModelTests {
         #expect(cacheService.cacheCallCount == 0)
         #expect(mockDefaults.string(forKey: "mealPlanSessionId") == "finalized-session")
     }
-    @Test("updateShoppingList sets error when meals are missing recipes")
-    @MainActor
-    func updateShoppingListSetsErrorWhenMealsMissingRecipes() async {
+
+    @Test("An incomplete grocery list with no items cannot replace existing reminders")
+    func missingRecipesPreventEmptyExport() async {
+        let mock = MockAPIClient()
+        mock.mockRecipes = []
+        let lunch = makePlanEntry(dayIndex: 0, mealType: .lunch, mealId: "lunch", mealName: "Soup")
+        let dinner = makePlanEntry(dayIndex: 0, mealType: .dinner, mealId: "dinner", mealName: "Salad")
+        let nextLunch = makePlanEntry(dayIndex: 1, mealType: .lunch, mealId: "lunch", mealName: "Soup")
+        mock.mockLatestMealPlanSession = makeSession(
+            id: "no-recipes", isFinalized: true, plan: [lunch, dinner, nextLunch], mealsSnapshot: []
+        )
+        let vm = MealPlanViewModel(
+            apiClient: mock,
+            recipeCache: RecipeCacheService(apiClient: mock),
+            remindersService: MockRemindersService(),
+            cacheService: RecordingMealPlanCacheService(),
+            userDefaults: MockUserDefaults()
+        )
+
+        await vm.forceRefresh()
+        await vm.exportToReminders()
+
+        #expect(vm.shoppingList.isEmpty)
+        #expect(vm.shoppingListWarning?.components(separatedBy: "Soup").count == 2)
+        #expect(vm.shoppingListWarning?.contains("Salad") == true)
+        #expect(!vm.canExportShoppingList)
+        #expect(vm.remindersExportResult == nil)
+        #expect(!vm.isExportingToReminders)
+        #expect(vm.error == nil)
+    }
+
+    @Test("A missing recipe leaves the verified meal plan and available groceries intact", arguments: [false, true])
+    func missingRecipeKeepsPlanVerified(finalized: Bool) async {
         let ingredients = [
             makeIngredient(id: "ingredient-1", name: "Rice", storeSection: "Pasta & Grains")
         ]
@@ -1089,7 +1126,7 @@ struct MealPlanViewModelTests {
 
         let session = makeSession(
             id: "missing-recipe-session",
-            isFinalized: false,
+            isFinalized: finalized,
             plan: plan,
             mealsSnapshot: [
                 makeMeal(id: "meal-1", name: "Rice Bowl", mealType: .breakfast),
@@ -1115,10 +1152,22 @@ struct MealPlanViewModelTests {
         await vm.loadExistingSession()
         await vm.prepareShoppingList()
 
-        #expect(vm.error?.contains("Mystery Lunch") == true)
-        #expect(vm.error?.contains("missing recipes") == true)
-        // Shopping list should still contain the items from meal-1
+        #expect(vm.error == nil)
+        #expect(!vm.isShowingCachedData)
+        #expect(vm.session == session)
+        #expect(vm.refreshError == nil)
+        #expect(vm.canExportShoppingList)
+        #expect(vm.shoppingListWarning == "No recipe for “Mystery Lunch”. Add its ingredients separately.")
         #expect(shoppingItemNames(vm.shoppingList) == ["Rice"])
+
+        mock.mockLatestMealPlanSession = makeSession(
+            id: "replacement", isFinalized: true, plan: [plan[0]], mealsSnapshot: session.mealsSnapshot
+        )
+        await vm.forceRefresh()
+        await vm.prepareShoppingList()
+        #expect(vm.session?.id == "replacement")
+        #expect(vm.shoppingListWarning == nil)
+        #expect(vm.error == nil)
     }
 }
 
