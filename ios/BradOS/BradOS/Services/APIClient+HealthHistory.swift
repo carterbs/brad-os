@@ -29,7 +29,7 @@ extension APIClient: HealthHistoryAPIProviding {
             "/health-sync/history/v1/enroll",
             body: Body(reportingTimeZone: reportingTimeZone)
         )
-        invalidateCache(matching: "/health-sync/history")
+        invalidateCache(matching: "/health-sync/history", historyAccessChanged: true)
         return result
     }
 
@@ -122,7 +122,7 @@ extension APIClient: HealthHistoryAPIProviding {
             "/health-sync/history/v1/disconnect",
             body: Body(generation: generation)
         )
-        invalidateCache(matching: "/health-sync/history")
+        invalidateCache(matching: "/health-sync/history", historyAccessChanged: true)
         return result
     }
 
@@ -132,7 +132,7 @@ extension APIClient: HealthHistoryAPIProviding {
             "/health-sync/history/v1/data",
             body: Body(generation: generation)
         )
-        invalidateCache(matching: "/health-sync/history")
+        invalidateCache(matching: "/health-sync/history", historyAccessChanged: true)
         return result
     }
 }

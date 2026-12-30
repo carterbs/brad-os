@@ -2,6 +2,30 @@ import Foundation
 
 enum HealthExplorerTrainingReducer {
     static func reduce(_ snapshot: HealthExplorerSnapshot) -> HealthTrainingData {
+        let activities = HealthHistoryReconciliation.reconcile(
+            legacy: snapshot.legacyActivities,
+            imported: snapshot.workouts,
+            timeZone: snapshot.window.timeZone
+        )
+        return reduce(snapshot, activities: activities)
+    }
+
+    static func reduceCancellable(_ snapshot: HealthExplorerSnapshot) throws -> HealthTrainingData {
+        let activities = try HealthHistoryReconciliation.reconcileCancellable(
+            legacy: snapshot.legacyActivities,
+            imported: snapshot.workouts,
+            timeZone: snapshot.window.timeZone
+        )
+        try Task.checkCancellation()
+        let data = reduce(snapshot, activities: activities)
+        try Task.checkCancellation()
+        return data
+    }
+
+    private static func reduce(
+        _ snapshot: HealthExplorerSnapshot,
+        activities: [ReconciledActivity]
+    ) -> HealthTrainingData {
         let window = snapshot.window
         let combinedEntries = combineEntries(snapshot.trainingCalendar?.entries ?? [])
         let currentEntries = combinedEntries.filter { window.current.contains(day: $0.date) }
@@ -14,7 +38,7 @@ enum HealthExplorerTrainingReducer {
             entries: currentEntries,
             window: window
         )
-        let reconciled = HealthExplorerActivityReducer.reconciledActivities(snapshot: snapshot)
+        let reconciled = HealthExplorerActivityReducer.reconciledActivities(activities, window: window)
         let merged = HealthExplorerActivityReducer.merge(
             training: trainingActivities,
             reconciled: reconciled,

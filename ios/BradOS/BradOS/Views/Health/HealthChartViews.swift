@@ -44,7 +44,75 @@ struct HealthChartReference: Equatable {
     let label: String
 }
 
-/// Shared Swift Charts surface used by compact metric tiles and detail views.
+/// Batch the decorative marks into three paths. Interactive charts still use Swift Charts.
+struct HealthTilePlot {
+    private(set) var lines = Path()
+    private(set) var primary = Path()
+    private(set) var partial = Path()
+
+    init(
+        points: [HealthChartPlotPoint],
+        style: HealthChartStyle,
+        bucket: HealthChartBucket,
+        timeZone: TimeZone,
+        domain: ClosedRange<Date>,
+        size: CGSize
+    ) {
+        let span = domain.upperBound.timeIntervalSince(domain.lowerBound)
+        guard span > 0, size.width > 0, size.height > 0,
+              let range = HealthChartPlotSeries.yDomain(for: points, includeZero: style.supportsZeroBaseline)
+        else { return }
+        let radius = sqrt((style == .bar ? 14 : style.pointSize) / .pi)
+        let inset = style == .bar ? 0 : radius
+        func horizontal(_ date: Date) -> CGFloat {
+            inset + max(0, size.width - 2 * inset) * date.timeIntervalSince(domain.lowerBound) / span
+        }
+        func vertical(_ value: Double) -> CGFloat {
+            let fraction = (range.upperBound - value) / (range.upperBound - range.lowerBound)
+            return radius + max(0, size.height - 2 * radius) * fraction
+        }
+        if style == .bar {
+            let calendar = HealthChartPlotSeries.calendar(for: bucket, timeZone: timeZone)
+            for point in points where point.isObserved {
+                guard let value = point.value,
+                      let interval = calendar.dateInterval(of: bucket.chartUnit, for: point.date) else { continue }
+                let width = horizontal(interval.end) - horizontal(interval.start)
+                let center = CGPoint(x: horizontal(interval.start) + width / 2, y: vertical(value))
+                if value == 0 {
+                    addDot(center, radius: radius, point: point)
+                } else {
+                    let rect = CGRect(
+                        x: center.x - width * 0.36, y: min(center.y, vertical(0)),
+                        width: width * 0.72, height: abs(vertical(0) - center.y)
+                    )
+                    add(Path(roundedRect: rect, cornerRadius: 1.5), point: point)
+                }
+            }
+        } else {
+            for segment in HealthChartPlotSeries.segments(from: points, bucket: bucket, timeZone: timeZone) {
+                for (index, point) in segment.points.enumerated() {
+                    guard let value = point.value else { continue }
+                    let center = CGPoint(x: horizontal(point.date), y: vertical(value))
+                    if style.drawsLines && segment.points.count > 1 {
+                        if index == 0 { lines.move(to: center) } else { lines.addLine(to: center) }
+                    }
+                    if style.drawsPoints { addDot(center, radius: radius, point: point) }
+                }
+            }
+        }
+    }
+
+    private mutating func addDot(_ center: CGPoint, radius: CGFloat, point: HealthChartPlotPoint) {
+        let bounds = CGRect(origin: center, size: .zero).insetBy(dx: -radius, dy: -radius)
+        add(Path(ellipseIn: bounds), point: point)
+    }
+
+    private mutating func add(_ path: Path, point: HealthChartPlotPoint) {
+        if point.coverage == .partial { partial.addPath(path) } else { primary.addPath(path) }
+    }
+}
+
+/// Shared chart surface used by compact metric tiles and detail views.
 /// Lines are rendered per contiguous segment so missing readings are never bridged.
 struct HealthMetricChart: View {
     let points: [HealthChartPlotPoint]
@@ -125,6 +193,27 @@ struct HealthMetricChart: View {
     }
 
     var body: some View {
+        if isCompact, !isInteractive, reference == nil, let xDomain {
+            Canvas { context, size in
+                let plot = HealthTilePlot(
+                    points: points, style: style, bucket: bucket, timeZone: timeZone,
+                    domain: xDomain, size: size
+                )
+                context.stroke(
+                    plot.lines, with: .color(Theme.interactivePrimary),
+                    style: StrokeStyle(lineWidth: style.lineWidth, lineCap: .round, lineJoin: .round)
+                )
+                context.fill(plot.primary, with: .color(Theme.interactivePrimary))
+                context.fill(plot.partial, with: .color(Theme.neutral))
+            }
+            .frame(height: chartHeight ?? 48)
+            .accessibilityHidden(true)
+        } else {
+            fullChart
+        }
+    }
+
+    private var fullChart: some View {
         Group {
             if isInteractive {
                 chart

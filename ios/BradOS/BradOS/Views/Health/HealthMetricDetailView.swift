@@ -3,6 +3,8 @@ import BradOSCore
 
 /// Generalized metric detail screen that inherits the explorer's selected range.
 struct HealthMetricDetailView: View {
+    @Environment(\.isTabActive) private var isTabActive
+    @Environment(\.scenePhase) private var scenePhase
     let model: HealthExplorerModel
     let metric: HealthMetricID
 
@@ -10,8 +12,19 @@ struct HealthMetricDetailView: View {
         model.detail(for: metric)
     }
 
-    private var taskID: String {
-        "\(metric.rawValue)|\(model.selectedRange.rawValue)|\(model.window.current.startDay)"
+    private var isActive: Bool {
+        isTabActive && scenePhase == .active
+    }
+
+    private var taskID: LoadKey {
+        LoadKey(metric: metric, range: model.selectedRange, active: isActive, revision: model.sourceRevision)
+    }
+
+    private struct LoadKey: Hashable {
+        let metric: HealthMetricID
+        let range: HealthTimeRange
+        let active: Bool
+        let revision: Int
     }
 
     var body: some View {
@@ -25,7 +38,10 @@ struct HealthMetricDetailView: View {
                     )
                     .padding(Theme.Spacing.space5)
                 }
-                .refreshable { await model.refresh() }
+                .refreshable {
+                    guard isActive else { return }
+                    await model.refresh()
+                }
             } else if model.isLoading || model.state == .idle || model.state == .loading {
                 loadingState
             } else {
@@ -38,7 +54,12 @@ struct HealthMetricDetailView: View {
         .navigationBarTitleDisplayMode(.large)
         .toolbarBackground(.hidden, for: .navigationBar)
         .task(id: taskID) {
-            await loadDetailIfNeeded()
+            guard !Task.isCancelled else { return }
+            guard isActive else {
+                model.cancelLoad()
+                return
+            }
+            await model.loadMetricDetail(for: metric)
         }
     }
 
@@ -63,24 +84,16 @@ struct HealthMetricDetailView: View {
                 .foregroundStyle(Theme.textSecondary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
-            Button("Try again") {
-                Task { await model.loadMetricDetail(for: metric) }
-            }
-            .buttonStyle(SecondaryButtonStyle())
-            .accessibilityIdentifier("health.metricDetail.retry")
+            Button("Try again", action: retry)
+                .buttonStyle(SecondaryButtonStyle())
+                .accessibilityIdentifier("health.metricDetail.retry")
         }
         .padding(Theme.Spacing.space6)
         .accessibilityIdentifier("health.metricDetail.unavailable")
     }
 
     private func retry() {
-        Task { await model.refresh() }
-    }
-
-    @MainActor
-    private func loadDetailIfNeeded() async {
-        if model.detail(for: metric) == nil {
-            await model.loadMetricDetail(for: metric)
-        }
+        guard isActive else { return }
+        model.invalidateSources(accessChanged: false)
     }
 }

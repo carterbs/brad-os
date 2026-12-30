@@ -4,45 +4,45 @@ import SwiftUI
 struct MainTabView: View {
     @EnvironmentObject var appState: AppState
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @State private var tabBarHeight: CGFloat = Theme.Dimensions.tabBarHeight
+    @State private var pages = MainTabPages()
 
     private var usesAccessibilityLayout: Bool {
         dynamicTypeSize.isAccessibilitySize
     }
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            // Content area
-            Group {
-                switch appState.selectedTab {
-                case .today:
-                    TodayDashboardView()
-                case .health:
-                    HealthView()
-                case .meals:
-                    MealPlanView()
-                case .profile:
-                    ProfileView()
+        VStack(spacing: 0) {
+            TabView(selection: $appState.selectedTab) {
+                ForEach(TabItem.allCases) { tab in
+                    tabPage(tab.mainTab)
+                        .tabItem { Text(tab.label) }
+                        .tag(tab.mainTab)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.bottom, tabBarHeight)
+            .toolbar(.hidden, for: .tabBar)
+            .onChange(of: appState.selectedTab, initial: true) { _, selection in
+                pages.recordVisit(selection)
+            }
 
             tabBar
-                .background(
-                    GeometryReader { proxy in
-                        Color.clear.preference(
-                            key: TabBarHeightPreferenceKey.self,
-                            value: proxy.size.height
-                        )
-                    }
-                )
-                .onPreferenceChange(TabBarHeightPreferenceKey.self) { height in
-                    if height > 0 {
-                        tabBarHeight = height
-                    }
-                }
+                .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    private func tabPage(_ tab: MainTab) -> some View {
+        let visibility = pages.visibility(of: tab, selection: appState.selectedTab)
+        let isActive = visibility == .active
+        // Keep each native tab's identity stable. Its navigation and scroll positions
+        // survive selection changes, while unvisited tabs have no models or tasks.
+        return ZStack {
+            if visibility != .unvisited {
+                MainTabScreen(tab: tab)
+            }
+        }
+        .environment(\.isTabActive, isActive)
+        .allowsHitTesting(isActive)
+        .accessibilityHidden(!isActive)
+        .toolbar(.hidden, for: .tabBar)
     }
 
     @ViewBuilder
@@ -82,9 +82,28 @@ struct MainTabView: View {
             isSelected: isActive,
             fillsAvailableHeight: !usesAccessibilityLayout
         ) {
-            withAnimation(Theme.Motion.standardSpring) {
-                appState.selectedTab = tab.mainTab
-            }
+            guard appState.selectedTab != tab.mainTab else { return }
+            #if DEBUG && targetEnvironment(simulator)
+            TabUXRecorder.shared.begin(tab.label)
+            #endif
+            appState.selectedTab = tab.mainTab
+        }
+        #if DEBUG && targetEnvironment(simulator)
+        .modifier(TabUXDiagnosticView())
+        #endif
+    }
+}
+
+private struct MainTabScreen: View {
+    let tab: MainTab
+
+    @ViewBuilder
+    var body: some View {
+        switch tab {
+        case .today: TodayDashboardView()
+        case .health: HealthView()
+        case .meals: MealPlanView()
+        case .profile: ProfileView()
         }
     }
 }
@@ -124,13 +143,34 @@ struct StereoTextTabButton: View {
     }
 }
 
-// MARK: - Tab Bar Height Preference
+// MARK: - Tab lifetime
 
-private struct TabBarHeightPreferenceKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
+struct MainTabPages {
+    enum Visibility {
+        case unvisited, active, retained
+    }
 
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
+    private var visited: Set<MainTab> = []
+
+    mutating func recordVisit(_ tab: MainTab) {
+        visited.insert(tab)
+    }
+
+    func visibility(of tab: MainTab, selection: MainTab) -> Visibility {
+        // The selection can change through a widget route before onChange runs.
+        if selection == tab { return .active }
+        return visited.contains(tab) ? .retained : .unvisited
+    }
+}
+
+private struct TabActivityKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+extension EnvironmentValues {
+    var isTabActive: Bool {
+        get { self[TabActivityKey.self] }
+        set { self[TabActivityKey.self] = newValue }
     }
 }
 

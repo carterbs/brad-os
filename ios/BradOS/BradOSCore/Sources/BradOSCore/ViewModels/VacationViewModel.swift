@@ -25,6 +25,8 @@ public final class VacationViewModel {
     private let cacheService: VacationCacheServiceProtocol?
     private let nowProvider: @Sendable () -> Date
     private let fallbackCalendar: Calendar
+    @ObservationIgnored private var activeRead: Task<Void, Never>?
+    @ObservationIgnored private var verifiedRead: (time: Date, day: String)?
     private var loadRequestID = 0
     private var previewRequestID = 0
     private var mutationGeneration = 0
@@ -46,6 +48,7 @@ public final class VacationViewModel {
         self.planningDate = date
         self.planningTimeZone = zone
         self.state = .off(planningDate: date, planningTimeZone: zone.identifier)
+        restoreCachedSnapshot()
     }
 
     // MARK: - Derived state
@@ -75,12 +78,34 @@ public final class VacationViewModel {
 
     // MARK: - Loading and rollover
 
-    public func load(forceRefresh _: Bool = false) async {
+    /// App startup and tab appearances share a read. A disk snapshot can render
+    /// immediately, but only a successful read in this session is considered fresh.
+    public func loadIfNeeded() async {
         rolloverIfNeeded()
-        if snapshot == nil {
-            restoreCachedSnapshot()
+        if let verifiedRead, !isStale, verifiedRead.day == planningDate,
+           (0..<300).contains(nowProvider().timeIntervalSince(verifiedRead.time)) {
+            return
         }
-        await fetchSnapshot()
+        await load()
+    }
+
+    public func load(forceRefresh: Bool = false) async {
+        if let activeRead, !forceRefresh {
+            await activeRead.value
+            return
+        }
+        rolloverIfNeeded()
+        if snapshot == nil { restoreCachedSnapshot() }
+        activeRead?.cancel()
+        loadRequestID += 1
+        let requestID = loadRequestID
+        let read = Task { @MainActor [weak self] in
+            guard let self, requestID == self.loadRequestID else { return }
+            await self.fetchSnapshot(requestID: requestID)
+            if requestID == self.loadRequestID { self.activeRead = nil }
+        }
+        activeRead = read
+        await read.value
     }
 
     public func refresh() async {
@@ -89,7 +114,8 @@ public final class VacationViewModel {
 
     public func refreshForForeground() async {
         rolloverIfNeeded()
-        await load(forceRefresh: true)
+        // Foreground bypasses the tab TTL, but can coincide with the cold launch read.
+        await load()
     }
 
     public func rolloverIfNeeded(at instant: Date? = nil) {
@@ -251,6 +277,9 @@ public final class VacationViewModel {
     }
 
     public func resetForScopeChange() {
+        activeRead?.cancel()
+        activeRead = nil
+        verifiedRead = nil
         loadRequestID += 1
         previewRequestID += 1
         mutationGeneration += 1
@@ -280,7 +309,9 @@ public final class VacationViewModel {
         snapshot = loaded
         isShowingCachedSnapshot = cached
         isStale = cached
-        updatePlanningContext(at: nowProvider())
+        let now = nowProvider()
+        updatePlanningContext(at: now)
+        verifiedRead = cached ? nil : (now, planningDate)
         return true
     }
 
@@ -292,9 +323,7 @@ public final class VacationViewModel {
         _ = applyVerifiedSnapshot(cached.snapshot, cached: true)
     }
 
-    private func fetchSnapshot() async {
-        loadRequestID += 1
-        let requestID = loadRequestID
+    private func fetchSnapshot(requestID: Int) async {
         let scopeToken = cacheService?.currentScopeToken()
         if snapshot == nil { isLoading = true } else { isRefreshing = true }
         defer {

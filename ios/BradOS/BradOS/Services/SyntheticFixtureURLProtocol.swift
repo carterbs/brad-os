@@ -74,6 +74,17 @@ final class SyntheticFixtureStore: @unchecked Sendable {
         guard let url = request.url else { throw URLError(.badURL) }
         let method = (request.httpMethod ?? "GET").uppercased()
         let path = Self.apiPath(url.path)
+        #if DEBUG && targetEnvironment(simulator)
+        if TabUXScenario.isEnabled, method == "GET" {
+            Task { @MainActor in TabUXRecorder.shared.recordRead(path: path) }
+            if let fixture = TabUXScenario.healthFixture(for: path) {
+                return try Self.encodeEnvelope(fixture)
+            }
+            if path == "/mealplans/latest" || path == "/mealplans/\(Self.sessionID)" {
+                return try Self.encodeEnvelope(Self.copy(mealSession, isFinalized: true))
+            }
+        }
+        #endif
         let data = try responseData(method: method, path: path, request: request)
         return try Self.encodeEnvelope(data)
     }

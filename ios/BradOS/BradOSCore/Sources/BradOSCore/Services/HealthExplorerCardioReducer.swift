@@ -106,7 +106,7 @@ enum HealthExplorerCardioReducer {
             timeZone: snapshot.window.timeZone,
             granularity: granularity
         )
-        let detail = HealthExplorerChartReducer.movementPoints(
+        let detail = granularity == .day ? compact : HealthExplorerChartReducer.movementPoints(
             metricID: metricID,
             samples: samples,
             bounds: snapshot.window.current,

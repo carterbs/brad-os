@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import os
 
@@ -53,6 +54,10 @@ public class MealPlanViewModel: ObservableObject {
     let nowProvider: @Sendable () -> Date
     private var shoppingListTask: Task<Void, Never>?
     var loadGeneration = 0
+    var displayLoadGeneration: Int?
+    var checkSharedPlan = true
+    private var cacheObserver: AnyCancellable?
+    @Published var lookup = MealPlanLookup.pending
 
     // MARK: - Initialization
 
@@ -76,6 +81,11 @@ public class MealPlanViewModel: ObservableObject {
         self.calendar = calendar
         self.nowProvider = now
         self.vacationSnapshot = vacationSnapshot
+        let observedCache = self.cacheService as AnyObject
+        cacheObserver = NotificationCenter.default.publisher(for: MealPlanCacheService.cacheDidChangeNotification)
+            .filter { ($0.object as AnyObject?) === observedCache }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.sharedPlanDidChange() }
     }
 
     // MARK: - Session Persistence
@@ -385,57 +395,10 @@ public class MealPlanViewModel: ObservableObject {
         cachedSnapshot = nil
         isShowingCachedData = false
         hasNoSavedData = false
+        lookup = .cleared
         cacheService.invalidate()
         cacheService.invalidateScreenCache()
         savedSessionId = nil
-    }
-
-    // MARK: - Force Refresh
-
-    public func forceRefresh() async {
-        guard !isRefreshing else { return }
-        let refreshStart = CFAbsoluteTimeGetCurrent()
-        let generation = nextLoadGeneration()
-        isRefreshing = true
-        let scopeToken = cacheService.currentScopeToken()
-        error = nil
-        defer {
-            if generation == loadGeneration { isRefreshing = false }
-            let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - refreshStart) * 1000)
-            timingLog.notice("[TIMING] mealPlan refresh elapsed=\(elapsedMs)ms")
-        }
-
-        do {
-            let dated = try await apiClient.getLatestMealPlanSession(weekStart: planningWeekStart)
-            guard generation == loadGeneration, cacheService.isCurrentScope(token: scopeToken) else { return }
-            var reloaded = dated
-            if reloaded == nil {
-                reloaded = try await apiClient.getLatestMealPlanSession()
-            }
-            guard let latestSession = reloaded else {
-                error = "No meal plan found"
-                isOffline = false
-                if session == nil {
-                    hasNoSavedData = true
-                    isOfflineWithoutSavedData = false
-                }
-                return
-            }
-            guard generation == loadGeneration, cacheService.isCurrentScope(token: scopeToken) else { return }
-            guard publishVerifiedSession(latestSession) else { return }
-            scheduleShoppingListUpdate()
-        } catch {
-            guard generation == loadGeneration, cacheService.isCurrentScope(token: scopeToken) else { return }
-            self.error = "Failed to refresh meal plan"
-            isOffline = (error as? APIError)?.isNetworkError == true
-            if session == nil {
-                hasNoSavedData = true
-                isOfflineWithoutSavedData = isOffline
-            }
-            #if DEBUG
-            print("[MealPlanViewModel] Refresh error: \(error)")
-            #endif
-        }
     }
 
     /// Clears in-memory data when the active installation or API environment changes.
@@ -443,6 +406,8 @@ public class MealPlanViewModel: ObservableObject {
         _ = nextLoadGeneration()
         shoppingListTask?.cancel()
         shoppingListTask = nil
+        lookup = .pending
+        checkSharedPlan = true
         recipeCache.resetForScopeChange()
         session = nil
         currentPlan = []

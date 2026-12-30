@@ -6,7 +6,7 @@ enum HealthExplorerActivityReducer {
         window: HealthRangeWindow
     ) -> [HealthRecentActivity] {
         entries.compactMap { entry in
-            guard entry.status == .completed,
+            guard !Task.isCancelled, entry.status == .completed,
                   window.current.contains(day: entry.date),
                   let date = activityDate(entry: entry, timeZone: window.timeZone) else {
                 return nil
@@ -25,15 +25,11 @@ enum HealthExplorerActivityReducer {
     }
 
     static func reconciledActivities(
-        snapshot: HealthExplorerSnapshot
+        _ reconciled: [ReconciledActivity],
+        window: HealthRangeWindow
     ) -> [HealthRecentActivity] {
-        let reconciled = HealthHistoryReconciliation.reconcile(
-            legacy: snapshot.legacyActivities,
-            imported: snapshot.workouts,
-            timeZone: snapshot.window.timeZone
-        )
-        return reconciled.compactMap { activity in
-            guard snapshot.window.current.contains(activity.date) else { return nil }
+        reconciled.compactMap { activity in
+            guard !Task.isCancelled, window.current.contains(activity.date) else { return nil }
             return HealthRecentActivity(
                 id: activity.id,
                 title: activity.title,
@@ -62,6 +58,7 @@ enum HealthExplorerActivityReducer {
         var confirmed = training
         var uncertain: [HealthRecentActivity] = []
         for activity in reconciled {
+            guard !Task.isCancelled else { return ([], []) }
             let identity = normalizedIdentity(activity.canonicalID ?? activity.id)
             let dayKind = "\(activity.kind.rawValue)|\(dayKey(activity.date, timeZone: timeZone))"
             let represented = normalizedTrainingIdentities.contains(identity)

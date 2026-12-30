@@ -6,7 +6,9 @@ struct TodayDashboardView: View {
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var healthKitManager: HealthKitService
     @EnvironmentObject var offlineCoordinator: OfflineWorkoutService
-    @StateObject private var viewModel = ViewModelFactory.makeDashboardViewModel()
+    @StateObject private var presentation = TodayDashboardPresentation(model: ViewModelFactory.makeDashboardViewModel())
+    @Environment(\.isTabActive) private var isTabActive
+    private var viewModel: DashboardViewModel { presentation.model }
 
     @StateObject private var training = TrainingViewModel()
     @State private var showingVacationSettings = false
@@ -15,9 +17,13 @@ struct TodayDashboardView: View {
     @Environment(\.launchUXRecorder) private var launchUXRecorder
     @AppStorage("vacationEndedAcknowledgedWindowId") private var acknowledgedVacationEndWindowId = ""
 
-    /// Track last dashboard load to avoid redundant reloads on foreground
-    @State private var lastLoadTime: Date?
-    private let foregroundReloadInterval: TimeInterval = 300 // 5 min
+    // Foreground verification can change the saved-policy warning without changing
+    // the policy revision. Observe the shared store directly for all banner state.
+    private var vacation: VacationViewModel { appState.vacationViewModel }
+
+    private var planningKey: TodayPlanningKey {
+        TodayPlanningKey(date: vacation.planningDate, revision: vacation.snapshot?.revision)
+    }
 
     var body: some View {
         NavigationStack {
@@ -44,8 +50,9 @@ struct TodayDashboardView: View {
                 await loadToday(forceRefreshIntervals: true)
             }.value
         }
-        .task {
-            await loadToday(forceRefreshIntervals: false)
+        .task(id: isTabActive) {
+            guard isTabActive else { return }
+            await loadToday()
         }
         .onChange(of: todayUXState, initial: true) { _, state in
             guard let state else { return }
@@ -59,19 +66,13 @@ struct TodayDashboardView: View {
     private func lifecycleModifiers<Content: View>(_ content: Content) -> some View {
         content
             .onChange(of: appState.isShowingLiftingContext) { _, showing in
-                guard !showing else { return }
-                Task {
-                    await appState.vacationViewModel.load()
-                    await viewModel.loadDashboard()
-                    await offlineCoordinator.prefetchUpcomingWorkouts()
-                    await training.refreshSummary()
-                }
+                guard !showing, isTabActive else { return }
+                presentation.invalidate()
+                Task { await loadToday() }
             }
-            .onChange(of: appState.vacationViewModel.snapshot?.revision) { _, _ in
-                Task { await loadToday(forceRefreshIntervals: false) }
-            }
-            .onChange(of: appState.vacationViewModel.planningDate) { _, _ in
-                Task { await loadToday(forceRefreshIntervals: false) }
+            .onChange(of: planningKey) { _, _ in
+                guard isTabActive else { return }
+                Task { await loadToday() }
             }
             .onChange(of: healthKitManager.setupStatus) { _, newStatus in
                 guard newStatus == .requestCompleted else { return }
@@ -79,52 +80,42 @@ struct TodayDashboardView: View {
             }
             .onReceive(NotificationCenter.default.publisher(for: MealPlanCacheService.scopeDidChangeNotification)) { _ in
                 viewModel.resetMealPlanForScopeChange()
+                if isTabActive { Task { await loadToday() } }
             }
             .onReceive(NotificationCenter.default.publisher(for: VacationCacheService.scopeDidChangeNotification)) { _ in
+                presentation.invalidate()
                 viewModel.resetForScopeChange()
-                Task { await loadToday(forceRefreshIntervals: false) }
+                if isTabActive { Task { await loadToday() } }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
-                Task { await handleForegroundReturn() }
+                if isTabActive { Task { await loadToday() } }
             }
             .navigationDestination(isPresented: $showingVacationSettings) {
                 VacationSettingsView(viewModel: appState.vacationViewModel)
             }
     }
 
-    private func handleForegroundReturn() async {
-        let now = Date()
-        appState.vacationViewModel.rolloverIfNeeded()
-        let crossedLocalDay = !viewModel.calendar.isDate(now, inSameDayAs: viewModel.todayDate)
-        if !crossedLocalDay,
-           let lastLoad = lastLoadTime,
-           Date().timeIntervalSince(lastLoad) < foregroundReloadInterval {
-            return
-        }
-        await viewModel.loadDashboard(date: now)
-        await offlineCoordinator.prefetchUpcomingWorkouts(now: now)
-        await training.refreshSummary()
-        lastLoadTime = Date()
-    }
-
-    private func loadToday(forceRefreshIntervals: Bool) async {
-        appState.vacationViewModel.rolloverIfNeeded()
-        await viewModel.loadDashboard(forceRefreshIntervals: forceRefreshIntervals)
-        await offlineCoordinator.prefetchUpcomingWorkouts()
-        await training.refreshSummary()
-        lastLoadTime = Date()
-        if healthKitManager.isHealthDataAvailable && healthKitManager.hasCompletedAuthorizationRequest {
-            await healthKitManager.refresh()
+    private func loadToday(forceRefreshIntervals: Bool = false) async {
+        await presentation.load(
+            vacation: appState.vacationViewModel,
+            forceRefreshIntervals: forceRefreshIntervals
+        ) {
+            async let trainingRefresh: Void = training.refreshSummary()
+            await offlineCoordinator.prefetchUpcomingWorkouts()
+            await trainingRefresh
+            if healthKitManager.isHealthDataAvailable && healthKitManager.hasCompletedAuthorizationRequest {
+                await healthKitManager.refresh()
+            }
         }
     }
 
     private var todayUXState: TodayUXState? {
-        guard scenePhase == .active, let launchUXRecorder, launchUXRecorder.isMeasuringToday else { return nil }
+        guard isTabActive, scenePhase == .active, let launchUXRecorder, launchUXRecorder.isMeasuringToday else { return nil }
         var content: Set<TodayUXContent> = []
         if recoveryLoadStatus == .loaded { content.insert(.recovery) }
-        if !displayedScheduleWorkouts.isEmpty { content.insert(.workout) }
-        if !viewModel.nextScheduleRides.isEmpty { content.insert(.plannedRide) }
-        if !viewModel.todayActivities.isEmpty { content.insert(.completedActivity) }
+        if !workoutsWithOverlays(localOverlaysForToday).isEmpty { content.insert(.workout) }
+        if presentation.schedule?.rides.isEmpty == false { content.insert(.plannedRide) }
+        if presentation.schedule?.activities.isEmpty == false { content.insert(.completedActivity) }
         if training.summary != nil { content.insert(.training) }
         if hasVisibleMealData { content.insert(.meals) }
         if hasVisibleVacationBanner { content.insert(.vacation) }
@@ -132,24 +123,23 @@ struct TodayDashboardView: View {
     }
 
     private var hasVisibleVacationBanner: Bool {
-        let state = viewModel.vacationState
+        let state = vacation.state
         if state.activeWindow != nil || state.upcomingWindow != nil { return true }
         return state.phase == .returned && state.returnedWindow.map { $0.id != acknowledgedVacationEndWindowId } == true
     }
 
     private var hasVisibleMealData: Bool {
-        guard !viewModel.isMealPlanningPausedToday else { return false }
-        return !MealPlanFeatureFlags.current.visibleEntries(in: viewModel.todayMeals).isEmpty
-            || (!viewModel.isLoadingMealPlan && !viewModel.prepAheadMeals.isEmpty)
+        guard let meals = presentation.meals, !meals.isMealPlanningPaused else { return false }
+        return !MealPlanFeatureFlags.current.visibleEntries(in: meals.todayMeals).isEmpty || !meals.prepAheadMeals.isEmpty
     }
 
     private var todayUXOutcome: TelemetryOutcome? {
-        guard lastLoadTime != nil, !viewModel.isLoading, !viewModel.isLoadingMealPlan,
+        guard presentation.lastLoadTime != nil, !viewModel.isLoading, !viewModel.isLoadingMealPlan,
               !training.loading, recoveryLoadStatus != .idle, recoveryLoadStatus != .loading else { return nil }
 
         let failed = recoveryLoadStatus == .failed || training.failed || viewModel.mealPlanLoadFailed
             || viewModel.activitiesError != nil || viewModel.workoutError != nil || viewModel.scheduleError != nil
-            || viewModel.intervalsPlanError != nil || viewModel.vacationSnapshotError != nil
+            || viewModel.intervalsPlanError != nil || (vacation.showsStaleWarning && vacation.error != nil)
         if failed { return .error }
         if viewModel.intervalsPlan?.status != .connected || viewModel.intervalsPlan?.isStale == true {
             return .unavailable
@@ -165,10 +155,10 @@ struct TodayDashboardView: View {
                 .modifier(LaunchUXDiagnosticView())
                 #endif
             Text(VacationDateText.format(
-                viewModel.planningDate,
+                vacation.planningDate,
                 template: "EEEE MMMM d",
                 locale: viewModel.locale
-            ) ?? viewModel.planningDate)
+            ) ?? vacation.planningDate)
                 .font(Theme.Font.detail)
                 .foregroundStyle(Theme.textSecondary)
         }
@@ -210,12 +200,12 @@ struct TodayDashboardView: View {
 
     @ViewBuilder
     private var vacationBanner: some View {
-        if let window = viewModel.vacationState.activeWindow ?? viewModel.vacationState.upcomingWindow {
+        if let window = vacation.state.activeWindow ?? vacation.state.upcomingWindow {
             activeOrUpcomingBanner(window)
                 .padding(.horizontal, Theme.Spacing.space5)
                 .padding(.top, Theme.Spacing.space4)
-        } else if viewModel.vacationState.phase == .returned,
-                  let returned = viewModel.vacationState.returnedWindow,
+        } else if vacation.state.phase == .returned,
+                  let returned = vacation.state.returnedWindow,
                   acknowledgedVacationEndWindowId != returned.id {
             endedBanner(returned)
                 .padding(.horizontal, Theme.Spacing.space5)
@@ -224,19 +214,18 @@ struct TodayDashboardView: View {
     }
 
     private func activeOrUpcomingBanner(_ window: VacationWindow) -> some View {
-        let zone = viewModel.planningTimeZone.identifier
+        let zone = vacation.planningTimeZone.identifier
         let range = window.dateRange(planningTimeZone: zone)
-        let isStale = viewModel.isVacationSnapshotStale || viewModel.isShowingCachedVacationSnapshot
-        let status = viewModel.vacationStatusMessage
-            ?? (isStale ? VacationCopy.staleStatus(
-                verifiedAt: viewModel.vacationSnapshot?.verifiedAt ?? Date(),
-                locale: viewModel.locale
-            ) : nil)
+        let isStale = vacation.showsStaleWarning
+        let status = isStale ? VacationCopy.staleStatus(
+            verifiedAt: vacation.lastVerifiedAt ?? Date(),
+            locale: viewModel.locale
+        ) : nil
         return VacationBannerView(
-            title: VacationCopy.bannerTitle(for: viewModel.vacationState.phase.rawValue) ?? "Vacation mode",
+            title: VacationCopy.bannerTitle(for: vacation.state.phase.rawValue) ?? "Vacation mode",
             dateRange: window.formattedRange(planningTimeZone: zone, locale: viewModel.locale),
-            progress: viewModel.vacationState.isActive
-                ? range?.dayProgress(planningDate: viewModel.planningDate)
+            progress: vacation.state.isActive
+                ? range?.dayProgress(planningDate: vacation.planningDate)
                 : nil,
             detail: window.scopeSummary(),
             returnText: window.returnSummary(planningTimeZone: zone, locale: viewModel.locale),
@@ -251,7 +240,7 @@ struct TodayDashboardView: View {
         VacationBannerView(
             title: "Vacation ended",
             dateRange: window.formattedRange(
-                planningTimeZone: viewModel.planningTimeZone.identifier,
+                planningTimeZone: vacation.planningTimeZone.identifier,
                 locale: viewModel.locale
             ),
             detail: "Normal plans have resumed.",
@@ -263,47 +252,32 @@ struct TodayDashboardView: View {
     }
 
     private var workoutsCard: some View {
-        TodayNextActivitiesCard(
-            dateLabel: displayedScheduleDateLabel,
-            workouts: displayedScheduleWorkouts,
-            rides: viewModel.nextScheduleRides,
-            isLoading: viewModel.isLoadingWorkout || viewModel.isLoadingSchedule || viewModel.isLoadingIntervalsPlan,
-            isRestToday: localOverlaysForToday.isEmpty && viewModel.showsRestToday && viewModel.vacationState.phase != .unknown,
-            calendarStatus: viewModel.intervalsPlan?.status,
-            isCalendarStale: viewModel.intervalsPlan?.isStale ?? false,
-            lastSuccessfulAt: viewModel.intervalsPlan?.lastSuccessfulAt,
-            statusMessage: localOverlaysForToday.isEmpty ? viewModel.nextScheduleStatusMessage : nil,
-            onWorkoutTap: { workoutId in
-                appState.navigateToWorkout(workoutId)
-            },
-            pausedWorkoutCount: viewModel.pausedWorkouts.count,
-            pausedRideCount: viewModel.pausedRides.count,
+        let schedule = presentation.schedule
+        let overlays = localOverlaysForToday
+        return TodayNextActivitiesCard(
+            dateLabel: overlays.isEmpty ? schedule?.dateLabel : "Today",
+            workouts: workoutsWithOverlays(overlays),
+            rides: schedule?.rides ?? [],
+            isLoading: schedule == nil,
+            isRestToday: overlays.isEmpty && schedule?.isRestToday == true,
+            calendarStatus: schedule?.calendarStatus,
+            isCalendarStale: schedule?.isCalendarStale ?? false,
+            lastSuccessfulAt: schedule?.lastSuccessfulAt,
+            statusMessage: overlays.isEmpty ? schedule?.statusMessage : nil,
+            onWorkoutTap: { appState.navigateToWorkout($0) },
+            pausedWorkoutCount: schedule?.pausedWorkoutCount ?? 0,
+            pausedRideCount: schedule?.pausedRideCount ?? 0,
             onViewPausedPlans: viewPausedPlans,
-            vacationEmptyMessage: vacationEmptyMessage,
-            activities: viewModel.todayActivities,
-            isLoadingActivities: viewModel.isLoadingActivities,
-            hasActivitiesError: viewModel.activitiesError != nil
+            vacationEmptyMessage: schedule?.vacationEmptyMessage,
+            activities: schedule?.activities ?? [],
+            isLoadingActivities: schedule == nil,
+            hasActivitiesError: schedule?.activitiesFailed ?? false,
+            savedWorkouts: overlays.isEmpty ? schedule?.savedWorkouts ?? [] : []
         )
     }
 
-    private var vacationEmptyMessage: String? {
-        guard viewModel.isTrainingPausedToday,
-              viewModel.nextScheduleDate == nil,
-              viewModel.scheduleError == nil,
-              viewModel.workoutError == nil,
-              let intervals = viewModel.intervalsPlan,
-              intervals.status == .connected,
-              !intervals.isStale,
-              viewModel.vacationSnapshot != nil
-        else { return nil }
-        if viewModel.pausedWorkouts.isEmpty, viewModel.pausedRides.isEmpty {
-            return "No eligible plans in the loaded range. Refresh to check further ahead."
-        }
-        return "No eligible plans during vacation. Paused plans remain available."
-    }
-
     private func viewPausedPlans() {
-        if !viewModel.pausedWorkouts.isEmpty {
+        if let schedule = presentation.schedule, schedule.pausedWorkoutCount > 0 {
             appState.isShowingLiftingContext = true
         } else {
             appState.selectedTab = .health
@@ -324,11 +298,11 @@ struct TodayDashboardView: View {
         }
     }
 
-    private var displayedScheduleWorkouts: [Workout] {
+    private func workoutsWithOverlays(_ overlays: [Workout]) -> [Workout] {
         var byId = Dictionary(
-            uniqueKeysWithValues: viewModel.nextScheduleWorkouts.map { ($0.id, $0) }
+            uniqueKeysWithValues: (presentation.schedule?.workouts ?? []).map { ($0.id, $0) }
         )
-        for overlay in localOverlaysForToday {
+        for overlay in overlays {
             byId[overlay.id] = overlay
         }
         return byId.values.sorted { lhs, rhs in
@@ -342,56 +316,35 @@ struct TodayDashboardView: View {
         }
     }
 
-    private var displayedScheduleDateLabel: String? {
-        if !localOverlaysForToday.isEmpty {
-            let formatter = DateFormatter()
-            formatter.calendar = viewModel.calendar
-            formatter.timeZone = viewModel.calendar.timeZone
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.dateFormat = "yyyy-MM-dd"
-            return viewModel.scheduleDateLabel(formatter.string(from: viewModel.todayDate))
-        }
-        return viewModel.nextScheduleDate.map(viewModel.scheduleDateLabel)
-    }
-
     private var mealPlanDashboardCard: some View {
-        MealPlanDashboardCard(
-            todayMeals: viewModel.todayMeals,
-            isLoading: viewModel.isLoadingMealPlan,
+        let meals = presentation.meals
+        return MealPlanDashboardCard(
+            todayMeals: meals?.todayMeals ?? [],
+            isLoading: meals == nil,
             onTap: {
-                if viewModel.isMealPlanningPausedToday,
-                   viewModel.cachedMealPlanSnapshot?.session.isFinalized == true {
+                if meals?.isMealPlanningPaused == true, meals?.hasSavedPlan == true {
                     appState.mealPlanShowsSavedPlan = true
                 }
                 appState.selectedTab = .meals
             },
             onLongPress: {
-                Task {
-                    await viewModel.refreshMealPlan(forceRefresh: true)
-                }
+                Task { await viewModel.refreshMealPlan(forceRefresh: true) }
             },
-            prepAheadMealIds: viewModel.prepAheadMealIds,
-            prepAheadMeals: viewModel.prepAheadMeals,
-            prepDuringVacationMealIds: viewModel.prepFallsDuringVacationMealIds,
-            isShowingCachedPlan: viewModel.isShowingCachedMealPlan,
-            cachedPlanIsForCurrentWeek: viewModel.cachedMealPlanIsForCurrentWeek,
-            cachedPlanWeekIsVerified: viewModel.cachedMealPlanWeekIsVerified,
-            isOffline: viewModel.isMealPlanOffline,
-            cachedPlanVerifiedAt: viewModel.cachedMealPlanSnapshot?.verifiedAt,
-            date: viewModel.todayDate,
-            calendar: viewModel.planningCalendar,
-            locale: viewModel.locale,
-            isMealPlanningPaused: viewModel.isMealPlanningPausedToday,
-            hasSavedPlan: viewModel.cachedMealPlanSnapshot?.session.isFinalized == true
+            prepAheadMealIds: meals?.prepAheadMealIds ?? [],
+            prepAheadMeals: meals?.prepAheadMeals ?? [],
+            prepDuringVacationMealIds: meals?.prepDuringVacationMealIds ?? [],
+            isShowingCachedPlan: meals?.isShowingCachedPlan ?? false,
+            cachedPlanIsForCurrentWeek: meals?.cachedPlanIsForCurrentWeek ?? false,
+            cachedPlanWeekIsVerified: meals?.cachedPlanWeekIsVerified ?? false,
+            isOffline: meals?.isOffline ?? false,
+            cachedPlanVerifiedAt: meals?.cachedPlanVerifiedAt,
+            date: meals?.date ?? viewModel.todayDate,
+            calendar: meals?.calendar ?? viewModel.planningCalendar,
+            locale: meals?.locale ?? viewModel.locale,
+            isMealPlanningPaused: meals?.isMealPlanningPaused ?? false,
+            hasSavedPlan: meals?.hasSavedPlan ?? false,
+            failed: meals?.failed ?? false
         )
-    }
-
-    // MARK: - Navigation
-
-    private func navigateToWorkout() {
-        if let workoutId = viewModel.workout?.id {
-            appState.navigateToWorkout(workoutId)
-        }
     }
 }
 

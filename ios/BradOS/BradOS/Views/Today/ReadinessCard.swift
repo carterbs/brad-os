@@ -1,38 +1,6 @@
 import SwiftUI
 import BradOSCore
 
-struct ReadinessRecoveryLoadResult {
-    let recovery: RecoveryData?
-    let status: HealthDataLoadStatus
-}
-
-@MainActor
-enum ReadinessRecoveryLoader {
-    static func load(
-        previousRecovery: RecoveryData?,
-        synchronize: @MainActor () async -> Void,
-        fetch: @MainActor () async throws -> RecoveryData?
-    ) async -> ReadinessRecoveryLoadResult {
-        await synchronize()
-
-        do {
-            let recovery = try await fetch()
-            return ReadinessRecoveryLoadResult(
-                recovery: recovery,
-                status: recovery == nil ? .empty : .loaded
-            )
-        } catch let error as APIError where error.isNotFoundError {
-            return ReadinessRecoveryLoadResult(recovery: nil, status: .empty)
-        } catch {
-            DebugLogger.error(
-                "Failed to load recovery from API: \(error)",
-                attributes: ["source": "ReadinessCard"]
-            )
-            return ReadinessRecoveryLoadResult(recovery: previousRecovery, status: .failed)
-        }
-    }
-}
-
 /// Dashboard card displaying recovery/readiness status from Firebase.
 ///
 /// Architecture: HealthKit → Firebase → App
@@ -43,9 +11,9 @@ struct ReadinessCard: View {
     @EnvironmentObject var healthKit: HealthKitService
     @EnvironmentObject private var syncService: HealthSyncBridge
     @State private var isShowingDetail = false
-    @State private var recovery: RecoveryData?
-    @State private var isLoading = false
-    @State private var loadStatus: HealthDataLoadStatus = .idle
+    @Environment(\.isTabActive) private var isTabActive
+    @Environment(\.scenePhase) private var scenePhase
+    @ObservedObject private var store = ReadinessRecoveryStore.shared
     var reportLoadStatus: (HealthDataLoadStatus) -> Void = { _ in }
 
     private var recoverySetupNeeded: Bool {
@@ -60,41 +28,63 @@ struct ReadinessCard: View {
         )
     }
 
+    private var recovery: RecoveryData? { store.result.recovery }
+
+    private var loadStatus: HealthDataLoadStatus {
+        // A pending upload may replace an empty remote result with today's first snapshot.
+        if recovery == nil && syncService.isSyncing && store.result.status == .empty { return .loading }
+        return store.result.status
+    }
+
+    private var activeRevision: Int? {
+        isTabActive && scenePhase == .active ? store.revision : nil
+    }
+
+    private var showsPlaceholder: Bool {
+        store.result.needsPlaceholder || (recovery == nil && loadStatus == .loading)
+    }
+
     var body: some View {
-        Button(
-            action: {
-                if recovery != nil {
-                    isShowingDetail = true
+        cardContent
+            .modifier(TodayCardReveal(loading: showsPlaceholder))
+            #if DEBUG && targetEnvironment(simulator)
+            .modifier(RecoveryUXLayoutProbe(isLoaded: recovery != nil))
+            #endif
+            .sheet(isPresented: $isShowingDetail) {
+                if let recovery {
+                    RecoveryDetailView(recovery: recovery)
                 }
-            },
-            label: { cardContent }
-        )
-        .buttonStyle(PlainButtonStyle())
-        .disabled(isLoading && recovery == nil)
-        .sheet(isPresented: $isShowingDetail) {
-            if let recovery = recovery {
-                RecoveryDetailView(recovery: recovery)
             }
-        }
-        .onChange(of: healthKit.setupStatus) { _, newStatus in
-            guard newStatus == .requestCompleted,
-                  syncService.latestReport.recovery == .setupNeeded else { return }
-            Task {
-                await loadRecovery()
+            .onChange(of: recovery == nil) { _, empty in
+                if empty { isShowingDetail = false }
             }
-        }
-        .task {
-            await loadRecovery()
-        }
-        .onChange(of: loadStatus, initial: true) { _, status in reportLoadStatus(status) }
+            .onChange(of: healthKit.setupStatus) { oldStatus, newStatus in
+                guard newStatus == .requestCompleted,
+                      oldStatus == .setupNeeded || syncService.latestReport.recovery == .setupNeeded else { return }
+                Task {
+                    store.invalidate()
+                    await store.latest(synchronize: { await syncService.sync() })
+                }
+            }
+            .task(id: activeRevision) {
+                guard activeRevision != nil else { return }
+                await store.latest()
+            }
+            .onChange(of: loadStatus, initial: true) { _, status in reportLoadStatus(status) }
     }
 
     @ViewBuilder
     private var cardContent: some View {
-        if isLoading && recovery == nil {
-            loadingState
-        } else if let recovery = recovery {
-            recoveryContent(recovery)
+        if let recovery {
+            Button { isShowingDetail = true } label: {
+                recoveryContent(recovery)
+            }
+            .buttonStyle(PlainButtonStyle())
+        } else if showsPlaceholder {
+            recoveryContent(nil)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Loading recovery")
+                .accessibilityIdentifier("today.recovery.loading")
         } else if loadStatus == .failed {
             failedState
         } else if syncService.latestReport.recovery == .unavailable || !healthKit.isHealthDataAvailable {
@@ -104,38 +94,6 @@ struct ReadinessCard: View {
         } else {
             noDataState
         }
-    }
-
-    // MARK: - Data Loading
-
-    private func loadRecovery() async {
-        isLoading = true
-        loadStatus = .loading
-        defer { isLoading = false }
-
-        let result = await ReadinessRecoveryLoader.load(
-            previousRecovery: recovery,
-            synchronize: { await syncService.sync() },
-            fetch: {
-                let snapshot = try await DefaultAPIClient.concrete.getLatestRecovery()
-                return snapshot?.toRecoveryData()
-            }
-        )
-        recovery = result.recovery
-        loadStatus = result.status
-    }
-
-    // MARK: - Loading State
-
-    private var loadingState: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
-            cardHeader
-
-            Text("Loading recovery data...")
-                .font(Theme.Font.subheadline)
-                .foregroundColor(Theme.textSecondary)
-        }
-        .stereoSection()
     }
 
     // MARK: - Setup and Availability States
@@ -210,7 +168,7 @@ struct ReadinessCard: View {
     // MARK: - Recovery Content
 
     @ViewBuilder
-    private func recoveryContent(_ recovery: RecoveryData) -> some View {
+    private func recoveryContent(_ recovery: RecoveryData?) -> some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
             // Header with state badge
             HStack {
@@ -218,22 +176,29 @@ struct ReadinessCard: View {
                     .font(Theme.Font.section)
                     .foregroundColor(Theme.textPrimary)
                 Spacer()
-                stateBadge(recovery.state)
+                stateBadge(recovery?.state)
+                    .redacted(reason: recovery == nil ? .placeholder : [])
             }
 
             // Large score display
             recoveryScore(recovery)
+                .redacted(reason: recovery == nil ? .placeholder : [])
 
-            // Metrics grid
-            recoveryMetrics(recovery)
+            // Reserve the same typography, row spacing and sleep subtitle as the loaded panel.
+            if let recovery {
+                recoveryMetrics(recovery)
+            } else {
+                loadingMetrics
+                    .redacted(reason: .placeholder)
+            }
 
             if loadStatus == .failed {
                 statusNotice(
-                    "Recovery values are shown from the last successful load; the latest refresh failed.",
+                    "Showing the last saved recovery values. The latest refresh failed.",
                     onPanel: true
                 )
             }
-            if let localIssue = recoveryLocalIssue {
+            if recovery != nil, let localIssue = recoveryLocalIssue {
                 statusNotice(localIssue, onPanel: true)
             }
 
@@ -247,6 +212,7 @@ struct ReadinessCard: View {
                         .font(.system(.caption))
                 }
                 .foregroundColor(Theme.interactivePrimary)
+                .redacted(reason: recovery == nil ? .placeholder : [])
             }
         }
         .stereoPanel()
@@ -261,14 +227,22 @@ struct ReadinessCard: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func recoveryScore(_ recovery: RecoveryData) -> some View {
+    private func recoveryScore(_ recovery: RecoveryData?) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.space2) {
-            Text("\(recovery.score)")
+            Text(recovery.map { String($0.score) } ?? "––")
                 .font(Theme.Font.score)
-                .foregroundColor(stateColor(recovery.state))
+                .foregroundColor(recovery.map { stateColor($0.state) } ?? Theme.onPanel)
             Text("/100")
                 .font(Theme.Font.detail)
                 .foregroundColor(Theme.onPanel)
+        }
+    }
+
+    private var loadingMetrics: some View {
+        VStack(spacing: Theme.Spacing.space3) {
+            metricRow(icon: "waveform.path.ecg", label: "HRV", value: "–– ms  ––%")
+            metricRow(icon: "heart.fill", label: "RHR", value: "–– bpm  ––")
+            metricRow(icon: "bed.double.fill", label: "Sleep", value: "–.– hrs", subtitle: "––% efficiency")
         }
     }
 
@@ -315,18 +289,18 @@ struct ReadinessCard: View {
     // MARK: - State Badge
 
     @ViewBuilder
-    private func stateBadge(_ state: RecoveryState) -> some View {
+    private func stateBadge(_ state: RecoveryState?) -> some View {
         HStack(spacing: Theme.Spacing.space1) {
             Circle()
-                .fill(stateColor(state))
+                .fill(state.map(stateColor) ?? Theme.onPanel)
                 .frame(width: Theme.Dimensions.dotMD, height: Theme.Dimensions.dotMD)
-            Text(state.displayName)
+            Text(state?.displayName ?? "––––––")
                 .font(Theme.Font.badge)
         }
         .padding(.horizontal, Theme.Spacing.space2)
         .padding(.vertical, Theme.Spacing.space1)
-        .background(stateFill(state))
-        .foregroundColor(stateColor(state))
+        .background(state.map(stateFill) ?? Theme.neutralFill)
+        .foregroundColor(state.map(stateColor) ?? Theme.onPanel)
         .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.sm, style: .continuous))
     }
 
