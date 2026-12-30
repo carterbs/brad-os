@@ -17,6 +17,7 @@ struct BradOSApp: App {
     @StateObject private var workoutStateManager: WorkoutStateManager
     @StateObject private var restTimerManager: RestTimerManager
     @StateObject private var liftingLiveActivityCoordinator: LiftingLiveActivityCoordinator
+    @StateObject private var offlineWorkoutCoordinator: PhoneOfflineWorkoutCoordinator
 
     @Environment(\.scenePhase) private var scenePhase
 
@@ -35,7 +36,7 @@ struct BradOSApp: App {
         let activityCoordinator = LiftingLiveActivityCoordinator()
         _restTimerManager = StateObject(wrappedValue: restTimer)
         _liftingLiveActivityCoordinator = StateObject(wrappedValue: activityCoordinator)
-        _watchWorkoutController = StateObject(wrappedValue: WatchWorkoutController { completed in
+        let watchController = WatchWorkoutController { completed in
             restTimer.dismiss(forWorkoutId: completed.id)
             workoutState.clearState(for: completed.id)
             let verifiedAt = Date()
@@ -47,9 +48,20 @@ struct BradOSApp: App {
                     verifiedAt: verifiedAt
                 )
             }
-        })
-
+        }
+        _watchWorkoutController = StateObject(wrappedValue: watchController)
         let isTestHost = Self.configureFirebaseAndTelemetry()
+        let offlineCoordinator = Self.makeOfflineCoordinator(watchController)
+        _offlineWorkoutCoordinator = StateObject(wrappedValue: offlineCoordinator)
+        let legacyState = workoutState.currentState
+        let apiBaseURL = APIClient.shared.configuration.baseURL
+        Task { @MainActor in
+            await offlineCoordinator.bootstrap(apiBaseURL: apiBaseURL)
+            if let legacyState {
+                await offlineCoordinator.migrateLegacyStates([legacyState])
+            }
+        }
+
         let isSyntheticQA = SyntheticQAConfiguration.isEnabled
 
         // Initialize sync service with shared HealthKitManager
@@ -74,6 +86,49 @@ struct BradOSApp: App {
                 await hkManager.prepareBackgroundDelivery()
             }
         }
+    }
+
+    @MainActor
+    private static func makeOfflineCoordinator(
+        _ watchController: WatchWorkoutController
+    ) -> PhoneOfflineWorkoutCoordinator {
+        let installationID = MealPlanInstallationIdentifier.currentIdentifier()
+            ?? UUID().uuidString.lowercased()
+        let initialScope = OfflineWorkoutPhoneScopeFactory.makeScope(
+            apiBaseURL: APIClient.shared.configuration.baseURL
+        )
+        let ephemeralStorage = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+            || SyntheticQAConfiguration.isEnabled
+        let offlineStore: OfflineWorkoutStore
+        if ephemeralStorage {
+            offlineStore = OfflineWorkoutStore(
+                scope: initialScope,
+                localDeviceId: installationID,
+                storage: OfflineWorkoutMemoryStorage()
+            )
+        } else {
+            do {
+                offlineStore = try OfflineWorkoutStore.makeFileBacked(
+                    scope: initialScope,
+                    localDeviceId: installationID
+                )
+            } catch {
+                offlineStore = OfflineWorkoutStore(
+                    scope: initialScope,
+                    localDeviceId: installationID,
+                    storage: FailingOfflineWorkoutStorage()
+                )
+            }
+        }
+        return PhoneOfflineWorkoutCoordinator(
+            store: offlineStore,
+            apiClient: APIClient.shared,
+            preparedPackageStore: ServerPreparedPackageStore(),
+            healthRecorder: PhoneWorkoutHealthRecorder(),
+            healthEffectStore: PhoneWorkoutHealthEffectStore(),
+            watchController: watchController,
+            localDeviceId: installationID
+        )
     }
 
     private static func configureFirebaseAndTelemetry() -> Bool {
@@ -123,7 +178,9 @@ struct BradOSApp: App {
                 .environmentObject(workoutStateManager)
                 .environmentObject(restTimerManager)
                 .environmentObject(liftingLiveActivityCoordinator)
+                .environmentObject(offlineWorkoutCoordinator)
                 .environment(\.apiClient, APIClient.shared)
+                .environment(\.equipmentSetupCache, ServiceFactory.equipmentSetupCache)
                 .tint(Theme.interactivePrimary)
                 .preferredColorScheme(.light)
                 .onAppear {
@@ -241,6 +298,12 @@ struct BradOSApp: App {
             watchWorkoutController.sendRestTimerSnapshot(restTimerManager.latestSnapshot)
             Task {
                 await appState.vacationViewModel.refreshForForeground()
+                await offlineWorkoutCoordinator.handleForeground(
+                    apiBaseURL: APIClient.shared.configuration.baseURL
+                )
+                if !SyntheticQAConfiguration.isEnabled {
+                    await offlineWorkoutCoordinator.prefetchUpcomingWorkouts()
+                }
             }
             // App came to foreground - sync if needed
             if !SyntheticQAConfiguration.isEnabled {
@@ -256,10 +319,12 @@ struct BradOSApp: App {
             }
         case .background:
             restTimerManager.handleBackground()
+            offlineWorkoutCoordinator.handleBackground()
             // Flush pending telemetry before backgrounding
             TelemetryBootstrap.flush()
         case .inactive:
             restTimerManager.handleBackground()
+            offlineWorkoutCoordinator.handleBackground()
         @unknown default:
             break
         }

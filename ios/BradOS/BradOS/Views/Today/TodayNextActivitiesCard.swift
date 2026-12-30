@@ -179,10 +179,17 @@ struct TodayNextActivitiesCard: View {
     }
 
     private func workoutProgress(_ workout: Workout, isContinuation: Bool) -> some View {
-        Text(isContinuation ? "In progress · Week \(workout.weekNumber)" : "Week \(workout.weekNumber)")
+        Text(workoutProgressText(workout, isContinuation: isContinuation))
             .font(Theme.Font.caption)
             .foregroundStyle(Theme.textSecondary)
             .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func workoutProgressText(_ workout: Workout, isContinuation: Bool) -> String {
+        if workout.status == .completed {
+            return "Finished · Saved on this iPhone"
+        }
+        return isContinuation ? "In progress · Week \(workout.weekNumber)" : "Week \(workout.weekNumber)"
     }
 
     @ViewBuilder

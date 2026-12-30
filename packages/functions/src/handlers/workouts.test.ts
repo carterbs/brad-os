@@ -3,7 +3,13 @@ import { describe, it, expect, vi } from 'vitest';
 import request from 'supertest';
 import type { Response } from 'supertest';
 import type { WorkoutWithExercises } from '../services/index.js';
-import { NotFoundError, ValidationError } from '../middleware/error-handler.js';
+import { ConflictError, NotFoundError, ValidationError } from '../middleware/error-handler.js';
+import type {
+  OfflineWorkoutOperation,
+  OfflineWorkoutOperationsResponse,
+  OfflineWorkoutPackage,
+  OfflineWorkoutReceipt,
+} from '../shared.js';
 import {
   type ApiResponse,
   createMockWorkoutRepository,
@@ -47,9 +53,16 @@ const mockWorkoutSetService = {
   removeSetFromExercise: vi.fn(),
 };
 
+const mockWorkoutOfflineService = {
+  prepare: vi.fn(),
+  executeOperations: vi.fn(),
+  getOperationReceipt: vi.fn(),
+};
+
 vi.mock('../services/index.js', () => ({
   getWorkoutService: (): typeof mockWorkoutService => mockWorkoutService,
   getWorkoutSetService: (): typeof mockWorkoutSetService => mockWorkoutSetService,
+  getWorkoutOfflineService: (): typeof mockWorkoutOfflineService => mockWorkoutOfflineService,
 }));
 
 // Import after mocks
@@ -63,7 +76,7 @@ function createTestWorkoutWithExercises(overrides: Partial<WorkoutWithExercises>
     plan_day_id: 'plan-day-1',
     week_number: 1,
     scheduled_date: '2024-01-15',
-    status: 'pending',
+    status: 'pending' as const,
     started_at: null,
     completed_at: null,
     plan_day_name: 'Push Day',
@@ -72,7 +85,227 @@ function createTestWorkoutWithExercises(overrides: Partial<WorkoutWithExercises>
   };
 }
 
+const OFFLINE_HASH = 'a'.repeat(64);
+
+function createOfflinePackage(): OfflineWorkoutPackage {
+  return {
+    protocolVersion: 1,
+    schemaVersion: 1,
+    packageId: OFFLINE_HASH,
+    sourceRevision: 'b'.repeat(64),
+    generatedAt: '2026-12-29T12:00:00.000Z',
+    expiresAt: '2027-01-12T12:00:00.000Z',
+    revision: 0,
+    workoutId: 'workout-1',
+    status: 'pending' as const,
+    mesocycleId: 'mesocycle-1',
+    planDayId: 'plan-day-1',
+    weekNumber: 1,
+    durationWeeks: 7,
+    scheduledDate: '2026-12-29',
+    timeZone: 'America/New_York',
+    planDayName: 'Push Day',
+    exercises: [
+      {
+        exerciseId: 'exercise-1',
+        exerciseName: 'Bench Press',
+        order: 0,
+        restSeconds: 90,
+        warmupSets: [],
+        sets: [
+          {
+            setId: 'set-1',
+            setNumber: 1,
+            targetWeight: 100,
+            targetReps: 10,
+            status: 'pending' as const,
+            actualWeight: null,
+            actualReps: null,
+          },
+        ],
+      },
+    ],
+  };
+}
+
+function createStartOperation(pkg: OfflineWorkoutPackage): OfflineWorkoutOperation {
+  return {
+    protocolVersion: 1,
+    operationId: 'operation-start',
+    workoutId: 'workout-1',
+    attemptId: 'attempt-1',
+    scope: {
+      installationId: 'installation-1',
+      environment: 'dev',
+      pairingId: 'pairing-1',
+    },
+    writerId: 'phone-1',
+    writerGeneration: 1,
+    localSequence: 1,
+    expectedRevision: 0,
+    kind: 'start',
+    payload: {
+      package: pkg,
+      startedAt: '2026-12-29T12:05:00.000Z',
+    },
+  } as OfflineWorkoutOperation;
+}
+
+function createOfflineReceipt(): OfflineWorkoutReceipt {
+  return {
+    protocolVersion: 1,
+    operationId: 'operation-start',
+    workoutId: 'workout-1',
+    attemptId: 'attempt-1',
+    kind: 'start',
+    status: 'accepted',
+    revision: 1,
+    serverReceivedAt: '2026-12-29T12:05:01.000Z',
+    writerId: 'phone-1',
+    writerGeneration: 1,
+    scope: {
+      installationId: 'installation-1',
+      environment: 'dev',
+      pairingId: 'pairing-1',
+    },
+    payloadHash: OFFLINE_HASH,
+    workoutStatus: 'in_progress',
+  };
+}
+
 describe('Workouts Handler', () => {
+
+  describe('Offline workout protocol', () => {
+    it('prepares a read-only offline package', async () => {
+      const pkg = createOfflinePackage();
+      mockWorkoutOfflineService.prepare.mockResolvedValue(pkg);
+
+      const response = await request(workoutsApp)
+        .post('/workout-1/prepare')
+        .send({ protocolVersion: 1, timeZone: 'America/New_York' });
+
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({ success: true, data: pkg });
+      expect(mockWorkoutOfflineService.prepare).toHaveBeenCalledWith('workout-1', {
+        protocolVersion: 1,
+        timeZone: 'America/New_York',
+      });
+    });
+
+    it('rejects malformed prepare requests before calling the service', async () => {
+      const response = await request(workoutsApp)
+        .post('/workout-1/prepare')
+        .send({ timeZone: 'Mars/Olympus' });
+
+      expect(response.status).toBe(400);
+      expect(mockWorkoutOfflineService.prepare).not.toHaveBeenCalled();
+    });
+
+    it('reconciles operation envelopes and bare arrays', async () => {
+      const pkg = createOfflinePackage();
+      const start = createStartOperation(pkg);
+      const receipt = createOfflineReceipt();
+      const result: OfflineWorkoutOperationsResponse = {
+        protocolVersion: 1,
+        workoutId: 'workout-1',
+        attemptId: 'attempt-1',
+        serverRevision: 1,
+        results: [{ operationId: 'operation-start', status: 'accepted', receipt }],
+      };
+      mockWorkoutOfflineService.executeOperations.mockResolvedValue(result);
+
+      const envelopeResponse = await request(workoutsApp)
+        .post('/workout-1/operations')
+        .send({ protocolVersion: 1, operations: [start] });
+      expect(envelopeResponse.status).toBe(200);
+      expect(envelopeResponse.body).toEqual({ success: true, data: result });
+      expect(mockWorkoutOfflineService.executeOperations).toHaveBeenLastCalledWith(
+        'workout-1',
+        [start]
+      );
+
+      const arrayResponse = await request(workoutsApp)
+        .post('/workout-1/operations')
+        .send([start]);
+      expect(arrayResponse.status).toBe(200);
+      expect(mockWorkoutOfflineService.executeOperations).toHaveBeenLastCalledWith(
+        'workout-1',
+        [start]
+      );
+    });
+
+    it('propagates structured operation conflicts', async () => {
+      mockWorkoutOfflineService.executeOperations.mockRejectedValue(
+        new ConflictError('Offline conflict', { results: [] })
+      );
+      const pkg = createOfflinePackage();
+
+      const response = await request(workoutsApp)
+        .post('/workout-1/operations')
+        .send({ protocolVersion: 1, operations: [createStartOperation(pkg)] });
+
+      expect(response.status).toBe(409);
+      expect(response.body).toEqual({
+        success: false,
+        error: {
+          code: 'CONFLICT',
+          message: 'Offline conflict',
+          details: { results: [] },
+        },
+      });
+    });
+
+    it('looks up receipts with optional scope filters', async () => {
+      const receipt = createOfflineReceipt();
+      mockWorkoutOfflineService.getOperationReceipt.mockResolvedValue(receipt);
+
+      const response = await request(workoutsApp).get(
+        '/workout-1/operations/operation-start?installationId=installation-1&environment=dev&pairingId=pairing-1'
+      );
+
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({ success: true, data: receipt });
+      expect(mockWorkoutOfflineService.getOperationReceipt).toHaveBeenCalledWith(
+        'workout-1',
+        'operation-start',
+        {
+          installationId: 'installation-1',
+          environment: 'dev',
+          pairingId: 'pairing-1',
+        }
+      );
+    });
+
+    it('fences legacy workout and set mutations while an offline session exists', async () => {
+      const offline = {
+        attemptId: 'attempt-1',
+        writerId: 'phone-1',
+        writerGeneration: 1,
+        revision: 1,
+        status: 'active' as const,
+        packageId: OFFLINE_HASH,
+        startedAt: '2026-12-29T12:05:00.000Z',
+      };
+      mockWorkoutRepo.findById.mockResolvedValueOnce(
+        createWorkout({ id: 'workout-1', status: 'in_progress', offline })
+      );
+      const workoutUpdate = await request(workoutsApp)
+        .put('/workout-1')
+        .send({ status: 'completed' });
+      expect(workoutUpdate.status).toBe(409);
+      expect(mockWorkoutRepo.update).not.toHaveBeenCalled();
+
+      mockWorkoutSetRepo.findById.mockResolvedValueOnce(
+        createWorkoutSet({ id: 'set-1', workout_id: 'workout-1' })
+      );
+      mockWorkoutRepo.findById.mockResolvedValueOnce(
+        createWorkout({ id: 'workout-1', status: 'in_progress', offline })
+      );
+      const setDelete = await request(workoutsApp).delete('/sets/set-1');
+      expect(setDelete.status).toBe(409);
+      expect(mockWorkoutSetRepo.delete).not.toHaveBeenCalled();
+    });
+  });
 
   describe('GET /workouts/today', () => {
     it('should return today\'s workout when one exists', async () => {
@@ -672,6 +905,10 @@ describe('Workouts Handler', () => {
 
   describe('DELETE /workouts/sets/:id', () => {
     it('should delete set successfully', async () => {
+      mockWorkoutSetRepo.findById.mockResolvedValueOnce(
+        createWorkoutSet({ id: 'set-123', workout_id: 'workout-123' })
+      );
+      mockWorkoutRepo.findById.mockResolvedValueOnce(createWorkout({ id: 'workout-123' }));
       mockWorkoutSetRepo.delete.mockResolvedValue(true);
 
       const response = await request(workoutsApp).delete('/sets/set-123');
@@ -681,7 +918,7 @@ describe('Workouts Handler', () => {
     });
 
     it('should return 404 when set not found', async () => {
-      mockWorkoutSetRepo.delete.mockResolvedValue(false);
+      mockWorkoutSetRepo.findById.mockResolvedValueOnce(null);
 
       const response: Response = await request(workoutsApp).delete('/sets/non-existent-id');
       const body = response.body as ApiResponse;

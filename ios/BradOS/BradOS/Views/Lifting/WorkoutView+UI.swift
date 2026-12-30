@@ -7,7 +7,7 @@ extension WorkoutView {
     var isVacationPaused: Bool {
         guard let workout, workout.status == .pending else { return false }
         if workout.vacationPause != nil { return true }
-        guard let snapshot = appState.vacationViewModel.snapshot, snapshot.isValid else { return false }
+        guard vacationPolicyAvailable, let snapshot = appState.vacationViewModel.snapshot, snapshot.isValid else { return false }
         let date = VacationDates.planningDate(
             for: workout.scheduledDate,
             in: appState.vacationViewModel.planningTimeZone
@@ -51,6 +51,54 @@ extension WorkoutView {
                 .stroke(Theme.strokeSubtle, lineWidth: 1)
         )
         .accessibilityIdentifier("workout.vacationPaused")
+    }
+
+    var loadingContent: some View {
+        VStack(spacing: Theme.Spacing.space4) {
+            ProgressView()
+                .scaleEffect(1.5)
+            Text("Loading workout...")
+                .font(Theme.Font.subheadline)
+                .foregroundColor(Theme.textSecondary)
+        }
+        .frame(maxWidth: .infinity, minHeight: 300)
+    }
+
+    func errorContent(_ error: Error) -> some View {
+        VStack(spacing: Theme.Spacing.space4) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.system(size: Theme.Typography.iconLG))
+                .foregroundColor(Theme.destructive)
+
+            Text("Failed to load workout")
+                .font(Theme.Font.headline)
+                .foregroundColor(Theme.textPrimary)
+
+            Text(error.localizedDescription)
+                .font(Theme.Font.subheadline)
+                .foregroundColor(Theme.textSecondary)
+                .multilineTextAlignment(.center)
+
+            Button("Retry") {
+                Task { await loadWorkout() }
+            }
+            .buttonStyle(PrimaryButtonStyle())
+        }
+        .padding(Theme.Spacing.space6)
+        .frame(maxWidth: .infinity, minHeight: 300)
+    }
+
+    var emptyContent: some View {
+        VStack(spacing: Theme.Spacing.space4) {
+            Image(systemName: "questionmark.circle")
+                .font(.system(size: Theme.Typography.iconLG))
+                .foregroundColor(Theme.textSecondary)
+
+            Text("Workout not found")
+                .font(Theme.Font.headline)
+                .foregroundColor(Theme.textPrimary)
+        }
+        .frame(maxWidth: .infinity, minHeight: 300)
     }
 
     @ViewBuilder
@@ -109,7 +157,9 @@ extension WorkoutView {
             .disabled(isCompleting)
             .accessibilityIdentifier("workout.complete")
 
-            skipButton
+            if offlineCoordinator?.activeAttempt(forWorkoutId: workoutId) == nil {
+                skipButton
+            }
         }
         .padding(.horizontal, Theme.Spacing.space4)
     }

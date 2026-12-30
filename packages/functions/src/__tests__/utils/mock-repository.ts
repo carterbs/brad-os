@@ -34,6 +34,8 @@ export interface MockExerciseRepository extends MockBaseRepository {
   findDefaultExercises: MockFn;
   findCustomExercises: MockFn;
   isInUse: MockFn;
+  updateEquipmentSetup: MockFn;
+  clearEquipmentSetup: MockFn;
 }
 
 export function createMockExerciseRepository(): MockExerciseRepository {
@@ -47,6 +49,8 @@ export function createMockExerciseRepository(): MockExerciseRepository {
     findDefaultExercises: vi.fn(),
     findCustomExercises: vi.fn(),
     isInUse: vi.fn(),
+    updateEquipmentSetup: vi.fn(),
+    clearEquipmentSetup: vi.fn(),
   };
 }
 

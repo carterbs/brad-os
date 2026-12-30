@@ -16,6 +16,50 @@ import {
   readString,
 } from './firestore-type-guards.js';
 
+export function parseWorkoutSetEntity(
+  id: string,
+  data: Record<string, unknown>
+): WorkoutSet | null {
+  const workoutId = readString(data, 'workout_id');
+  const exerciseId = readString(data, 'exercise_id');
+  const setNumber = readNumber(data, 'set_number');
+  const targetReps = readNumber(data, 'target_reps');
+  const targetWeight = readNumber(data, 'target_weight');
+  const status = readEnum(data, 'status', ['pending', 'completed', 'skipped'] as const);
+  const rawActualReps = data['actual_reps'];
+  const rawActualWeight = data['actual_weight'];
+
+  const actualReps =
+    rawActualReps === null ? null : readNumber(data, 'actual_reps');
+  const actualWeight =
+    rawActualWeight === null ? null : readNumber(data, 'actual_weight');
+
+  if (
+    workoutId === null ||
+    exerciseId === null ||
+    setNumber === null ||
+    targetReps === null ||
+    targetWeight === null ||
+    status === null ||
+    (rawActualReps !== null && actualReps === null) ||
+    (rawActualWeight !== null && actualWeight === null)
+  ) {
+    return null;
+  }
+
+  return {
+    id,
+    workout_id: workoutId,
+    exercise_id: exerciseId,
+    set_number: setNumber,
+    target_reps: targetReps,
+    target_weight: targetWeight,
+    actual_reps: actualReps,
+    actual_weight: actualWeight,
+    status,
+  };
+}
+
 type CorrectCompletedSetResult =
   | { kind: 'updated'; set: WorkoutSet }
   | { kind: 'set_not_found' }
@@ -61,44 +105,7 @@ export class WorkoutSetRepository extends BaseRepository<
   }
 
   protected parseEntity(id: string, data: Record<string, unknown>): WorkoutSet | null {
-    const workoutId = readString(data, 'workout_id');
-    const exerciseId = readString(data, 'exercise_id');
-    const setNumber = readNumber(data, 'set_number');
-    const targetReps = readNumber(data, 'target_reps');
-    const targetWeight = readNumber(data, 'target_weight');
-    const status = readEnum(data, 'status', ['pending', 'completed', 'skipped'] as const);
-    const rawActualReps = data['actual_reps'];
-    const rawActualWeight = data['actual_weight'];
-
-    const actualReps =
-      rawActualReps === null ? null : readNumber(data, 'actual_reps');
-    const actualWeight =
-      rawActualWeight === null ? null : readNumber(data, 'actual_weight');
-
-    if (
-      workoutId === null ||
-      exerciseId === null ||
-      setNumber === null ||
-      targetReps === null ||
-      targetWeight === null ||
-      status === null ||
-      (rawActualReps !== null && actualReps === null) ||
-      (rawActualWeight !== null && actualWeight === null)
-    ) {
-      return null;
-    }
-
-    return {
-      id,
-      workout_id: workoutId,
-      exercise_id: exerciseId,
-      set_number: setNumber,
-      target_reps: targetReps,
-      target_weight: targetWeight,
-      actual_reps: actualReps,
-      actual_weight: actualWeight,
-      status,
-    };
+    return parseWorkoutSetEntity(id, data);
   }
 
   protected parseCompletedSetRow(

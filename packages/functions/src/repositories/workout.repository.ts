@@ -1,5 +1,6 @@
 import { ConflictError, NotFoundError } from '../types/errors.js';
 import { planDaySnapshotSchema } from '../schemas/workout.schema.js';
+import { workoutOfflineStateSchema } from '../schemas/workout-offline.schema.js';
 import type { Firestore, Transaction } from 'firebase-admin/firestore';
 import type {
   Workout,
@@ -14,6 +15,59 @@ import {
   readNumber,
   readString,
 } from './firestore-type-guards.js';
+
+export function parseWorkoutEntity(
+  id: string,
+  data: Record<string, unknown>
+): Workout | null {
+  const mesocycleId = readString(data, 'mesocycle_id');
+  const planDayId = readString(data, 'plan_day_id');
+  const weekNumber = readNumber(data, 'week_number');
+  const scheduledDate = readString(data, 'scheduled_date');
+  const status = readEnum(
+    data,
+    'status',
+    ['pending', 'in_progress', 'completed', 'skipped'] as const
+  );
+  const rawStartedAt = data['started_at'];
+  const rawCompletedAt = data['completed_at'];
+  const startedAt =
+    rawStartedAt === undefined || rawStartedAt === null
+      ? null
+      : readString(data, 'started_at');
+  const completedAt =
+    rawCompletedAt === undefined || rawCompletedAt === null
+      ? null
+      : readString(data, 'completed_at');
+
+  if (
+    mesocycleId === null ||
+    planDayId === null ||
+    weekNumber === null ||
+    scheduledDate === null ||
+    status === null ||
+    (rawStartedAt !== undefined && rawStartedAt !== null && startedAt === null) ||
+    (rawCompletedAt !== undefined && rawCompletedAt !== null && completedAt === null)
+  ) {
+    return null;
+  }
+
+  const snapshot = planDaySnapshotSchema.safeParse(data['plan_day_snapshot']);
+  const offline = workoutOfflineStateSchema.safeParse(data['offline']);
+  return {
+    id,
+    ...(snapshot.success ? { plan_day_snapshot: snapshot.data } : {}),
+    mesocycle_id: mesocycleId,
+    plan_day_id: planDayId,
+    ...(typeof data['duration_weeks'] === 'number' ? { duration_weeks: data['duration_weeks'] } : {}),
+    week_number: weekNumber,
+    scheduled_date: scheduledDate,
+    status,
+    started_at: startedAt,
+    completed_at: completedAt,
+    ...(offline.success ? { offline: offline.data } : {}),
+  };
+}
 
 /**
  * Convert a local date boundary to a UTC timestamp.
@@ -80,51 +134,46 @@ export class WorkoutRepository extends BaseRepository<
   }
 
   protected parseEntity(id: string, data: Record<string, unknown>): Workout | null {
-    const mesocycleId = readString(data, 'mesocycle_id');
-    const planDayId = readString(data, 'plan_day_id');
-    const weekNumber = readNumber(data, 'week_number');
-    const scheduledDate = readString(data, 'scheduled_date');
-    const status = readEnum(
-      data,
-      'status',
-      ['pending', 'in_progress', 'completed', 'skipped'] as const
-    );
-    const rawStartedAt = data['started_at'];
-    const rawCompletedAt = data['completed_at'];
-    const startedAt =
-      rawStartedAt === undefined || rawStartedAt === null
-        ? null
-        : readString(data, 'started_at');
-    const completedAt =
-      rawCompletedAt === undefined || rawCompletedAt === null
-        ? null
-        : readString(data, 'completed_at');
+    return parseWorkoutEntity(id, data);
+  }
 
-    if (
-      mesocycleId === null ||
-      planDayId === null ||
-      weekNumber === null ||
-      scheduledDate === null ||
-      status === null ||
-      (rawStartedAt !== undefined && rawStartedAt !== null && startedAt === null) ||
-      (rawCompletedAt !== undefined && rawCompletedAt !== null && completedAt === null)
-    ) {
+  override async update(
+    id: string,
+    data: UpdateWorkoutDTO & Record<string, unknown>
+  ): Promise<Workout | null> {
+    const existing = await this.findById(id);
+    if (existing === null) {
       return null;
     }
+    if (existing.offline !== undefined) {
+      throw new ConflictError('Workout is managed by an offline session', {
+        reason: 'offline_session_conflict',
+        attemptId: existing.offline.attemptId,
+        status: existing.offline.status,
+      });
+    }
+    const updates = this.buildUpdatePayload(data);
+    if (Object.keys(updates).length === 0) {
+      return existing;
+    }
+    await this.collection.doc(id).update(updates);
+    return this.findById(id);
+  }
 
-    const snapshot = planDaySnapshotSchema.safeParse(data['plan_day_snapshot']);
-    return {
-      id,
-      ...(snapshot.success ? { plan_day_snapshot: snapshot.data } : {}),
-      mesocycle_id: mesocycleId,
-      plan_day_id: planDayId,
-      ...(typeof data['duration_weeks'] === 'number' ? { duration_weeks: data['duration_weeks'] } : {}),
-      week_number: weekNumber,
-      scheduled_date: scheduledDate,
-      status,
-      started_at: startedAt,
-      completed_at: completedAt,
-    };
+  override async delete(id: string): Promise<boolean> {
+    const existing = await this.findById(id);
+    if (existing === null) {
+      return false;
+    }
+    if (existing.offline !== undefined) {
+      throw new ConflictError('Workout is managed by an offline session', {
+        reason: 'offline_session_conflict',
+        attemptId: existing.offline.attemptId,
+        status: existing.offline.status,
+      });
+    }
+    await this.collection.doc(id).delete();
+    return true;
   }
 
   async reschedule(id: string, scheduledDate: string): Promise<Workout> {
@@ -132,6 +181,13 @@ export class WorkoutRepository extends BaseRepository<
     return this.db.runTransaction(async (transaction) => {
       const workout = this.docToEntity(await transaction.get(ref));
       if (!workout) throw new NotFoundError('Workout', id);
+      if (workout.offline !== undefined) {
+        throw new ConflictError('Workout is managed by an offline session', {
+          reason: 'offline_session_conflict',
+          attemptId: workout.offline.attemptId,
+          status: workout.offline.status,
+        });
+      }
       if (workout.status !== 'pending' || workout.started_at !== null) {
         throw new ConflictError('Only an unstarted workout can be rescheduled');
       }

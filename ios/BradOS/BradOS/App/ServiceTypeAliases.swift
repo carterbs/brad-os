@@ -24,6 +24,9 @@ typealias WatchWorkoutService = WatchWorkoutController
 /// Workout rest interval timer
 typealias RestTimerService = RestTimerManager
 
+/// Durable offline workout coordination and replay
+typealias OfflineWorkoutService = PhoneOfflineWorkoutCoordinator
+
 /// Guided meditation script and audio service
 typealias GuidedMeditationClient = GuidedMeditationService
 

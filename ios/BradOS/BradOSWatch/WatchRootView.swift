@@ -44,6 +44,7 @@ struct WatchRootView: View {
     }
 
     private func restoreState() {
+        workoutManager.refreshOfflineWorkout()
         workoutManager.reconcilePresentation()
         workoutManager.reconcileRestTimer()
         workoutManager.reconcileWorkoutElapsedState()

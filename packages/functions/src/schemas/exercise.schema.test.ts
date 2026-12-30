@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { createExerciseSchema, updateExerciseSchema } from './exercise.schema.js';
+import {
+  clearEquipmentSetupQuerySchema,
+  createExerciseSchema,
+  equipmentSetupSchema,
+  updateEquipmentSetupSchema,
+  updateExerciseSchema,
+} from './exercise.schema.js';
 
 describe('exercise schema', () => {
   it('accepts valid create payload with defaults', () => {
@@ -57,5 +63,136 @@ describe('exercise schema', () => {
     expect(invalidName.success).toBe(false);
     expect(longName.success).toBe(false);
     expect(invalidWeight.success).toBe(false);
+  });
+
+  describe('equipment setup', () => {
+    const validCue = {
+      id: 'cue-pulley',
+      label: 'Pulley',
+      value: 'low mark',
+    };
+
+    it('accepts a stored setup with ordered cues', () => {
+      const result = equipmentSetupSchema.safeParse({
+        schema_version: 1,
+        revision: 2,
+        equipment_label: 'Arcadia',
+        cues: [validCue],
+        updated_at: '2026-12-29T12:00:00.000Z',
+      });
+
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data.schema_version).toBe(1);
+        expect(result.data.revision).toBe(2);
+        expect(result.data.cues[0]).toEqual(validCue);
+      }
+    });
+
+    it('trims patch fields and drops completely blank cue rows', () => {
+      const result = updateEquipmentSetupSchema.safeParse({
+        expected_revision: 0,
+        equipment_label: '  Arcadia  ',
+        cues: [
+          { id: 'cue-blank', label: '   ', value: '   ' },
+          { id: 'cue-pulley', label: ' Pulley ', value: ' low mark ' },
+        ],
+      });
+
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data.equipment_label).toBe('Arcadia');
+        expect(result.data.cues).toEqual([validCue]);
+      }
+    });
+
+    it('accepts explicit field clears without requiring every field', () => {
+      const labelClear = updateEquipmentSetupSchema.safeParse({
+        expected_revision: 1,
+        equipment_label: null,
+      });
+      const cuesClear = updateEquipmentSetupSchema.safeParse({
+        expected_revision: 1,
+        cues: null,
+      });
+
+      expect(labelClear.success).toBe(true);
+      expect(cuesClear.success).toBe(true);
+    });
+
+    it('rejects setup fields beyond the documented limits', () => {
+      const longLabel = updateEquipmentSetupSchema.safeParse({
+        expected_revision: 0,
+        equipment_label: 'a'.repeat(81),
+      });
+      const tooManyCues = updateEquipmentSetupSchema.safeParse({
+        expected_revision: 0,
+        cues: Array.from({ length: 9 }, (_, index) => ({
+          id: `cue-${index}`,
+          label: 'Label',
+          value: 'Value',
+        })),
+      });
+      const longCueLabel = updateEquipmentSetupSchema.safeParse({
+        expected_revision: 0,
+        cues: [{ id: 'cue-1', label: 'a'.repeat(41), value: 'Value' }],
+      });
+      const longCueValue = updateEquipmentSetupSchema.safeParse({
+        expected_revision: 0,
+        cues: [{ id: 'cue-1', label: 'Label', value: 'a'.repeat(161) }],
+      });
+
+      expect(longLabel.success).toBe(false);
+      expect(tooManyCues.success).toBe(false);
+      expect(longCueLabel.success).toBe(false);
+      expect(longCueValue.success).toBe(false);
+    });
+
+    it('rejects incomplete, duplicate, or control-character cues', () => {
+      const halfBlankCue = updateEquipmentSetupSchema.safeParse({
+        expected_revision: 0,
+        cues: [{ id: 'cue-1', label: 'Pulley', value: '   ' }],
+      });
+      const duplicateIDs = updateEquipmentSetupSchema.safeParse({
+        expected_revision: 0,
+        cues: [validCue, { ...validCue, label: 'Pin', value: '4' }],
+      });
+      const controlCharacter = updateEquipmentSetupSchema.safeParse({
+        expected_revision: 0,
+        cues: [{ id: 'cue-1', label: 'Pulley', value: 'low\u0000mark' }],
+      });
+
+      expect(halfBlankCue.success).toBe(false);
+      expect(duplicateIDs.success).toBe(false);
+      expect(controlCharacter.success).toBe(false);
+    });
+
+    it('rejects empty, negative-revision, and unknown patch fields', () => {
+      const emptyPatch = updateEquipmentSetupSchema.safeParse({ expected_revision: 0 });
+      const negativeRevision = updateEquipmentSetupSchema.safeParse({
+        expected_revision: -1,
+        equipment_label: 'Arcadia',
+      });
+      const unknownField = updateEquipmentSetupSchema.safeParse({
+        expected_revision: 0,
+        equipment_label: 'Arcadia',
+        photo_reference: 'not-enabled',
+      });
+
+      expect(emptyPatch.success).toBe(false);
+      expect(negativeRevision.success).toBe(false);
+      expect(unknownField.success).toBe(false);
+    });
+
+    it('coerces the explicit-clear query revision and rejects it when missing', () => {
+      const parsed = clearEquipmentSetupQuerySchema.safeParse({ expected_revision: '3' });
+      const missing = clearEquipmentSetupQuerySchema.safeParse({});
+
+      expect(parsed.success).toBe(true);
+      if (parsed.success) {
+        expect(parsed.data.expected_revision).toBe(3);
+      }
+      expect(missing.success).toBe(false);
+    });
   });
 });

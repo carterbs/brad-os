@@ -67,6 +67,7 @@ usable when system Live Activities are disabled.
 - **Services:**
   - `packages/functions/src/services/workout.service.ts` — workout creation & completion logic
   - `packages/functions/src/services/workout-set.service.ts` — set logging with progression
+  - `packages/functions/src/services/workout-offline.service.ts` — read-only offline package preparation, transactional operation reconciliation, receipt lookup, and durable completion effects
   - `packages/functions/src/services/mesocycle.service.ts` — mesocycle start (generates workouts)
   - `packages/functions/src/services/progression.service.ts` — progressive overload calculations
   - `packages/functions/src/services/dynamic-progression.service.ts` — dynamic weight/rep adjustments
@@ -79,11 +80,13 @@ usable when system Live Activities are disabled.
   - `packages/functions/src/repositories/mesocycle.repository.ts`
   - `packages/functions/src/repositories/workout.repository.ts`
   - `packages/functions/src/repositories/workout-set.repository.ts`
+  - `packages/functions/src/repositories/workout-offline.repository.ts`
 - **Schemas:**
   - `packages/functions/src/schemas/exercise.schema.ts`
   - `packages/functions/src/schemas/plan.schema.ts`
   - `packages/functions/src/schemas/mesocycle.schema.ts`
   - `packages/functions/src/schemas/workout.schema.ts`
+  - `packages/functions/src/schemas/workout-offline.schema.ts`
 - **Types:**
   - `packages/functions/src/types/progression.ts` — ExerciseProgression, WeekTargets, NextWeekResponse
   - `packages/functions/src/types/plan-modification.ts` — mid-cycle modification types
@@ -96,6 +99,9 @@ usable when system Live Activities are disabled.
 - `mesocycles` — 6-week training blocks
 - `workouts` — individual workout instances
 - `workout_sets` — sets within workouts
+- `workout_offline_operations` — idempotent offline operation receipts keyed by operation ID
+- `workout_offline_attempts` — scoped offline attempt state, package snapshot, set mappings, and removed-set tombstones
+- `workout_offline_effects` — durable completion effect records applied once with canonical completion
 
 ## Key Endpoints
 - `GET /api/exercises` — list all (default + custom)
@@ -104,6 +110,9 @@ usable when system Live Activities are disabled.
 - `POST /api/mesocycles` — create mesocycle from plan
 - `PUT /api/mesocycles/:id/start` — start mesocycle (generates workouts)
 - `GET /api/workouts/today` — get today's workout
+- `POST /api/workouts/:id/prepare` — build an immutable offline start package without mutating workout state
+- `POST /api/workouts/:id/operations` — transactionally reconcile offline start/set/order/complete operations
+- `GET /api/workouts/:id/operations/:operationId` — look up an accepted operation receipt
 - `PUT /api/workouts/:id/start` — begin workout
 - `PUT /api/workouts/:id/complete` — finish workout
 - `PUT /api/workout-sets/:id/log` — log weight/reps for a set
@@ -112,6 +121,7 @@ usable when system Live Activities are disabled.
 ## Notes
 - Progressive overload: odd weeks +1 rep, even weeks +weight (default 5 lbs per exercise)
 - Mesocycle = 6 training weeks + 1 deload week (50% volume)
+- Offline reconciliation is idempotent by operation ID and revision/sequence; a higher writer generation fences the old owner. Prepare writes nothing, and legacy online workout/set mutations return `409` while an offline attempt owns the workout.
 - WorkoutView uses @State-based local state (no separate ViewModel class) with WorkoutStateManager for pending edits
 - LiftingTabView has 3 sub-tabs: Meso (active cycle), Plans (templates), Exercises (library)
 

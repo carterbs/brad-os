@@ -26,6 +26,7 @@ extension WorkoutManager: WCSessionDelegate {
                 self.reconcileWorkoutElapsedState()
                 _ = self.handleApplicationStateMessage(session.receivedApplicationContext)
                 self.requestRestTimerSnapshot()
+                await self.handleOfflineConnectivityChange()
             }
         }
     }
@@ -37,6 +38,11 @@ extension WorkoutManager: WCSessionDelegate {
         replyHandler: @escaping ([String: Any]) -> Void
     ) {
         Task { @MainActor in
+            if WCMessageKey.containsOfflinePayload(message) {
+                let reply = await self.handleOfflineMessage(message)
+                replyHandler(reply)
+                return
+            }
             if message["restTimerSyncRequest"] as? Bool == true {
                 self.reconcileRestTimer()
                 guard let data = try? JSONEncoder().encode(self.restTimerSnapshot ?? .empty) else {
@@ -60,6 +66,10 @@ extension WorkoutManager: WCSessionDelegate {
         didReceiveMessage message: [String: Any]
     ) {
         Task { @MainActor in
+            if WCMessageKey.containsOfflinePayload(message) {
+                _ = await self.handleOfflineMessage(message)
+                return
+            }
             if self.handleRestTimerMessage(message) { return }
             if self.handleDataMessage(message) { return }
 
@@ -83,6 +93,10 @@ extension WorkoutManager: WCSessionDelegate {
         didReceiveUserInfo userInfo: [String: Any]
     ) {
         Task { @MainActor in
+            if WCMessageKey.containsOfflinePayload(userInfo) {
+                _ = await self.handleOfflineMessage(userInfo)
+                return
+            }
             if self.handleRestTimerMessage(userInfo) { return }
             guard let commandString = userInfo["command"] as? String,
                   let command = WorkoutCommand(rawValue: commandString) else {
@@ -103,6 +117,9 @@ extension WorkoutManager: WCSessionDelegate {
         didReceiveApplicationContext applicationContext: [String: Any]
     ) {
         Task { @MainActor in
+            if let packageData = applicationContext[WCMessageKey.offlinePackage] as? Data {
+                _ = await self.handleOfflineMessage([WCMessageKey.offlinePackage: packageData])
+            }
             if !self.handleApplicationStateMessage(applicationContext) {
                 _ = self.handleRestTimerMessage(applicationContext)
             }
@@ -115,6 +132,7 @@ extension WorkoutManager: WCSessionDelegate {
             self.reconcileRestTimer()
             self.reconcileWorkoutElapsedState()
             self.requestRestTimerSnapshot()
+            await self.handleOfflineConnectivityChange()
         }
     }
 }
@@ -209,6 +227,7 @@ extension WorkoutManager {
         if let contextData = message[WCMessageKey.workoutContext] as? Data,
            let context = try? JSONDecoder().decode(WatchWorkoutContext.self, from: contextData) {
             let accepted = acceptCurrentWorkoutContext(context)
+            if accepted { offlineWorkout?.cacheLegacyEquipmentCues(from: context) }
             replyHandler?(["received": accepted])
             return true
         }
@@ -242,7 +261,11 @@ extension WorkoutManager: HKWorkoutSessionDelegate {
 
             switch toState {
             case .stopped:
-                if self.isWorkoutActive {
+                if case .offline = self.healthSessionOwner {
+                    self.isWorkoutActive = false
+                    self.stopElapsedTimer()
+                    self.healthSessionOwner = .none
+                } else if self.isWorkoutActive {
                     _ = try? await self.endWorkout()
                 }
             default:
@@ -258,6 +281,7 @@ extension WorkoutManager: HKWorkoutSessionDelegate {
         Task { @MainActor in
             self.isWorkoutActive = false
             self.stopElapsedTimer()
+            self.healthSessionOwner = .none
 
             #if DEBUG
             print("[WorkoutManager] Workout session failed: \(error)")

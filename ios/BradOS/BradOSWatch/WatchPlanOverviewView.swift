@@ -43,6 +43,12 @@ struct WatchPlanOverviewView: View {
                     .buttonStyle(.bordered)
                     .accessibilityIdentifier("watch-plan-primary-action")
                 }
+                NavigationLink {
+                    WatchOfflineScheduleView()
+                } label: {
+                    Label("Saved lifts", systemImage: "arrow.down.circle")
+                }
+                .accessibilityIdentifier("watch-saved-lifts")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }

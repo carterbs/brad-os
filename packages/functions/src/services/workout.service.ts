@@ -194,6 +194,14 @@ export class WorkoutService {
       throw new NotFoundError('Workout', id);
     }
 
+    if (workout.offline !== undefined) {
+      throw new ConflictError('Workout is managed by an offline session', {
+        reason: 'offline_session_conflict',
+        attemptId: workout.offline.attemptId,
+        status: workout.offline.status,
+      });
+    }
+
     this.assertStartable(workout);
     const snapshot = await this.loadVacation();
     this.assertVacationStartAllowed(workout, snapshot, options);
@@ -492,6 +500,14 @@ export class WorkoutService {
       throw new NotFoundError('Workout', id);
     }
 
+    if (workout.offline !== undefined) {
+      throw new ConflictError('Workout is managed by an offline session', {
+        reason: 'offline_session_conflict',
+        attemptId: workout.offline.attemptId,
+        status: workout.offline.status,
+      });
+    }
+
     if (workout.status === 'pending') {
       throw new ValidationError('Cannot complete a workout that has not been started');
     }
@@ -523,6 +539,14 @@ export class WorkoutService {
     const workout = await this.workoutRepo.findById(id);
     if (!workout) {
       throw new NotFoundError('Workout', id);
+    }
+
+    if (workout.offline !== undefined) {
+      throw new ConflictError('Workout is managed by an offline session', {
+        reason: 'offline_session_conflict',
+        attemptId: workout.offline.attemptId,
+        status: workout.offline.status,
+      });
     }
 
     if (workout.status === 'completed') {
@@ -607,7 +631,17 @@ export class WorkoutService {
     for (const exerciseId of setsByExercise.keys()) {
       if (!ordered.has(exerciseId)) ordered.set(exerciseId, 60);
     }
-    for (const [exerciseId, restSeconds] of ordered) {
+    let orderedEntries = [...ordered.entries()];
+    const offlineOrder = workout.offline?.exerciseOrder;
+    if (offlineOrder !== undefined) {
+      const ranks = new Map(offlineOrder.map((exerciseId, index) => [exerciseId, index]));
+      orderedEntries = [...orderedEntries].sort((left, right) => {
+        const leftRank = ranks.get(left[0]) ?? Number.MAX_SAFE_INTEGER;
+        const rightRank = ranks.get(right[0]) ?? Number.MAX_SAFE_INTEGER;
+        return leftRank === rightRank ? 0 : leftRank - rightRank;
+      });
+    }
+    for (const [exerciseId, restSeconds] of orderedEntries) {
       const exercise = await this.exerciseRepo.findById(exerciseId);
       if (!setsByExercise.has(exerciseId) && (!exercise || workout.status !== 'pending')) continue;
 

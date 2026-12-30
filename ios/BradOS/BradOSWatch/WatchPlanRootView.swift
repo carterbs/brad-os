@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct WatchPlanRootView: View {
+    @EnvironmentObject private var workoutManager: WorkoutManager
     @ObservedObject var navigation: WatchNavigationModel
     let state: WatchPlanRootState
 
@@ -64,7 +65,13 @@ struct WatchPlanRootView: View {
 
     @ViewBuilder
     private func liftPreviewView(for destination: WatchAppDestination) -> some View {
-        if let content = state.liftPreviews[destination] {
+        if case .lift(_, let workoutId, let date) = destination,
+           state.liftPreviews[destination] != nil,
+           let entry = workoutManager.offlineState.schedule.first(where: {
+               $0.id == workoutId && $0.cached.package.scheduledLocalDate == date
+           }) {
+            WatchOfflinePackageDetailView(entry: entry)
+        } else if let content = state.liftPreviews[destination] {
             WatchLiftPreviewView(content: content, notice: navigation.routeNotice)
         } else {
             WatchUnavailableView(

@@ -81,7 +81,7 @@ extension WorkoutManager {
         } else {
             stopWorkoutElapsedTicker()
         }
-        if finishedCurrentWorkout, isWorkoutActive {
+        if finishedCurrentWorkout, isWorkoutActive, offlineState.activeAttemptId == nil {
             Task { _ = try? await endWorkout() }
         }
         if publish {

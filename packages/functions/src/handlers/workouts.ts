@@ -13,9 +13,23 @@ import {
   type UpdateWorkoutInput,
   type UpdateWorkoutDTO,
   type LogWorkoutSetInput,
+  type OfflineWorkoutOperationsResponse,
+  type OfflineWorkoutPackage,
+  type OfflineWorkoutReceipt,
+  type OfflineWorkoutReceiptQuery,
+  type PrepareOfflineWorkoutRequest,
+  type SubmitOfflineWorkoutOperationsInput,
+  prepareOfflineWorkoutRequestSchema,
+  submitOfflineWorkoutOperationsSchema,
+  offlineWorkoutReceiptQuerySchema,
 } from '../shared.js';
-import { validate } from '../middleware/validate.js';
-import { errorHandler, NotFoundError, ValidationError } from '../middleware/error-handler.js';
+import { validate, validateQuery } from '../middleware/validate.js';
+import {
+  errorHandler,
+  ConflictError,
+  NotFoundError,
+  ValidationError,
+} from '../middleware/error-handler.js';
 import { createBaseApp } from '../middleware/create-resource-router.js';
 import { asyncHandler } from '../middleware/async-handler.js';
 import {
@@ -25,6 +39,7 @@ import {
 import {
   getWorkoutService,
   getWorkoutSetService,
+  getWorkoutOfflineService,
   type WorkoutWithExercises,
 } from '../services/index.js';
 import { getFirestoreDb } from '../firebase.js';
@@ -100,6 +115,62 @@ app.get('/:id', asyncHandler(async (req: Request, res: Response, next: NextFunct
   res.json(response);
 }));
 
+// POST /workouts/:id/prepare - Build a read-only immutable offline start package
+app.post(
+  '/:id/prepare',
+  validate(prepareOfflineWorkoutRequestSchema),
+  asyncHandler(async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    const id = req.params['id'];
+    if (id === undefined) {
+      next(new NotFoundError('Workout', 'unknown'));
+      return;
+    }
+    const body = req.body as PrepareOfflineWorkoutRequest;
+    const pkg = await getWorkoutOfflineService().prepare(id, body);
+    const response: ApiResponse<OfflineWorkoutPackage> = { success: true, data: pkg };
+    res.json(response);
+  })
+);
+
+// POST /workouts/:id/operations - Transactionally reconcile offline operation batches
+app.post(
+  '/:id/operations',
+  validate(submitOfflineWorkoutOperationsSchema),
+  asyncHandler(async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    const id = req.params['id'];
+    if (id === undefined) {
+      next(new NotFoundError('Workout', 'unknown'));
+      return;
+    }
+    const body = req.body as SubmitOfflineWorkoutOperationsInput;
+    const operations = Array.isArray(body) ? body : body.operations;
+    const result = await getWorkoutOfflineService().executeOperations(id, operations);
+    const response: ApiResponse<OfflineWorkoutOperationsResponse> = {
+      success: true,
+      data: result,
+    };
+    res.json(response);
+  })
+);
+
+// GET /workouts/:id/operations/:operationId - Look up an accepted operation receipt
+app.get(
+  '/:id/operations/:operationId',
+  validateQuery(offlineWorkoutReceiptQuerySchema),
+  asyncHandler(async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    const id = req.params['id'];
+    const operationId = req.params['operationId'];
+    if (id === undefined || operationId === undefined) {
+      next(new NotFoundError('OfflineWorkoutOperation', operationId ?? 'unknown'));
+      return;
+    }
+    const query = req.query as OfflineWorkoutReceiptQuery;
+    const receipt = await getWorkoutOfflineService().getOperationReceipt(id, operationId, query);
+    const response: ApiResponse<OfflineWorkoutReceipt> = { success: true, data: receipt };
+    res.json(response);
+  })
+);
+
 // POST /workouts
 app.post('/', validate(createWorkoutSchema), asyncHandler(async (req: Request, res: Response, _next: NextFunction): Promise<void> => {
   const body = req.body as CreateWorkoutInput;
@@ -117,6 +188,14 @@ app.put('/:id', validate(updateWorkoutSchema), asyncHandler(async (req: Request,
   }
 
   const body = req.body as UpdateWorkoutInput;
+  const existing = await getWorkoutRepo().findById(id);
+  if (existing?.offline !== undefined) {
+    throw new ConflictError('Workout is managed by an offline session', {
+      reason: 'offline_session_conflict',
+      attemptId: existing.offline.attemptId,
+      status: existing.offline.status,
+    });
+  }
   // Filter out undefined values for exactOptionalPropertyTypes compatibility
   const updateData: UpdateWorkoutDTO = {};
   if (body.status !== undefined) updateData.status = body.status;
@@ -197,6 +276,14 @@ app.delete('/:id', asyncHandler(async (req: Request, res: Response, next: NextFu
     return;
   }
 
+  const existing = await getWorkoutRepo().findById(id);
+  if (existing?.offline !== undefined) {
+    throw new ConflictError('Workout is managed by an offline session', {
+      reason: 'offline_session_conflict',
+      attemptId: existing.offline.attemptId,
+      status: existing.offline.status,
+    });
+  }
   const deleted = await getWorkoutRepo().delete(id);
   if (!deleted) {
     next(new NotFoundError('Workout', id));
@@ -242,6 +329,13 @@ app.post(
     if (workout === null) {
       next(new NotFoundError('Workout', workoutId));
       return;
+    }
+    if (workout.offline !== undefined) {
+      throw new ConflictError('Workout is managed by an offline session', {
+        reason: 'offline_session_conflict',
+        attemptId: workout.offline.attemptId,
+        status: workout.offline.status,
+      });
     }
 
     const body = req.body as Omit<WorkoutSet, 'id' | 'workout_id' | 'created_at' | 'status' | 'actual_reps' | 'actual_weight'>;
@@ -296,6 +390,20 @@ app.delete('/sets/:id', asyncHandler(async (req: Request, res: Response, next: N
   if (id === undefined) {
     next(new NotFoundError('WorkoutSet', 'unknown'));
     return;
+  }
+
+  const set = await getWorkoutSetRepo().findById(id);
+  if (set === null) {
+    next(new NotFoundError('WorkoutSet', id));
+    return;
+  }
+  const workout = await getWorkoutRepo().findById(set.workout_id);
+  if (workout?.offline !== undefined) {
+    throw new ConflictError('Workout is managed by an offline session', {
+      reason: 'offline_session_conflict',
+      attemptId: workout.offline.attemptId,
+      status: workout.offline.status,
+    });
   }
 
   const deleted = await getWorkoutSetRepo().delete(id);

@@ -10,6 +10,14 @@ struct APIConfiguration {
         return MealPlanCacheScope(installationIdentifier: installationIdentifier, apiBaseURL: baseURL)
     }
 
+    var equipmentSetupCacheScope: EquipmentSetupCacheScope? {
+        guard let installationIdentifier = MealPlanInstallationIdentifier.currentIdentifier() else { return nil }
+        return EquipmentSetupCacheScope(
+            installationIdentifier: installationIdentifier,
+            apiBaseURL: baseURL
+        )
+    }
+
     // MARK: - Debug Flag
     // Set to true to use dev API on physical device for testing
     private static let forceDevAPIOnPhysicalDevice = false
