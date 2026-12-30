@@ -107,7 +107,7 @@ extension DashboardViewModel {
         if let snapshot = vacationSnapshot, snapshot.isValid {
             vacationState = snapshot.state(on: context.planningDate)
         } else {
-            vacationState = .unknown(
+            vacationState = .off(
                 planningDate: context.planningDate,
                 planningTimeZone: context.planningTimeZoneIdentifier
             )
@@ -142,15 +142,17 @@ extension DashboardViewModel {
            vacationCacheService?.isCurrentScope(token: cached.generationToken) == true,
            cached.snapshot.isValid {
             vacationSnapshot = cached.snapshot
-            isShowingCachedVacationSnapshot = true
-            isVacationSnapshotStale = true
+            let cachedState = cached.snapshot.state(at: todayDate)
+            if cachedState.isActive || cachedState.isUpcoming {
+                isShowingCachedVacationSnapshot = true
+                isVacationSnapshotStale = true
+            }
         }
         do {
             let loaded = try await apiClient.getVacationSnapshot()
             guard requestID == vacationRequestID, scopeUnchangedForVacation(scopeToken) else { return }
             guard loaded.isValid else {
-                vacationSnapshotError = APIError.unknown("Verified vacation policy is invalid.", statusCode: nil)
-                if vacationSnapshot != nil { isVacationSnapshotStale = true }
+                markVacationRefreshFailure(APIError.unknown("Verified vacation policy is invalid.", statusCode: nil))
                 return
             }
             if let existing = vacationSnapshot {
@@ -164,12 +166,20 @@ extension DashboardViewModel {
             vacationCacheService?.cache(loaded)
         } catch {
             guard requestID == vacationRequestID, scopeUnchangedForVacation(scopeToken), !Task.isCancelled else { return }
-            vacationSnapshotError = error as? APIError ?? APIError.network(error)
-            if vacationSnapshot != nil {
-                isVacationSnapshotStale = true
-                isShowingCachedVacationSnapshot = true
-            }
+            markVacationRefreshFailure(error as? APIError ?? APIError.network(error))
         }
+    }
+
+    private func markVacationRefreshFailure(_ error: APIError) {
+        vacationSnapshotError = nil
+        isVacationSnapshotStale = false
+        isShowingCachedVacationSnapshot = false
+        guard let snapshot = vacationSnapshot, snapshot.isValid else { return }
+        let state = snapshot.state(at: todayDate)
+        guard state.isActive || state.isUpcoming else { return }
+        vacationSnapshotError = error
+        isVacationSnapshotStale = true
+        isShowingCachedVacationSnapshot = true
     }
 
     private func scopeUnchangedForVacation(_ token: String?) -> Bool {
@@ -199,12 +209,16 @@ extension DashboardViewModel {
 
     static func projectMeals(
         session: MealPlanSession,
+        resolvedWeekStart: String?,
         planningDate: String,
         planningWeekStart: String?,
         featureFlags: MealPlanFeatureFlags,
         vacationSnapshot: VacationSnapshot?
     ) -> MealPlanProjection {
-        let mask = session.vacationMask(vacationSnapshot: vacationSnapshot)
+        let mask = session.vacationMask(
+            vacationSnapshot: vacationSnapshot,
+            resolvedWeekStart: resolvedWeekStart
+        )
         let isCurrentWeek = mask.hasVerifiedWeek && mask.weekStart == planningWeekStart
         let dayIndex = VacationDates.dayIndex(for: planningDate) ?? 0
         let isTodayAway = isCurrentWeek && mask.isAway(dayIndex)
@@ -220,13 +234,15 @@ extension DashboardViewModel {
         let todayMeals = isCurrentWeek && !isTodayAway
             ? visible.filter { $0.dayIndex == dayIndex }.sorted { $0.slotSortOrder < $1.slotSortOrder }
             : []
-        let prepAheadMeals = visible
-            .filter { entry in
-                guard !isTodayAway, entry.dayIndex != dayIndex, !mask.isAway(entry.dayIndex),
-                      let mealId = entry.mealId, prepAheadIds.contains(mealId) else { return false }
-                return !prepDuringVacation.contains(mealId)
-            }
-            .sorted { $0.dayIndex == $1.dayIndex ? $0.slotSortOrder < $1.slotSortOrder : $0.dayIndex < $1.dayIndex }
+        let prepAheadMeals = isCurrentWeek && !isTodayAway
+            ? visible
+                .filter { entry in
+                    guard entry.dayIndex != dayIndex, !mask.isAway(entry.dayIndex),
+                          let mealId = entry.mealId, prepAheadIds.contains(mealId) else { return false }
+                    return !prepDuringVacation.contains(mealId)
+                }
+                .sorted { $0.dayIndex == $1.dayIndex ? $0.slotSortOrder < $1.slotSortOrder : $0.dayIndex < $1.dayIndex }
+            : []
         return MealPlanProjection(
             todayMeals: todayMeals,
             prepAheadMealIds: prepAheadIds,
@@ -250,53 +266,80 @@ extension DashboardViewModel {
         }
         if let cached, cached.session.isFinalized {
             populateMealPlan(from: cached, at: now, isCached: true)
-            if !forceRefresh, cached.session.weekStart == context.weekStart { return }
+            if !forceRefresh, cached.resolvedWeekStart(calendar: context.planningCalendar) == context.weekStart {
+                isMealPlanOffline = false
+                return
+            }
         } else if forceRefresh, let current = cachedMealPlanSnapshot,
                   cacheService.isCurrentScope(token: current.generationToken) {
             populateMealPlan(from: current, at: now, isCached: true)
         }
 
         do {
-            let session = try await apiClient.getLatestMealPlanSession(weekStart: context.weekStart)
+            let dated = try await apiClient.getLatestMealPlanSession(weekStart: context.weekStart)
             guard requestID == mealPlanRequestID, cacheService.isCurrentScope(token: scopeToken) else { return }
-            if let session, session.isFinalized, session.weekStart == context.weekStart {
-                let verifiedAt = Date()
-                let snapshot = MealPlanCacheSnapshot(
-                    session: session,
-                    verifiedAt: verifiedAt,
-                    weekStartDate: session.weekStart,
-                    generationToken: cacheService.currentScopeToken()
+            var session = dated
+            if session == nil {
+                session = try await apiClient.getLatestMealPlanSession()
+                guard requestID == mealPlanRequestID, cacheService.isCurrentScope(token: scopeToken) else { return }
+            }
+            isMealPlanOffline = false
+            if let session, session.isFinalized {
+                let snapshot = makeSnapshot(for: session, context: context)
+                cacheService.cache(
+                    session,
+                    verifiedAt: snapshot.verifiedAt,
+                    weekStartDate: snapshot.weekStartDate
                 )
-                cacheService.cache(session, verifiedAt: verifiedAt, weekStartDate: session.weekStart)
                 populateMealPlan(from: snapshot, at: now, isCached: false)
-            } else if cached == nil {
+            } else if cachedMealPlanSnapshot == nil {
                 clearCurrentWeekMeals()
-                cachedMealPlanSnapshot = nil
-                isShowingCachedMealPlan = false
                 cachedMealPlanIsForCurrentWeek = false
                 cachedMealPlanWeekIsVerified = false
-            } else {
-                clearCurrentWeekMeals()
-                cachedMealPlanIsForCurrentWeek = false
+                isShowingCachedMealPlan = false
             }
         } catch {
             guard requestID == mealPlanRequestID, cacheService.isCurrentScope(token: scopeToken) else { return }
+            isMealPlanOffline = (error as? APIError)?.isNetworkError == true
             if cachedMealPlanSnapshot == nil {
                 clearCurrentWeekMeals()
+                cachedMealPlanIsForCurrentWeek = false
+                cachedMealPlanWeekIsVerified = false
+                isShowingCachedMealPlan = false
             }
         }
     }
 
+    private func makeSnapshot(
+        for session: MealPlanSession,
+        context: VacationPlanningContext
+    ) -> MealPlanCacheSnapshot {
+        let resolvedWeek = session.resolvedWeekStart(calendar: context.planningCalendar)
+        return MealPlanCacheSnapshot(
+            session: session,
+            verifiedAt: Date(),
+            weekStartDate: session.weekStart ?? resolvedWeek,
+            generationToken: cacheService.currentScopeToken()
+        )
+    }
+
     func populateMealPlan(from snapshot: MealPlanCacheSnapshot, at now: Date, isCached: Bool) {
         let context = VacationPlanningContext(instant: now, snapshot: vacationSnapshot, fallbackCalendar: calendar)
+        let resolvedWeek = snapshot.resolvedWeekStart(calendar: context.planningCalendar)
         let projection = Self.projectMeals(
             session: snapshot.session,
+            resolvedWeekStart: resolvedWeek,
             planningDate: context.planningDate,
             planningWeekStart: context.weekStart,
             featureFlags: featureFlags,
             vacationSnapshot: vacationSnapshot
         )
-        cachedMealPlanSnapshot = snapshot
+        cachedMealPlanSnapshot = MealPlanCacheSnapshot(
+            session: snapshot.session,
+            verifiedAt: snapshot.verifiedAt,
+            weekStartDate: resolvedWeek ?? snapshot.weekStartDate,
+            generationToken: snapshot.generationToken
+        )
         isShowingCachedMealPlan = isCached
         cachedMealPlanWeekIsVerified = projection.isVerifiedWeek
         cachedMealPlanIsForCurrentWeek = projection.isCurrentWeek

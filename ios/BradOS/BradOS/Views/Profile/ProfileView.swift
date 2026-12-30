@@ -177,7 +177,7 @@ struct ProfileView: View {
                     iconName: "info.circle.fill",
                     iconColor: Theme.textSecondary
                 ) {
-                    Text("1.0.0")
+                    Text(AppVersionDisplay.text())
                         .font(Theme.Font.subheadline)
                         .foregroundColor(Theme.textSecondary)
                 }
@@ -188,39 +188,16 @@ struct ProfileView: View {
 
     private var vacationSummary: String {
         let vacation = appState.vacationViewModel
-        if vacation.isLoading && vacation.snapshot == nil {
+        if vacation.snapshot == nil && vacation.isLoading {
             return "Loading..."
         }
-        if vacation.snapshot == nil && vacation.error == nil {
-            return "Loading..."
-        }
-        if vacation.isPolicyUnknown {
-            return "Unavailable · refresh to verify"
-        }
-        let state = vacation.state
-        let summary: String
-        switch state.phase {
-        case .off:
-            summary = "Off"
-        case .upcoming:
-            if let window = state.upcomingWindow {
-                summary = "Upcoming · \(window.formattedRange(planningTimeZone: state.planningTimeZone))"
-            } else {
-                summary = "Upcoming"
-            }
-        case .active:
-            if let window = state.activeWindow {
-                let lastDay = VacationDateText.format(window.lastAwayDate, template: "MMM d") ?? window.lastAwayDate
-                summary = "Active · Last paused day \(lastDay)"
-            } else {
-                summary = "Active"
-            }
-        case .returned:
-            summary = "Off"
-        case .unknown:
-            summary = "Unavailable"
-        }
-        return vacation.isShowingCachedSnapshot ? "\(summary) · Saved" : summary
+        return VacationCopy.profileSummary(
+            phase: vacation.state.phase,
+            activeWindow: vacation.activeWindow,
+            upcomingWindow: vacation.upcomingWindow,
+            planningTimeZone: vacation.planningTimeZone,
+            isShowingSaved: vacation.showsStaleWarning
+        )
     }
 }
 

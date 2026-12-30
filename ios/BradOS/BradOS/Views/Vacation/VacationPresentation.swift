@@ -54,6 +54,37 @@ enum VacationCopy {
         formatter.timeStyle = .short
         return "Saved vacation · last verified \(formatter.string(from: verifiedAt))"
     }
+
+    static func profileSummary(
+        phase: VacationPhase,
+        activeWindow: VacationWindow?,
+        upcomingWindow: VacationWindow?,
+        planningTimeZone: TimeZone,
+        isShowingSaved: Bool
+    ) -> String {
+        let summary: String
+        switch phase {
+        case .active:
+            if let window = activeWindow {
+                let lastDay = VacationDateText.format(window.lastAwayDate, template: "MMM d") ?? window.lastAwayDate
+                summary = "Active · Last paused day \(lastDay)"
+            } else {
+                summary = "Active"
+            }
+        case .upcoming:
+            if let window = upcomingWindow {
+                summary = "Upcoming · \(window.formattedRange(planningTimeZone: planningTimeZone.identifier))"
+            } else {
+                summary = "Upcoming"
+            }
+        case .off, .returned, .unknown:
+            summary = "Off"
+        }
+        if isShowingSaved, phase == .active || phase == .upcoming {
+            return "\(summary) · Saved"
+        }
+        return summary
+    }
 }
 
 extension VacationWindow {

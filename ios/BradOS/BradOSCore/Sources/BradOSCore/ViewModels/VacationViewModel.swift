@@ -45,13 +45,18 @@ public final class VacationViewModel {
         let date = VacationDates.planningDate(for: instant, in: zone)
         self.planningDate = date
         self.planningTimeZone = zone
-        self.state = .unknown(planningDate: date, planningTimeZone: zone.identifier)
+        self.state = .off(planningDate: date, planningTimeZone: zone.identifier)
     }
 
     // MARK: - Derived state
 
     public var hasVerifiedPolicy: Bool { snapshot != nil }
     public var isPolicyUnknown: Bool { snapshot == nil && !isLoading }
+    public var isPolicyUnavailable: Bool { snapshot == nil && error != nil && !isLoading }
+    public var showsStaleWarning: Bool {
+        guard snapshot != nil, isStale || isShowingCachedSnapshot else { return false }
+        return state.isActive || state.isUpcoming
+    }
     public var lastVerifiedAt: Date? { snapshot?.verifiedAt }
     public var pausedScopesToday: Set<VacationScope> { state.pausedScopes }
     public var isTrainingPausedToday: Bool { state.pausedScopes.contains(.training) }
@@ -70,9 +75,9 @@ public final class VacationViewModel {
 
     // MARK: - Loading and rollover
 
-    public func load(forceRefresh: Bool = false) async {
+    public func load(forceRefresh _: Bool = false) async {
         rolloverIfNeeded()
-        if !forceRefresh, snapshot == nil {
+        if snapshot == nil {
             restoreCachedSnapshot()
         }
         await fetchSnapshot()
@@ -118,6 +123,7 @@ public final class VacationViewModel {
         let requestID = previewRequestID
         let scopeToken = cacheService?.currentScopeToken()
         isPreviewing = true
+        preview = nil
         error = nil
         defer {
             if requestID == previewRequestID { isPreviewing = false }
@@ -329,7 +335,7 @@ public final class VacationViewModel {
         if let snapshot, snapshot.isValid {
             state = snapshot.state(on: date)
         } else {
-            state = .unknown(planningDate: date, planningTimeZone: zone.identifier)
+            state = .off(planningDate: date, planningTimeZone: zone.identifier)
         }
     }
 
@@ -435,10 +441,10 @@ public final class VacationViewModel {
             let outcome = VacationSaveOutcome.rejected(code: apiError.code, message: apiError.message)
             lastSaveOutcome = outcome
             return outcome
-        case .conflict:
+        case .conflict, .vacationPolicyConflict:
             return await handleConflict(apiError, request: request, scopeToken: scopeToken, generation: generation)
         default:
-            return await reconcileAmbiguousFailure(apiError, request: request, scopeToken: scopeToken, generation: generation)
+            return reconcileAmbiguousFailure(apiError, request: request)
         }
     }
 
@@ -480,29 +486,9 @@ public final class VacationViewModel {
 
     private func reconcileAmbiguousFailure(
         _ apiError: APIError,
-        request: VacationMutationRequest,
-        scopeToken: String?,
-        generation: Int
-    ) async -> VacationSaveOutcome {
+        request: VacationMutationRequest
+    ) -> VacationSaveOutcome {
         error = apiError
-        do {
-            let readback = try await apiClient.getVacationSnapshot()
-            guard generation == mutationGeneration, scopeUnchanged(scopeToken) else {
-                return .verificationPending(mutationId: request.mutationId)
-            }
-            if readback.isValid, readback.revision > request.expectedRevision {
-                if applyVerifiedSnapshot(readback, cached: false) {
-                    cacheService?.cache(readback)
-                    pendingMutation = nil
-                    error = nil
-                    let outcome = VacationSaveOutcome.saved(readback)
-                    lastSaveOutcome = outcome
-                    return outcome
-                }
-            }
-        } catch {
-            // The policy remains unverified; the same mutation id is safe to retry.
-        }
         return .verificationPending(mutationId: request.mutationId)
     }
 }

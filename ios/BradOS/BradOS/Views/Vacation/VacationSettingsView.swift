@@ -82,14 +82,6 @@ struct VacationSettingsView: View {
                 ProgressView("Loading vacation mode...")
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .frame(minHeight: Theme.Dimensions.listRowMinHeight)
-            } else if viewModel.isPolicyUnknown {
-                VacationNoticeView(
-                    text: "Vacation policy is unavailable. Connect to verify your saved dates.",
-                    systemImage: "wifi.exclamationmark",
-                    tone: .warning,
-                    actionTitle: "Retry",
-                    action: { Task { await viewModel.load(forceRefresh: true) } }
-                )
             } else if let currentWindow {
                 banner(for: currentWindow)
             } else if let returned = viewModel.state.returnedWindow {
@@ -98,13 +90,13 @@ struct VacationSettingsView: View {
                 offCard
             }
 
-            if let error = viewModel.error, viewModel.snapshot != nil {
+            if viewModel.isPolicyUnavailable {
                 VacationNoticeView(
-                    text: error.localizedDescription,
-                    systemImage: "exclamationmark.triangle",
+                    text: "Couldn’t verify saved vacation dates. You can still set dates, or retry to check for existing plans.",
+                    systemImage: "wifi.exclamationmark",
                     tone: .warning,
-                    actionTitle: "Refresh",
-                    action: { Task { await viewModel.refresh() } }
+                    actionTitle: "Retry",
+                    action: { Task { await viewModel.load(forceRefresh: true) } }
                 )
             }
         }
@@ -112,7 +104,8 @@ struct VacationSettingsView: View {
 
     private func banner(for window: VacationWindow) -> some View {
         let range = window.dateRange(planningTimeZone: planningZone)
-        let statusText = viewModel.isStale || viewModel.isShowingCachedSnapshot
+        let isStale = viewModel.showsStaleWarning
+        let statusText = isStale
             ? VacationCopy.staleStatus(
                 verifiedAt: viewModel.snapshot?.verifiedAt ?? Date(),
                 locale: locale
@@ -127,7 +120,7 @@ struct VacationSettingsView: View {
             detail: window.scopeSummary(),
             returnText: window.returnSummary(planningTimeZone: planningZone, locale: locale),
             statusText: statusText,
-            isStale: viewModel.isStale || viewModel.isShowingCachedSnapshot,
+            isStale: isStale,
             onEdit: { openEditor(.edit(window: window, isActive: viewModel.state.isActive)) },
             accessibilityIdentifier: "vacation.statusBanner"
         )
@@ -138,13 +131,6 @@ struct VacationSettingsView: View {
             title: "Vacation ended",
             dateRange: window.formattedRange(planningTimeZone: planningZone, locale: locale),
             detail: "Normal plans have resumed.",
-            statusText: viewModel.isStale || viewModel.isShowingCachedSnapshot
-                ? VacationCopy.staleStatus(
-                    verifiedAt: viewModel.snapshot?.verifiedAt ?? Date(),
-                    locale: locale
-                )
-                : nil,
-            isStale: viewModel.isStale || viewModel.isShowingCachedSnapshot,
             accessibilityIdentifier: "vacation.endedBanner"
         )
     }
@@ -199,17 +185,15 @@ struct VacationSettingsView: View {
     @ViewBuilder
     private var primaryActionSection: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space3) {
-            if viewModel.state.isOff || viewModel.state.phase == .returned {
+            if !viewModel.state.isActive && !viewModel.state.isUpcoming {
                 Button("Set vacation dates") { openEditor(.create) }
                     .buttonStyle(PrimaryButtonStyle())
                     .frame(maxWidth: .infinity)
-                    .disabled(viewModel.isPolicyUnknown)
                     .accessibilityIdentifier("vacation.setDates")
             } else if !scheduledWindows.isEmpty {
                 Button("Add another vacation") { openEditor(.create) }
                     .buttonStyle(SecondaryButtonStyle())
                     .frame(maxWidth: .infinity)
-                    .disabled(viewModel.isPolicyUnknown)
                     .accessibilityIdentifier("vacation.addDates")
             }
         }

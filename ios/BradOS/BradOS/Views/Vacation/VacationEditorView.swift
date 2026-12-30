@@ -345,7 +345,7 @@ struct VacationEditorView: View {
     }
 
     private var canReview: Bool {
-        viewModel.snapshot != nil && validationMessage == nil
+        validationMessage == nil
     }
 
     private var zoneName: String {

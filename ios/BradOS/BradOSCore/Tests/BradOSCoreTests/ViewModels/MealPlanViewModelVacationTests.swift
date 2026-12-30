@@ -28,7 +28,9 @@ struct MealPlanViewModelVacationTests {
         weekStart: String? = "2027-01-18",
         awayDayIndices: [Int]? = nil,
         finalized: Bool = true,
-        plan: [MealPlanEntry]? = nil
+        plan: [MealPlanEntry]? = nil,
+        policyRevision: Int? = 3,
+        updatedAt: Date = Date(timeIntervalSince1970: 1_700_000_000)
     ) -> MealPlanSession {
         MealPlanSession(
             id: id,
@@ -40,10 +42,10 @@ struct MealPlanViewModelVacationTests {
             mealsSnapshot: [],
             history: [],
             isFinalized: finalized,
-            createdAt: Date(timeIntervalSince1970: 1_700_000_000),
-            updatedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            createdAt: updatedAt,
+            updatedAt: updatedAt,
             weekStart: weekStart,
-            policyRevision: 3,
+            policyRevision: policyRevision,
             awayDayIndices: awayDayIndices
         )
     }
@@ -51,12 +53,13 @@ struct MealPlanViewModelVacationTests {
     private func makeViewModel(
         mock: MockAPIClient,
         now: Date,
-        vacationSnapshot: VacationSnapshot? = nil
+        vacationSnapshot: VacationSnapshot? = nil,
+        cacheService: RecordingVacationMealPlanCacheService = RecordingVacationMealPlanCacheService()
     ) -> MealPlanViewModel {
         let vm = MealPlanViewModel(
             apiClient: mock,
             recipeCache: RecipeCacheService(apiClient: mock),
-            cacheService: RecordingVacationMealPlanCacheService(),
+            cacheService: cacheService,
             userDefaults: MockUserDefaults(),
             calendar: Calendar(identifier: .gregorian),
             now: { now },
@@ -85,20 +88,125 @@ struct MealPlanViewModelVacationTests {
         #expect(vm.cachedSnapshot?.weekStartDate == "2027-01-18")
     }
 
-    @Test("legacy sessions without a server week remain saved but unverified for this week")
-    func legacySessionStaysUnverified() async throws {
+    @Test("legacy sessions use their own updated date and older weeks stay non-current")
+    func legacyOlderSessionUsesUpdatedWeek() async throws {
         let now = try date("2027-01-20T15:00:00Z")
+        let legacyUpdated = try date("2026-12-15T12:00:00Z")
         let mock = MockAPIClient()
-        mock.mockLatestMealPlanSession = session(id: "legacy", weekStart: nil)
+        mock.mockLatestMealPlanSession = session(id: "legacy", weekStart: nil, updatedAt: legacyUpdated)
         let vm = makeViewModel(mock: mock, now: now)
 
         await vm.loadExistingSession()
 
         #expect(vm.session?.id == "legacy")
-        #expect(vm.verifiedSessionWeekStart == nil)
+        #expect(vm.session?.weekStart == nil)
+        #expect(vm.verifiedSessionWeekStart == "2026-12-14")
         #expect(!vm.isCurrentWeekVerified)
         #expect(!vm.snapshotIsForCurrentWeek)
-        #expect(vm.cachedSnapshot?.weekStartDate == nil)
+        #expect(vm.cachedSnapshot?.weekStartDate == "2026-12-14")
+        #expect(!vm.isOffline)
+    }
+
+    @Test("legacy current-week responses resolve the current week without verification warnings")
+    func legacyCurrentWeekSessionResolves() async throws {
+        let now = try date("2027-01-20T15:00:00Z")
+        let legacyUpdated = try date("2027-01-19T12:00:00Z")
+        let mock = MockAPIClient()
+        mock.mockLatestMealPlanSession = session(id: "legacy-current", weekStart: nil, updatedAt: legacyUpdated)
+        let vm = makeViewModel(mock: mock, now: now)
+
+        await vm.loadExistingSession()
+
+        #expect(vm.session?.id == "legacy-current")
+        #expect(vm.session?.weekStart == nil)
+        #expect(vm.verifiedSessionWeekStart == "2027-01-18")
+        #expect(vm.isCurrentWeekVerified)
+        #expect(vm.snapshotIsForCurrentWeek)
+        #expect(vm.hasVerifiedWeek)
+        #expect(vm.cachedSnapshot?.weekStartDate == "2027-01-18")
+    }
+
+    @Test("legacy current-week sessions preserve server away overrides")
+    func legacyCurrentWeekAwayOverride() async throws {
+        let now = try date("2027-01-19T15:00:00Z")
+        let legacyUpdated = try date("2027-01-19T12:00:00Z")
+        let mock = MockAPIClient()
+        mock.mockLatestMealPlanSession = session(
+            id: "legacy-away",
+            weekStart: nil,
+            awayDayIndices: [1],
+            policyRevision: 5,
+            updatedAt: legacyUpdated
+        )
+        let olderVacation = vacation(revision: 4, planningDate: "2027-01-19", windows: [])
+        let vm = makeViewModel(mock: mock, now: now, vacationSnapshot: olderVacation)
+
+        await vm.loadExistingSession()
+
+        #expect(vm.verifiedSessionWeekStart == "2027-01-18")
+        #expect(vm.isAwayDay(1))
+        #expect(vm.isCurrentDayAway)
+        #expect(vm.isShowingArchivedPlan)
+    }
+
+    @Test("cached legacy snapshots keep their captured week metadata")
+    func cachedLegacySnapshotWeekMetadata() async throws {
+        let now = try date("2027-01-20T15:00:00Z")
+        let legacyUpdated = try date("2026-12-15T12:00:00Z")
+        let legacy = session(id: "legacy-cached", weekStart: nil, updatedAt: legacyUpdated)
+        let currentCache = RecordingVacationMealPlanCacheService()
+        currentCache.cache(legacy, verifiedAt: now, weekStartDate: "2027-01-18")
+        let currentMock = MockAPIClient()
+        currentMock.shouldFail = true
+        let currentVM = makeViewModel(mock: currentMock, now: now, cacheService: currentCache)
+
+        await currentVM.loadExistingSession()
+
+        #expect(currentVM.session?.id == "legacy-cached")
+        #expect(currentVM.verifiedSessionWeekStart == "2027-01-18")
+        #expect(currentVM.isCurrentWeekVerified)
+        #expect(currentVM.cachedSnapshot?.weekStartDate == "2027-01-18")
+        #expect(currentVM.isShowingCachedData)
+        #expect(!currentVM.isOffline)
+
+        let olderCache = RecordingVacationMealPlanCacheService()
+        olderCache.cache(legacy, verifiedAt: now, weekStartDate: "2026-12-14")
+        let olderMock = MockAPIClient()
+        olderMock.shouldFail = true
+        olderMock.mockError = APIError.network(URLError(.notConnectedToInternet))
+        let olderVM = makeViewModel(mock: olderMock, now: now, cacheService: olderCache)
+
+        await olderVM.loadExistingSession()
+
+        #expect(olderVM.session?.id == "legacy-cached")
+        #expect(olderVM.verifiedSessionWeekStart == "2026-12-14")
+        #expect(!olderVM.isCurrentWeekVerified)
+        #expect(olderVM.cachedSnapshot?.weekStartDate == "2026-12-14")
+        #expect(olderVM.isShowingCachedData)
+        #expect(olderVM.isOffline)
+    }
+
+    @Test("offline refresh keeps the cached current plan and marks it offline")
+    func offlineRefreshKeepsCachedPlan() async throws {
+        let now = try date("2027-01-20T15:00:00Z")
+        let cached = session(id: "cached-current", weekStart: "2027-01-18")
+        let cacheService = RecordingVacationMealPlanCacheService()
+        cacheService.cache(cached, verifiedAt: now, weekStartDate: "2027-01-18")
+        let mock = MockAPIClient()
+        mock.shouldFail = true
+        mock.mockError = APIError.network(URLError(.notConnectedToInternet))
+        let vm = makeViewModel(mock: mock, now: now, cacheService: cacheService)
+
+        await vm.loadExistingSession()
+        #expect(!vm.isOffline)
+        #expect(vm.verifiedSessionWeekStart == "2027-01-18")
+
+        await vm.forceRefresh()
+
+        #expect(vm.isOffline)
+        #expect(vm.isShowingCachedData)
+        #expect(vm.session?.id == "cached-current")
+        #expect(vm.cachedSnapshot?.weekStartDate == "2027-01-18")
     }
 
     @Test("partial away week keeps saved plan intact and exposes eligible slots and prep warnings")

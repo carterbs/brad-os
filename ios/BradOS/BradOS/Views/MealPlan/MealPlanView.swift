@@ -281,11 +281,11 @@ struct MealPlanView: View {
                     if isViewingSavedPlan {
                         archivedPlanHeader
                     }
-                    if !viewModel.hasVerifiedWeek {
+                    if let weekNotice {
                         VacationNoticeView(
-                            text: "Saved plan · week not verified. It is shown as saved assignments, not as a current-week plan.",
-                            systemImage: "clock.arrow.circlepath",
-                            tone: .warning
+                            text: weekNotice,
+                            systemImage: "calendar",
+                            tone: .info
                         )
                     }
                     finalizedBadge
@@ -323,13 +323,6 @@ struct MealPlanView: View {
         ScrollView {
             VStack(spacing: 20) {
                 cacheStatusBanner
-                if !viewModel.hasVerifiedWeek {
-                    VacationNoticeView(
-                        text: "Saved plan · week not verified. It is shown as saved assignments, not as a current-week plan.",
-                        systemImage: "clock.arrow.circlepath",
-                        tone: .warning
-                    )
-                }
                 if viewModel.isCurrentDayAway || viewModel.isEntireWeekAway {
                     pausedDayState(session: viewModel.session)
                 } else {
@@ -364,13 +357,11 @@ struct MealPlanView: View {
                 .font(Theme.Font.caption)
                 .foregroundColor(Theme.textSecondary)
 
-                if let error = viewModel.error {
-                    Text(error == "No meal plan found"
-                        ? "No current plan was returned. The saved plan is still available."
-                        : "Refresh failed. The saved plan is still available.")
+                if let detail = cacheDetailText {
+                    Text(detail)
                         .font(Theme.Font.caption)
                         .foregroundColor(Theme.textSecondary)
-                        .accessibilityLabel(error)
+                        .accessibilityLabel(viewModel.error ?? detail)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -394,14 +385,33 @@ extension MealPlanView {
         return { isViewingSavedPlan = true }
     }
 
+    fileprivate var weekNotice: String? {
+        guard !viewModel.isShowingCachedData || isViewingSavedPlan else { return nil }
+        return MealPlanSavedPlanCopy.weekNotice(
+            weekStart: viewModel.verifiedSessionWeekStart,
+            isCurrentWeek: viewModel.isCurrentWeekVerified,
+            isFinalized: viewModel.session?.isFinalized == true,
+            locale: .current
+        )
+    }
+
+    fileprivate var cacheDetailText: String? {
+        if let error = viewModel.error {
+            return MealPlanSavedPlanCopy.cacheDetail(error: error, isOffline: viewModel.isOffline)
+        }
+        guard viewModel.isOffline else { return nil }
+        return MealPlanSavedPlanCopy.cacheDetail(error: nil, isOffline: true)
+    }
+
     fileprivate func cacheStatusText(_ snapshot: MealPlanCacheSnapshot) -> String {
-        if !viewModel.hasVerifiedWeek {
-            return "Saved plan · week not verified"
-        }
-        if viewModel.snapshotIsForCurrentWeek {
-            return "Saved copy · last verified \(formatted(snapshot.verifiedAt))"
-        }
-        return "Saved week of \(formattedWeek(snapshot.weekStartDate)) · no saved plan for this week"
+        MealPlanSavedPlanCopy.cachedStatus(
+            weekStart: viewModel.verifiedSessionWeekStart,
+            isCurrentWeek: viewModel.isCurrentWeekVerified,
+            isFinalized: viewModel.session?.isFinalized == true,
+            isOffline: viewModel.isOffline,
+            cachedAt: snapshot.verifiedAt,
+            locale: .current
+        )
     }
 
     @ViewBuilder
@@ -480,22 +490,6 @@ extension MealPlanView {
             .accessibilityIdentifier("meal-plan-hideSavedPlan")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    fileprivate func formatted(_ date: Date) -> String {
-        DateFormatter.localizedString(from: date, dateStyle: .medium, timeStyle: .short)
-    }
-
-    fileprivate func formattedWeek(_ date: String?) -> String {
-        guard let date, MealPlanWeekDate.isValidMonday(date) else { return "an earlier week" }
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.locale = .current
-        formatter.dateFormat = "yyyy-MM-dd"
-        guard let parsed = formatter.date(from: date) else { return date }
-        formatter.setLocalizedDateFormatFromTemplate("MMM d")
-        return formatter.string(from: parsed)
     }
 
     // MARK: - Finalized Badge

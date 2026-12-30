@@ -78,13 +78,14 @@ struct HealthRangePicker: View {
     @Binding var selection: HealthTimeRange
 
     var body: some View {
-        Picker("Time range", selection: $selection) {
-            ForEach(HealthTimeRange.allCases) { range in
-                Text(range.title).tag(range)
-            }
+        ChartRangeSelector(
+            options: ChartRangePresentation.options(for: HealthTimeRange.allCases),
+            selected: selection,
+            controlIdentifier: "health.range"
+        ) { range in
+            selection = range
         }
-        .pickerStyle(.segmented)
-        .accessibilityIdentifier("health.range")
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

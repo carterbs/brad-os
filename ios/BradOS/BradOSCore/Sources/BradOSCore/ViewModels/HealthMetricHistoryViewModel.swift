@@ -418,8 +418,17 @@ public class SleepHistoryViewModel {
     // MARK: - Computed
 
     public var history: [SleepChartPoint] {
-        let cutoff = Calendar.current.date(byAdding: .day, value: -selectedRange.days, to: Date()) ?? Date()
-        return allHistory.filter { $0.date >= cutoff }
+        let calendar = sleepCalendar
+        let today = calendar.startOfDay(for: Date())
+        guard let cutoff = calendar.date(
+            byAdding: .day,
+            value: -(selectedRange.days - 1),
+            to: today
+        ) else { return [] }
+        return allHistory.filter { point in
+            let day = calendar.startOfDay(for: point.date)
+            return day >= cutoff && day <= today
+        }
     }
 
     public var currentEntry: SleepChartPoint? {
@@ -427,13 +436,13 @@ public class SleepHistoryViewModel {
     }
 
     public var averageSleepHours: Double? {
-        let recent = Array(allHistory.suffix(7))
+        let recent = recentSevenDayEntries
         guard !recent.isEmpty else { return nil }
         return recent.map(\.totalHours).reduce(0, +) / Double(recent.count)
     }
 
     public var averageEfficiency: Double? {
-        let recent = Array(allHistory.suffix(7))
+        let recent = recentSevenDayEntries
         guard !recent.isEmpty else { return nil }
         return recent.map(\.efficiency).reduce(0, +) / Double(recent.count)
     }
@@ -444,7 +453,8 @@ public class SleepHistoryViewModel {
     }
 
     public var smoothedTotalSleep: [HealthMetricChartPoint] {
-        calculateSMA(points: totalSleepPoints, window: 7)
+        let visibleDates = Set(totalSleepPoints.map(\.date))
+        return rollingSevenDayAverage.filter { visibleDates.contains($0.date) }
     }
 
     public var chartYDomain: ClosedRange<Double> {
@@ -453,6 +463,39 @@ public class SleepHistoryViewModel {
         let maxVal = values.max() ?? 10
         let padding = max((maxVal - minVal) * 0.1, 0.5)
         return max(0, minVal - padding)...(maxVal + padding)
+    }
+
+    private var sleepCalendar: Calendar {
+        HealthHistoryDates.calendar(timeZone: .current)
+    }
+
+    private var recentSevenDayEntries: [SleepChartPoint] {
+        guard let latestDate = allHistory.last?.date else { return [] }
+        let calendar = sleepCalendar
+        let end = calendar.startOfDay(for: latestDate)
+        guard let start = calendar.date(byAdding: .day, value: -6, to: end) else { return [] }
+        return allHistory.filter { point in
+            let day = calendar.startOfDay(for: point.date)
+            return day >= start && day <= end
+        }
+    }
+
+    private var rollingSevenDayAverage: [HealthMetricChartPoint] {
+        let calendar = sleepCalendar
+        // Loading gives us one point per local day in ascending order.
+        var first = 0
+        var sum = 0.0
+        return allHistory.enumerated().map { index, point in
+            let end = calendar.startOfDay(for: point.date)
+            let start = calendar.date(byAdding: .day, value: -6, to: end) ?? end
+            sum += point.totalHours
+            while first < index && allHistory[first].date < start {
+                sum -= allHistory[first].totalHours
+                first += 1
+            }
+            let average = sum / Double(index - first + 1)
+            return HealthMetricChartPoint(date: point.date, value: average)
+        }
     }
 
     // MARK: - Loading
@@ -465,34 +508,24 @@ public class SleepHistoryViewModel {
 
         do {
             let entries = try await apiClient.getSleepHistory(days: 365)
-            let formatter = DateFormatter()
-            formatter.dateFormat = "yyyy-MM-dd"
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.timeZone = .current
+            let calendar = sleepCalendar
+            let formatter = HealthHistoryDates.dateFormatter("yyyy-MM-dd", timeZone: calendar.timeZone)
+            var pointsByDay: [Date: SleepChartPoint] = [:]
 
-            let points = entries.compactMap { entry -> SleepChartPoint? in
-                guard let date = formatter.date(from: entry.date) else { return nil }
-                return SleepChartPoint(
-                    date: date,
+            for entry in entries {
+                guard let date = formatter.date(from: entry.date) else { continue }
+                let day = calendar.startOfDay(for: date)
+                pointsByDay[day] = SleepChartPoint(
+                    date: day,
                     totalHours: Double(entry.totalSleepMinutes) / 60.0,
                     coreHours: Double(entry.coreMinutes) / 60.0,
                     deepHours: Double(entry.deepMinutes) / 60.0,
                     remHours: Double(entry.remMinutes) / 60.0,
                     efficiency: entry.sleepEfficiency
                 )
-            }.sorted { $0.date < $1.date }
-
-            // Deduplicate by date
-            var seen = Set<String>()
-            var deduped: [SleepChartPoint] = []
-            for point in points.reversed() {
-                let key = formatter.string(from: point.date)
-                if !seen.contains(key) {
-                    seen.insert(key)
-                    deduped.append(point)
-                }
             }
-            allHistory = deduped.reversed()
+
+            allHistory = pointsByDay.keys.sorted().compactMap { pointsByDay[$0] }
             loadStatus = allHistory.isEmpty ? .empty : .loaded
         } catch {
             self.error = "Failed to load sleep history"

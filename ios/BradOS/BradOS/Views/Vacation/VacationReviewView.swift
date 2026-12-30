@@ -520,12 +520,14 @@ extension VacationReviewView {
     }
 
     fileprivate func previewMatchesSnapshot(_ preview: VacationPreview) -> Bool {
-        guard let snapshot = viewModel.snapshot else { return false }
+        guard viewModel.preview == preview else { return false }
+        guard let snapshot = viewModel.snapshot else { return true }
         return preview.revision == snapshot.revision
     }
 
     fileprivate func loadPreview() async {
         isPreviewing = true
+        preview = nil
         errorMessage = nil
         outcome = nil
         confirmed = false
@@ -571,8 +573,8 @@ extension VacationReviewView {
             errorMessage = nil
         case .verificationPending(_):
             confirmed = false
-        case .rejected(_, let message):
-            errorMessage = message
+        case .rejected(let code, let message):
+            errorMessage = code == .vacationUnavailable ? VacationCopy.unavailableMutationMessage : message
         }
     }
 }

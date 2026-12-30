@@ -131,46 +131,104 @@ extension HealthKitSyncService {
     }
 
     /// Sync sleep history from HealthKit to Firebase in bulk.
+    ///
+    /// The initial backfill keeps the existing 10-year missing-date behavior.
+    /// The first successful foreground refresh reconciles 365 days so clipped
+    /// background fragments can be repaired, while background syncs reconcile
+    /// only their rolling window.
     @discardableResult
     func syncSleepHistory(days: Int? = nil) async -> HealthSyncOutcome {
-        let backfill = backfillState(for: sleepBackfillCompleteKey, days: days)
+        return await runSleepHistorySync(
+            days: days,
+            fetchHealthKit: { fetchDays in
+                try await healthKitManager.fetchSleepHistory(days: fetchDays)
+            },
+            fetchExisting: { fetchDays in
+                try await APIClient.shared.getSleepHistory(days: fetchDays)
+            },
+            upload: { entries in
+                try await APIClient.shared.syncSleepBulk(entries: entries)
+            }
+        )
+    }
 
+    /// Internal seam for sleep history sync used by focused tests.
+    func runSleepHistorySync(
+        days: Int?,
+        now: Date = Date(),
+        calendar: Calendar = .current,
+        timeZone: TimeZone = .current,
+        fetchHealthKit: @MainActor (Int) async throws -> [(date: String, metrics: SleepMetrics)],
+        fetchExisting: @MainActor (Int) async throws -> [SleepHistoryEntry],
+        upload: @MainActor ([SleepSyncEntry]) async throws -> Int
+    ) async -> HealthSyncOutcome {
+        let backfill = backfillState(for: sleepBackfillCompleteKey, days: days)
+        if days == nil && !backfill.done {
+            return await runInitialSleepBackfill(
+                backfill: backfill,
+                fetchHealthKit: fetchHealthKit,
+                fetchExisting: fetchExisting,
+                upload: upload
+            )
+        }
+
+        let repairKey = "healthkit_sleep_complete_nights_v1"
+        let needsRepair = days == nil && !userDefaults.bool(forKey: repairKey)
+        let windowDays = needsRepair ? SleepHistoryReconciler.catchUpDays : backfill.syncDays
+        let outcome = await SleepHistorySyncEngine.run(
+            windowDays: windowDays,
+            context: SleepHistoryReconciliationContext(
+                now: now,
+                calendar: calendar,
+                timeZone: timeZone
+            ),
+            fetchHealthKit: fetchHealthKit,
+            fetchExisting: fetchExisting,
+            upload: upload,
+            logFailure: { label, error in
+                logHistorySyncFailure("Sleep \(label)", error: error)
+            }
+        )
+        // Never retire the repair on a background wake, a failed read or
+        // an empty result (for example while Health access is unavailable).
+        if needsRepair && !outcome.isProblem && outcome != .noVisibleSamples {
+            userDefaults.set(true, forKey: repairKey)
+        }
+        return outcome
+    }
+
+    private func runInitialSleepBackfill(
+        backfill: HistoryBackfillState,
+        fetchHealthKit: @MainActor (Int) async throws -> [(date: String, metrics: SleepMetrics)],
+        fetchExisting: @MainActor (Int) async throws -> [SleepHistoryEntry],
+        upload: @MainActor ([SleepSyncEntry]) async throws -> Int
+    ) async -> HealthSyncOutcome {
         let hkNights: [(date: String, metrics: SleepMetrics)]
-        switch await readHistory(label: "Sleep", query: {
-            try await healthKitManager.fetchSleepHistory(days: backfill.syncDays)
-        }) {
-        case .success(let nights): hkNights = nights
-        case .failure(let failure): return failure.outcome
+        do {
+            hkNights = try await fetchHealthKit(backfill.syncDays)
+        } catch HealthKitError.notAvailable {
+            return .unavailable
+        } catch {
+            logHistorySyncFailure("Sleep query", error: error)
+            return .failed(.query)
         }
         guard !hkNights.isEmpty else {
             markBackfillComplete(backfill)
             return .successfulRead(sampleCount: 0, newEntryCount: 0)
         }
 
-        let existingDates: Set<String>
-        switch await loadExistingDates(
-            label: "Sleep",
-            days: days,
-            syncDays: backfill.syncDays,
-            fetch: existingSleepDates
-        ) {
-        case .success(let dates): existingDates = dates
-        case .failure(let failure): return failure.outcome
+        let existingEntries: [SleepHistoryEntry]
+        do {
+            existingEntries = try await fetchExisting(backfill.syncDays)
+        } catch {
+            logHistorySyncFailure("Sleep history lookup", error: error)
+            return .failed(.history)
         }
+        let existingDates = Set(existingEntries.map(\.date))
 
         let newEntries = hkNights.compactMap { dateStr, metrics -> SleepSyncEntry? in
             guard !existingDates.contains(dateStr), metrics.totalSleep > 0 else { return nil }
-            return SleepSyncEntry(
-                date: dateStr,
-                totalSleepMinutes: Int(metrics.totalSleep / 60),
-                inBedMinutes: Int(metrics.inBed / 60),
-                coreMinutes: Int(metrics.core / 60),
-                deepMinutes: Int(metrics.deep / 60),
-                remMinutes: Int(metrics.rem / 60),
-                awakeMinutes: Int(metrics.awake / 60),
-                sleepEfficiency: min(metrics.efficiency, 100),
-                source: "healthkit"
-            )
+            return SleepHistoryReconciler.makeLegacyEntry(date: dateStr, metrics: metrics)
         }
 
         return await finishHistorySync(
@@ -179,7 +237,7 @@ extension HealthKitSyncService {
             entries: newEntries,
             backfill: backfill
         ) { batch in
-            try await APIClient.shared.syncSleepBulk(entries: batch)
+            try await upload(batch)
         }
     }
 
@@ -268,7 +326,7 @@ extension HealthKitSyncService {
         sampleCount: Int,
         entries: [Entry],
         backfill: HistoryBackfillState,
-        upload: ([Entry]) async throws -> Int
+        upload: @MainActor ([Entry]) async throws -> Int
     ) async -> HealthSyncOutcome {
         guard !entries.isEmpty else {
             markBackfillComplete(backfill)
@@ -321,14 +379,9 @@ extension HealthKitSyncService {
         return Set(entries.map(\.date))
     }
 
-    private func existingSleepDates(days: Int) async throws -> Set<String> {
-        let entries = try await APIClient.shared.getSleepHistory(days: days)
-        return Set(entries.map(\.date))
-    }
-
     private func syncInBatches<T>(
         _ entries: [T],
-        upload: ([T]) async throws -> Int
+        upload: @MainActor ([T]) async throws -> Int
     ) async throws -> Int {
         var totalAdded = 0
         for batchStart in stride(from: 0, to: entries.count, by: 500) {

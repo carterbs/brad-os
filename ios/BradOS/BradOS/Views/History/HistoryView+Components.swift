@@ -2,10 +2,12 @@ import SwiftUI
 import BradOSCore
 
 /// Filter chip button using Stereo selection and divider tokens.
-/// H:32pt, pill radius, Stereo fills with stroke
+/// Uses a 32pt visual pill inside a 44pt minimum hit target and never compresses its label.
 struct FilterChip: View {
     let title: String
     let isSelected: Bool
+    var accessibilityLabel: String? = nil
+    var accessibilityIdentifier: String? = nil
     let action: () -> Void
 
     var body: some View {
@@ -13,8 +15,10 @@ struct FilterChip: View {
             Text(title)
                 .font(Theme.Font.footnote)
                 .foregroundColor(isSelected ? Theme.interactivePrimary : Theme.textSecondary)
+                .fixedSize(horizontal: true, vertical: true)
                 .padding(.horizontal, Theme.Spacing.space3)
-                .frame(height: 32)
+                .padding(.vertical, Theme.Spacing.space1)
+                .frame(minHeight: 32)
                 .background(
                     isSelected
                         ? Theme.infoFill
@@ -25,13 +29,30 @@ struct FilterChip: View {
                     Capsule(style: .continuous)
                         .stroke(
                             isSelected
-                            ? Theme.interactivePrimary
-                            : Theme.divider,
+                                ? Theme.interactivePrimary
+                                : Theme.divider,
                             lineWidth: 1
                         )
                 )
+                .frame(minHeight: Theme.Dimensions.tapMin)
+                .contentShape(Rectangle())
         }
         .buttonStyle(PlainButtonStyle())
+        .accessibilityLabel(accessibilityLabel ?? title)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .modifier(FilterChipAccessibilityIdentifier(identifier: accessibilityIdentifier))
+    }
+}
+
+private struct FilterChipAccessibilityIdentifier: ViewModifier {
+    let identifier: String?
+
+    func body(content: Content) -> some View {
+        if let identifier {
+            content.accessibilityIdentifier(identifier)
+        } else {
+            content
+        }
     }
 }
 

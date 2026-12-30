@@ -89,8 +89,8 @@ struct VacationViewModelTests {
         #expect(!vm.isPolicyUnknown)
     }
 
-    @Test("unavailable policy without cache remains unknown instead of off")
-    func unavailablePolicyIsUnknown() async throws {
+    @Test("unavailable policy without cache defaults to ordinary off behavior")
+    func unavailablePolicyDefaultsToOff() async throws {
         let now = try date("2027-01-20T15:00:00Z")
         let mock = MockAPIClient()
         mock.shouldFail = true
@@ -99,10 +99,51 @@ struct VacationViewModelTests {
         await vm.load()
 
         #expect(vm.snapshot == nil)
-        #expect(vm.state.phase == .unknown)
+        #expect(vm.state.phase == .off)
         #expect(vm.isPolicyUnknown)
+        #expect(vm.isPolicyUnavailable)
+        #expect(!vm.showsStaleWarning)
         #expect(!vm.isTrainingPausedToday)
+        #expect(!vm.isMealPlanningPausedToday)
         #expect(vm.error != nil)
+    }
+
+    @Test("forced refresh restores cached active dates before a failed fetch")
+    func forcedRefreshRestoresCachedActivePolicy() async throws {
+        let now = try date("2027-01-20T15:00:00Z")
+        let (cache, _) = try makeScopedCache()
+        cache.cache(snapshot())
+        let mock = MockAPIClient()
+        mock.shouldFail = true
+        let vm = VacationViewModel(apiClient: mock, cacheService: cache, now: { now })
+
+        await vm.refresh()
+
+        #expect(vm.snapshot?.revision == 3)
+        #expect(vm.state.phase == .active)
+        #expect(vm.isShowingCachedSnapshot)
+        #expect(vm.isStale)
+        #expect(vm.showsStaleWarning)
+        #expect(vm.error != nil)
+        #expect(!vm.isPolicyUnavailable)
+    }
+
+    @Test("cached off policy stays off without a stale warning")
+    func cachedOffPolicyDoesNotWarnAsStale() async throws {
+        let now = try date("2027-01-20T15:00:00Z")
+        let (cache, _) = try makeScopedCache()
+        cache.cache(snapshot(revision: 0, windows: []))
+        let mock = MockAPIClient()
+        mock.shouldFail = true
+        let vm = VacationViewModel(apiClient: mock, cacheService: cache, now: { now })
+
+        await vm.load()
+
+        #expect(vm.snapshot?.revision == 0)
+        #expect(vm.state.phase == .off)
+        #expect(vm.isShowingCachedSnapshot)
+        #expect(!vm.showsStaleWarning)
+        #expect(!vm.isPolicyUnavailable)
     }
 
     @Test("planning date rolls over automatically at home-zone midnight across travel")
@@ -170,6 +211,105 @@ struct VacationViewModelTests {
         #expect(vm.pendingMutation == nil)
         let ids = server.mutationIds()
         #expect(ids == ["mutation-1", "mutation-1"])
+    }
+
+    @Test("first-use recovery fetches policy before a verified save")
+    func firstUseRecoveryAllowsVerifiedSave() async throws {
+        let now = try date("2027-01-15T15:00:00Z")
+        let initial = snapshot(revision: 0, planningDate: "2027-01-15", windows: [])
+        let saved = snapshot(revision: 1, planningDate: "2027-01-15")
+        let server = VacationTestServer(snapshot: initial)
+        server.mutationResult = .snapshot(saved)
+        let mock = MockAPIClient()
+        mock.shouldFail = true
+        let vm = VacationViewModel(apiClient: mock, now: { now })
+        await vm.load()
+        #expect(vm.snapshot == nil)
+        #expect(vm.state.phase == .off)
+
+        mock.shouldFail = false
+        mock.vacationSnapshotHandler = { try await server.read() }
+        mock.vacationMutationHandler = { try await server.mutate($0) }
+        let change = VacationChangeRequest(
+            action: .create,
+            startDate: "2027-01-16",
+            lastAwayDate: "2027-01-24",
+            scopes: [.training, .meals]
+        )
+        let outcome = await vm.save(
+            VacationMutationRequest(expectedRevision: 0, mutationId: "first-use-1", change: change)
+        )
+
+        #expect(outcome == .saved(saved))
+        #expect(vm.snapshot == saved)
+        #expect(vm.state.phase == .upcoming)
+        #expect(vm.pendingMutation == nil)
+        #expect(server.mutationIds() == ["first-use-1"])
+    }
+
+    @Test("first-use save without a verified policy never reports saved")
+    func firstUseUnavailableSaveRejectsWithoutOptimisticState() async throws {
+        let now = try date("2027-01-15T15:00:00Z")
+        let mock = MockAPIClient()
+        mock.shouldFail = true
+        let vm = VacationViewModel(apiClient: mock, now: { now })
+        await vm.load()
+        let change = VacationChangeRequest(
+            action: .create,
+            startDate: "2027-01-16",
+            lastAwayDate: "2027-01-24",
+            scopes: [.training]
+        )
+        let request = VacationMutationRequest(expectedRevision: 0, mutationId: "first-use-unavailable", change: change)
+
+        let outcome = await vm.save(request)
+
+        #expect(outcome == .rejected(code: .vacationUnavailable, message: "Verified vacation policy is unavailable."))
+        #expect(vm.snapshot == nil)
+        #expect(vm.state.phase == .off)
+        #expect(vm.pendingMutation == nil)
+        #expect(vm.lastSaveOutcome == outcome)
+        #expect(mock.capturedVacationMutationRequests.isEmpty)
+    }
+
+    @Test("ambiguous save failure never claims saved from an unrelated revision")
+    func ambiguousFailureNeverClaimsSavedFromUnrelatedRevision() async throws {
+        let now = try date("2027-01-15T15:00:00Z")
+        let initial = snapshot(revision: 0, planningDate: "2027-01-15", windows: [])
+        let latest = snapshot(
+            revision: 2,
+            planningDate: "2027-01-15",
+            windows: [VacationWindow(id: "other-device", startDate: "2027-01-18", lastAwayDate: "2027-01-20", scopes: [.meals])]
+        )
+        let server = VacationTestServer(snapshot: initial)
+        server.mutationResult = .error(APIError.network(URLError(.timedOut)))
+        let mock = MockAPIClient()
+        mock.vacationSnapshotHandler = { try await server.read() }
+        mock.vacationMutationHandler = { try await server.mutate($0) }
+        let vm = VacationViewModel(apiClient: mock, now: { now })
+        await vm.load()
+        server.setCurrent(latest)
+
+        let request = VacationMutationRequest(
+            expectedRevision: 0,
+            mutationId: "ambiguous-1",
+            action: .create,
+            startDate: "2027-01-16",
+            lastAwayDate: "2027-01-17",
+            scopes: [.training]
+        )
+        let outcome = await vm.save(request)
+
+        #expect(outcome == .verificationPending(mutationId: "ambiguous-1"))
+        #expect(vm.snapshot?.revision == 0)
+        #expect(vm.pendingMutation?.mutationId == "ambiguous-1")
+        #expect(vm.lastSaveOutcome == nil)
+
+        server.mutationResult = .conflict(latest)
+        let retry = await vm.retryPendingMutation()
+        #expect(retry == .conflict(latest))
+        #expect(vm.snapshot == latest)
+        #expect(vm.pendingMutation == nil)
     }
 
     @Test("duplicate save taps issue one mutation and no optimistic state")
@@ -415,5 +555,11 @@ private final class VacationTestServer: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return mutations
+    }
+
+    func setCurrent(_ snapshot: VacationSnapshot) {
+        lock.lock()
+        current = snapshot
+        lock.unlock()
     }
 }

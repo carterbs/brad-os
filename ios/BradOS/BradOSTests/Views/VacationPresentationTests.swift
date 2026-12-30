@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Brad_OS
+import BradOSCore
 
 @Suite("Vacation presentation copy")
 struct VacationPresentationTests {
@@ -57,5 +58,66 @@ struct VacationPresentationTests {
         #expect(VacationCopy.staleStatus(verifiedAt: verified, locale: Locale(identifier: "en_US_POSIX")).hasPrefix("Saved vacation · last verified "))
         #expect(VacationCopy.conflictMessage == "Vacation changed on another device. Review the latest dates before saving.")
         #expect(VacationCopy.unavailableMutationMessage == "Can’t save vacation changes right now. Your saved vacation is unchanged.")
+    }
+
+    @Test("profile summary defaults to off and labels only useful saved state")
+    func profileSummaryDefaultsToOff() {
+        let zone = TimeZone(identifier: "America/New_York") ?? .gmt
+        let window = VacationWindow(
+            id: "window-1",
+            startDate: "2027-01-16",
+            lastAwayDate: "2027-01-24",
+            scopes: [.training, .meals]
+        )
+
+        #expect(VacationCopy.profileSummary(
+            phase: .off,
+            activeWindow: nil,
+            upcomingWindow: nil,
+            planningTimeZone: zone,
+            isShowingSaved: false
+        ) == "Off")
+        #expect(VacationCopy.profileSummary(
+            phase: .unknown,
+            activeWindow: nil,
+            upcomingWindow: nil,
+            planningTimeZone: zone,
+            isShowingSaved: false
+        ) == "Off")
+        #expect(VacationCopy.profileSummary(
+            phase: .active,
+            activeWindow: window,
+            upcomingWindow: nil,
+            planningTimeZone: zone,
+            isShowingSaved: false
+        ).hasPrefix("Active · Last paused day "))
+        #expect(VacationCopy.profileSummary(
+            phase: .upcoming,
+            activeWindow: nil,
+            upcomingWindow: window,
+            planningTimeZone: zone,
+            isShowingSaved: false
+        ).hasPrefix("Upcoming · "))
+        #expect(VacationCopy.profileSummary(
+            phase: .active,
+            activeWindow: window,
+            upcomingWindow: nil,
+            planningTimeZone: zone,
+            isShowingSaved: true
+        ).hasSuffix(" · Saved"))
+        #expect(VacationCopy.profileSummary(
+            phase: .off,
+            activeWindow: nil,
+            upcomingWindow: nil,
+            planningTimeZone: zone,
+            isShowingSaved: true
+        ) == "Off")
+        #expect(VacationCopy.profileSummary(
+            phase: .returned,
+            activeWindow: nil,
+            upcomingWindow: nil,
+            planningTimeZone: zone,
+            isShowingSaved: true
+        ) == "Off")
     }
 }

@@ -30,6 +30,7 @@ public class MealPlanViewModel: ObservableObject {
     @Published public internal(set) var isShowingCachedData = false
     @Published public internal(set) var hasNoSavedData = false
     @Published public internal(set) var isOfflineWithoutSavedData = false
+    @Published public internal(set) var isOffline = false
     @Published public internal(set) var vacationSnapshot: VacationSnapshot?
     @Published public internal(set) var planningPausedWeekStart: String?
 
@@ -129,13 +130,13 @@ public class MealPlanViewModel: ObservableObject {
             }
             let fullSession = try await apiClient.getMealPlanSession(id: response.sessionId)
             guard generation == loadGeneration, cacheService.isCurrentScope(token: scopeToken) else { return }
-            let authoritativeWeek = fullSession.weekStart ?? response.weekStart
-            guard authoritativeWeek == weekStart else {
-                self.error = "Meal plan week could not be verified"
+            let returnedWeek = fullSession.weekStart ?? response.weekStart
+            if let returnedWeek, returnedWeek != weekStart {
+                self.error = "This plan was created for a different week. Try again."
                 return
             }
             let merged = fullSession.withWeekMetadata(
-                weekStart: authoritativeWeek,
+                weekStart: returnedWeek ?? weekStart,
                 policyRevision: fullSession.policyRevision ?? response.policyRevision,
                 awayDayIndices: fullSession.awayDayIndices ?? response.awayDayIndices
             )
@@ -380,6 +381,7 @@ public class MealPlanViewModel: ObservableObject {
         isCritiqueExpanded = false
         error = nil
         planningPausedWeekStart = nil
+        isOffline = false
         cachedSnapshot = nil
         isShowingCachedData = false
         hasNoSavedData = false
@@ -412,6 +414,7 @@ public class MealPlanViewModel: ObservableObject {
             }
             guard let latestSession = reloaded else {
                 error = "No meal plan found"
+                isOffline = false
                 if session == nil {
                     hasNoSavedData = true
                     isOfflineWithoutSavedData = false
@@ -424,9 +427,10 @@ public class MealPlanViewModel: ObservableObject {
         } catch {
             guard generation == loadGeneration, cacheService.isCurrentScope(token: scopeToken) else { return }
             self.error = "Failed to refresh meal plan"
+            isOffline = (error as? APIError)?.isNetworkError == true
             if session == nil {
                 hasNoSavedData = true
-                isOfflineWithoutSavedData = (error as? APIError)?.isNetworkError == true
+                isOfflineWithoutSavedData = isOffline
             }
             #if DEBUG
             print("[MealPlanViewModel] Refresh error: \(error)")
@@ -446,6 +450,7 @@ public class MealPlanViewModel: ObservableObject {
         isShowingCachedData = false
         hasNoSavedData = false
         isOfflineWithoutSavedData = false
+        isOffline = false
         shoppingList = []
         queuedActions.clear()
         savedSessionId = nil

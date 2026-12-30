@@ -27,6 +27,12 @@ struct MealPlanCacheServiceTests {
         return service
     }
 
+    private func utcCalendar() -> Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
+        return calendar
+    }
+
     private func makeSession(id: String = "test-session", isFinalized: Bool = true) -> MealPlanSession {
         MealPlanSession(
             id: id,
@@ -94,6 +100,7 @@ struct MealPlanCacheServiceTests {
         #expect(cached.session.id == "same-id")
         #expect(cached.verifiedAt == savedAt)
         #expect(cached.weekStartDate == "2026-07-06")
+        #expect(cached.resolvedWeekStart(calendar: utcCalendar()) == "2026-07-06")
         #expect(cached.generationToken == firstGeneration)
         #expect(cachedScreen.session.id == "draft")
         #expect(cachedScreen.weekStartDate == "2026-07-06")
@@ -121,6 +128,42 @@ struct MealPlanCacheServiceTests {
         service.cache(makeSession(id: "same-id"), verifiedAt: savedAt, weekStartDate: "2026-07-13")
         #expect(service.getCachedSnapshot()?.session.id == "same-id")
         #expect(service.getCachedSnapshot()?.generationToken == replacementGeneration)
+    }
+
+    @Test("cache envelope persists the session week when no explicit week is supplied")
+    func cacheEnvelopeFallsBackToSessionWeek() throws {
+        let dir = makeTempDir()
+        let service = try makeScopedService(dir)
+        let dated = makeSession(id: "dated-session").withWeekMetadata(weekStart: "2026-07-06")
+
+        service.cache(dated)
+        let cached = try #require(service.getCachedSnapshot())
+
+        #expect(cached.weekStartDate == "2026-07-06")
+        #expect(cached.resolvedWeekStart(calendar: utcCalendar()) == "2026-07-06")
+    }
+
+    @Test("cached snapshot resolves legacy sessions from its captured week")
+    func cachedSnapshotResolvesLegacyWeek() throws {
+        let dir = makeTempDir()
+        let service = try makeScopedService(dir)
+        let legacyUpdated = try #require(ISO8601DateFormatter().date(from: "2026-07-15T15:00:00Z"))
+        let legacy = MealPlanSession(
+            id: "legacy-session",
+            plan: [],
+            mealsSnapshot: [],
+            history: [],
+            isFinalized: true,
+            createdAt: legacyUpdated,
+            updatedAt: legacyUpdated
+        )
+
+        service.cache(legacy, verifiedAt: legacyUpdated, weekStartDate: "2026-07-06")
+        let cached = try #require(service.getCachedSnapshot())
+
+        #expect(cached.session.weekStart == nil)
+        #expect(cached.weekStartDate == "2026-07-06")
+        #expect(cached.resolvedWeekStart(calendar: utcCalendar()) == "2026-07-06")
     }
 
     @Test("screen snapshots stay private while finalized snapshots stay in the App Group")

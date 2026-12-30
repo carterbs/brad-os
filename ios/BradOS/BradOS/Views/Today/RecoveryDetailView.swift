@@ -194,6 +194,7 @@ struct RecoveryDetailView: View {
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(Theme.textTertiary)
                 }
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
@@ -247,6 +248,7 @@ struct RecoveryDetailView: View {
                 }
             }
         }
+        .contentShape(Rectangle())
     }
 
     private func trendBadge(_ trend: Double, isPercentage: Bool, positiveIsGood: Bool) -> some View {
