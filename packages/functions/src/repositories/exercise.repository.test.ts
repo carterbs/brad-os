@@ -17,7 +17,7 @@ import { runWithEnvironment } from '../runtime/environment-context.js';
 const firebaseTestDoubles = createFirestoreMocks();
 setupFirebaseMock(firebaseTestDoubles);
 const { BaseRepository } = await import('./base.repository.js');
-const { ExerciseRepository } = await import('./exercise.repository.js');
+const { ExerciseRepository, EquipmentSetupConflictError } = await import('./exercise.repository.js');
 
 interface BaseProbeEntity {
   id: string;
@@ -575,6 +575,240 @@ describe('ExerciseRepository', () => {
       const result = await repository.isInUse('unused-exercise');
 
       expect(result).toBe(false);
+    });
+  });
+
+  describe('equipment setup', () => {
+    const baseExerciseData = {
+      name: 'Cable Row',
+      weight_increment: 5,
+      is_custom: true,
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+    };
+    const existingSetup = {
+      schema_version: 1,
+      revision: 2,
+      equipment_label: 'Arcadia',
+      cues: [
+        { id: 'cue-pulley', label: 'Pulley', value: 'low mark' },
+        { id: 'cue-bench', label: 'Bench', value: 'flat' },
+      ],
+      updated_at: '2026-01-02T00:00:00Z',
+    };
+
+    function setupTransaction(data: Record<string, unknown>): {
+      repository: InstanceType<typeof ExerciseRepository>;
+      update: ReturnType<typeof vi.fn>;
+    } {
+      const update = vi.fn();
+      const transaction = {
+        get: vi.fn().mockResolvedValue(createMockDoc('exercise-1', data)),
+        update,
+      };
+      mockDb.runTransaction = vi.fn(async <T>(
+        callback: (value: typeof transaction) => Promise<T>
+      ): Promise<T> => callback(transaction)) as unknown as Firestore['runTransaction'];
+      return {
+        repository: new ExerciseRepository(mockDb as Firestore),
+        update,
+      };
+    }
+
+    it('parses an exercise with a stored setup', async () => {
+      const repository = new ExerciseRepository(mockDb as Firestore);
+      (mockDocRef.get as ReturnType<typeof vi.fn>).mockResolvedValue(
+        createMockDoc('exercise-1', {
+          ...baseExerciseData,
+          equipment_setup: existingSetup,
+        })
+      );
+
+      const result = await repository.findById('exercise-1');
+
+      expect(result?.equipment_setup).toEqual(existingSetup);
+    });
+
+    it('creates revision 1 without overwriting legacy exercise fields', async () => {
+      const { repository, update } = setupTransaction(baseExerciseData);
+
+      const result = await repository.updateEquipmentSetup('exercise-1', {
+        expected_revision: 0,
+        equipment_label: 'Arcadia',
+        cues: [{ id: 'cue-pulley', label: 'Pulley', value: 'low mark' }],
+      });
+
+      expect(update).toHaveBeenCalledTimes(1);
+      const payload = update.mock.calls[0]?.[1] as Record<string, unknown>;
+      expect(payload).not.toHaveProperty('name');
+      expect(payload).not.toHaveProperty('weight_increment');
+      expect(payload).not.toHaveProperty('is_custom');
+      expect(payload['equipment_setup']).toEqual({
+        schema_version: 1,
+        revision: 1,
+        equipment_label: 'Arcadia',
+        cues: [{ id: 'cue-pulley', label: 'Pulley', value: 'low mark' }],
+        updated_at: expect.any(String) as unknown as string,
+      });
+      expect(result?.equipment_setup?.revision).toBe(1);
+      expect(result?.name).toBe('Cable Row');
+      expect(result?.weight_increment).toBe(5);
+    });
+
+    it('preserves omitted fields and explicit cue identity/order on patch', async () => {
+      const { repository, update } = setupTransaction({
+        ...baseExerciseData,
+        equipment_setup: existingSetup,
+      });
+      const cues = [
+        { id: 'cue-bench', label: 'Bench', value: 'incline' },
+        { id: 'cue-pulley', label: 'Pulley', value: 'high mark' },
+      ];
+
+      const result = await repository.updateEquipmentSetup('exercise-1', {
+        expected_revision: 2,
+        equipment_label: null,
+        cues,
+      });
+
+      expect(update).toHaveBeenCalledWith(
+        mockDocRef,
+        expect.objectContaining({
+          equipment_setup: expect.objectContaining({
+            revision: 3,
+            equipment_label: null,
+            cues,
+          }),
+        })
+      );
+      expect(result?.equipment_setup?.cues.map((cue) => cue.id)).toEqual([
+        'cue-bench',
+        'cue-pulley',
+      ]);
+    });
+
+    it('keeps cues unchanged when only the label is patched', async () => {
+      const { repository } = setupTransaction({
+        ...baseExerciseData,
+        equipment_setup: existingSetup,
+      });
+
+      const result = await repository.updateEquipmentSetup('exercise-1', {
+        expected_revision: 2,
+        equipment_label: 'Updated trainer',
+      });
+
+      expect(result?.equipment_setup?.equipment_label).toBe('Updated trainer');
+      expect(result?.equipment_setup?.cues).toEqual(existingSetup.cues);
+      expect(result?.equipment_setup?.revision).toBe(3);
+    });
+
+    it('rejects stale revisions without writing and reports the current revision', async () => {
+      const { repository, update } = setupTransaction({
+        ...baseExerciseData,
+        equipment_setup: existingSetup,
+      });
+
+      await expect(
+        repository.updateEquipmentSetup('exercise-1', {
+          expected_revision: 1,
+          equipment_label: 'Stale',
+        })
+      ).rejects.toMatchObject({
+        statusCode: 409,
+        code: 'CONFLICT',
+        details: { current_revision: 2, current_setup: existingSetup },
+      });
+      await expect(
+        repository.updateEquipmentSetup('exercise-1', {
+          expected_revision: 1,
+          equipment_label: 'Stale',
+        })
+      ).rejects.toBeInstanceOf(EquipmentSetupConflictError);
+      expect(update).not.toHaveBeenCalled();
+    });
+
+    it('returns null for a missing exercise without writing', async () => {
+      const { repository, update } = setupTransaction(baseExerciseData);
+      (mockDb.runTransaction as ReturnType<typeof vi.fn>).mockImplementation(
+        async (callback: (value: { get: ReturnType<typeof vi.fn>; update: ReturnType<typeof vi.fn> }) => Promise<unknown>) =>
+          callback({
+            get: vi.fn().mockResolvedValue(createMockDoc('exercise-1', null)),
+            update,
+          })
+      );
+
+      const result = await repository.updateEquipmentSetup('exercise-1', {
+        expected_revision: 0,
+        equipment_label: 'Arcadia',
+      });
+
+      expect(result).toBeNull();
+      expect(update).not.toHaveBeenCalled();
+    });
+
+    it('clears setup only with the matching revision and is idempotent when already empty', async () => {
+      const { repository, update } = setupTransaction({
+        ...baseExerciseData,
+        equipment_setup: existingSetup,
+      });
+
+      const result = await repository.clearEquipmentSetup('exercise-1', 2);
+
+      expect(update).toHaveBeenCalledTimes(1);
+      const payload = update.mock.calls[0]?.[1] as Record<string, unknown>;
+      expect(Object.keys(payload).sort()).toEqual(['equipment_setup', 'updated_at']);
+      expect(result?.equipment_setup).toBeUndefined();
+
+      const empty = setupTransaction(baseExerciseData);
+      const alreadyEmpty = await empty.repository.clearEquipmentSetup('exercise-1', 0);
+      expect(alreadyEmpty?.equipment_setup).toBeUndefined();
+      expect(empty.update).not.toHaveBeenCalled();
+    });
+
+    it('rejects stale explicit clears', async () => {
+      const { repository, update } = setupTransaction({
+        ...baseExerciseData,
+        equipment_setup: existingSetup,
+      });
+
+      await expect(
+        repository.clearEquipmentSetup('exercise-1', 1)
+      ).rejects.toMatchObject({
+        statusCode: 409,
+        code: 'CONFLICT',
+        details: { current_revision: 2 },
+      });
+      expect(update).not.toHaveBeenCalled();
+    });
+
+    it('preserves setup when a legacy client updates name or increment', async () => {
+      const repository = new ExerciseRepository(mockDb as Firestore);
+      const renamedData = {
+        ...baseExerciseData,
+        name: 'Renamed Cable Row',
+        updated_at: '2026-01-03T00:00:00Z',
+      };
+      (mockDocRef.get as ReturnType<typeof vi.fn>)
+        .mockResolvedValueOnce(
+          createMockDoc('exercise-1', {
+            ...baseExerciseData,
+            equipment_setup: existingSetup,
+          })
+        )
+        .mockResolvedValueOnce(
+          createMockDoc('exercise-1', {
+            ...renamedData,
+            equipment_setup: existingSetup,
+          })
+        );
+
+      const result = await repository.update('exercise-1', { name: 'Renamed Cable Row' });
+      const payload = (mockDocRef.update as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] as Record<string, unknown>;
+
+      expect(payload).not.toHaveProperty('equipment_setup');
+      expect(result?.name).toBe('Renamed Cable Row');
+      expect(result?.equipment_setup).toEqual(existingSetup);
     });
   });
 });

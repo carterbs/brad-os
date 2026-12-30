@@ -8,6 +8,7 @@ public struct Exercise: Identifiable, Codable, Hashable, Sendable {
     public var isCustom: Bool
     public let createdAt: Date
     public var updatedAt: Date
+    public var equipmentSetup: EquipmentSetup?
 
     public enum CodingKeys: String, CodingKey {
         case id
@@ -16,6 +17,7 @@ public struct Exercise: Identifiable, Codable, Hashable, Sendable {
         case isCustom = "is_custom"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
+        case equipmentSetup = "equipment_setup"
     }
 
     public init(
@@ -24,7 +26,8 @@ public struct Exercise: Identifiable, Codable, Hashable, Sendable {
         weightIncrement: Double,
         isCustom: Bool,
         createdAt: Date,
-        updatedAt: Date
+        updatedAt: Date,
+        equipmentSetup: EquipmentSetup? = nil
     ) {
         self.id = id
         self.name = name
@@ -32,6 +35,7 @@ public struct Exercise: Identifiable, Codable, Hashable, Sendable {
         self.isCustom = isCustom
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+        self.equipmentSetup = equipmentSetup
     }
 }
 

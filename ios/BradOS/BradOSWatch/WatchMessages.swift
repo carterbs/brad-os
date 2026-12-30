@@ -12,6 +12,28 @@ enum WCMessageKey {
     static let setLogRequest = "setLogRequest"
     static let completeWorkoutRequest = "completeWorkoutRequest"
     static let telemetryBatch = "watchTelemetryBatch"
+    static let offlinePackage = OfflineWorkoutMessageKeys.offlinePackage
+    static let offlineOperations = OfflineWorkoutMessageKeys.offlineOperations
+    static let offlineCustody = OfflineWorkoutMessageKeys.offlineCustody
+    static let offlineReceipts = OfflineWorkoutMessageKeys.offlineReceipts
+    static let offlineHandoff = OfflineWorkoutMessageKeys.offlineHandoff
+
+    static let offlineKeys: Set<String> = [
+        offlinePackage,
+        offlineOperations,
+        offlineCustody,
+        offlineReceipts,
+        offlineHandoff
+    ]
+
+    static func containsOfflinePayload(_ message: [String: Any]) -> Bool {
+        message.keys.contains { offlineKeys.contains($0) }
+    }
+}
+
+@MainActor
+protocol WatchOfflineWorkoutMessageHandling: AnyObject {
+    func handleOfflineWatchMessage(_ message: [String: Any]) async -> [String: Any]
 }
 
 // MARK: - iPhone → Watch: Full Workout Context
@@ -43,6 +65,23 @@ struct WatchExerciseInfo: Codable, Identifiable, Equatable {
     let totalSets: Int
     var completedSets: Int
     var sets: [WatchSetInfo]
+    var equipmentCue: String?
+
+    init(
+        exerciseId: String,
+        name: String,
+        totalSets: Int,
+        completedSets: Int,
+        sets: [WatchSetInfo],
+        equipmentCue: String? = nil
+    ) {
+        self.exerciseId = exerciseId
+        self.name = name
+        self.totalSets = totalSets
+        self.completedSets = completedSets
+        self.sets = sets
+        self.equipmentCue = equipmentCue
+    }
 
     var id: String { exerciseId }
 }

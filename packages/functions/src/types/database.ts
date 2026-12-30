@@ -10,6 +10,7 @@ export interface Exercise extends BaseEntity {
   name: string;
   weight_increment: number;
   is_custom: boolean;
+  equipment_setup?: import('../schemas/exercise.schema.js').EquipmentSetup;
 }
 
 // Plans
@@ -71,6 +72,7 @@ export interface Workout {
   status: WorkoutStatus;
   started_at: string | null;
   completed_at: string | null;
+  offline?: import('../schemas/workout-offline.schema.js').WorkoutOfflineState;
 }
 
 // Workout Sets

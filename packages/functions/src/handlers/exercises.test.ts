@@ -5,6 +5,7 @@ import type { Response } from 'supertest';
 import {
   type ApiResponse,
   createExercise,
+  createEquipmentSetup,
   createMockExerciseRepository,
   createMockWorkoutSetRepository,
 } from '../__tests__/utils/index.js';
@@ -33,6 +34,7 @@ vi.mock('../repositories/workout-set.repository.js', () => ({
 
 // Import after mocks
 import { exercisesApp } from './exercises.js';
+import { AppError } from '../types/errors.js';
 
 describe('Exercises Handler', () => {
 
@@ -264,6 +266,132 @@ describe('Exercises Handler', () => {
       expect(response.status).toBe(400);
       expect(body.success).toBe(false);
       expect(body.error?.code).toBe('VALIDATION_ERROR');
+    });
+
+    it('ignores unknown setup fields on legacy exercise updates', async () => {
+      const updatedExercise = createExercise({
+        id: 'exercise-123',
+        name: 'Updated Name',
+        equipment_setup: createEquipmentSetup(),
+      });
+      mockExerciseRepo.update.mockResolvedValue(updatedExercise);
+
+      const response = await request(exercisesApp)
+        .put('/exercise-123')
+        .send({ name: 'Updated Name', equipment_setup: null });
+
+      expect(response.status).toBe(200);
+      expect(mockExerciseRepo.update).toHaveBeenCalledWith('exercise-123', {
+        name: 'Updated Name',
+      });
+    });
+  });
+
+  describe('equipment setup routes', () => {
+    const setup = createEquipmentSetup();
+    const validPatch = {
+      expected_revision: 0,
+      equipment_label: ' Arcadia ',
+      cues: [
+        { id: 'cue-blank', label: ' ', value: ' ' },
+        { id: 'cue-pulley', label: ' Pulley ', value: ' low mark ' },
+      ],
+    };
+
+    it('PATCH /exercises/:id/equipment-setup validates, trims, and returns the updated exercise', async () => {
+      const updatedExercise = createExercise({
+        id: 'exercise-123',
+        equipment_setup: setup,
+      });
+      mockExerciseRepo.updateEquipmentSetup.mockResolvedValue(updatedExercise);
+
+      const response = await request(exercisesApp)
+        .patch('/exercise-123/equipment-setup')
+        .send(validPatch);
+
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({ success: true, data: updatedExercise });
+      expect(mockExerciseRepo.updateEquipmentSetup).toHaveBeenCalledWith('exercise-123', {
+        expected_revision: 0,
+        equipment_label: 'Arcadia',
+        cues: [{ id: 'cue-pulley', label: 'Pulley', value: 'low mark' }],
+      });
+    });
+
+    it('PATCH /exercises/:id/equipment-setup returns 400 for an invalid patch', async () => {
+      const response = await request(exercisesApp)
+        .patch('/exercise-123/equipment-setup')
+        .send({ expected_revision: 0, equipment_label: 'a'.repeat(81) });
+      const body = response.body as ApiResponse;
+
+      expect(response.status).toBe(400);
+      expect(body.error?.code).toBe('VALIDATION_ERROR');
+      expect(mockExerciseRepo.updateEquipmentSetup).not.toHaveBeenCalled();
+    });
+
+    it('PATCH /exercises/:id/equipment-setup returns 404 when the exercise is missing', async () => {
+      mockExerciseRepo.updateEquipmentSetup.mockResolvedValue(null);
+
+      const response = await request(exercisesApp)
+        .patch('/missing/equipment-setup')
+        .send(validPatch);
+
+      expect(response.status).toBe(404);
+    });
+
+    it('PATCH /exercises/:id/equipment-setup returns 409 with current saved revision on conflict', async () => {
+      mockExerciseRepo.updateEquipmentSetup.mockRejectedValue(
+        new AppError(409, 'CONFLICT', 'Equipment setup changed on another device. Reload and try again.', {
+          current_revision: 2,
+          current_setup: setup,
+        })
+      );
+
+      const response = await request(exercisesApp)
+        .patch('/exercise-123/equipment-setup')
+        .send({ expected_revision: 1, equipment_label: 'Arcadia' });
+      const body = response.body as ApiResponse;
+
+      expect(response.status).toBe(409);
+      expect(body.error?.code).toBe('CONFLICT');
+      expect((body.error?.details as { current_revision?: number }).current_revision).toBe(2);
+    });
+
+    it('DELETE /exercises/:id/equipment-setup clears only with the expected revision', async () => {
+      const clearedExercise = createExercise({ id: 'exercise-123' });
+      mockExerciseRepo.clearEquipmentSetup.mockResolvedValue(clearedExercise);
+
+      const response = await request(exercisesApp)
+        .delete('/exercise-123/equipment-setup?expected_revision=2');
+
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({ success: true, data: clearedExercise });
+      expect(mockExerciseRepo.clearEquipmentSetup).toHaveBeenCalledWith('exercise-123', 2);
+    });
+
+    it('DELETE /exercises/:id/equipment-setup requires a valid revision query', async () => {
+      const missing = await request(exercisesApp).delete('/exercise-123/equipment-setup');
+      const invalid = await request(exercisesApp)
+        .delete('/exercise-123/equipment-setup?expected_revision=-1');
+
+      expect(missing.status).toBe(400);
+      expect(invalid.status).toBe(400);
+      expect(mockExerciseRepo.clearEquipmentSetup).not.toHaveBeenCalled();
+    });
+
+    it('DELETE /exercises/:id/equipment-setup returns 404 and 409 responses', async () => {
+      mockExerciseRepo.clearEquipmentSetup.mockResolvedValueOnce(null);
+      const missing = await request(exercisesApp)
+        .delete('/missing/equipment-setup?expected_revision=1');
+
+      mockExerciseRepo.clearEquipmentSetup.mockRejectedValueOnce(
+        new AppError(409, 'CONFLICT', 'Equipment setup changed on another device. Reload and try again.')
+      );
+      const conflict = await request(exercisesApp)
+        .delete('/exercise-123/equipment-setup?expected_revision=1');
+
+      expect(missing.status).toBe(404);
+      expect(conflict.status).toBe(409);
     });
   });
 

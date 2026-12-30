@@ -47,6 +47,10 @@ extension WorkoutView {
     // MARK: - Workout Actions
 
     func startWorkout() async {
+        if let offlineCoordinator {
+            await startOfflineWorkout(offlineCoordinator, allowStalePackage: false)
+            return
+        }
         isStarting = true
         defer { isStarting = false }
         let coordinator = watchWorkoutController.workoutReadCoordinator
@@ -77,7 +81,15 @@ extension WorkoutView {
         }
     }
 
-    func completeWorkout() async {
+    func completeWorkout(confirmedRemainingSets: Bool = false) async {
+        if let offlineCoordinator,
+           offlineCoordinator.activeAttempt(forWorkoutId: workoutId) != nil {
+            await completeOfflineWorkout(
+                confirmedRemainingSets: confirmedRemainingSets,
+                coordinator: offlineCoordinator
+            )
+            return
+        }
         guard !isWorkoutMutationInProgress,
               let currentWorkout = workout,
               currentWorkout.id == workoutId,
@@ -99,6 +111,9 @@ extension WorkoutView {
             _ = await refreshVerifiedWorkoutSnapshot(allowDuringMutation: true)
             guard coordinator.isPresentationCurrent(presentation) else { return }
             recordWorkoutOutcome(.end, outcome: .error, error: error)
+            if offlineCoordinator != nil {
+                offlineActionError = error.localizedDescription
+            }
         }
     }
 
@@ -116,6 +131,11 @@ extension WorkoutView {
     }
 
     func skipWorkout() async {
+        if let offlineCoordinator,
+           offlineCoordinator.activeAttempt(forWorkoutId: workoutId) != nil {
+            offlineActionError = "Finish or resolve this saved workout before skipping it."
+            return
+        }
         guard !isWorkoutMutationInProgress else { return }
         isSkipping = true
         defer { isSkipping = false }
@@ -148,12 +168,20 @@ extension WorkoutView {
             _ = await refreshVerifiedWorkoutSnapshot(allowDuringMutation: true)
             guard coordinator.isPresentationCurrent(presentation) else { return }
             recordWorkoutOutcome(.end, outcome: .error, error: error)
+            if offlineCoordinator != nil {
+                offlineActionError = error.localizedDescription
+            }
         }
     }
 
     // MARK: - Set Actions
 
     func logSet(_ set: WorkoutSet, exercise: WorkoutExercise) async {
+        if let offlineCoordinator,
+           offlineCoordinator.activeAttempt(forWorkoutId: workoutId) != nil {
+            await logOfflineSet(set, exercise: exercise, coordinator: offlineCoordinator)
+            return
+        }
         guard !isWorkoutMutationInProgress,
               workout?.id == workoutId,
               workout?.status == .inProgress,
@@ -349,6 +377,23 @@ extension WorkoutView {
         actualReps: Int,
         actualWeight: Double
     ) async throws {
+        if let offlineCoordinator,
+           let snapshot = offlineCoordinator.latestAttempt(forWorkoutId: workoutId) {
+            if snapshot.attempt.status == .active {
+                try await correctOfflineSet(
+                    set,
+                    actualReps: actualReps,
+                    actualWeight: actualWeight,
+                    coordinator: offlineCoordinator
+                )
+                return
+            }
+            guard snapshot.attempt.status == .completedSynced else {
+                throw APIError.validation(
+                    "Corrections are unavailable until this saved workout syncs."
+                )
+            }
+        }
         guard let correctionClient = apiClient as? CompletedWorkoutSetCorrectionClient else {
             throw APIError.internalError("Completed set correction is unavailable")
         }
@@ -378,6 +423,11 @@ extension WorkoutView {
     }
 
     func unlogSet(_ set: WorkoutSet) async {
+        if let offlineCoordinator,
+           offlineCoordinator.activeAttempt(forWorkoutId: workoutId) != nil {
+            await unlogOfflineSet(set, coordinator: offlineCoordinator)
+            return
+        }
         guard !isWorkoutMutationInProgress,
               workout?.id == workoutId,
               workout?.status == .inProgress,
@@ -419,6 +469,11 @@ extension WorkoutView {
     }
 
     func skipSet(_ set: WorkoutSet) async {
+        if let offlineCoordinator,
+           offlineCoordinator.activeAttempt(forWorkoutId: workoutId) != nil {
+            await skipOfflineSet(set, coordinator: offlineCoordinator)
+            return
+        }
         guard !isWorkoutMutationInProgress,
               workout?.id == workoutId,
               workout?.status == .inProgress,
@@ -454,6 +509,11 @@ extension WorkoutView {
     }
 
     func addSet(exerciseId: String) async {
+        if let offlineCoordinator,
+           offlineCoordinator.activeAttempt(forWorkoutId: workoutId) != nil {
+            await addOfflineSet(exerciseId: exerciseId, coordinator: offlineCoordinator)
+            return
+        }
         guard !isWorkoutMutationInProgress,
               watchWorkoutController.beginSetWrite(workoutId: workoutId, itemId: exerciseId) else { return }
         defer { watchWorkoutController.endSetWrite(workoutId: workoutId, itemId: exerciseId) }
@@ -478,6 +538,11 @@ extension WorkoutView {
     }
 
     func removeSet(exerciseId: String) async {
+        if let offlineCoordinator,
+           offlineCoordinator.activeAttempt(forWorkoutId: workoutId) != nil {
+            await removeOfflineSet(exerciseId: exerciseId, coordinator: offlineCoordinator)
+            return
+        }
         guard !isWorkoutMutationInProgress,
               watchWorkoutController.beginSetWrite(workoutId: workoutId, itemId: exerciseId) else { return }
         defer { watchWorkoutController.endSetWrite(workoutId: workoutId, itemId: exerciseId) }

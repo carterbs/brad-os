@@ -14,6 +14,10 @@ struct WorkoutView: View {
     @EnvironmentObject private var environmentStateManager: WorkoutStateManager
     @EnvironmentObject private var environmentRestTimer: RestTimerService
     @EnvironmentObject private var environmentLiveActivityCoordinator: LiftingLiveActivityCoordinator
+    @EnvironmentObject private var environmentOfflineCoordinator: OfflineWorkoutService
+    @Environment(\.equipmentSetupCache) var equipmentSetupCache
+
+    var vacationPolicyAvailable: Bool { dependencies == nil || dependencies?.appState != nil }
 
     var appState: AppState {
         dependencies?.appState ?? environmentAppState
@@ -37,6 +41,11 @@ struct WorkoutView: View {
 
     var liveActivityPublisher: WorkoutLiveActivityPublishing {
         dependencies?.liveActivityPublisher ?? environmentLiveActivityCoordinator
+    }
+
+    var offlineCoordinator: OfflineWorkoutService? {
+        if let dependencies { return dependencies.offlineCoordinator }
+        return environmentOfflineCoordinator
     }
 
     // Workout state
@@ -77,7 +86,7 @@ struct WorkoutView: View {
     }
 
     var isWorkoutMutationInProgress: Bool {
-        isStarting || isCompleting || isSkipping
+        isStarting || isCompleting || isSkipping || offlineSetActionInFlight
             || watchWorkoutController.isWritingSets(for: workoutId)
             || watchWorkoutController.isFinishingWorkout(workoutId)
     }
@@ -87,6 +96,8 @@ struct WorkoutView: View {
     @State var showingSkipAlert = false
     @State var showingStretchPrompt = false
     @State var startErrorMessage: String?
+    @State var offlineActionError: String?
+    @State var offlineSetActionInFlight = false
 
     // Local edit state (set ID -> edited values)
     var localSetEdits: [String: SetEditState] {
@@ -107,6 +118,8 @@ struct WorkoutView: View {
     @State var showingBarcodeSheet = false
     @State var walletBarcodes: [Barcode] = []
     @State var showingExerciseOrderEditor = false
+    @State var equipmentSetupPresentations: [String: EquipmentSetupPresentation] = [:]
+    @State var selectedEquipmentSetupExercise: EquipmentSetupEditorTarget?
 
     init(workoutId: String, dependencies: WorkoutViewDependencies? = nil) {
         self.workoutId = workoutId
@@ -118,10 +131,11 @@ struct WorkoutView: View {
         _environmentStateManager = EnvironmentObject()
         _environmentRestTimer = EnvironmentObject()
         _environmentLiveActivityCoordinator = EnvironmentObject()
+        _environmentOfflineCoordinator = EnvironmentObject()
     }
 
     // Managers for persistence and timer
-    var body: some View {
+    private var workoutSurface: some View {
         ZStack {
             ScrollViewReader { scrollProxy in
                 ScrollView {
@@ -146,21 +160,7 @@ struct WorkoutView: View {
                     }
                 }
                 .sheet(isPresented: $showingExerciseOrderEditor) {
-                    if let workout, let exercises = workout.exercises {
-                        WorkoutExerciseOrderEditor(exercises: exercises) { exerciseIds in
-                            guard stateManager.updateExerciseOrder(
-                                exerciseIds,
-                                forWorkoutId: workoutId
-                            ) else {
-                                return false
-                            }
-                            self.workout = workout.applyingExerciseOrder(exerciseIds)
-                            Task { await refreshVerifiedWorkoutState() }
-                            return true
-                        }
-                        .presentationDetents([.large])
-                        .presentationDragIndicator(.visible)
-                    }
+                    exerciseOrderEditorSheet
                 }
             }
 
@@ -174,9 +174,20 @@ struct WorkoutView: View {
                 )
             }
         }
+    }
+
+    private var connectedSurface: some View {
+        workoutSurface
         .onChange(of: watchWorkoutController.completedWorkout) { _, completedWorkout in
             guard let completedWorkout else { return }
             showCompletedWorkout(completedWorkout)
+        }
+        .onChange(of: offlineCoordinator?.attemptsByWorkoutId) { _, _ in
+            guard let offlineCoordinator,
+                  let updated = offlineCoordinator.workoutForDisplay(workoutId: workoutId) else {
+                return
+            }
+            workout = updated
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
             restTimer.handleForeground()
@@ -184,20 +195,7 @@ struct WorkoutView: View {
             Task { await refreshVerifiedWorkoutState() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .watchSetLogRequested)) { notification in
-            guard let requestedWorkoutId = notification.userInfo?["workoutId"] as? String,
-                  requestedWorkoutId == workoutId,
-                  let currentWorkout = workout,
-                  currentWorkout.id == workoutId,
-                  currentWorkout.status == .inProgress,
-                  let setId = notification.userInfo?["setId"] as? String,
-                  let exerciseId = notification.userInfo?["exerciseId"] as? String,
-                  let exercises = currentWorkout.exercises,
-                  let exercise = exercises.first(where: { $0.exerciseId == exerciseId }),
-                  let set = exercise.sets.first(where: { $0.id == setId }),
-                  set.workoutId == requestedWorkoutId,
-                  set.exerciseId == exerciseId,
-                  set.status == .pending else { return }
-            Task { await logSet(set, exercise: exercise) }
+            handleWatchLogRequest(notification)
         }
         .onChange(of: watchWorkoutController.isWatchPairedButUnreachable) { wasUnreachable, isUnreachable in
             guard wasUnreachable, !isUnreachable,
@@ -208,6 +206,27 @@ struct WorkoutView: View {
         .onDisappear {
             endWorkoutPresentation()
         }
+    }
+
+    private func handleWatchLogRequest(_ notification: Notification) {
+        guard let requestedWorkoutId = notification.userInfo?["workoutId"] as? String,
+              requestedWorkoutId == workoutId,
+              let currentWorkout = workout,
+              currentWorkout.id == workoutId,
+              currentWorkout.status == .inProgress,
+              let setId = notification.userInfo?["setId"] as? String,
+              let exerciseId = notification.userInfo?["exerciseId"] as? String,
+              let exercises = currentWorkout.exercises,
+              let exercise = exercises.first(where: { $0.exerciseId == exerciseId }),
+              let set = exercise.sets.first(where: { $0.id == setId }),
+              set.workoutId == requestedWorkoutId,
+              set.exerciseId == exerciseId,
+              set.status == .pending else { return }
+        Task { await logSet(set, exercise: exercise) }
+    }
+
+    private var workoutNavigation: some View {
+        connectedSurface
         .background(AppBackground().ignoresSafeArea())
         .navigationTitle(workout?.planDayName ?? "Workout")
         .navigationBarTitleDisplayMode(.inline)
@@ -247,6 +266,13 @@ struct WorkoutView: View {
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
+        .sheet(item: equipmentSetupEditorBinding) { target in
+            equipmentSetupEditorSheet(target)
+        }
+    }
+
+    private var loadedSurface: some View {
+        workoutNavigation
         .task {
             // Load barcodes silently for quick access
             do {
@@ -273,6 +299,8 @@ struct WorkoutView: View {
 
             lastSetByExerciseID = [:]
             previousSessionStateByExerciseID = [:]
+            applyCachedEquipmentSetups(for: exercises)
+            await refreshEquipmentSetupsFromAPI(for: exercises)
             await loadLastSetReferences(for: exercises)
             await loadPreviousSessionReferences(for: exercises, currentWorkoutID: workoutId)
         }
@@ -280,12 +308,17 @@ struct WorkoutView: View {
             await loadWorkout()
             if let exercises = workout?.exercises {
                 await loadPreviousSessionReferences(for: exercises, currentWorkoutID: workoutId)
+                await loadEquipmentSetups(for: exercises)
             }
         }
+    }
+
+    var body: some View {
+        loadedSurface
         .alert("Complete Workout?", isPresented: $showingCompleteAlert) {
             Button("Cancel", role: .cancel) {}
             Button("Complete") {
-                Task { await completeWorkout() }
+                Task { await completeWorkout(confirmedRemainingSets: workoutHasPendingSets) }
             }
         } message: {
             let pendingSets = workout?.exercises?.reduce(0) { total, exercise in
@@ -324,59 +357,19 @@ struct WorkoutView: View {
         } message: {
             Text(startErrorMessage ?? "Try again.")
         }
+        .alert("Workout not saved", isPresented: Binding(
+            get: { offlineActionError != nil },
+            set: { if !$0 { offlineActionError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(offlineActionError ?? "")
+        }
     }
 }
 
 extension WorkoutView {
     // MARK: - Content Views
-
-    var loadingContent: some View {
-        VStack(spacing: Theme.Spacing.space4) {
-            ProgressView()
-                .scaleEffect(1.5)
-            Text("Loading workout...")
-                .font(Theme.Font.subheadline)
-                .foregroundColor(Theme.textSecondary)
-        }
-        .frame(maxWidth: .infinity, minHeight: 300)
-    }
-
-    func errorContent(_ error: Error) -> some View {
-        VStack(spacing: Theme.Spacing.space4) {
-            Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: Theme.Typography.iconLG))
-                .foregroundColor(Theme.destructive)
-
-            Text("Failed to load workout")
-                .font(Theme.Font.headline)
-                .foregroundColor(Theme.textPrimary)
-
-            Text(error.localizedDescription)
-                .font(Theme.Font.subheadline)
-                .foregroundColor(Theme.textSecondary)
-                .multilineTextAlignment(.center)
-
-            Button("Retry") {
-                Task { await loadWorkout() }
-            }
-            .buttonStyle(PrimaryButtonStyle())
-        }
-        .padding(Theme.Spacing.space6)
-        .frame(maxWidth: .infinity, minHeight: 300)
-    }
-
-    var emptyContent: some View {
-        VStack(spacing: Theme.Spacing.space4) {
-            Image(systemName: "questionmark.circle")
-                .font(.system(size: Theme.Typography.iconLG))
-                .foregroundColor(Theme.textSecondary)
-
-            Text("Workout not found")
-                .font(Theme.Font.headline)
-                .foregroundColor(Theme.textPrimary)
-        }
-        .frame(maxWidth: .infinity, minHeight: 300)
-    }
 
     func workoutContent(_ workout: Workout) -> some View {
         VStack(spacing: Theme.Spacing.space6) {
@@ -400,9 +393,12 @@ extension WorkoutView {
                 .padding(.horizontal, Theme.Spacing.space2)
             }
 
+            offlineStatusSection
+
             // Exercises
             if let exercises = workout.exercises {
                 exercisesSection(exercises, workoutStatus: workout.status)
+                    .disabled(isOfflineReadOnly)
             }
         }
         .padding(Theme.Spacing.space4)
@@ -502,6 +498,7 @@ extension WorkoutView {
 
             if let workout, shouldShowActionButtons {
                 floatingActionButtons(workout)
+                    .disabled(isOfflineReadOnly)
             }
         }
         .padding(.vertical, Theme.Spacing.space4)
@@ -541,6 +538,7 @@ extension WorkoutView {
                     lastSet: lastSetByExerciseID[exercise.exerciseId],
                     currentWorkoutID: workoutId,
                     previousSessionState: previousSessionStateByExerciseID[exercise.exerciseId] ?? PreviousSessionReferenceState(),
+                    equipmentSetup: equipmentSetupPresentation(for: exercise.exerciseId, status: workoutStatus),
                     isEditable: workoutStatus == .inProgress,
                     isCompletedWorkout: workoutStatus == .completed,
                     localEdits: localSetEditsForExercise(exercise.exerciseId),
@@ -573,6 +571,16 @@ extension WorkoutView {
                                 excludingWorkoutID: workoutId
                             )
                         }
+                    },
+                    onEquipmentSetupTapped: {
+                        guard let presentation = equipmentSetupPresentations[exercise.exerciseId] else {
+                            return
+                        }
+                        selectedEquipmentSetupExercise = EquipmentSetupEditorTarget(
+                            exerciseId: exercise.exerciseId,
+                            exerciseName: exercise.exerciseName,
+                            setup: presentation.setup
+                        )
                     }
                 )
                 .id(exercise.exerciseId)

@@ -896,4 +896,74 @@ describe('WorkoutService', () => {
       expect(result?.exercises[0]?.warmup_sets).toHaveLength(2);
     });
   });
+
+  describe('offline fencing and session-local order', () => {
+    const offline = {
+      attemptId: 'attempt-1',
+      writerId: 'phone-1',
+      writerGeneration: 1,
+      revision: 2,
+      status: 'active' as const,
+      packageId: 'a'.repeat(64),
+      startedAt: '2026-12-29T12:05:00.000Z',
+      exerciseOrder: ['exercise-2', 'exercise-1'],
+    };
+
+    it('rejects legacy start, complete, and skip while an offline session exists', async () => {
+      const workout = createWorkout({
+        ...workoutDefaults,
+        status: 'in_progress',
+        offline,
+      });
+      mockWorkoutRepo.findById.mockResolvedValue(workout);
+
+      await expect(service.start('workout-1')).rejects.toThrow(
+        'Workout is managed by an offline session'
+      );
+      await expect(service.complete('workout-1')).rejects.toThrow(
+        'Workout is managed by an offline session'
+      );
+      await expect(service.skip('workout-1')).rejects.toThrow(
+        'Workout is managed by an offline session'
+      );
+      expect(mockWorkoutRepo.update).not.toHaveBeenCalled();
+      expect(mockWorkoutSetRepo.update).not.toHaveBeenCalled();
+    });
+
+    it('orders exercises using the session-local offline order', async () => {
+      const workout = createWorkout({
+        ...workoutDefaults,
+        status: 'in_progress',
+        offline,
+      });
+      const secondExercise = createExercise({ id: 'exercise-2', name: 'Row' });
+      const secondPlanDayExercise = createPlanDayExercise({
+        ...mockPlanDayExercise,
+        id: 'pde-2',
+        exercise_id: 'exercise-2',
+        sort_order: 1,
+      });
+      const sets = [
+        createWorkoutSet({ ...workoutSetDefaults, id: 'set-1', exercise_id: 'exercise-1' }),
+        createWorkoutSet({ ...workoutSetDefaults, id: 'set-2', exercise_id: 'exercise-2' }),
+      ];
+      mockWorkoutRepo.findById.mockResolvedValue(workout);
+      mockPlanDayRepo.findById.mockResolvedValue(mockPlanDay);
+      mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([
+        mockPlanDayExercise,
+        secondPlanDayExercise,
+      ]);
+      mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue(sets);
+      mockExerciseRepo.findById.mockImplementation(async (exerciseId: string) =>
+        exerciseId === 'exercise-2' ? secondExercise : mockExercise
+      );
+
+      const result = await service.getById('workout-1');
+
+      expect(result?.exercises.map((exercise) => exercise.exercise_id)).toEqual([
+        'exercise-2',
+        'exercise-1',
+      ]);
+    });
+  });
 });

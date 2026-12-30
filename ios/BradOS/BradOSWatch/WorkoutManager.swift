@@ -34,16 +34,17 @@ class WorkoutManager: NSObject, ObservableObject {
     @Published var workoutElapsedNow = Date()
     @Published var isCompletingWorkout = false
     @Published var workoutCompletionError: String?
+    @Published var offlineState = WatchOfflineWorkoutState()
     @Published private(set) var watchPlanState: WatchPlanRootState?
 
     // MARK: - Private Properties
 
-    private let healthStore = HKHealthStore()
-    private var isStartingWorkout = false
-    private var isEndingWorkout = false
+    let healthStore = HKHealthStore()
+    var isStartingWorkout = false
+    var isEndingWorkout = false
     #if !targetEnvironment(simulator)
-    private var session: HKWorkoutSession?
-    private var builder: HKLiveWorkoutBuilder?
+    var session: HKWorkoutSession?
+    var builder: HKLiveWorkoutBuilder?
     #endif
     var startDate: Date?
     var elapsedTimer: Timer?
@@ -51,6 +52,8 @@ class WorkoutManager: NSObject, ObservableObject {
     var workoutElapsedTimer: Timer?
     var wcSession: WCSession?
     var workoutTraceContext: TelemetryTraceContext?
+    var healthSessionOwner: WatchHealthSessionOwner = .none
+    var offlineWorkout: WatchOfflineWorkoutController?
     var presentationController: (any WatchPresentationControlling)?
     var timelineReloader: any WatchTimelineReloading
 
@@ -71,6 +74,9 @@ class WorkoutManager: NSObject, ObservableObject {
         return active
     }
     var hasActiveWorkoutPresentation: Bool {
+        if offlineState.activeAttemptId != nil { return true }
+        let legacyID = workoutContext?.workoutId ?? workoutElapsedState?.workoutId
+        if offlineState.hasLocalCompletedAttempt(forWorkoutId: legacyID) { return false }
         switch activeWorkoutAuthority {
         case .some(.confirmed):
             return true
@@ -130,6 +136,7 @@ class WorkoutManager: NSObject, ObservableObject {
         WatchTelemetryBootstrap.setup(session: wcSession)
         WatchTelemetryBootstrap.setActiveSession(isWorkoutActive || workoutElapsedState?.isActive == true)
         requestHealthKitAuthorization()
+        setupOfflineWorkout()
     }
 
     func syncPresentationState(reload: Bool) {
@@ -186,6 +193,8 @@ class WorkoutManager: NSObject, ObservableObject {
     /// Start a strength training workout
     func startWorkout(workoutId: String? = nil) async throws {
         guard !isWorkoutActive, !isStartingWorkout else { return }
+        if healthSessionOwner == .legacy { return }
+        if case .offline = healthSessionOwner { return }
         let now = Date()
         var workoutStartDate = now
         if let workoutId, let workoutElapsedState {
@@ -232,6 +241,7 @@ class WorkoutManager: NSObject, ObservableObject {
         #endif
 
         isWorkoutActive = true
+        healthSessionOwner = .legacy
         startElapsedTimer()
         recordWorkoutStarted(span: span)
         let committed = presentationController?.acceptLocalActivity(
@@ -256,6 +266,7 @@ class WorkoutManager: NSObject, ObservableObject {
     #if !targetEnvironment(simulator)
     /// Start a workout with a specific configuration (for mirrored sessions)
     func startWorkout(with configuration: HKWorkoutConfiguration) async throws {
+        guard healthSessionOwner == .none else { return }
         // Reset state
         heartRate = 0
         maxHeartRate = 0
@@ -281,6 +292,7 @@ class WorkoutManager: NSObject, ObservableObject {
             try await builder?.beginCollection(at: workoutStartDate)
 
             isWorkoutActive = true
+            healthSessionOwner = .legacy
             startElapsedTimer()
             recordWorkoutStarted(span: span)
             let committed = presentationController?.acceptLocalActivity(
@@ -297,6 +309,7 @@ class WorkoutManager: NSObject, ObservableObject {
             #endif
         } catch {
             recordWorkoutFailure(operation: .start, errorType: .healthkit, span: span)
+            healthSessionOwner = .none
             throw error
         }
     }
@@ -305,6 +318,7 @@ class WorkoutManager: NSObject, ObservableObject {
     /// End the workout and send summary back to iOS
     func endWorkout() async throws -> WatchWorkoutSummary {
         guard !isEndingWorkout, isWorkoutActive else { return WatchWorkoutSummary() }
+        if case .offline = healthSessionOwner { return WatchWorkoutSummary() }
         isEndingWorkout = true
         defer { isEndingWorkout = false }
         let span = beginWorkoutSpan(operation: .end)
@@ -346,6 +360,7 @@ class WorkoutManager: NSObject, ObservableObject {
         stopElapsedTimer()
         recordWorkoutEnded(span: span)
         isWorkoutActive = false
+        healthSessionOwner = .none
         workoutContext = nil
         currentExerciseIndex = 0
         if let endedWorkoutId,

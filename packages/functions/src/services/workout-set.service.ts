@@ -1,11 +1,12 @@
 import type { Firestore } from 'firebase-admin/firestore';
 import type {
+  Workout,
   WorkoutSet,
   LogWorkoutSetInput,
   CorrectCompletedWorkoutSetInput,
   ModifySetCountResult,
 } from '../shared.js';
-import { NotFoundError, ValidationError } from '../types/errors.js';
+import { ConflictError, NotFoundError, ValidationError } from '../types/errors.js';
 import {
   WorkoutSetRepository,
   WorkoutRepository,
@@ -50,6 +51,7 @@ export class WorkoutSetService {
     if (!workout) {
       throw new NotFoundError('Workout', workoutSet.workout_id);
     }
+    this.assertLegacyWorkoutMutationAllowed(workout);
 
     if (workout.status === 'completed') {
       throw new ValidationError('Cannot log sets for a completed workout');
@@ -120,6 +122,7 @@ export class WorkoutSetService {
     if (!workout) {
       throw new NotFoundError('Workout', workoutSet.workout_id);
     }
+    this.assertLegacyWorkoutMutationAllowed(workout);
 
     if (workout.status === 'completed') {
       throw new ValidationError('Cannot skip sets for a completed workout');
@@ -159,6 +162,7 @@ export class WorkoutSetService {
     if (!workout) {
       throw new NotFoundError('Workout', workoutSet.workout_id);
     }
+    this.assertLegacyWorkoutMutationAllowed(workout);
 
     if (workout.status === 'completed') {
       throw new ValidationError('Cannot unlog sets for a completed workout');
@@ -191,6 +195,7 @@ export class WorkoutSetService {
     if (!workout) {
       throw new NotFoundError('Workout', workoutId);
     }
+    this.assertLegacyWorkoutMutationAllowed(workout);
 
     // Validate workout status
     if (workout.status === 'completed') {
@@ -253,6 +258,7 @@ export class WorkoutSetService {
     if (!workout) {
       throw new NotFoundError('Workout', workoutId);
     }
+    this.assertLegacyWorkoutMutationAllowed(workout);
 
     // Validate workout status
     if (workout.status === 'completed') {
@@ -346,5 +352,15 @@ export class WorkoutSetService {
       affectedWorkoutCount: result.affectedWorkoutCount,
       modifiedSetsCount: result.modifiedSetsCount,
     };
+  }
+
+  private assertLegacyWorkoutMutationAllowed(workout: Workout): void {
+    if (workout.offline !== undefined) {
+      throw new ConflictError('Workout is managed by an offline session', {
+        reason: 'offline_session_conflict',
+        attemptId: workout.offline.attemptId,
+        status: workout.offline.status,
+      });
+    }
   }
 }

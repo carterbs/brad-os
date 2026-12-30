@@ -156,6 +156,7 @@ struct ExercisesView: View {
                 ExerciseRow(
                     exercise: exercise,
                     isDeleting: viewModel.deletingExerciseId == exercise.id,
+                    viewModel: viewModel,
                     onDelete: {
                         Task { await viewModel.deleteExercise(exercise) }
                     }
@@ -177,15 +178,15 @@ struct ExercisesView: View {
 struct ExerciseRow: View {
     let exercise: Exercise
     let isDeleting: Bool
+    let viewModel: ExercisesViewModel
     let onDelete: () -> Void
 
     @State private var showingDeleteAlert = false
 
     var body: some View {
-        NavigationLink(value: ExerciseHistoryDestination(
-            exerciseId: exercise.id,
-            exerciseName: exercise.name
-        )) {
+        NavigationLink {
+            ExerciseDetailView(exerciseId: exercise.id, viewModel: viewModel)
+        } label: {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(exercise.name)

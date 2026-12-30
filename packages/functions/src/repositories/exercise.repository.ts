@@ -1,17 +1,35 @@
-import type { Firestore } from 'firebase-admin/firestore';
+import { FieldValue, type Firestore } from 'firebase-admin/firestore';
 import type {
   Exercise,
   CreateExerciseDTO,
+  EquipmentSetup,
   UpdateExerciseDTO,
+  UpdateEquipmentSetupDTO,
 } from '../shared.js';
 import { BaseRepository } from './base.repository.js';
 import { getCollectionName } from '../firebase.js';
+import { AppError } from '../types/errors.js';
+import { equipmentSetupSchema } from '../schemas/exercise.schema.js';
 import {
   isRecord,
   readBoolean,
   readNumber,
   readString,
 } from './firestore-type-guards.js';
+
+export class EquipmentSetupConflictError extends AppError {
+  constructor(currentRevision: number, currentSetup: EquipmentSetup | null) {
+    super(
+      409,
+      'CONFLICT',
+      'Equipment setup changed on another device. Reload and try again.',
+      {
+        current_revision: currentRevision,
+        current_setup: currentSetup,
+      }
+    );
+  }
+}
 
 export class ExerciseRepository extends BaseRepository<
   Exercise,
@@ -57,6 +75,8 @@ export class ExerciseRepository extends BaseRepository<
       return null;
     }
 
+    const parsedSetup = equipmentSetupSchema.safeParse(data['equipment_setup']);
+
     return {
       id,
       name,
@@ -64,7 +84,80 @@ export class ExerciseRepository extends BaseRepository<
       is_custom: isCustom,
       created_at: createdAt,
       updated_at: updatedAt,
+      ...(parsedSetup.success ? { equipment_setup: parsedSetup.data } : {}),
     };
+  }
+
+  async updateEquipmentSetup(
+    id: string,
+    data: UpdateEquipmentSetupDTO
+  ): Promise<Exercise | null> {
+    const ref = this.collection.doc(id);
+    return this.db.runTransaction(async (transaction) => {
+      const exercise = this.docToEntity(await transaction.get(ref));
+      if (exercise === null) {
+        return null;
+      }
+
+      const current = exercise.equipment_setup ?? null;
+      const currentRevision = current?.revision ?? 0;
+      if (data.expected_revision !== currentRevision) {
+        throw new EquipmentSetupConflictError(currentRevision, current);
+      }
+
+      const equipmentLabel = data.equipment_label === undefined
+        ? current?.equipment_label ?? null
+        : data.equipment_label;
+      const cues = data.cues === undefined
+        ? current?.cues ?? []
+        : data.cues ?? [];
+      const nextSetup: EquipmentSetup = {
+        schema_version: 1,
+        revision: currentRevision + 1,
+        equipment_label: equipmentLabel,
+        cues,
+        updated_at: this.updateTimestamp(),
+      };
+
+      transaction.update(ref, {
+        equipment_setup: nextSetup,
+        updated_at: nextSetup.updated_at,
+      });
+
+      return {
+        ...exercise,
+        equipment_setup: nextSetup,
+        updated_at: nextSetup.updated_at,
+      };
+    });
+  }
+
+  async clearEquipmentSetup(id: string, expectedRevision: number): Promise<Exercise | null> {
+    const ref = this.collection.doc(id);
+    return this.db.runTransaction(async (transaction) => {
+      const exercise = this.docToEntity(await transaction.get(ref));
+      if (exercise === null) {
+        return null;
+      }
+
+      const current = exercise.equipment_setup ?? null;
+      const currentRevision = current?.revision ?? 0;
+      if (expectedRevision !== currentRevision) {
+        throw new EquipmentSetupConflictError(currentRevision, current);
+      }
+      if (current === null) {
+        return exercise;
+      }
+
+      const updatedAt = this.updateTimestamp();
+      transaction.update(ref, {
+        equipment_setup: FieldValue.delete(),
+        updated_at: updatedAt,
+      });
+      const cleared: Exercise = { ...exercise, updated_at: updatedAt };
+      delete cleared.equipment_setup;
+      return cleared;
+    });
   }
 
   async findByName(name: string): Promise<Exercise | null> {

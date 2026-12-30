@@ -33,6 +33,27 @@ struct WorkoutViewDependencies {
     let restTimer: RestTimerService
     let liveActivityPublisher: WorkoutLiveActivityPublishing
     let viewState: WorkoutViewState?
+    let offlineCoordinator: OfflineWorkoutService?
+
+    init(
+        appState: AppState?,
+        apiClient: APIClientProtocol,
+        watchWorkoutController: WatchWorkoutService,
+        stateManager: WorkoutStateManager,
+        restTimer: RestTimerService,
+        liveActivityPublisher: WorkoutLiveActivityPublishing,
+        viewState: WorkoutViewState?,
+        offlineCoordinator: OfflineWorkoutService? = nil
+    ) {
+        self.appState = appState
+        self.apiClient = apiClient
+        self.watchWorkoutController = watchWorkoutController
+        self.stateManager = stateManager
+        self.restTimer = restTimer
+        self.liveActivityPublisher = liveActivityPublisher
+        self.viewState = viewState
+        self.offlineCoordinator = offlineCoordinator
+    }
 }
 
 // MARK: - Local State Helpers & Rest Timer
@@ -88,6 +109,13 @@ extension WorkoutView {
 
     func loadWorkout(allowDuringMutation: Bool = false) async {
         guard allowDuringMutation || !isWorkoutMutationInProgress else { return }
+        if let offlineCoordinator {
+            await loadOfflineWorkout(
+                offlineCoordinator,
+                allowDuringMutation: allowDuringMutation
+            )
+            return
+        }
         let presentation = ensureWorkoutPresentation()
         let coordinator = watchWorkoutController.workoutReadCoordinator
         guard let read = coordinator.issueRead(for: workoutId, presentation: presentation) else { return }
@@ -175,6 +203,13 @@ extension WorkoutView {
         reconcileLiveActivity: Bool = true
     ) async -> WorkoutRefreshResult {
         guard allowDuringMutation || !isWorkoutMutationInProgress else { return .superseded }
+        if let offlineCoordinator {
+            return await refreshOfflineWorkoutSnapshot(
+                offlineCoordinator,
+                allowDuringMutation: allowDuringMutation,
+                reconcileLiveActivity: reconcileLiveActivity
+            )
+        }
         let presentation = ensureWorkoutPresentation()
         let coordinator = watchWorkoutController.workoutReadCoordinator
         guard let read = coordinator.issueRead(for: workoutId, presentation: presentation) else {

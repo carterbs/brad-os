@@ -10,6 +10,12 @@ enum WorkoutCommand: String, Codable {
     case end
 }
 
+private enum WatchPairingState {
+    case unknown
+    case paired
+    case unpaired
+}
+
 struct WatchWorkoutSummary: Codable {}
 
 @MainActor
@@ -48,22 +54,27 @@ class WatchWorkoutController: NSObject, ObservableObject {
     @Published var currentHeartRate: Double = 0
     @Published var isWatchReachable = false
     @Published var isWatchPairedButUnreachable = false
-    @Published private(set) var completedWorkout: Workout?
+    @Published var completedWorkout: Workout?
     @Published private var pendingSetWrites: [String: Set<String>] = [:]
 
     // MARK: - Private Properties
 
-    private var wcSession: (any WatchWorkoutSession)?
+    var wcSession: (any WatchWorkoutSession)?
     private let defaults: UserDefaults
-    private var activeWorkoutContext: WatchWorkoutContext?
-    private var finishingWorkoutIds: Set<String> = []
-    private var onWorkoutCompleted: ((Workout) -> Void)?
-    private var startingWatchWorkoutId: String?
+    var activeWorkoutContext: WatchWorkoutContext?
+    var finishingWorkoutIds: Set<String> = []
+    var onWorkoutCompleted: ((Workout) -> Void)?
+    var startingWatchWorkoutId: String?
     private var restTimerSnapshotProvider: (() -> RestTimerSnapshot)?
     var applicationContextState = WorkoutApplicationContext.empty
     let watchPresentation: WatchWorkoutPresentationBridge
     private let applicationContextStorageKey = "brad_os_phone_watch_application_context"
     let workoutReadCoordinator = WorkoutReadCoordinator()
+    weak var offlineWorkoutMessageHandler: (any WatchOfflineWorkoutMessageHandling)?
+    var onWatchReachable: (() -> Void)?
+    var onWatchPairingChanged: ((Bool) -> Void)?
+    var equipmentCuesByWorkoutId: [String: [String: String]] = [:]
+    private var lastWatchPairingState: WatchPairingState = .unknown
 
     // MARK: - Initialization
 
@@ -178,106 +189,11 @@ class WatchWorkoutController: NSObject, ObservableObject {
         pendingSetWrites[workoutId] = writes.isEmpty ? nil : writes
     }
 
-    private func beginWorkoutTransition(id: String) throws {
+    func beginWorkoutTransition(id: String) throws {
         guard !isWritingSets(for: id), finishingWorkoutIds.insert(id).inserted else {
             throw WorkoutCompletionError.inProgress
         }
         _ = workoutReadCoordinator.invalidateReads(for: id)
-    }
-
-    func skipWorkout(id: String, apiClient: any APIClientProtocol) async throws -> Workout {
-        try beginWorkoutTransition(id: id)
-        defer { finishingWorkoutIds.remove(id) }
-        return try await apiClient.skipWorkout(id: id)
-    }
-
-    func completeWorkout(
-        id: String,
-        apiClient: any APIClientProtocol,
-        requiresFinishedSets: Bool = false
-    ) async throws -> Workout {
-        try beginWorkoutTransition(id: id)
-        defer { finishingWorkoutIds.remove(id) }
-
-        let completed: Workout
-        if requiresFinishedSets {
-            let current = try await apiClient.getWorkout(id: id)
-            guard current.id == id else { throw WorkoutCompletionError.unavailable }
-            if current.status == .completed {
-                completed = current
-            } else {
-                guard current.status == .inProgress else { throw WorkoutCompletionError.unavailable }
-                guard current.hasFinishedSets else {
-                    sendWorkoutContext(from: current)
-                    throw WorkoutCompletionError.unfinishedSets
-                }
-                completed = try await apiClient.completeWorkout(id: id)
-            }
-        } else {
-            completed = try await apiClient.completeWorkout(id: id)
-        }
-
-        guard completed.id == id, completed.status == .completed else { throw WorkoutCompletionError.unavailable }
-        _ = workoutReadCoordinator.invalidateReads(for: id)
-        onWorkoutCompleted?(completed)
-        completedWorkout = completed
-        if let current = applicationContextState.workoutElapsedState,
-           current.isActive, current.workoutId != completed.id {
-            return completed
-        }
-        sendWorkoutElapsedState(from: completed)
-        return completed
-    }
-
-    func workoutCompletionReply(for workoutId: String, apiClient: any APIClientProtocol) async -> [String: Any] {
-        if let current = applicationContextState.workoutElapsedState,
-           current.isActive, current.workoutId != workoutId {
-            return ["success": false, "error": WorkoutCompletionError.unavailable.localizedDescription]
-        }
-
-        do {
-            _ = try await completeWorkout(id: workoutId, apiClient: apiClient, requiresFinishedSets: true)
-            var reply: [String: Any] = ["success": true]
-            if applicationContextState.workoutElapsedState?.workoutId == workoutId,
-               let data = try? JSONEncoder().encode(applicationContextState) {
-                reply[WCMessageKey.applicationState] = data
-            }
-            return reply
-        } catch let error as WorkoutCompletionError {
-            return ["success": false, "error": error.localizedDescription]
-        } catch {
-            DebugLogger.error(
-                "Failed to complete workout from Watch: \(error)",
-                attributes: ["source": "WatchWorkoutController"]
-            )
-            recordConnectivityFailure(.end, errorType: .workout)
-            return ["success": false, "error": "Brad OS couldn't save the workout. Try again."]
-        }
-    }
-
-    /// Send end workout command to Apple Watch
-    /// Watch will finish tracking and send back summary
-    func endWorkout() async throws {
-        guard let session = wcSession, session.activationState == .activated,
-              session.isPaired, session.isWatchAppInstalled else { return }
-        guard isWorkoutActive || startingWatchWorkoutId != nil else { return }
-
-        let message = ["command": WorkoutCommand.end.rawValue]
-
-        if session.isReachable {
-            _ = try await sendMessageAsync(session: session, message: message)
-            isWorkoutActive = false
-        } else {
-            session.queueWorkoutCommand(message)
-            isWorkoutActive = false
-        }
-    }
-
-    /// Cancel the workout without waiting for summary
-    func cancelWorkout() {
-        Task { try? await endWorkout() }
-
-        DebugLogger.info("Workout cancelled", attributes: ["source": "WatchWorkoutController"])
     }
 
     // MARK: - Workout Context Methods
@@ -311,7 +227,8 @@ class WatchWorkoutController: NSObject, ObservableObject {
                             targetWeight: set.targetWeight,
                             status: set.status.rawValue
                         )
-                    }
+                    },
+                    equipmentCue: equipmentCuesByWorkoutId[workout.id]?[exercise.exerciseId]
                 )
             },
             elapsedState: elapsedState
@@ -328,7 +245,7 @@ class WatchWorkoutController: NSObject, ObservableObject {
         syncActiveWorkout(startIfNeeded: !isWorkoutActive)
     }
 
-    private func syncActiveWorkout(startIfNeeded: Bool) {
+    func syncActiveWorkout(startIfNeeded: Bool) {
         guard let session = wcSession, session.activationState == .activated,
               session.isPaired, session.isWatchAppInstalled, session.isReachable,
               let context = activeWorkoutContext,
@@ -452,7 +369,7 @@ class WatchWorkoutController: NSObject, ObservableObject {
         return context
     }
 
-    private func sendMessageAsync(
+    func sendMessageAsync(
         session: any WatchWorkoutSession,
         message: [String: Any]
     ) async throws -> [String: Any] {
@@ -473,12 +390,19 @@ class WatchWorkoutController: NSObject, ObservableObject {
     func watchConnectionDidChange() {
         guard let session = wcSession, session.activationState == .activated else { return }
         let wasReachable = isWatchReachable
+        let isPaired = session.isPaired && session.isWatchAppInstalled
+        let pairingState: WatchPairingState = isPaired ? .paired : .unpaired
+        if lastWatchPairingState != .unknown, lastWatchPairingState != pairingState {
+            onWatchPairingChanged?(isPaired)
+        }
+        lastWatchPairingState = pairingState
         isWatchReachable = session.isPaired && session.isWatchAppInstalled && session.isReachable
         isWatchPairedButUnreachable = session.isPaired && !isWatchReachable
         syncRestTimerSnapshot()
         publishApplicationContext()
         if isWatchReachable, !wasReachable {
             syncActiveWorkout(startIfNeeded: true)
+            onWatchReachable?()
         }
     }
 
@@ -519,7 +443,7 @@ class WatchWorkoutController: NSObject, ObservableObject {
         }
     }
 
-    private func recordConnectivityFailure(
+    func recordConnectivityFailure(
         _ operation: TelemetryOperation,
         errorType: TelemetryErrorCategory = .network
     ) {
@@ -593,12 +517,14 @@ extension WatchWorkoutController: WCSessionDelegate {
     /// Receive messages from Watch (e.g., workout summary, heart rate updates)
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
         Task { @MainActor in
+            if await self.handleIncomingOfflineMessage(message) != nil { return }
             handleIncomingMessage(message)
         }
     }
 
     nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any]) {
         Task { @MainActor in
+            if await self.handleIncomingOfflineMessage(userInfo) != nil { return }
             _ = handleIncomingTelemetryMessage(userInfo)
         }
     }
@@ -618,6 +544,10 @@ extension WatchWorkoutController: WCSessionDelegate {
         replyHandler: @escaping ([String: Any]) -> Void
     ) {
         Task { @MainActor in
+            if let offlineReply = await self.handleIncomingOfflineMessage(message) {
+                replyHandler(offlineReply)
+                return
+            }
             if let workoutId = message[WCMessageKey.completeWorkoutRequest] as? String {
                 let reply = await self.workoutCompletionReply(for: workoutId, apiClient: APIClient.shared)
                 replyHandler(reply)
@@ -688,7 +618,7 @@ extension WatchWorkoutController: WCSessionDelegate {
     }
 }
 
-private enum WorkoutCompletionError: LocalizedError {
+enum WorkoutCompletionError: LocalizedError {
     case inProgress
     case unavailable
     case unfinishedSets

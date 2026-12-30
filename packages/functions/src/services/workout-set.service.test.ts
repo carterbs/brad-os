@@ -727,4 +727,46 @@ describe('WorkoutSetService', () => {
       expect(typeof result.futureSetsModified).toBe('number');
     });
   });
+
+  describe('offline fencing', () => {
+    const offline = {
+      attemptId: 'attempt-1',
+      writerId: 'phone-1',
+      writerGeneration: 1,
+      revision: 2,
+      status: 'active' as const,
+      packageId: 'a'.repeat(64),
+      startedAt: '2026-12-29T12:05:00.000Z',
+    };
+
+    it('rejects legacy set log, skip, unlog, add, and remove mutations', async () => {
+      const workout = createWorkout({ ...workoutDefaults, offline });
+      const set = createWorkoutSet(workoutSetDefaults);
+      mockWorkoutSetRepo.findById.mockResolvedValue(set);
+      mockWorkoutRepo.findById.mockResolvedValue(workout);
+      mockWorkoutSetRepo.findByWorkoutAndExercise.mockResolvedValue([
+        set,
+        createWorkoutSet({ ...workoutSetDefaults, id: 'set-2', set_number: 2 }),
+      ]);
+
+      await expect(
+        service.log('set-1', { actual_reps: 8, actual_weight: 100 })
+      ).rejects.toThrow('Workout is managed by an offline session');
+      await expect(service.skip('set-1')).rejects.toThrow(
+        'Workout is managed by an offline session'
+      );
+      await expect(service.unlog('set-1')).rejects.toThrow(
+        'Workout is managed by an offline session'
+      );
+      await expect(
+        service.addSetToExercise('workout-1', 'exercise-1')
+      ).rejects.toThrow('Workout is managed by an offline session');
+      await expect(
+        service.removeSetFromExercise('workout-1', 'exercise-1')
+      ).rejects.toThrow('Workout is managed by an offline session');
+      expect(mockWorkoutSetRepo.update).not.toHaveBeenCalled();
+      expect(mockWorkoutSetRepo.create).not.toHaveBeenCalled();
+      expect(mockWorkoutSetRepo.delete).not.toHaveBeenCalled();
+    });
+  });
 });

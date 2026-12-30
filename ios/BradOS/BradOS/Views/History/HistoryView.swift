@@ -4,6 +4,7 @@ import BradOSCore
 /// Calendar view showing activity history with filtering
 struct HistoryView: View {
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var offlineCoordinator: OfflineWorkoutService
     @StateObject private var viewModel: CalendarViewModel
     @State private var selectedDate = Date()
     @State private var selectedFilter: ActivityType?
@@ -48,6 +49,9 @@ struct HistoryView: View {
                     // Legend
                     legendSection
 
+                    // Pending local workouts saved on this device
+                    localWorkoutsSection
+
                     // Health Trends
                     healthTrendsSection
                 }
@@ -90,8 +94,87 @@ struct HistoryView: View {
             }
             .task {
                 await viewModel.fetchMonth()
+                await offlineCoordinator.refreshFromStore()
             }
         }
+    }
+
+    // MARK: - Pending Local Workouts
+
+    @ViewBuilder
+    private var localWorkoutsSection: some View {
+        if !pendingLocalOverlays.isEmpty {
+            VStack(alignment: .leading, spacing: Theme.Spacing.space3) {
+                SectionHeader(title: "On This iPhone")
+                VStack(spacing: Theme.Spacing.space2) {
+                    ForEach(pendingLocalOverlays, id: \.attemptId) { entry in
+                        Button {
+                            appState.navigateToWorkout(entry.workoutId)
+                        } label: {
+                            localWorkoutRow(entry)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("history.localWorkout.\(entry.workoutId)")
+                    }
+                }
+            }
+        }
+    }
+
+    private var pendingLocalOverlays: [OfflineWorkoutHistoryOverlayEntry] {
+        offlineCoordinator.historyOverlay
+    }
+
+    private func localWorkoutRow(_ entry: OfflineWorkoutHistoryOverlayEntry) -> some View {
+        HStack(alignment: .top, spacing: Theme.Spacing.space3) {
+            Image(systemName: "dumbbell.fill")
+                .font(.system(.subheadline, weight: .medium))
+                .foregroundStyle(Theme.lifting)
+                .frame(width: Theme.Dimensions.iconFrameSM)
+            VStack(alignment: .leading, spacing: Theme.Spacing.space1) {
+                Text(offlineCoordinator.workoutForDisplay(workoutId: entry.workoutId)?.planDayName ?? "Workout")
+                    .font(Theme.Font.headline)
+                    .foregroundStyle(Theme.textPrimary)
+                Text(localWorkoutSubtitle(entry))
+                    .font(Theme.Font.caption)
+                    .foregroundStyle(Theme.textSecondary)
+                Text(localWorkoutStatus(entry))
+                    .font(Theme.Font.caption)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(localWorkoutStatusColor(entry))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Theme.textTertiary)
+        }
+        .padding(Theme.Spacing.space3)
+        .background(Theme.warningFill)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.CornerRadius.md, style: .continuous))
+        .contentShape(Rectangle())
+    }
+
+    private func localWorkoutSubtitle(_ entry: OfflineWorkoutHistoryOverlayEntry) -> String {
+        guard let summary = entry.localSummary else { return "Saved on this iPhone" }
+        return "\(summary.completedSetCount) completed · \(summary.skippedSetCount) skipped"
+    }
+
+    private func localWorkoutStatus(_ entry: OfflineWorkoutHistoryOverlayEntry) -> String {
+        if entry.hasUnresolvedConflict {
+            return "Needs review · Saved on this iPhone"
+        }
+        if entry.status == .completedLocally {
+            return "Workout finished · Saved on this iPhone · Sync pending"
+        }
+        if entry.status == .active {
+            return "Saved locally · Sync pending"
+        }
+        return entry.isConfirmedSynced ? "Synced" : "Saved locally"
+    }
+
+    private func localWorkoutStatusColor(_ entry: OfflineWorkoutHistoryOverlayEntry) -> Color {
+        entry.isConfirmedSynced && !entry.hasUnresolvedConflict ? Theme.success : Theme.warning
     }
 
     // MARK: - Health Trends Section
@@ -209,6 +292,7 @@ struct HistoryView: View {
 
 #Preview("History View") {
     HistoryView(apiClient: MockAPIClient())
+        .environmentObject(OfflineWorkoutPreviewSupport.makeCoordinator())
         .environmentObject(AppState())
         .preferredColorScheme(.light)
         .background(AppBackground().ignoresSafeArea())
@@ -216,6 +300,7 @@ struct HistoryView: View {
 
 #Preview("History View - Loading") {
     HistoryView(apiClient: MockAPIClient.withDelay(10.0))
+        .environmentObject(OfflineWorkoutPreviewSupport.makeCoordinator())
         .environmentObject(AppState())
         .preferredColorScheme(.light)
         .background(AppBackground().ignoresSafeArea())
@@ -223,6 +308,7 @@ struct HistoryView: View {
 
 #Preview("History View - Error") {
     HistoryView(apiClient: MockAPIClient.failing())
+        .environmentObject(OfflineWorkoutPreviewSupport.makeCoordinator())
         .environmentObject(AppState())
         .preferredColorScheme(.light)
         .background(AppBackground().ignoresSafeArea())

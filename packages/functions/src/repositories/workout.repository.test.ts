@@ -588,4 +588,64 @@ describe('WorkoutRepository', () => {
       expect(result).toBe(false);
     });
   });
+
+  describe('offline fencing', () => {
+    const offline = {
+      attemptId: 'attempt-1',
+      writerId: 'phone-1',
+      writerGeneration: 1,
+      revision: 2,
+      status: 'active' as const,
+      packageId: 'a'.repeat(64),
+      startedAt: '2026-12-29T12:05:00.000Z',
+      exerciseOrder: ['exercise-1'],
+    };
+    const workoutData = {
+      mesocycle_id: 'meso-1',
+      plan_day_id: 'plan-day-1',
+      week_number: 1,
+      scheduled_date: '2026-12-29',
+      status: 'in_progress',
+      started_at: '2026-12-29T12:05:00.000Z',
+      completed_at: null,
+      offline,
+    };
+
+    it('parses additive offline state on workout reads', async () => {
+      const repository = new WorkoutRepository(mockDb as Firestore);
+      (mockDocRef.get as ReturnType<typeof vi.fn>).mockResolvedValue(
+        createMockDoc('workout-1', workoutData)
+      );
+
+      const result = await repository.findById('workout-1');
+
+      expect(result?.offline).toEqual(offline);
+    });
+
+    it('rejects legacy update, delete, and reschedule mutations for offline workouts', async () => {
+      const repository = new WorkoutRepository(mockDb as Firestore);
+      (mockDocRef.get as ReturnType<typeof vi.fn>).mockResolvedValue(
+        createMockDoc('workout-1', workoutData)
+      );
+      const transaction = {
+        get: vi.fn().mockResolvedValue(createMockDoc('workout-1', workoutData)),
+        update: vi.fn(),
+      };
+      (mockDb as Partial<Firestore>).runTransaction = vi.fn(
+        async (callback: (tx: typeof transaction) => Promise<unknown>) => callback(transaction)
+      ) as unknown as Firestore['runTransaction'];
+
+      await expect(repository.update('workout-1', { status: 'completed' })).rejects.toThrow(
+        'Workout is managed by an offline session'
+      );
+      await expect(repository.delete('workout-1')).rejects.toThrow(
+        'Workout is managed by an offline session'
+      );
+      await expect(repository.reschedule('workout-1', '2026-12-30')).rejects.toThrow(
+        'Workout is managed by an offline session'
+      );
+      expect(mockDocRef.update).not.toHaveBeenCalled();
+      expect(mockDocRef.delete).not.toHaveBeenCalled();
+    });
+  });
 });

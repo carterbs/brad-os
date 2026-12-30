@@ -1,5 +1,11 @@
 import { type Request, type Response, type NextFunction } from 'express';
-import { createExerciseSchema, updateExerciseSchema } from '../shared.js';
+import {
+  clearEquipmentSetupQuerySchema,
+  createExerciseSchema,
+  updateEquipmentSetupSchema,
+  updateExerciseSchema,
+  type UpdateEquipmentSetupDTO,
+} from '../shared.js';
 import { NotFoundError, ConflictError } from '../middleware/error-handler.js';
 import { asyncHandler } from '../middleware/async-handler.js';
 import { createResourceRouter } from '../middleware/create-resource-router.js';
@@ -32,6 +38,34 @@ export const exercisesApp = createResourceRouter({
       const exercises = await getRouterRepo().findCustomExercises();
       res.json({ success: true, data: exercises });
     }));
+
+    app.patch(
+      '/:id/equipment-setup',
+      asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+        const id = req.params['id'] ?? '';
+        const body: UpdateEquipmentSetupDTO = updateEquipmentSetupSchema.parse(req.body);
+        const exercise = await getRouterRepo().updateEquipmentSetup(id, body);
+        if (exercise === null) {
+          next(new NotFoundError('Exercise', id));
+          return;
+        }
+        res.json({ success: true, data: exercise });
+      })
+    );
+
+    app.delete(
+      '/:id/equipment-setup',
+      asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+        const id = req.params['id'] ?? '';
+        const { expected_revision: expectedRevision } = clearEquipmentSetupQuerySchema.parse(req.query);
+        const exercise = await getRouterRepo().clearEquipmentSetup(id, expectedRevision);
+        if (exercise === null) {
+          next(new NotFoundError('Exercise', id));
+          return;
+        }
+        res.json({ success: true, data: exercise });
+      })
+    );
 
     app.get('/:id/previous-session', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
       const id = req.params['id'] ?? '';

@@ -10,6 +10,7 @@ import { PlanModificationService } from './plan-modification.service.js';
 import { CalendarService } from './calendar.service.js';
 import { createRepositories } from '../repositories/index.js';
 import { IntervalsCalendarService } from './intervals-calendar.service.js';
+import { WorkoutOfflineService } from './workout-offline.service.js';
 
 export {
   isPaused,
@@ -32,6 +33,7 @@ export { ProgressionService } from './progression.service.js';
 export { DynamicProgressionService } from './dynamic-progression.service.js';
 export { PlanModificationService } from './plan-modification.service.js';
 export { CalendarService } from './calendar.service.js';
+export { WorkoutOfflineService } from './workout-offline.service.js';
 export type {
   WorkoutWithExercises,
   WorkoutExerciseWithSets,
@@ -50,6 +52,7 @@ let dynamicProgressionService: DynamicProgressionService | null = null;
 let planModificationService: PlanModificationService | null = null;
 let calendarService: CalendarService | null = null;
 let intervalsCalendarService: IntervalsCalendarService | null = null;
+let workoutOfflineService: WorkoutOfflineService | null = null;
 
 // Reset all service singletons (for testing)
 export function resetServices(): void {
@@ -61,6 +64,7 @@ export function resetServices(): void {
   planModificationService = null;
   calendarService = null;
   intervalsCalendarService = null;
+  workoutOfflineService = null;
 }
 
 export function getMesocycleService(): MesocycleService {
@@ -124,6 +128,13 @@ export function getIntervalsCalendarService(): IntervalsCalendarService {
     });
   }
   return intervalsCalendarService;
+}
+
+export function getWorkoutOfflineService(): WorkoutOfflineService {
+  if (!workoutOfflineService) {
+    workoutOfflineService = new WorkoutOfflineService(getFirestoreDb());
+  }
+  return workoutOfflineService;
 }
 
 // Helper to create services with a custom database (useful for testing)

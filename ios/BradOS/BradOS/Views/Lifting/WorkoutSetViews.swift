@@ -19,6 +19,7 @@ struct ExerciseCard: View {
     let lastSet: HistorySet?
     let currentWorkoutID: String
     let previousSessionState: PreviousSessionReferenceState
+    let equipmentSetup: EquipmentSetupPresentation?
     let isEditable: Bool
     let isCompletedWorkout: Bool
     let localEdits: [String: SetEditState]
@@ -30,6 +31,7 @@ struct ExerciseCard: View {
     let onAddSet: () -> Void
     let onRemoveSet: () -> Void
     let onRetryPreviousSession: () -> Void
+    let onEquipmentSetupTapped: () -> Void
 
     @Environment(\.dynamicTypeSize) var dynamicTypeSize
     @State var isComparisonExpanded = false
@@ -62,6 +64,15 @@ struct ExerciseCard: View {
 
             Divider()
                 .background(Theme.divider)
+
+            if !isCompletedWorkout,
+               let equipmentSetup,
+               equipmentSetup.setup.hasVisibleContent {
+                WorkoutEquipmentSetupPreview(
+                    presentation: equipmentSetup,
+                    onTap: onEquipmentSetupTapped
+                )
+            }
 
             if isComparisonExpanded && !dynamicTypeSize.isAccessibilitySize {
                 ViewThatFits(in: .horizontal) {

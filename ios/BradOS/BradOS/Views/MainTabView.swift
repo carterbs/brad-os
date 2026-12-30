@@ -166,6 +166,7 @@ enum TabItem: String, CaseIterable, Identifiable {
 #Preview {
     MainTabView()
         .environmentObject(AppState())
+        .environmentObject(OfflineWorkoutPreviewSupport.makeCoordinator())
         .background(AppBackground().ignoresSafeArea())
         .preferredColorScheme(.light)
 }

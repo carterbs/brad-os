@@ -20,9 +20,14 @@ public class ExercisesViewModel: ObservableObject {
     // MARK: - Dependencies
 
     private let apiClient: APIClientProtocol
+    private let cache: (any EquipmentSetupCaching)?
 
-    public init(apiClient: APIClientProtocol) {
+    public init(
+        apiClient: APIClientProtocol,
+        cache: (any EquipmentSetupCaching)? = nil
+    ) {
         self.apiClient = apiClient
+        self.cache = cache
     }
 
     // MARK: - Computed
@@ -37,6 +42,7 @@ public class ExercisesViewModel: ObservableObject {
         exercisesState = .loading
         do {
             let exercises = try await apiClient.getExercises()
+            cache?.cache(exercises, verifiedAt: Date())
             exercisesState = .loaded(exercises)
         } catch {
             exercisesState = .error(error)
@@ -61,6 +67,7 @@ public class ExercisesViewModel: ObservableObject {
                 current.append(newExercise)
                 exercisesState = .loaded(current)
             }
+            cache?.cache(newExercise, verifiedAt: Date())
 
             clearForm()
             isCreating = false
@@ -84,6 +91,7 @@ public class ExercisesViewModel: ObservableObject {
                 current.removeAll { $0.id == exercise.id }
                 exercisesState = .loaded(current)
             }
+            cache?.remove(exerciseId: exercise.id)
 
             deletingExerciseId = nil
             return true
@@ -92,6 +100,17 @@ public class ExercisesViewModel: ObservableObject {
             deletingExerciseId = nil
             return false
         }
+    }
+
+    /// Replace a confirmed exercise response without changing its stable identity.
+    public func applyUpdatedExercise(_ exercise: Exercise) {
+        guard var current = exercisesState.data,
+              let index = current.firstIndex(where: { $0.id == exercise.id }) else {
+            return
+        }
+        current[index] = exercise
+        exercisesState = .loaded(current)
+        cache?.cache(exercise, verifiedAt: Date())
     }
 
     // MARK: - Validation
@@ -131,7 +150,6 @@ public class ExercisesViewModel: ObservableObject {
     public func clearDeleteError() {
         deleteError = nil
     }
-
 }
 
 // MARK: - Preview Support

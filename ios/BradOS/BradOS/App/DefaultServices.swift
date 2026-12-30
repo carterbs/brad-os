@@ -56,7 +56,10 @@ enum ViewModelFactory {
     }
 
     static func makeExercisesViewModel() -> ExercisesViewModel {
-        ExercisesViewModel(apiClient: APIClient.shared)
+        ExercisesViewModel(
+            apiClient: APIClient.shared,
+            cache: ServiceFactory.equipmentSetupCache
+        )
     }
 }
 
@@ -146,6 +149,17 @@ private final class SyntheticQAUserDefaults: UserDefaultsProtocol {
 /// Views use these factory methods so that the type names (from Services/) don't appear in View files.
 @MainActor
 enum ServiceFactory {
+    static let equipmentSetupCache: any EquipmentSetupCaching = {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let syntheticContainer = SyntheticQAConfiguration.isEnabled
+            ? caches.appendingPathComponent("synthetic-equipment-setup", isDirectory: true)
+            : nil
+        return EquipmentSetupCacheService(
+            containerURL: syntheticContainer,
+            scope: APIClient.shared.configuration.equipmentSetupCacheScope
+        )
+    }()
+
     static var mealPlanCacheService: MealPlanCacheServiceProtocol {
         MealPlanCacheProvider.current
     }

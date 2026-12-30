@@ -24,3 +24,4 @@ export * from './intervals-calendar.js';
 export * from './vacation.js';
 export * from './workout.js';
 export * from './telemetry.js';
+export * from './workout-offline.js';

@@ -2,7 +2,7 @@ import Foundation
 
 /// Protocol for API client operations
 /// Enables dependency injection for testing and previews
-public protocol APIClientProtocol: Sendable {
+public protocol APIClientProtocol: ExerciseEquipmentSetupAPI, Sendable {
     // MARK: - Workouts
 
     /// Get today's scheduled workout (nil if none scheduled)

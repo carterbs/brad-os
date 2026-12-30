@@ -22,6 +22,7 @@ export { PlanDayExerciseRepository } from './plan-day-exercise.repository.js';
 export { MesocycleRepository } from './mesocycle.repository.js';
 export { WorkoutRepository } from './workout.repository.js';
 export { WorkoutSetRepository } from './workout-set.repository.js';
+export { WorkoutOfflineRepository } from './workout-offline.repository.js';
 export { StretchSessionRepository } from './stretchSession.repository.js';
 export { MeditationSessionRepository } from './meditationSession.repository.js';
 export { BarcodeRepository } from './barcode.repository.js';

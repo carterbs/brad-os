@@ -5,6 +5,7 @@ import BradOSCore
 struct TodayDashboardView: View {
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var healthKitManager: HealthKitService
+    @EnvironmentObject var offlineCoordinator: OfflineWorkoutService
     @StateObject private var viewModel = ViewModelFactory.makeDashboardViewModel()
 
     @StateObject private var training = TrainingViewModel()
@@ -60,6 +61,7 @@ struct TodayDashboardView: View {
                 Task {
                     await appState.vacationViewModel.load()
                     await viewModel.loadDashboard()
+                    await offlineCoordinator.prefetchUpcomingWorkouts()
                     await training.refreshSummary()
                 }
             }
@@ -98,6 +100,7 @@ struct TodayDashboardView: View {
             return
         }
         await viewModel.loadDashboard(date: now)
+        await offlineCoordinator.prefetchUpcomingWorkouts(now: now)
         await training.refreshSummary()
         lastLoadTime = Date()
     }
@@ -105,6 +108,7 @@ struct TodayDashboardView: View {
     private func loadToday(forceRefreshIntervals: Bool) async {
         appState.vacationViewModel.rolloverIfNeeded()
         await viewModel.loadDashboard(forceRefreshIntervals: forceRefreshIntervals)
+        await offlineCoordinator.prefetchUpcomingWorkouts()
         await training.refreshSummary()
         lastLoadTime = Date()
         if healthKitManager.isHealthDataAvailable && healthKitManager.hasCompletedAuthorizationRequest {
@@ -210,15 +214,15 @@ struct TodayDashboardView: View {
 
     private var nextActivitiesCard: some View {
         TodayNextActivitiesCard(
-            dateLabel: viewModel.nextScheduleDate.map(viewModel.scheduleDateLabel),
-            workouts: viewModel.nextScheduleWorkouts,
+            dateLabel: displayedScheduleDateLabel,
+            workouts: displayedScheduleWorkouts,
             rides: viewModel.nextScheduleRides,
             isLoading: viewModel.isLoadingWorkout || viewModel.isLoadingSchedule || viewModel.isLoadingIntervalsPlan,
-            isRestToday: viewModel.showsRestToday && viewModel.vacationState.phase != .unknown,
+            isRestToday: localOverlaysForToday.isEmpty && viewModel.showsRestToday && viewModel.vacationState.phase != .unknown,
             calendarStatus: viewModel.intervalsPlan?.status,
             isCalendarStale: viewModel.intervalsPlan?.isStale ?? false,
             lastSuccessfulAt: viewModel.intervalsPlan?.lastSuccessfulAt,
-            statusMessage: viewModel.nextScheduleStatusMessage,
+            statusMessage: localOverlaysForToday.isEmpty ? viewModel.nextScheduleStatusMessage : nil,
             onWorkoutTap: { workoutId in
                 appState.navigateToWorkout(workoutId)
             },
@@ -251,6 +255,50 @@ struct TodayDashboardView: View {
         } else {
             appState.selectedTab = .health
         }
+    }
+
+    private var localOverlaysForToday: [Workout] {
+        var overlays = offlineCoordinator.pendingWorkoutOverlays
+        for workoutId in offlineCoordinator.packagesByWorkoutId.keys
+        where offlineCoordinator.latestAttempt(forWorkoutId: workoutId) == nil {
+            if let workout = offlineCoordinator.workoutForDisplay(workoutId: workoutId) {
+                overlays.append(workout)
+            }
+        }
+        return overlays.filter { workout in
+            workout.status == .inProgress
+                || viewModel.calendar.isDate(workout.scheduledDate, inSameDayAs: viewModel.todayDate)
+        }
+    }
+
+    private var displayedScheduleWorkouts: [Workout] {
+        var byId = Dictionary(
+            uniqueKeysWithValues: viewModel.nextScheduleWorkouts.map { ($0.id, $0) }
+        )
+        for overlay in localOverlaysForToday {
+            byId[overlay.id] = overlay
+        }
+        return byId.values.sorted { lhs, rhs in
+            if lhs.status != rhs.status {
+                return lhs.status == .inProgress
+            }
+            if lhs.scheduledDate != rhs.scheduledDate {
+                return lhs.scheduledDate < rhs.scheduledDate
+            }
+            return lhs.id < rhs.id
+        }
+    }
+
+    private var displayedScheduleDateLabel: String? {
+        if !localOverlaysForToday.isEmpty {
+            let formatter = DateFormatter()
+            formatter.calendar = viewModel.calendar
+            formatter.timeZone = viewModel.calendar.timeZone
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = "yyyy-MM-dd"
+            return viewModel.scheduleDateLabel(formatter.string(from: viewModel.todayDate))
+        }
+        return viewModel.nextScheduleDate.map(viewModel.scheduleDateLabel)
     }
 
     private var mealPlanDashboardCard: some View {

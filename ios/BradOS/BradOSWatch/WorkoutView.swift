@@ -7,14 +7,22 @@ struct WorkoutView: View {
 
     var body: some View {
         ZStack {
-            if workoutManager.hasActiveWorkoutPresentation {
+            if workoutManager.offlineState.activeAttemptId != nil {
+                WatchOfflineRootView()
+                    .environmentObject(workoutManager)
+            } else if workoutManager.hasActiveWorkoutPresentation {
                 ActiveWorkoutView()
+                    .environmentObject(workoutManager)
+            } else if workoutManager.offlineWorkout != nil
+                        || workoutManager.offlineState.errorMessage != nil {
+                WatchOfflineRootView()
                     .environmentObject(workoutManager)
             } else {
                 WaitingView()
             }
 
-            if workoutManager.restTimerActive,
+            if workoutManager.offlineState.activeAttemptId == nil,
+               workoutManager.restTimerActive,
                !workoutManager.canCompleteWorkout,
                workoutManager.workoutElapsedState?.isActive != false {
                 RestTimerOverlayWatch()
@@ -38,6 +46,7 @@ struct WorkoutView: View {
             workoutManager.reconcilePresentation()
             workoutManager.reconcileRestTimer()
             workoutManager.reconcileWorkoutElapsedState()
+            workoutManager.refreshOfflineWorkout()
         }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
@@ -45,6 +54,7 @@ struct WorkoutView: View {
             workoutManager.reconcileRestTimer()
             workoutManager.reconcileWorkoutElapsedState()
             workoutManager.requestRestTimerSnapshot()
+            workoutManager.refreshOfflineWorkout()
         }
     }
 }
@@ -141,6 +151,7 @@ struct ExerciseTab: View {
                         Text("\(exercise.completedSets)/\(exercise.totalSets) sets")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        WatchEquipmentCueView(cue: exercise.equipmentCue)
                     }
 
                     // Next set target

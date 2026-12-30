@@ -26,6 +26,7 @@ import type {
   MealPlanSession,
   MealPlanEntry,
   Barcode,
+  EquipmentSetup,
 } from '../../shared.js';
 import type {
   ExerciseProgression,
@@ -70,6 +71,23 @@ export function createExercise(overrides?: Partial<Exercise>): Exercise {
     weight_increment: 5,
     is_custom: false,
     ...createTimestamps(),
+    ...overrides,
+  };
+}
+
+export function createEquipmentSetup(overrides?: Partial<EquipmentSetup>): EquipmentSetup {
+  return {
+    schema_version: 1,
+    revision: 1,
+    equipment_label: 'Arcadia',
+    cues: [
+      {
+        id: 'cue-pulley',
+        label: 'Pulley',
+        value: 'low mark',
+      },
+    ],
+    updated_at: new Date().toISOString(),
     ...overrides,
   };
 }
