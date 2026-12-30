@@ -33,6 +33,7 @@ import {
 } from './firestore-type-guards.js';
 
 const IMPORT_KEYS_COLLECTION = 'cyclingActivityImportKeys';
+const MAX_VALIDATED_STREAM_VERSIONS = 512;
 
 /** Return a fingerprint only when all independent identity facts are present. */
 export function cyclingActivityIdentityFingerprint(
@@ -135,6 +136,8 @@ function activityDataFromImport(
 
 export class CyclingActivityRepository {
   private db: Firestore;
+  // Only the full document path and its validated Firestore version are retained.
+  private readonly validatedStreams = new Map<string, FirebaseFirestore.Timestamp>();
 
   constructor(db?: Firestore) {
     this.db = db ?? getFirestoreDb();
@@ -238,7 +241,18 @@ export class CyclingActivityRepository {
       .collection('cyclingActivities')
       .doc(activityId)
       .get();
+    return this.readActivity(doc);
+  }
 
+  /** getAll preserves input order, including a snapshot for each missing ride. */
+  async findByIds(userId: string, ids: string[]): Promise<Array<CyclingActivity | null>> {
+    if (ids.length === 0) return [];
+    const collection = this.getUserDoc(userId).collection('cyclingActivities');
+    const docs = await this.db.getAll(...ids.map((id) => collection.doc(id)));
+    return docs.map((doc) => this.readActivity(doc));
+  }
+
+  private readActivity(doc: FirebaseFirestore.DocumentSnapshot): CyclingActivity | null {
     if (!doc.exists) {
       return null;
     }
@@ -249,6 +263,17 @@ export class CyclingActivityRepository {
     }
 
     return this.mapActivityDoc(doc.id, data);
+  }
+
+  async findWithStreams(
+    userId: string,
+    activityId: string
+  ): Promise<{ activity: CyclingActivity; streams: ActivityStreamData | null } | null> {
+    const ref = this.getUserDoc(userId).collection('cyclingActivities').doc(activityId);
+    const [ride, streams] = await this.db.getAll(ref, ref.collection('streams').doc('data'));
+    if (!ride || !streams) throw new Error('Incomplete cycling activity read');
+    const activity = this.readActivity(ride);
+    return activity === null ? null : { activity, streams: this.readStreams(streams) };
   }
 
   /**
@@ -346,11 +371,13 @@ export class CyclingActivityRepository {
         : `import-${stableKey(`${userId}\0${incomingFingerprint}`)}`;
 
     return this.db.runTransaction(async (transaction) => {
-      const sourceIndexSnapshot = await transaction.get(sourceIndexRef);
-      const incomingIdentityIndexSnapshot =
+      const [sourceIndexSnapshot, incomingIdentityIndexSnapshot] =
         incomingIdentityIndexRef === null
-          ? null
-          : await transaction.get(incomingIdentityIndexRef);
+          ? [await transaction.get(sourceIndexRef)]
+          : await transaction.getAll(sourceIndexRef, incomingIdentityIndexRef);
+      if (!sourceIndexSnapshot || (incomingIdentityIndexRef !== null && !incomingIdentityIndexSnapshot)) {
+        throw new Error('Incomplete cycling import identity read');
+      }
 
       const legacyDocs =
         activity.source === 'strava' && activity.stravaId !== undefined
@@ -425,7 +452,9 @@ export class CyclingActivityRepository {
         );
       }
       const activityRef = activityCollection.doc(id);
-      const activitySnapshot = await transaction.get(activityRef);
+      // The query already read and locked the full ride in this transaction.
+      // Conflicting legacy and index IDs were rejected above.
+      const activitySnapshot = legacyDocs[0] ?? await transaction.get(activityRef);
       if (indexedActivityIds.length > 0 && !activitySnapshot.exists) {
         throw new ConflictError('Stored import identity points to a missing activity');
       }
@@ -784,12 +813,15 @@ export class CyclingActivityRepository {
       .where('activityId', '==', activityId);
 
     return this.db.runTransaction(async (transaction) => {
-      const activitySnapshot = await transaction.get(docRef);
+      // Only existence is needed here. Avoid transferring the stream arrays.
+      const [activitySnapshot, streamsSnapshot] = await transaction.getAll(
+        docRef, streamsDocRef, { fieldMask: [] }
+      );
+      if (!activitySnapshot || !streamsSnapshot) throw new Error('Incomplete cycling delete read');
       if (!activitySnapshot.exists) {
         return { deleted: false, hadStreams: false };
       }
 
-      const streamsSnapshot = await transaction.get(streamsDocRef);
       const importKeysSnapshot = await transaction.get(importKeysQuery);
       for (const importKey of importKeysSnapshot.docs) {
         transaction.delete(importKey.ref);
@@ -849,7 +881,53 @@ export class CyclingActivityRepository {
       .collection('streams')
       .doc('data')
       .get();
+    return this.readStreams(doc);
+  }
 
+  /** Backfill must still repair malformed streams, so an existence check alone is insufficient. */
+  async countLeadingValidStreams(userId: string, ids: string[]): Promise<number> {
+    if (ids.length === 0) return 0;
+    const activities = this.getUserDoc(userId).collection('cyclingActivities');
+    const refs = ids.map((id) => activities.doc(id).collection('streams').doc('data'));
+    const pending = refs.map((ref, index) => ({ ref, index }));
+    let end = refs.length;
+
+    // Always read Firestore. A warm batch can first check exact versions without
+    // downloading the sample arrays. A cold or mixed batch goes straight to data.
+    if (refs.length > 1 && refs.every((ref) => this.validatedStreams.has(ref.path))) {
+      const metadata = await this.db.getAll(...refs, { fieldMask: [] });
+      pending.length = 0;
+      for (const [index, ref] of refs.entries()) {
+        const doc = metadata[index]!;
+        const version = this.validatedStreams.get(ref.path);
+        if (doc.exists && version && doc.updateTime?.isEqual(version)) continue;
+        this.validatedStreams.delete(ref.path);
+        if (!doc.exists) {
+          end = index;
+          break;
+        }
+        pending.push({ ref, index });
+      }
+    }
+    if (pending.length === 0) return end;
+
+    const docs = await this.db.getAll(...pending.map(({ ref }) => ref));
+    for (const [offset, { ref, index }] of pending.entries()) {
+      const doc = docs[offset]!;
+      if (refs.length > 1) this.validatedStreams.delete(ref.path);
+      if (this.readStreams(doc) === null) return index;
+      if (refs.length > 1 && doc.updateTime) {
+        this.validatedStreams.set(ref.path, doc.updateTime);
+        if (this.validatedStreams.size > MAX_VALIDATED_STREAM_VERSIONS) {
+          const oldest = this.validatedStreams.keys().next();
+          if (!oldest.done) this.validatedStreams.delete(oldest.value);
+        }
+      }
+    }
+    return end;
+  }
+
+  private readStreams(doc: FirebaseFirestore.DocumentSnapshot): ActivityStreamData | null {
     if (!doc.exists) {
       return null;
     }

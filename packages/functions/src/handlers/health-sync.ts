@@ -384,7 +384,7 @@ app.get(
     }
 
     // Default: return latest (last 1 day)
-    const history = await recoveryService.getHRVHistory(userId, 1);
+    const history = await recoveryService.getHRVHistory(userId, 'latest');
     if (history.length === 0) {
       info(`${TAG} GET /hrv not found`, { userId });
       res.status(404).json({
@@ -459,7 +459,7 @@ app.get(
       return;
     }
 
-    const history = await recoveryService.getRHRHistory(userId, 1);
+    const history = await recoveryService.getRHRHistory(userId, 'latest');
     if (history.length === 0) {
       info(`${TAG} GET /rhr not found`, { userId });
       res.status(404).json({
@@ -534,7 +534,7 @@ app.get(
       return;
     }
 
-    const history = await recoveryService.getSleepHistory(userId, 1);
+    const history = await recoveryService.getSleepHistory(userId, 'latest');
     if (history.length === 0) {
       info(`${TAG} GET /sleep not found`, { userId });
       res.status(404).json({

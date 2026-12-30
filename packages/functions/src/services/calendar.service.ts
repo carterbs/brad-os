@@ -71,33 +71,23 @@ export class CalendarService {
     this.meditationSessionRepo = new MeditationSessionRepository(db);
   }
 
-  /**
-   * Get calendar data for a specific month.
-   * @param year - The year (e.g., 2024)
-   * @param month - The month (1-12)
-   * @param timezoneOffset - Timezone offset in minutes from iOS TimeZone.secondsFromGMT() / 60
-   *                         (negative for west of UTC, positive for east). Defaults to 0 (UTC).
-   * @returns CalendarDataResponse with activities grouped by date
-   */
-  async getMonthData(year: number, month: number, timezoneOffset: number = 0): Promise<CalendarDataResponse> {
-    const { startDate, endDate } = this.getMonthBoundaries(year, month);
+  private async getWorkoutActivities(
+    startDate: string,
+    endDate: string,
+    timezoneOffset: number
+  ): Promise<CalendarActivity[]> {
+    const workouts = await this.workoutRepo.findCompletedInDateRange(startDate, endDate, timezoneOffset);
+    if (workouts.length === 0) return [];
 
-    // Query completed workouts, stretch sessions, and meditation sessions for the date range
-    // Pass timezone offset so repositories can adjust UTC boundaries to match local dates
-    const [workouts, stretchSessions, meditationSessions, cyclingActivities] = await Promise.all([
-      this.workoutRepo.findCompletedInDateRange(startDate, endDate, timezoneOffset),
-      this.stretchSessionRepo.findInDateRange(startDate, endDate, timezoneOffset),
-      this.meditationSessionRepo.findInDateRange(startDate, endDate, timezoneOffset),
-      getCyclingActivities('default-user'),
+    // Preserve Firestore path validation even when the snapshot supplies the display name.
+    const [planDays, setsByWorkout] = await Promise.all([
+      this.planDayRepo.findByIds(workouts.map((workout) => workout.plan_day_id)),
+      this.workoutSetRepo.findByWorkoutIds(workouts.map((workout) => workout.id)),
     ]);
 
-    // Transform to CalendarActivity[]
-    const activities: CalendarActivity[] = [];
-
-    // Transform workouts
-    for (const workout of workouts) {
-      const planDay = await this.planDayRepo.findById(workout.plan_day_id);
-      const sets = await this.workoutSetRepo.findByWorkoutId(workout.id);
+    return workouts.map((workout): CalendarActivity => {
+      const planDay = planDays.get(workout.plan_day_id);
+      const sets = setsByWorkout.get(workout.id) ?? [];
 
       // Count unique exercises
       const uniqueExerciseIds = new Set(sets.map((s) => s.exercise_id));
@@ -121,14 +111,35 @@ export class CalendarService {
         isDeload: workout.week_number === (workout.duration_weeks ?? 7),
       };
 
-      activities.push({
+      return {
         id: `workout-${workout.id}`,
         type: 'workout',
         date,
         completedAt: workout.completed_at,
         summary,
-      });
-    }
+      };
+    });
+  }
+
+  /**
+   * Get calendar data for a specific month.
+   * @param year - The year (e.g., 2024)
+   * @param month - The month (1-12)
+   * @param timezoneOffset - Timezone offset in minutes from iOS TimeZone.secondsFromGMT() / 60
+   *                         (negative for west of UTC, positive for east). Defaults to 0 (UTC).
+   * @returns CalendarDataResponse with activities grouped by date
+   */
+  async getMonthData(year: number, month: number, timezoneOffset: number = 0): Promise<CalendarDataResponse> {
+    const { startDate, endDate } = this.getMonthBoundaries(year, month);
+
+    // Query completed workouts, stretch sessions, and meditation sessions for the date range
+    // Pass timezone offset so repositories can adjust UTC boundaries to match local dates
+    const [activities, stretchSessions, meditationSessions, cyclingActivities] = await Promise.all([
+      this.getWorkoutActivities(startDate, endDate, timezoneOffset),
+      this.stretchSessionRepo.findInDateRange(startDate, endDate, timezoneOffset),
+      this.meditationSessionRepo.findInDateRange(startDate, endDate, timezoneOffset),
+      getCyclingActivities('default-user'),
+    ]);
 
     // Transform stretch sessions
     for (const session of stretchSessions) {

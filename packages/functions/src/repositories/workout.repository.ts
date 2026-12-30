@@ -52,11 +52,15 @@ export function parseWorkoutEntity(
     return null;
   }
 
-  const snapshot = planDaySnapshotSchema.safeParse(data['plan_day_snapshot']);
-  const offline = workoutOfflineStateSchema.safeParse(data['offline']);
+  const snapshot = data['plan_day_snapshot'] === undefined
+    ? undefined
+    : planDaySnapshotSchema.safeParse(data['plan_day_snapshot']);
+  const offline = data['offline'] === undefined
+    ? undefined
+    : workoutOfflineStateSchema.safeParse(data['offline']);
   return {
     id,
-    ...(snapshot.success ? { plan_day_snapshot: snapshot.data } : {}),
+    ...(snapshot?.success === true ? { plan_day_snapshot: snapshot.data } : {}),
     mesocycle_id: mesocycleId,
     plan_day_id: planDayId,
     ...(typeof data['duration_weeks'] === 'number' ? { duration_weeks: data['duration_weeks'] } : {}),
@@ -65,7 +69,7 @@ export function parseWorkoutEntity(
     status,
     started_at: startedAt,
     completed_at: completedAt,
-    ...(offline.success ? { offline: offline.data } : {}),
+    ...(offline?.success === true ? { offline: offline.data } : {}),
   };
 }
 
@@ -245,6 +249,19 @@ export class WorkoutRepository extends BaseRepository<
       .filter((workout): workout is Workout => workout !== null);
   }
 
+  async findOutstanding(range?: { startDate: string; endDate: string }): Promise<Workout[]> {
+    let query = this.collection.where('status', 'in', ['pending', 'in_progress']);
+    if (range !== undefined) {
+      query = query
+        .where('scheduled_date', '>=', range.startDate)
+        .where('scheduled_date', '<=', range.endDate);
+    }
+    const snapshot = await query.orderBy('scheduled_date').get();
+    return snapshot.docs
+      .map((doc) => this.docToEntity(doc))
+      .filter((workout): workout is Workout => workout !== null);
+  }
+
   async findByDate(date: string): Promise<Workout[]> {
     const snapshot = await this.collection
       .where('scheduled_date', '==', date)
@@ -305,6 +322,32 @@ export class WorkoutRepository extends BaseRepository<
       return null;
     }
     return this.parseEntity(doc.id, data);
+  }
+
+  /** Batch the short progression history window using the existing plan day index. */
+  async findFirstForWeeks(
+    mesocycleId: string,
+    planDayId: string,
+    weeks: readonly number[]
+  ): Promise<Map<number, Workout | null>> {
+    const results = new Map<number, Workout | null>();
+    if (weeks.length === 0) return results;
+    const snapshot = await this.collection
+      .where('mesocycle_id', '==', mesocycleId)
+      .where('plan_day_id', '==', planDayId)
+      .where('week_number', 'in', weeks)
+      .get();
+
+    // As with a separate limit(1) for each week, the first document ID wins
+    // even when that document fails validation.
+    for (const doc of snapshot.docs) {
+      const data = doc.data();
+      if (!isRecord(data)) continue;
+      const week = readNumber(data, 'week_number');
+      if (week === null || results.has(week)) continue;
+      results.set(week, this.parseEntity(doc.id, data));
+    }
+    return results;
   }
 
   async findNextPending(

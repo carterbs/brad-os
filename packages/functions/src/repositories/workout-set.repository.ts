@@ -1,4 +1,9 @@
-import type { Firestore } from 'firebase-admin/firestore';
+import {
+  GrpcStatus,
+  type Firestore,
+  type QueryDocumentSnapshot,
+  type Timestamp,
+} from 'firebase-admin/firestore';
 import type {
   WorkoutSet,
   CreateWorkoutSetDTO,
@@ -71,6 +76,16 @@ type CompletedSetWithValues = Omit<WorkoutSet, 'actual_reps' | 'actual_weight'> 
   actual_reps: number;
   actual_weight: number;
 };
+
+const FIRESTORE_IN_LIMIT = 30;
+
+interface VersionedWorkoutSet {
+  set: WorkoutSet;
+  updateTime: Timestamp;
+}
+
+// A caller-provided document path can differ from the snapshot's leaf ID.
+type LocatedWorkoutSet = VersionedWorkoutSet & { path: string };
 
 export class WorkoutSetRepository extends BaseRepository<
   WorkoutSet,
@@ -224,41 +239,127 @@ export class WorkoutSetRepository extends BaseRepository<
     });
   }
 
+  async findVersionedById(path: string): Promise<LocatedWorkoutSet | null> {
+    return this.withFirestoreSpan('read', async () => {
+      const doc = await this.collection.doc(path).get();
+      if (!doc.exists || doc.updateTime === undefined) return null;
+      const set = this.docToEntity(doc);
+      return set === null ? null : { set, path, updateTime: doc.updateTime };
+    });
+  }
+
   async findByWorkoutId(workoutId: string): Promise<WorkoutSet[]> {
+    const rows = await this.findVersionedByWorkoutId(workoutId);
+    return rows.map(({ set }) => set);
+  }
+
+  async findVersionedByWorkoutId(workoutId: string): Promise<VersionedWorkoutSet[]> {
     const snapshot = await this.collection
       .where('workout_id', '==', workoutId)
       .orderBy('exercise_id')
       .orderBy('set_number')
       .get();
-    return snapshot.docs
-      .map((doc) => {
-        const data = doc.data();
-        if (!isRecord(data)) {
-          return null;
+    return this.parseVersionedSets(snapshot.docs);
+  }
+
+  async findByWorkoutIds(ids: readonly string[]): Promise<Map<string, WorkoutSet[]>> {
+    const workoutIds = [...new Set(ids)];
+    const grouped = new Map<string, WorkoutSet[]>(workoutIds.map((id) => [id, []]));
+    const queries: Promise<void>[] = [];
+    for (let i = 0; i < workoutIds.length; i += FIRESTORE_IN_LIMIT) {
+      const chunk = workoutIds.slice(i, i + FIRESTORE_IN_LIMIT);
+      queries.push(this.withFirestoreSpan('read', async () => {
+        // Each workout belongs to exactly one chunk, so Firestore's set order is preserved.
+        const snapshot = await this.collection
+          .where('workout_id', 'in', chunk)
+          .orderBy('exercise_id')
+          .orderBy('set_number')
+          .get();
+        for (const doc of snapshot.docs) {
+          const set = this.docToEntity(doc);
+          if (set !== null) grouped.get(set.workout_id)?.push(set);
         }
-        return this.parseEntity(doc.id, data);
-      })
-      .filter((set): set is WorkoutSet => set !== null);
+      }));
+    }
+    await Promise.all(queries);
+    return grouped;
   }
 
   async findByWorkoutAndExercise(
     workoutId: string,
     exerciseId: string
   ): Promise<WorkoutSet[]> {
+    const rows = await this.findVersionedByWorkoutAndExercise(workoutId, exerciseId);
+    return rows.map(({ set }) => set);
+  }
+
+  async findVersionedByWorkoutAndExercise(
+    workoutId: string,
+    exerciseId: string
+  ): Promise<VersionedWorkoutSet[]> {
     const snapshot = await this.collection
       .where('workout_id', '==', workoutId)
       .where('exercise_id', '==', exerciseId)
       .orderBy('set_number')
       .get();
-    return snapshot.docs
-      .map((doc) => {
-        const data = doc.data();
-        if (!isRecord(data)) {
-          return null;
+    return this.parseVersionedSets(snapshot.docs);
+  }
+
+  private parseVersionedSets(docs: readonly QueryDocumentSnapshot[]): VersionedWorkoutSet[] {
+    const rows: VersionedWorkoutSet[] = [];
+    for (const doc of docs) {
+      const set = this.docToEntity(doc);
+      if (set !== null) rows.push({ set, updateTime: doc.updateTime });
+    }
+    return rows;
+  }
+
+  private isStaleVersion(error: unknown): boolean {
+    return isRecord(error) &&
+      (error['code'] === GrpcStatus.FAILED_PRECONDITION || error['code'] === GrpcStatus.NOT_FOUND);
+  }
+
+  /** For callers that already validated the set and do not return the updated entity. */
+  async updateKnownSet({ set, updateTime }: VersionedWorkoutSet, data: UpdateWorkoutSetDTO): Promise<void> {
+    await this.applyKnownUpdate(set.id, updateTime, data, false);
+  }
+
+  async updateKnownSetAndRead(row: LocatedWorkoutSet, data: UpdateWorkoutSetDTO): Promise<WorkoutSet | null> {
+    return this.applyKnownUpdate(row.path, row.updateTime, data, true);
+  }
+
+  private async applyKnownUpdate(
+    path: string,
+    updateTime: Timestamp,
+    data: UpdateWorkoutSetDTO,
+    readBack: boolean
+  ): Promise<WorkoutSet | null> {
+    return this.withFirestoreSpan('update', async () => {
+      const updates = this.buildUpdatePayload(data);
+      if (Object.keys(updates).length > 0) {
+        try {
+          await this.collection.doc(path).update(updates, { lastUpdateTime: updateTime });
+        } catch (error) {
+          if (!this.isStaleVersion(error)) throw error;
+          // A concurrent change invalidated the snapshot. Re-read and validate as usual.
+          return this.update(path, data);
         }
-        return this.parseEntity(doc.id, data);
-      })
-      .filter((set): set is WorkoutSet => set !== null);
+      }
+      return readBack ? this.findById(path) : null;
+    });
+  }
+
+  async deleteKnownSet({ set, updateTime }: VersionedWorkoutSet): Promise<boolean> {
+    return this.withFirestoreSpan('delete', async () => {
+      try {
+        await this.collection.doc(set.id).delete({ lastUpdateTime: updateTime });
+        return true;
+      } catch (error) {
+        if (!this.isStaleVersion(error)) throw error;
+        // A concurrent change invalidated the query snapshot. Re-read and validate as usual.
+        return this.delete(set.id);
+      }
+    });
   }
 
   async findByStatus(status: WorkoutSetStatus): Promise<WorkoutSet[]> {
@@ -291,6 +392,25 @@ export class WorkoutSetRepository extends BaseRepository<
       .filter((set): set is WorkoutSet => set !== null);
   }
 
+  private async readWorkoutFields(
+    workoutIds: string[],
+    fieldMask: string[]
+  ): Promise<Map<string, Record<string, unknown>>> {
+    const workouts = new Map<string, Record<string, unknown>>();
+    if (workoutIds.length === 0) return workouts;
+
+    const collection = this.db.collection(getCollectionName('workouts'));
+    const refs = workoutIds.map((id) => collection.doc(id));
+    const docs = await this.withFirestoreSpan('read', () => this.db.getAll(...refs, { fieldMask }));
+    // The SDK returns snapshots in input order, including missing documents.
+    for (const [index, doc] of docs.entries()) {
+      const id = workoutIds[index];
+      const data = doc.data();
+      if (id !== undefined && doc.exists && isRecord(data)) workouts.set(id, data);
+    }
+    return workouts;
+  }
+
   async findPreviousLoggedSessionByExerciseId(
     exerciseId: string,
     excludedWorkoutId: string
@@ -318,51 +438,44 @@ export class WorkoutSetRepository extends BaseRepository<
       sets.some((set) => this.hasLoggedWorkingSet(set))
     );
 
-    const workoutsCollection = this.db.collection(getCollectionName('workouts'));
-    const candidates = await Promise.all(
-      qualifyingWorkouts.map(async ([workoutId, sets]): Promise<PreviousExerciseSession | null> => {
-        const workoutDoc = await workoutsCollection.doc(workoutId).get();
-        if (!workoutDoc.exists) {
-          return null;
-        }
-        const data = workoutDoc.data();
-        if (!isRecord(data)) {
-          return null;
-        }
-        const scheduledDate = readString(data, 'scheduled_date');
-        if (scheduledDate === null) {
-          return null;
-        }
-
-        return {
-          exercise_id: exerciseId,
-          workout_id: workoutId,
-          completed_at: readString(data, 'completed_at'),
-          started_at: readString(data, 'started_at'),
-          scheduled_date: scheduledDate,
-          sets: [...sets]
-            .sort((left, right) => left.set_number - right.set_number)
-            .map((set) => {
-              const hasRecordedValues = this.hasLoggedWorkingSet(set);
-              return {
-                set_number: set.set_number,
-                status: set.status,
-                actual_weight: hasRecordedValues ? set.actual_weight : null,
-                actual_reps: hasRecordedValues ? set.actual_reps : null,
-              };
-            }),
-        };
-      })
+    const workouts = await this.readWorkoutFields(
+      qualifyingWorkouts.map(([id]) => id),
+      ['scheduled_date', 'completed_at', 'started_at']
     );
-
-    return candidates
-      .filter((session): session is PreviousExerciseSession => session !== null)
-      .sort((left, right) => {
-        const leftDate = left.completed_at ?? left.started_at ?? left.scheduled_date;
-        const rightDate = right.completed_at ?? right.started_at ?? right.scheduled_date;
-        const dateOrder = rightDate.localeCompare(leftDate);
-        return dateOrder !== 0 ? dateOrder : right.workout_id.localeCompare(left.workout_id);
-      })[0] ?? null;
+    let latest: Omit<PreviousExerciseSession, 'sets'> | null = null;
+    for (const [workoutId, data] of workouts) {
+      const scheduledDate = readString(data, 'scheduled_date');
+      if (scheduledDate === null) continue;
+      const completedAt = readString(data, 'completed_at');
+      const startedAt = readString(data, 'started_at');
+      if (latest !== null) {
+        const dateOrder = (completedAt ?? startedAt ?? scheduledDate).localeCompare(
+          latest.completed_at ?? latest.started_at ?? latest.scheduled_date
+        );
+        if (dateOrder < 0 || (dateOrder === 0 && workoutId.localeCompare(latest.workout_id) <= 0)) continue;
+      }
+      latest = {
+        exercise_id: exerciseId,
+        workout_id: workoutId,
+        completed_at: completedAt,
+        started_at: startedAt,
+        scheduled_date: scheduledDate,
+      };
+    }
+    if (latest === null) return null;
+    const sets = setsByWorkout.get(latest.workout_id) ?? [];
+    return {
+      ...latest,
+      sets: sets.sort((left, right) => left.set_number - right.set_number).map((set) => {
+        const recorded = this.hasLoggedWorkingSet(set);
+        return {
+          set_number: set.set_number,
+          status: set.status,
+          actual_weight: recorded ? set.actual_weight : null,
+          actual_reps: recorded ? set.actual_reps : null,
+        };
+      }),
+    };
   }
 
   async findCompletedByExerciseId(exerciseId: string): Promise<CompletedSetRow[]> {
@@ -401,11 +514,11 @@ export class WorkoutSetRepository extends BaseRepository<
       return [];
     }
 
-    const workoutIds = new Set<string>(
-      setResults.map((set) => set.workout_id)
+    const workouts = await this.readWorkoutFields(
+      [...new Set(setResults.map((set) => set.workout_id))],
+      ['scheduled_date', 'completed_at', 'week_number', 'mesocycle_id', 'status']
     );
 
-    const workoutsCollection = this.db.collection(getCollectionName('workouts'));
     const workoutMap = new Map<
       string,
       {
@@ -416,16 +529,7 @@ export class WorkoutSetRepository extends BaseRepository<
       }
     >();
 
-    for (const workoutId of workoutIds) {
-      const workoutDoc = await workoutsCollection.doc(workoutId).get();
-      if (!workoutDoc.exists) {
-        continue;
-      }
-
-      const data = workoutDoc.data();
-      if (!isRecord(data)) {
-        continue;
-      }
+    for (const [workoutId, data] of workouts) {
       const workoutSummary = this.parseCompletedWorkoutSummary(data);
       if (workoutSummary !== null) {
         workoutMap.set(workoutId, workoutSummary);

@@ -17,6 +17,7 @@ const {
   mockQueryChain,
 } = firestoreMocks;
 const mockTransactionGet = vi.fn();
+const mockTransactionGetAll = vi.fn();
 const mockTransactionSet = vi.fn();
 const mockTransactionDelete = vi.fn();
 const mockGet = mockQueryChain.get;
@@ -41,6 +42,7 @@ vi.mock('firebase-functions/logger', () => ({
 import {
   getCyclingActivities,
   getCyclingActivityById,
+  getCyclingActivityWithStreams,
   getCyclingActivityByStravaId,
   createCyclingActivity,
   deleteCyclingActivity,
@@ -136,6 +138,7 @@ describe('Firestore Cycling Service', () => {
   beforeEach(() => {
     const transaction = {
       get: mockTransactionGet,
+      getAll: mockTransactionGetAll,
       set: mockTransactionSet,
       delete: mockTransactionDelete,
     } as unknown as Transaction;
@@ -144,6 +147,7 @@ describe('Firestore Cycling Service', () => {
         operation(transaction)
     ) as unknown as Firestore['runTransaction'];
     mockTransactionGet.mockReset();
+    mockTransactionGetAll.mockReset();
     mockTransactionGet.mockResolvedValue({
       exists: false,
       empty: true,
@@ -306,12 +310,10 @@ describe('Firestore Cycling Service', () => {
 
   describe('deleteCyclingActivity', () => {
     it('deletes activity, streams and import identity indexes', async () => {
-      mockTransactionGet
-        .mockResolvedValueOnce({ exists: true })
-        .mockResolvedValueOnce({ exists: true })
-        .mockResolvedValueOnce({
-          docs: [{ id: 'source-index', ref: { id: 'source-index' } }],
-        });
+      mockTransactionGetAll.mockResolvedValueOnce([{ exists: true }, { exists: true }]);
+      mockTransactionGet.mockResolvedValueOnce({
+        docs: [{ id: 'source-index', ref: { id: 'source-index' } }],
+      });
 
       const result = await deleteCyclingActivity('test-user', 'act-1');
 
@@ -320,12 +322,42 @@ describe('Firestore Cycling Service', () => {
     });
 
     it('returns false when not found', async () => {
-      mockTransactionGet.mockResolvedValueOnce({ exists: false });
+      mockTransactionGetAll.mockResolvedValueOnce([{ exists: false }, { exists: false }]);
 
       const result = await deleteCyclingActivity('test-user', 'nonexistent');
 
       expect(result).toBe(false);
       expect(mockTransactionDelete).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('getCyclingActivityWithStreams', () => {
+    it('reads the scoped activity and stream together and validates both documents', async () => {
+      const activity = { id: 'act-1', exists: true, data: () => sampleActivity };
+      const stream = {
+        activityId: 'act-1', stravaActivityId: 12345, sampleCount: 2,
+        watts: [100, 200], createdAt: sampleActivity.createdAt,
+      };
+      const valid = { exists: true, data: () => stream };
+      const malformed = { exists: true, data: () => ({}) };
+      const getAll = vi.fn()
+        .mockResolvedValueOnce([activity, valid])
+        .mockResolvedValueOnce([activity, malformed])
+        .mockResolvedValueOnce([malformed, valid])
+        .mockResolvedValueOnce([{ exists: false }, valid]);
+      Object.assign(mockDb, { getAll });
+
+      const result = await getCyclingActivityWithStreams('test-user', 'act-1');
+      expect(result?.activity.id).toBe('act-1');
+      expect(result?.streams).toEqual(stream);
+      expect(getAll).toHaveBeenCalledTimes(1);
+      expect(getAll).toHaveBeenCalledWith(mockDocRef, mockDocRef);
+      expect(mockUsersCollection.doc).toHaveBeenCalledWith('test-user');
+      expect(mockDocRef.collection).toHaveBeenCalledWith('streams');
+      expect(mockDocRef.get).not.toHaveBeenCalled();
+      expect((await getCyclingActivityWithStreams('test-user', 'act-1'))?.streams).toBeNull();
+      expect(await getCyclingActivityWithStreams('test-user', 'act-1')).toBeNull();
+      expect(await getCyclingActivityWithStreams('test-user', 'act-1')).toBeNull();
     });
   });
 

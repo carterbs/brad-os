@@ -139,11 +139,33 @@ export class MealRepository extends BaseRepository<
       return null;
     }
 
+    await this.writeLastPlanned(id, timestamp);
+    return this.findById(id);
+  }
+
+  async updateLastPlannedForMeals(updates: ReadonlyMap<string, string | null>): Promise<void> {
+    const entries = [...updates];
+    let existing: Map<string, Meal>;
+    try {
+      existing = await this.readByIds([...updates.keys()], 'path');
+    } catch {
+      // A single invalid reference must not prevent valid meals from updating.
+      // Fall back only before any writes have started.
+      await Promise.all(entries.map(([id, timestamp]) => this.updateLastPlanned(id, timestamp)));
+      return;
+    }
+
+    // Reconciliation consumes no meal data after the writes. Keep each update
+    // independent so one failure doesn't roll back the other meals.
+    await Promise.all(entries
+      .filter(([id]) => existing.has(id))
+      .map(([id, timestamp]) => this.writeLastPlanned(id, timestamp)));
+  }
+
+  private async writeLastPlanned(id: string, timestamp: string | null): Promise<void> {
     await this.collection.doc(id).update({
       last_planned: timestamp,
       updated_at: this.updateTimestamp(),
     });
-
-    return this.findById(id);
   }
 }

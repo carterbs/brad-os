@@ -283,7 +283,7 @@ export class PlanModificationService {
     let affectedWorkoutCount = 0;
 
     for (const workout of matchingWorkouts) {
-      const existingSets = await this.repos.workoutSet.findByWorkoutAndExercise(
+      const existingSets = await this.repos.workoutSet.findVersionedByWorkoutAndExercise(
         workout.id,
         exerciseId
       );
@@ -291,8 +291,8 @@ export class PlanModificationService {
       if (existingSets.length === 0) continue;
 
       // Get the current base values from the first pending set
-      const pendingSets = existingSets.filter((s) => s.status === 'pending');
-      const firstPendingSet = pendingSets[0];
+      const pendingSets = existingSets.filter(({ set }) => set.status === 'pending');
+      const firstPendingSet = pendingSets[0]?.set;
       if (firstPendingSet === undefined) continue;
 
       // Calculate base values for progression
@@ -338,11 +338,11 @@ export class PlanModificationService {
         } else if (newSetCount < currentSetCount) {
           // Remove sets from the end (only pending ones)
           const setsToRemove = pendingSets
-            .filter((s) => s.set_number > newSetCount)
-            .sort((a, b) => b.set_number - a.set_number);
+            .filter(({ set }) => set.set_number > newSetCount)
+            .sort((a, b) => b.set.set_number - a.set.set_number);
 
-          for (const set of setsToRemove) {
-            await this.repos.workoutSet.delete(set.id);
+          for (const row of setsToRemove) {
+            await this.repos.workoutSet.deleteKnownSet(row);
             modifiedSetsCount++;
           }
         }
@@ -351,14 +351,13 @@ export class PlanModificationService {
       // Update target values for remaining pending sets when reps or weight change
       if (changes.reps !== undefined || changes.weight !== undefined) {
         const updatedPendingSets = (await this.repos.workoutSet
-          .findByWorkoutAndExercise(workout.id, exerciseId))
-          .filter((s) => s.status === 'pending');
+          .findVersionedByWorkoutAndExercise(workout.id, exerciseId))
+          .filter(({ set }) => set.status === 'pending');
 
-        for (const set of updatedPendingSets) {
-          // Delete old set and create new one with updated targets
-          // This is a workaround since our update doesn't support target_reps/target_weight
-          const setNumber = set.set_number;
-          await this.repos.workoutSet.delete(set.id);
+        for (const row of updatedPendingSets) {
+          // Preserve the existing delete-then-create sequence and generated IDs.
+          const setNumber = row.set.set_number;
+          await this.repos.workoutSet.deleteKnownSet(row);
           await this.repos.workoutSet.create({
             workout_id: workout.id,
             exercise_id: exerciseId,
@@ -531,17 +530,18 @@ export class PlanModificationService {
 
           // Update targets for remaining pending sets
           const updatedPendingSets = (await this.repos.workoutSet
-            .findByWorkoutAndExercise(workout.id, exercise.id))
-            .filter((s) => s.status === 'pending');
+            .findVersionedByWorkoutAndExercise(workout.id, exercise.id))
+            .filter(({ set }) => set.status === 'pending');
 
-          for (const set of updatedPendingSets) {
+          for (const row of updatedPendingSets) {
+            const { set } = row;
             if (
               set.target_reps !== targets.targetReps ||
               set.target_weight !== targets.targetWeight
             ) {
               // Delete and recreate to update targets
               const setNumber = set.set_number;
-              await this.repos.workoutSet.delete(set.id);
+              await this.repos.workoutSet.deleteKnownSet(row);
               await this.repos.workoutSet.create({
                 workout_id: workout.id,
                 exercise_id: exercise.id,

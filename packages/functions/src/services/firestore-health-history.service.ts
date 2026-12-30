@@ -155,8 +155,11 @@ function toStatus(
 export async function getHealthHistoryStatus(
   uid: string
 ): Promise<HealthSyncStatusResponse> {
-  const snapshot = await getStateDoc(uid).get();
-  return toStatus(snapshot.exists ? readState(snapshot.data()) : null);
+  // Keep request receipts and writer metadata out of read-only status polls.
+  const [snapshot] = await getDb().getAll(getStateDoc(uid), {
+    fieldMask: ['generation', 'reportingTimeZone', 'enabled', 'deletionPending', 'disconnectedAt', 'groups'],
+  });
+  return toStatus(readState(snapshot?.data()));
 }
 
 export async function enrollHealthHistory(
@@ -513,10 +516,10 @@ async function listByDate(
     .get();
   const docs = snapshot.docs.slice(0, limit);
   const hasMore = snapshot.docs.length > limit;
-  const items = docs.map((doc) => ({
-    ...stripInternalFields(doc.data()),
-    date: readString(doc.data(), 'date') ?? doc.id,
-  }));
+  const items = docs.map((doc) => {
+    const data = doc.data();
+    return { ...stripInternalFields(data), date: readString(data, 'date') ?? doc.id };
+  });
   return {
     items,
     nextCursor: hasMore ? docs.at(-1)?.id ?? null : null,
@@ -773,7 +776,7 @@ async function deleteCollectionPage(
   collectionRef: FirebaseFirestore.CollectionReference,
   stateRef: DocumentReference,
   lease: DeletionLease
-): Promise<{ deleted: number; empty: boolean; fenced: boolean }> {
+): Promise<{ deleted: number; exhausted: boolean; fenced: boolean }> {
   const db = getDb();
   const pageSize = 400;
   return db.runTransaction(async (transaction) => {
@@ -784,16 +787,17 @@ async function deleteCollectionPage(
       state.deletionToken !== lease.token ||
       state.generation !== lease.generation
     ) {
-      return { deleted: 0, empty: false, fenced: false };
+      return { deleted: 0, exhausted: false, fenced: false };
     }
-    const snapshot = await transaction.get(collectionRef.limit(pageSize));
-    if (snapshot.empty) {
-      return { deleted: 0, empty: true, fenced: true };
-    }
+    // Only document references are needed, and the lease still fences each page.
+    const snapshot = await transaction.get(collectionRef.limit(pageSize).select());
     for (const doc of snapshot.docs) {
       transaction.delete(doc.ref);
     }
-    return { deleted: snapshot.docs.length, empty: false, fenced: true };
+    // Enrollment and uploads are fenced during deletion. A short page
+    // exhausts this collection without another transaction to prove it empty.
+    const deleted = snapshot.docs.length;
+    return { deleted, exhausted: deleted < pageSize, fenced: true };
   });
 }
 
@@ -853,7 +857,7 @@ export async function deleteHealthHistoryData(
           break outer;
         }
         deleted += page.deleted;
-        if (page.empty) break;
+        if (page.exhausted) break;
       }
     }
   } catch {
@@ -902,12 +906,14 @@ export async function getLegacyActivitiesForRange(
       .where('scheduled_date', '>=', startDate)
       .where('scheduled_date', '<=', endDate)
       .limit(500)
+      .select('status', 'scheduled_date', 'completed_at', 'plan_day_snapshot.name')
       .get(),
     userDoc
       .collection('cyclingActivities')
       .where('date', '>=', startDate)
       .where('date', '<=', `${endDate}\uffff`)
       .limit(500)
+      .select('date', 'durationMinutes', 'distanceMeters', 'sourceIdentities', 'name', 'type', 'stravaId')
       .get(),
   ]);
 

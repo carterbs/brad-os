@@ -14,6 +14,14 @@ import {
 
 type Lift = PlanDayDefinition['exercises'][number];
 type Row = QueryDocumentSnapshot;
+const FIRESTORE_IN_LIMIT = 30;
+
+// A later invalid path must not mask an earlier missing exercise. For unusual
+// IDs leave validation and lookup to Firestore, in the original plan order.
+export function canBatchExerciseId(id: string): boolean {
+  return /^[a-zA-Z0-9_-]{1,1500}$/.test(id) && !/^__.*__$/.test(id);
+}
+
 interface Session {
   blockId: string;
   durationWeeks: number;
@@ -124,25 +132,6 @@ async function upcomingSessions(
         )
       : String(row?.get('scheduled_date'));
     if (date < today) continue;
-    const sets = row
-      ? (
-          await tx.get(
-            db
-              .collection(getCollectionName('workout_sets'))
-              .where('workout_id', '==', row.id)
-          )
-        ).docs
-      : [];
-    if (
-      sets.some(
-        (set) =>
-          set.get('status') !== 'pending' ||
-          set.get('actual_reps') != null ||
-          set.get('actual_weight') != null
-      )
-    ) {
-      throw new ConflictError('A pending session already contains logged sets');
-    }
     sessions.push({
       durationWeeks,
       blockId: block.id,
@@ -150,8 +139,28 @@ async function upcomingSessions(
       existing: !!row,
       week,
       date,
-      sets,
+      sets: [],
     });
+  }
+
+  // Keep raw rows in this transaction. Malformed or logged sets must still block edits.
+  const existing = new Map(sessions.filter((s) => s.existing).map((s) => [s.ref.id, s]));
+  const ids = [...existing.keys()];
+  for (let i = 0; i < ids.length; i += FIRESTORE_IN_LIMIT) {
+    const sets = await tx.get(
+      db.collection(getCollectionName('workout_sets'))
+        .where('workout_id', 'in', ids.slice(i, i + FIRESTORE_IN_LIMIT))
+    );
+    for (const set of sets.docs) {
+      if (
+        set.get('status') !== 'pending' ||
+        set.get('actual_reps') != null ||
+        set.get('actual_weight') != null
+      ) {
+        throw new ConflictError('A pending session already contains logged sets');
+      }
+      existing.get(String(set.get('workout_id')))?.sets.push(set);
+    }
   }
   return sessions;
 }
@@ -183,13 +192,17 @@ export async function savePlanDay(
     );
     const lifts = definition?.exercises ?? [];
     const increments = new Map<string, number>();
-    for (const lift of lifts) {
-      const exercise = await tx.get(
-        db.collection(getCollectionName('exercises')).doc(lift.exercise_id)
-      );
-      if (!exercise.exists)
-        throw new NotFoundError('Exercise', lift.exercise_id);
-      increments.set(exercise.id, Number(exercise.get('weight_increment')));
+    if (lifts.length > 0) {
+      const collection = db.collection(getCollectionName('exercises'));
+      const batched = lifts.every((lift) => canBatchExerciseId(lift.exercise_id))
+        ? await tx.getAll(...lifts.map((lift) => collection.doc(lift.exercise_id)))
+        : null;
+      // getAll returns snapshots in request order, including missing documents.
+      for (const [index, lift] of lifts.entries()) {
+        const exercise = batched?.[index] ?? await tx.get(collection.doc(lift.exercise_id));
+        if (!exercise.exists) throw new NotFoundError('Exercise', lift.exercise_id);
+        increments.set(exercise.id, Number(exercise.get('weight_increment')));
+      }
     }
     const sessions = await upcomingSessions(
       db,

@@ -540,6 +540,31 @@ describe('firestore-recovery.service', () => {
     });
   });
 
+  it.each([
+    ['HRV', getHRVHistory],
+    ['RHR', getRHRHistory],
+    ['sleep', getSleepHistory],
+  ] as const)(
+    '%s limits latest reads but preserves every row for an explicit one-day range',
+    async (_name, getHistory) => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(new Date('2026-02-09T12:00:00Z'));
+        mockGet.mockResolvedValueOnce(queryResult([])).mockResolvedValueOnce(queryResult([]));
+
+        await getHistory(userId, 1);
+        expect(mockLimit).not.toHaveBeenCalled();
+        await getHistory(userId, 'latest');
+        expect(mockLimit).toHaveBeenCalledWith(1);
+        expect(mockWhere).toHaveBeenNthCalledWith(1, 'date', '>=', '2026-02-08');
+        expect(mockWhere).toHaveBeenNthCalledWith(2, 'date', '>=', '2026-02-08');
+        expect(mockOrderBy).toHaveBeenLastCalledWith('date', 'desc');
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   describe('getHRVHistory', () => {
     it('returns HRV entries filtered by date cutoff', async () => {
       mockGet.mockResolvedValueOnce(

@@ -328,6 +328,15 @@ export class MealPlanSessionRepository extends BaseRepository<
       .filter((session): session is MealPlanSession => session !== null);
   }
 
+  async findFinalizedForRecency(): Promise<MealPlanSession[]> {
+    // Recency compares updated_at itself, so this needs only a single-field index.
+    // Full parsing still excludes missing created_at and malformed snapshots/history.
+    const snapshot = await this.collection.where('is_finalized', '==', true).get();
+    return snapshot.docs
+      .map((doc) => this.docToEntity(doc))
+      .filter((session): session is MealPlanSession => session !== null);
+  }
+
   async findLatest(): Promise<MealPlanSession | null> {
     const snapshot = await this.collection
       .orderBy('created_at', 'desc')
@@ -460,7 +469,7 @@ export class MealPlanSessionRepository extends BaseRepository<
       const mealRefs = mealIds.map((id) => meals.doc(id));
       // Firestore requires every read before the first write. Including the meal
       // documents also makes concurrent recency changes retry this whole commit.
-      const mealSnapshots = await Promise.all(mealRefs.map((ref) => transaction.get(ref)));
+      const mealSnapshots = mealRefs.length === 0 ? [] : await transaction.getAll(...mealRefs);
       const updatedAt = this.updateTimestamp();
       transaction.update(docRef, { is_finalized: true, updated_at: updatedAt });
       mealSnapshots.forEach((meal, index) => {

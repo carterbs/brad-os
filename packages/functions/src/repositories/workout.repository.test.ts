@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { planDaySnapshotSchema } from '../schemas/workout.schema.js';
+import { workoutOfflineStateSchema } from '../schemas/workout-offline.schema.js';
 import type { Firestore, CollectionReference, DocumentReference } from 'firebase-admin/firestore';
 import {
   createMockDoc,
@@ -68,6 +70,31 @@ describe('WorkoutRepository', () => {
   });
 
   describe('findById', () => {
+    it('skips validation for absent optional records but still rejects malformed records', async () => {
+      const repository = new WorkoutRepository(mockDb as Firestore);
+      const workout = {
+        mesocycle_id: 'meso-1', plan_day_id: 'day-1', week_number: 1,
+        scheduled_date: '2024-01-15', status: 'pending',
+      };
+      (mockDocRef.get as ReturnType<typeof vi.fn>)
+        .mockResolvedValueOnce(createMockDoc('w', workout))
+        .mockResolvedValueOnce(createMockDoc('w', { ...workout, offline: {}, plan_day_snapshot: {} }));
+      const snapshot = vi.spyOn(planDaySnapshotSchema, 'safeParse');
+      const offline = vi.spyOn(workoutOfflineStateSchema, 'safeParse');
+      try {
+        const legacy = await repository.findById('w');
+        expect(legacy).toMatchObject(workout);
+        expect(snapshot).not.toHaveBeenCalled();
+        expect(offline).not.toHaveBeenCalled();
+        expect(await repository.findById('w')).toStrictEqual(legacy);
+        expect(snapshot).toHaveBeenCalledTimes(1);
+        expect(offline).toHaveBeenCalledTimes(1);
+      } finally {
+        snapshot.mockRestore();
+        offline.mockRestore();
+      }
+    });
+
     it('should return workout when found', async () => {
       const repository = new WorkoutRepository(mockDb as Firestore);
       const workoutData = {
@@ -190,6 +217,37 @@ describe('WorkoutRepository', () => {
     });
   });
 
+  describe('findOutstanding', () => {
+    it('uses one inclusive range query for pending and active workouts and skips malformed rows', async () => {
+      const repository = new WorkoutRepository(mockDb as Firestore);
+      const data = { mesocycle_id: 'm', plan_day_id: 'day', week_number: 1 };
+      const query = createMockQuery(createMockQuerySnapshot([
+        { id: 'a', data: { ...data, scheduled_date: '2026-12-24', status: 'in_progress' } },
+        { id: 'b', data: { ...data, scheduled_date: '2026-12-25', status: 'pending' } },
+        { id: 'invalid', data: { scheduled_date: '2026-12-25', status: 'pending' } },
+      ]));
+      (mockCollection.where as ReturnType<typeof vi.fn>).mockReturnValue(query);
+
+      const result = await repository.findOutstanding({ startDate: '2026-12-24', endDate: '2026-12-25' });
+
+      expect(mockCollection.where).toHaveBeenCalledWith('status', 'in', ['pending', 'in_progress']);
+      expect(query.where).toHaveBeenCalledWith('scheduled_date', '>=', '2026-12-24');
+      expect(query.where).toHaveBeenCalledWith('scheduled_date', '<=', '2026-12-25');
+      expect(query.get).toHaveBeenCalledTimes(1);
+      expect(result.map((workout) => workout.id)).toEqual(['a', 'b']);
+    });
+
+    it('keeps all scheduled dates for vacation previews', async () => {
+      const repository = new WorkoutRepository(mockDb as Firestore);
+      const query = createMockQuery(createMockQuerySnapshot([]));
+      (mockCollection.where as ReturnType<typeof vi.fn>).mockReturnValue(query);
+
+      expect(await repository.findOutstanding()).toEqual([]);
+      expect(query.where).not.toHaveBeenCalled();
+      expect(query.orderBy).toHaveBeenCalledWith('scheduled_date');
+    });
+  });
+
   describe('findByDate', () => {
     it('should return workouts for specific date', async () => {
       const repository = new WorkoutRepository(mockDb as Firestore);
@@ -239,6 +297,38 @@ describe('WorkoutRepository', () => {
       const result = await repository.findPreviousWeekWorkout('meso-1', 'pd-1', 3);
 
       expect(result).toBeNull();
+    });
+  });
+
+  describe('findFirstForWeeks', () => {
+    it('queries only requested weeks and uses the first matching document even if malformed', async () => {
+      const repository = new WorkoutRepository(mockDb as Firestore);
+      const data = {
+        mesocycle_id: 'meso-1', plan_day_id: 'pd-1', scheduled_date: '2024-01-15', status: 'completed',
+      };
+      const query = createMockQuery(createMockQuerySnapshot([
+        { id: 'w-a', data: { ...data, week_number: 2, status: 'invalid' } },
+        { id: 'w-b', data: { ...data, week_number: 2 } },
+        { id: 'w-c', data: { ...data, week_number: 1 } },
+        { id: 'w-d', data: { ...data, week_number: 1 } },
+      ]));
+      (mockCollection.where as ReturnType<typeof vi.fn>).mockReturnValue(query);
+
+      const result = await repository.findFirstForWeeks('meso-1', 'pd-1', [3, 2, 1]);
+
+      expect(mockCollection.where).toHaveBeenCalledWith('mesocycle_id', '==', 'meso-1');
+      expect(query.where).toHaveBeenCalledWith('plan_day_id', '==', 'pd-1');
+      expect(query.where).toHaveBeenCalledWith('week_number', 'in', [3, 2, 1]);
+      expect(query.get).toHaveBeenCalledTimes(1);
+      expect(result.has(3)).toBe(false);
+      expect(result.get(2)).toBeNull();
+      expect(result.get(1)?.id).toBe('w-c');
+    });
+
+    it('does not query an empty history window', async () => {
+      const repository = new WorkoutRepository(mockDb as Firestore);
+      await expect(repository.findFirstForWeeks('meso-1', 'pd-1', [])).resolves.toEqual(new Map());
+      expect(mockCollection.where).not.toHaveBeenCalled();
     });
   });
 

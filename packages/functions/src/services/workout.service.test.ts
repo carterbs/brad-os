@@ -170,11 +170,14 @@ describe('WorkoutService', () => {
       mockPlanDayRepo.findById.mockResolvedValue(mockPlanDay);
       mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([mockPlanDayExercise]);
       mockExerciseRepo.findByIds.mockResolvedValue(new Map([[mockExercise.id, mockExercise]]));
-      mockWorkoutRepo.findPreviousWeekWorkout
-        .mockResolvedValueOnce(createWorkout({ id: 'week-4', week_number: 4, status: 'completed' }))
-        .mockResolvedValueOnce(createWorkout({ id: 'week-3', week_number: 3, status: 'completed' }))
-        .mockResolvedValueOnce(createWorkout({ id: 'week-2', week_number: 2, status: 'completed' }))
-        .mockResolvedValueOnce(createWorkout({ id: 'week-1', week_number: 1, status: 'skipped' }));
+      mockWorkoutRepo.findPreviousWeekWorkout.mockResolvedValue(
+        createWorkout({ id: 'week-4', week_number: 4, status: 'completed' })
+      );
+      mockWorkoutRepo.findFirstForWeeks.mockResolvedValue(new Map([
+        [1, createWorkout({ id: 'week-1', week_number: 1, status: 'skipped' })],
+        [2, createWorkout({ id: 'week-2', week_number: 2, status: 'completed' })],
+        [3, createWorkout({ id: 'week-3', week_number: 3, status: 'completed' })],
+      ]));
       const priorSet = createWorkoutSet({
         ...workoutSetDefaults,
         status: 'completed',
@@ -188,12 +191,14 @@ describe('WorkoutService', () => {
               createWorkoutSet(workoutSetDefaults),
               createWorkoutSet({ ...workoutSetDefaults, id: 'removed-set', exercise_id: 'removed-exercise' }),
             ];
-          case 'week-3':
-            return [{ ...priorSet, workout_id: id, actual_reps: 8 }];
           default:
             return [{ ...priorSet, workout_id: id }];
         }
       });
+      mockWorkoutSetRepo.findByWorkoutIds.mockResolvedValue(new Map([
+        ['week-2', [{ ...priorSet, workout_id: 'week-2' }]],
+        ['week-3', [{ ...priorSet, workout_id: 'week-3', actual_reps: 8 }]],
+      ]));
 
       const result = await service.getById('workout-1');
 
@@ -208,6 +213,66 @@ describe('WorkoutService', () => {
       expect(mockExerciseRepo.findByIds).toHaveBeenCalledTimes(1);
       expect(mockExerciseRepo.findByIds).toHaveBeenCalledWith(['exercise-1', 'removed-exercise']);
       expect(mockWorkoutSetRepo.findByWorkoutId).not.toHaveBeenCalledWith('week-1');
+      expect(mockWorkoutRepo.findPreviousWeekWorkout).toHaveBeenCalledTimes(1);
+      expect(mockWorkoutRepo.findFirstForWeeks).toHaveBeenCalledWith('meso-1', 'plan-day-1', [3, 2, 1]);
+      expect(mockWorkoutSetRepo.findByWorkoutIds).toHaveBeenCalledWith(['week-3', 'week-2']);
+    });
+
+    it.each([
+      { reps: 8, duration: 7, weight: 110, targetReps: 9 },
+      { reps: 7, duration: 5, weight: 92.5, targetReps: 8 },
+    ])('skips earlier history when last week met minimum reps or this week is deload ($duration weeks)', async ({
+      reps, duration, weight, targetReps,
+    }) => {
+      mockWorkoutRepo.findById.mockResolvedValue(
+        createWorkout({ ...workoutDefaults, week_number: 5, duration_weeks: duration })
+      );
+      mockPlanDayRepo.findById.mockResolvedValue(mockPlanDay);
+      mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([mockPlanDayExercise]);
+      mockExerciseRepo.findByIds.mockResolvedValue(new Map([[mockExercise.id, mockExercise]]));
+      mockWorkoutRepo.findPreviousWeekWorkout.mockResolvedValue(
+        createWorkout({ id: 'week-4', week_number: 4, status: 'completed' })
+      );
+      mockWorkoutSetRepo.findByWorkoutId
+        .mockResolvedValueOnce([createWorkoutSet(workoutSetDefaults)])
+        .mockResolvedValueOnce([createWorkoutSet({
+          ...workoutSetDefaults, workout_id: 'week-4', status: 'completed', actual_weight: 110, actual_reps: reps,
+        })]);
+
+      const result = await service.getById('workout-1');
+
+      expect(result?.exercises[0]?.sets[0]).toMatchObject({ target_weight: weight, target_reps: targetReps });
+      expect(mockWorkoutRepo.findPreviousWeekWorkout).toHaveBeenCalledTimes(1);
+      expect(mockWorkoutRepo.findFirstForWeeks).not.toHaveBeenCalled();
+      expect(mockWorkoutSetRepo.findByWorkoutIds).not.toHaveBeenCalled();
+    });
+
+    it('regresses after two consecutive misses even with a missing week in between', async () => {
+      mockWorkoutRepo.findById.mockResolvedValue(createWorkout({ ...workoutDefaults, week_number: 6 }));
+      mockPlanDayRepo.findById.mockResolvedValue(mockPlanDay);
+      mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([mockPlanDayExercise]);
+      mockExerciseRepo.findByIds.mockResolvedValue(new Map([[mockExercise.id, mockExercise]]));
+      mockWorkoutRepo.findPreviousWeekWorkout.mockResolvedValue(
+        createWorkout({ id: 'week-5', week_number: 5, status: 'completed' })
+      );
+      const failedSet = createWorkoutSet({
+        ...workoutSetDefaults, status: 'completed', actual_weight: 110, actual_reps: 7,
+      });
+      mockWorkoutSetRepo.findByWorkoutId
+        .mockResolvedValueOnce([createWorkoutSet(workoutSetDefaults)])
+        .mockResolvedValueOnce([{ ...failedSet, workout_id: 'week-5' }]);
+      mockWorkoutRepo.findFirstForWeeks.mockResolvedValue(new Map([
+        [3, createWorkout({ id: 'week-3', week_number: 3, status: 'completed' })],
+      ]));
+      mockWorkoutSetRepo.findByWorkoutIds.mockResolvedValue(new Map([
+        ['week-3', [{ ...failedSet, workout_id: 'week-3' }]],
+      ]));
+
+      const result = await service.getById('workout-1');
+
+      expect(result?.exercises[0]?.sets[0]).toMatchObject({ target_weight: 105, target_reps: 8 });
+      expect(mockWorkoutRepo.findFirstForWeeks).toHaveBeenCalledWith('meso-1', 'plan-day-1', [4, 3, 2, 1]);
+      expect(mockWorkoutSetRepo.findByWorkoutIds).toHaveBeenCalledWith(['week-3']);
     });
 
     it('should sort sets by set_number within each exercise', async () => {
@@ -372,13 +437,13 @@ describe('WorkoutService', () => {
       const pendingNext = createWorkout({ ...workoutDefaults, id: 'tomorrow', scheduled_date: '2026-12-25' });
       const outside = createWorkout({ ...workoutDefaults, id: 'later', scheduled_date: '2027-01-10' });
       const inProgress = createWorkout({ ...workoutDefaults, id: 'active', status: 'in_progress', scheduled_date: '2026-12-23' });
-      mockWorkoutRepo.findByStatus
-        .mockResolvedValueOnce([pendingNext, pendingToday, outside])
-        .mockResolvedValueOnce([inProgress]);
+      const activeToday = createWorkout({ ...inProgress, id: 'continuation', scheduled_date: '2026-12-24' });
+      mockWorkoutRepo.findOutstanding.mockResolvedValue([pendingNext, pendingToday, outside, inProgress, activeToday]);
 
       const result = await service.getScheduledWorkouts('2026-12-24', '2026-12-25');
 
-      expect(result.map(({ id }) => id)).toEqual(['today', 'tomorrow']);
+      expect(mockWorkoutRepo.findOutstanding).toHaveBeenCalledWith({ startDate: '2026-12-24', endDate: '2026-12-25' });
+      expect(result.map(({ id }) => id)).toEqual(['continuation', 'today', 'tomorrow']);
     });
 
     it('keeps paused pending candidates visible with explicit pause metadata', async () => {
@@ -395,9 +460,7 @@ describe('WorkoutService', () => {
           },
         ],
       };
-      mockWorkoutRepo.findByStatus
-        .mockResolvedValueOnce([paused])
-        .mockResolvedValueOnce([]);
+      mockWorkoutRepo.findOutstanding.mockResolvedValue([paused]);
 
       const result = await service.getScheduledWorkouts('2026-12-24', '2026-12-26');
 
@@ -417,6 +480,7 @@ describe('WorkoutService', () => {
       await expect(service.getScheduledWorkouts('2026-02-30', '2026-03-02')).rejects.toThrow(
         'Workout schedule dates must use an ordered YYYY-MM-DD range.'
       );
+      expect(mockWorkoutRepo.findOutstanding).not.toHaveBeenCalled();
       expect(mockWorkoutRepo.findByStatus).not.toHaveBeenCalled();
     });
   });
@@ -466,7 +530,7 @@ describe('WorkoutService', () => {
       });
 
       mockWorkoutRepo.findById.mockResolvedValue(workout);
-      mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue([]);
+      mockWorkoutSetRepo.findVersionedByWorkoutId.mockResolvedValue([]);
       mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([]);
       mockWorkoutRepo.startAtomically.mockResolvedValue(updatedWorkout);
 
@@ -489,7 +553,7 @@ describe('WorkoutService', () => {
       });
 
       mockWorkoutRepo.findById.mockResolvedValue(workout);
-      mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue([]);
+      mockWorkoutSetRepo.findVersionedByWorkoutId.mockResolvedValue([]);
       mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([]);
       mockWorkoutRepo.startAtomically.mockResolvedValue(updatedWorkout);
 
@@ -519,7 +583,7 @@ describe('WorkoutService', () => {
           actual_weight: 100,
         }),
       ];
-      const currentSets = [createWorkoutSet(workoutSetDefaults)];
+      const current = { set: createWorkoutSet(workoutSetDefaults), updateTime: 'v1' };
       const updatedWorkout = createWorkout({
         ...workoutDefaults,
         status: 'in_progress',
@@ -528,16 +592,17 @@ describe('WorkoutService', () => {
 
       mockWorkoutRepo.findById.mockResolvedValue(workout);
       mockWorkoutRepo.findPreviousWeekWorkout.mockResolvedValue(previousWorkout);
-      mockWorkoutSetRepo.findByWorkoutId
-        .mockResolvedValueOnce(previousSets)
-        .mockResolvedValueOnce(currentSets);
+      mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue(previousSets);
+      mockWorkoutSetRepo.findVersionedByWorkoutId.mockResolvedValue([current]);
       mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([mockPlanDayExercise]);
       mockExerciseRepo.findByIds.mockResolvedValue(new Map([[mockExercise.id, mockExercise]]));
       mockWorkoutRepo.startAtomically.mockResolvedValue(updatedWorkout);
-      mockWorkoutSetRepo.update.mockResolvedValue(currentSets[0]);
 
       await service.start('workout-1');
 
+      expect(mockWorkoutSetRepo.updateKnownSet).toHaveBeenCalledWith(current, {
+        target_weight: 100, target_reps: 9,
+      });
       expect(mockWorkoutRepo.startAtomically).toHaveBeenCalled();
     });
 
@@ -545,7 +610,7 @@ describe('WorkoutService', () => {
       const workout = createWorkout(workoutDefaults);
 
       mockWorkoutRepo.findById.mockResolvedValue(workout);
-      mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue([]);
+      mockWorkoutSetRepo.findVersionedByWorkoutId.mockResolvedValue([]);
       mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([]);
       mockWorkoutRepo.startAtomically.mockResolvedValue(null);
 
@@ -574,7 +639,7 @@ describe('WorkoutService', () => {
       });
       expect(mockWorkoutRepo.startAtomically).not.toHaveBeenCalled();
 
-      mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue([]);
+      mockWorkoutSetRepo.findVersionedByWorkoutId.mockResolvedValue([]);
       mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([]);
       mockWorkoutRepo.startAtomically.mockResolvedValue({
         ...pausedWorkout,
@@ -609,7 +674,7 @@ describe('WorkoutService', () => {
     it('rechecks the vacation revision inside the start transaction', async () => {
       const workout = createWorkout({ ...workoutDefaults, scheduled_date: '2026-12-24' });
       mockWorkoutRepo.findById.mockResolvedValue(workout);
-      mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue([]);
+      mockWorkoutSetRepo.findVersionedByWorkoutId.mockResolvedValue([]);
       mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([]);
       mockWorkoutRepo.startAtomically.mockImplementation(
         async (
@@ -760,7 +825,7 @@ describe('WorkoutService', () => {
       const skippedWorkout = createWorkout({ ...workoutDefaults, status: 'skipped' });
 
       mockWorkoutRepo.findById.mockResolvedValue(workout);
-      mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue([]);
+      mockWorkoutSetRepo.findVersionedByWorkoutId.mockResolvedValue([]);
       mockWorkoutRepo.update.mockResolvedValue(skippedWorkout);
 
       const result = await service.skip('workout-1');
@@ -774,7 +839,7 @@ describe('WorkoutService', () => {
       const skippedWorkout = createWorkout({ ...workoutDefaults, status: 'skipped' });
 
       mockWorkoutRepo.findById.mockResolvedValue(workout);
-      mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue([]);
+      mockWorkoutSetRepo.findVersionedByWorkoutId.mockResolvedValue([]);
       mockWorkoutRepo.update.mockResolvedValue(skippedWorkout);
 
       const result = await service.skip('workout-1');
@@ -791,15 +856,15 @@ describe('WorkoutService', () => {
       const skippedWorkout = createWorkout({ ...workoutDefaults, status: 'skipped' });
 
       mockWorkoutRepo.findById.mockResolvedValue(workout);
-      mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue(pendingSets);
-      mockWorkoutSetRepo.update.mockResolvedValue({});
+      const versions = pendingSets.map((set) => ({ set, updateTime: 'v1' }));
+      mockWorkoutSetRepo.findVersionedByWorkoutId.mockResolvedValue(versions);
       mockWorkoutRepo.update.mockResolvedValue(skippedWorkout);
 
       await service.skip('workout-1');
 
-      expect(mockWorkoutSetRepo.update).toHaveBeenCalledTimes(2);
-      expect(mockWorkoutSetRepo.update).toHaveBeenCalledWith('set-1', { status: 'skipped' });
-      expect(mockWorkoutSetRepo.update).toHaveBeenCalledWith('set-2', { status: 'skipped' });
+      expect(mockWorkoutSetRepo.updateKnownSet).toHaveBeenCalledTimes(2);
+      expect(mockWorkoutSetRepo.updateKnownSet).toHaveBeenNthCalledWith(1, versions[0], { status: 'skipped' });
+      expect(mockWorkoutSetRepo.updateKnownSet).toHaveBeenNthCalledWith(2, versions[1], { status: 'skipped' });
     });
 
     it('should not modify already completed sets when skipping', async () => {
@@ -812,21 +877,37 @@ describe('WorkoutService', () => {
       const skippedWorkout = createWorkout({ ...workoutDefaults, status: 'skipped' });
 
       mockWorkoutRepo.findById.mockResolvedValue(workout);
-      mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue(mixedSets);
-      mockWorkoutSetRepo.update.mockResolvedValue({});
+      const versions = mixedSets.map((set) => ({ set, updateTime: 'v1' }));
+      mockWorkoutSetRepo.findVersionedByWorkoutId.mockResolvedValue(versions);
       mockWorkoutRepo.update.mockResolvedValue(skippedWorkout);
 
       await service.skip('workout-1');
 
-      expect(mockWorkoutSetRepo.update).toHaveBeenCalledTimes(2);
-      expect(mockWorkoutSetRepo.update).not.toHaveBeenCalledWith('set-1', expect.anything());
+      expect(mockWorkoutSetRepo.updateKnownSet).toHaveBeenCalledTimes(2);
+      expect(mockWorkoutSetRepo.updateKnownSet).not.toHaveBeenCalledWith(versions[0], expect.anything());
+    });
+
+    it('stops skipping sets on the first write error before changing workout status', async () => {
+      mockWorkoutRepo.findById.mockResolvedValue(createWorkout(workoutDefaults));
+      const rows = ['a', 'b', 'c'].map((id) => ({
+        set: createWorkoutSet({ ...workoutSetDefaults, id }), updateTime: 'v1',
+      }));
+      mockWorkoutSetRepo.findVersionedByWorkoutId.mockResolvedValue(rows);
+      mockWorkoutSetRepo.updateKnownSet
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new Error('failed set update'));
+
+      await expect(service.skip('workout-1')).rejects.toThrow('failed set update');
+
+      expect(mockWorkoutSetRepo.updateKnownSet).toHaveBeenCalledTimes(2);
+      expect(mockWorkoutRepo.update).not.toHaveBeenCalled();
     });
 
     it('should throw error if update fails', async () => {
       const workout = createWorkout({ ...workoutDefaults, status: 'pending' });
 
       mockWorkoutRepo.findById.mockResolvedValue(workout);
-      mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue([]);
+      mockWorkoutSetRepo.findVersionedByWorkoutId.mockResolvedValue([]);
       mockWorkoutRepo.update.mockResolvedValue(null);
 
       await expect(service.skip('workout-1')).rejects.toThrow(
@@ -978,6 +1059,7 @@ describe('WorkoutService', () => {
       );
       expect(mockWorkoutRepo.update).not.toHaveBeenCalled();
       expect(mockWorkoutSetRepo.update).not.toHaveBeenCalled();
+      expect(mockWorkoutSetRepo.updateKnownSet).not.toHaveBeenCalled();
     });
 
     it('orders exercises using the session-local offline order', async () => {

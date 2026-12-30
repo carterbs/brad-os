@@ -73,7 +73,7 @@ function createCommand(overrides: Partial<VacationChangeCommand> = {}): Vacation
   };
 }
 
-function fakeRepository(initial: VacationSnapshot | null = null) {
+function fakeRepository(initial: VacationSnapshot | VacationPolicyRecord | null = null) {
   const repository = {
     read: vi.fn().mockResolvedValue(initial),
     readInTransaction: vi.fn().mockResolvedValue(initial),
@@ -104,6 +104,33 @@ function policy(
 }
 
 describe('vacation calendar policy', () => {
+  it('reuses formatters across planning dates without mixing zones or DST offsets', () => {
+    const instant = new Date('2027-03-14T05:30:00.000Z');
+    const west = 'America/Los_Angeles';
+    const east = 'Asia/Kathmandu';
+    expect(planningDateInZone(instant, west)).toBe('2027-03-13');
+    expect(planningDateInZone(instant, east)).toBe('2027-03-14');
+    const OriginalFormatter = Intl.DateTimeFormat;
+    const formatter = vi.spyOn(Intl, 'DateTimeFormat')
+      .mockImplementation((...args) => Reflect.construct(OriginalFormatter, args));
+    try {
+      expect(startOfPlanningDay('2027-03-14', west).toISOString()).toBe('2027-03-14T08:00:00.000Z');
+      expect(startOfPlanningDay('2027-03-14', east).toISOString()).toBe('2027-03-13T18:15:00.000Z');
+      expect(startOfPlanningDay('2027-03-15', west).toISOString()).toBe('2027-03-15T07:00:00.000Z');
+      expect(formatter).not.toHaveBeenCalled();
+    } finally {
+      formatter.mockRestore();
+    }
+  });
+
+  it('keeps invalid time-zone errors distinct from invalid date errors', () => {
+    expect(() => planningDateInZone(now, 'Invalid/Zone')).toThrow(RangeError);
+    expect(() => startOfPlanningDay('2027-01-25', 'Invalid/Zone'))
+      .toThrow('Vacation planning time zone is invalid');
+    expect(() => startOfPlanningDay('broken-date', 'Invalid/Zone'))
+      .toThrow('Vacation dates must use valid YYYY-MM-DD calendar dates');
+  });
+
   it('derives the planning date in the home zone across travel and DST', () => {
     expect(planningDateInZone(new Date('2027-01-25T00:30:00.000Z'), zone)).toBe('2027-01-24');
     expect(planningDateInZone(new Date('2027-01-25T05:00:00.000Z'), zone)).toBe('2027-01-25');

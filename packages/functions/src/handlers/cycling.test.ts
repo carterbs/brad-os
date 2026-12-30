@@ -6,9 +6,11 @@ import type { CyclingActivity, StravaActivity } from '../shared.js';
 const mockCyclingService = vi.hoisted(() => ({
   getCyclingActivities: vi.fn(),
   getCyclingActivityById: vi.fn(),
+  getCyclingActivityWithStreams: vi.fn(),
   createCyclingActivity: vi.fn(),
   deleteCyclingActivity: vi.fn(),
   getActivityStreams: vi.fn(),
+  countLeadingValidStreams: vi.fn(),
   saveActivityStreams: vi.fn(),
   getCurrentFTP: vi.fn(),
   getFTPHistory: vi.fn(),
@@ -96,6 +98,9 @@ function activity(): CyclingActivity {
 describe('Cycling data handler', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockCyclingService.countLeadingValidStreams.mockReset();
+    mockCyclingService.getActivityStreams.mockReset();
+    mockStravaService.fetchActivityStreams.mockReset();
     mockCyclingService.recordStravaSyncCompletion.mockResolvedValue(undefined);
   });
 
@@ -126,6 +131,52 @@ describe('Cycling data handler', () => {
     expect(response.body.data).toMatchObject({ atl: 40, ctl: 35, tsb: -5 });
   });
 
+  it('categorizes only the first VO2 estimate from the same ordered history', async () => {
+    const history = [
+      { id: 'b', date: '2026-07-26', value: 45 },
+      { id: 'a', date: '2026-07-26', value: 48 },
+    ];
+    mockCyclingService.getVO2MaxHistory.mockResolvedValueOnce(history);
+    mockVo2MaxService.categorizeVO2Max.mockReturnValueOnce('good');
+
+    const response = await request(cyclingApp).get('/vo2max').set('x-user-id', 'user-7');
+
+    expect(response.status).toBe(200);
+    expect(response.body.data).toEqual({ latest: { ...history[0], category: 'good' }, history });
+    expect(mockVo2MaxService.categorizeVO2Max).toHaveBeenCalledWith(45);
+    expect(mockCyclingService.getVO2MaxHistory).toHaveBeenCalledWith('user-7');
+    expect(mockCyclingService.getLatestVO2Max).not.toHaveBeenCalled();
+  });
+
+  it('keeps latest null with no VO2 estimates', async () => {
+    mockCyclingService.getVO2MaxHistory.mockResolvedValueOnce([]);
+    const response = await request(cyclingApp).get('/vo2max');
+    expect(response.body.data).toEqual({ latest: null, history: [] });
+    expect(mockVo2MaxService.categorizeVO2Max).not.toHaveBeenCalled();
+    expect(mockCyclingService.getLatestVO2Max).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes a missing ride from missing streams and returns only stream data on success', async () => {
+    const streams = { activityId: 'ride', watts: [100, 110] };
+    mockCyclingService.getCyclingActivityWithStreams
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ activity: activity(), streams: null })
+      .mockResolvedValueOnce({ activity: activity(), streams });
+
+    const missingRide = await request(cyclingApp).get('/activities/ride/streams');
+    expect(missingRide.status).toBe(404);
+    expect(missingRide.body.error.message).toBe('CyclingActivity with id ride not found');
+    const missingStreams = await request(cyclingApp).get('/activities/ride/streams');
+    expect(missingStreams.status).toBe(404);
+    expect(missingStreams.body.error.message).toBe('Streams for activity ride not found');
+    const found = await request(cyclingApp).get('/activities/ride/streams').set('x-user-id', 'user-7');
+    expect(found.status).toBe(200);
+    expect(found.body).toEqual({ success: true, data: streams });
+    expect(mockCyclingService.getCyclingActivityWithStreams).toHaveBeenLastCalledWith('user-7', 'ride');
+    expect(mockCyclingService.getCyclingActivityById).not.toHaveBeenCalled();
+    expect(mockCyclingService.getActivityStreams).not.toHaveBeenCalled();
+  });
+
   it('keeps manual Strava sync available', async () => {
     mockCyclingService.getStravaTokens.mockResolvedValue(null);
 
@@ -136,6 +187,131 @@ describe('Cycling data handler', () => {
       success: false,
       error: 'Strava not connected. Please connect Strava first.',
     });
+  });
+
+  it('batches existing streams and rechecks the next ride after an external fetch or failure', async () => {
+    mockCyclingService.getStravaTokens.mockResolvedValueOnce({ accessToken: 'fixture' });
+    mockStravaService.areTokensExpired.mockReturnValueOnce(false);
+    mockCyclingService.getCyclingActivities.mockResolvedValueOnce([
+      { ...activity(), id: 'manual', source: 'manual' },
+      ...['first', 'second', 'third', 'fourth', 'last'].map((id, index) =>
+        ({ ...activity(), id, stravaId: index + 1 })
+      ),
+    ]);
+    mockCyclingService.countLeadingValidStreams.mockResolvedValueOnce(2);
+    mockCyclingService.getActivityStreams
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ sampleCount: 2 });
+    mockStravaService.fetchActivityStreams
+      .mockResolvedValueOnce({ time: { data: [0, 1] } })
+      .mockRejectedValueOnce(new Error('provider error'));
+
+    const response = await request(cyclingApp).post('/activities/backfill-streams');
+
+    expect(response.body).toEqual({ success: true, data: { skipped: 4, failed: 1, backfilled: 1 } });
+    expect(mockCyclingService.countLeadingValidStreams.mock.calls).toEqual([
+      ['default-user', ['first', 'second', 'third', 'fourth', 'last']],
+    ]);
+    expect(mockCyclingService.getActivityStreams.mock.calls).toEqual([
+      ['default-user', 'fourth'],
+      ['default-user', 'last'],
+    ]);
+    expect(mockStravaService.fetchActivityStreams.mock.calls.map((call) => call[1])).toEqual([3, 4]);
+    expect(mockCyclingService.saveActivityStreams).toHaveBeenCalledOnce();
+    expect(mockCyclingService.saveActivityStreams).toHaveBeenCalledWith(
+      'default-user', 'third', expect.objectContaining({ sampleCount: 2, time: [0, 1] })
+    );
+    expect(mockCyclingService.saveActivityStreams.mock.invocationCallOrder[0])
+      .toBeLessThan(mockCyclingService.getActivityStreams.mock.invocationCallOrder[0]);
+  });
+
+  it('checks a history of existing streams in bounded groups without Strava calls', async () => {
+    mockCyclingService.getStravaTokens.mockResolvedValueOnce({ accessToken: 'fixture' });
+    mockStravaService.areTokensExpired.mockReturnValueOnce(false);
+    mockCyclingService.getCyclingActivities.mockResolvedValueOnce(
+      Array.from({ length: 37 }, (_, index) => ({ ...activity(), id: String(index) }))
+    );
+    mockCyclingService.countLeadingValidStreams.mockImplementation(
+      async (_user: string, ids: string[]) => ids.length
+    );
+    mockCyclingService.getActivityStreams.mockResolvedValue({ sampleCount: 2 });
+    const response = await request(cyclingApp).post('/activities/backfill-streams');
+    expect(response.body.data).toEqual({ skipped: 37, failed: 0, backfilled: 0 });
+    const batches = mockCyclingService.countLeadingValidStreams.mock.calls;
+    expect(batches.length).toBeGreaterThan(1);
+    expect(batches.length).toBeLessThan(10);
+    const singles = mockCyclingService.getActivityStreams.mock.calls.map((call) => call[1]);
+    expect([...batches.flatMap((call) => call[1]), ...singles])
+      .toEqual(Array.from({ length: 37 }, (_, i) => String(i)));
+    expect(mockStravaService.fetchActivityStreams).not.toHaveBeenCalled();
+  });
+
+  it('avoids repeated lookahead on alternating gaps and resumes batches on contiguous runs', async () => {
+    const rides = Array.from({ length: 72 }, (_, i) => ({ ...activity(), id: String(i), stravaId: i + 1 }));
+    const missing = (id: string): boolean => Number(id) < 32 && Number(id) % 2 === 0;
+    mockCyclingService.getStravaTokens.mockResolvedValueOnce({ accessToken: 'fixture' });
+    mockStravaService.areTokensExpired.mockReturnValueOnce(false);
+    mockCyclingService.getCyclingActivities.mockResolvedValueOnce(rides);
+    mockCyclingService.countLeadingValidStreams.mockImplementation(async (_user: string, ids: string[]) => {
+      const gap = ids.findIndex(missing);
+      return gap === -1 ? ids.length : gap;
+    });
+    mockCyclingService.getActivityStreams.mockImplementation(async (_user: string, id: string) =>
+      missing(id) ? null : { sampleCount: 2 }
+    );
+    mockStravaService.fetchActivityStreams.mockResolvedValue({ time: { data: [0, 1] } });
+
+    const response = await request(cyclingApp).post('/activities/backfill-streams');
+
+    expect(response.body.data).toEqual({ skipped: 56, failed: 0, backfilled: 16 });
+    const groups = mockCyclingService.countLeadingValidStreams.mock.calls.map((call) => call[1] as string[]);
+    expect(groups.filter((ids) => Number(ids[0]) < 32)).toHaveLength(1);
+    expect(groups.some((ids) => Number(ids[0]) >= 32 && ids.length > 1)).toBe(true);
+    expect(groups.flat().length + mockCyclingService.getActivityStreams.mock.calls.length)
+      .toBeLessThanOrEqual(rides.length + groups[0]!.length);
+    expect(mockCyclingService.saveActivityStreams.mock.calls.map((call) => call[1]))
+      .toEqual(rides.filter((ride) => missing(ride.id)).map((ride) => ride.id));
+  });
+
+  it('replays a failed batch in order so earlier backfills persist before a later read error', async () => {
+    mockCyclingService.getStravaTokens.mockResolvedValueOnce({ accessToken: 'fixture' });
+    mockStravaService.areTokensExpired.mockReturnValueOnce(false);
+    mockCyclingService.getCyclingActivities.mockResolvedValueOnce(
+      ['gap', 'present', 'unreadable', 'later'].map((id) => ({ ...activity(), id }))
+    );
+    mockCyclingService.countLeadingValidStreams.mockRejectedValueOnce(new Error('batch failed'));
+    mockCyclingService.getActivityStreams
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ sampleCount: 2 })
+      .mockRejectedValueOnce(new Error('read failed'));
+    mockStravaService.fetchActivityStreams.mockResolvedValueOnce({ time: { data: [0, 1] } });
+
+    const response = await request(cyclingApp).post('/activities/backfill-streams');
+
+    expect(response.status).toBe(500);
+    expect(mockCyclingService.getActivityStreams.mock.calls.map((call) => call[1]))
+      .toEqual(['gap', 'present', 'unreadable']);
+    expect(mockCyclingService.saveActivityStreams.mock.calls.map((call) => call[1])).toEqual(['gap']);
+    expect(mockCyclingService.saveActivityStreams.mock.invocationCallOrder[0])
+      .toBeLessThan(mockCyclingService.getActivityStreams.mock.invocationCallOrder[1]);
+  });
+
+  it('returns to batching promptly after an isolated first gap', async () => {
+    mockCyclingService.getStravaTokens.mockResolvedValueOnce({ accessToken: 'fixture' });
+    mockStravaService.areTokensExpired.mockReturnValueOnce(false);
+    mockCyclingService.getCyclingActivities.mockResolvedValueOnce(
+      Array.from({ length: 43 }, (_, i) => ({ ...activity(), id: String(i) }))
+    );
+    mockCyclingService.countLeadingValidStreams.mockResolvedValueOnce(0)
+      .mockImplementation(async (_user: string, ids: string[]) => ids.length);
+    mockCyclingService.getActivityStreams.mockResolvedValue({ sampleCount: 2 });
+    mockStravaService.fetchActivityStreams.mockResolvedValueOnce({ time: { data: [0, 1] } });
+
+    const response = await request(cyclingApp).post('/activities/backfill-streams');
+
+    expect(response.body.data).toEqual({ skipped: 42, failed: 0, backfilled: 1 });
+    expect(mockCyclingService.getActivityStreams.mock.calls.length).toBeLessThan(10);
+    expect(mockCyclingService.countLeadingValidStreams.mock.calls.length).toBeGreaterThan(1);
   });
 
   it('returns sync status from the user-scoped status store', async () => {

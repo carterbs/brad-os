@@ -19,6 +19,8 @@ describe('PlanModificationService', () => {
     workoutSet: {
       findByWorkoutId: Mock;
       findByWorkoutAndExercise: Mock;
+      findVersionedByWorkoutAndExercise: Mock;
+      deleteKnownSet: Mock;
       create: Mock;
       delete: Mock;
     };
@@ -88,6 +90,8 @@ describe('PlanModificationService', () => {
       workoutSet: {
         findByWorkoutId: vi.fn(),
         findByWorkoutAndExercise: vi.fn(),
+        findVersionedByWorkoutAndExercise: vi.fn(),
+        deleteKnownSet: vi.fn(),
         create: vi.fn(),
         delete: vi.fn(),
       },
@@ -404,9 +408,11 @@ describe('PlanModificationService', () => {
       const pde = createPlanDayExercise(planDayExerciseDefaults);
 
       mockRepos.workout.findByMesocycleId.mockResolvedValue(pendingWorkouts);
-      mockRepos.workoutSet.findByWorkoutAndExercise.mockResolvedValue(existingSets);
+      mockRepos.workoutSet.findVersionedByWorkoutAndExercise.mockResolvedValue(
+        existingSets.map((set) => ({ set, updateTime: 'v1' }))
+      );
       mockRepos.planDayExercise.findByPlanDayId.mockResolvedValue([pde]);
-      mockRepos.workoutSet.delete.mockResolvedValue(true);
+      mockRepos.workoutSet.deleteKnownSet.mockResolvedValue(true);
       mockRepos.workoutSet.create.mockResolvedValue(createWorkoutSet(workoutSetDefaults));
       mockProgressionService.calculateTargetsForWeek.mockReturnValue({
         targetWeight: 110,
@@ -434,9 +440,11 @@ describe('PlanModificationService', () => {
       const pde = createPlanDayExercise(planDayExerciseDefaults);
 
       mockRepos.workout.findByMesocycleId.mockResolvedValue(pendingWorkouts);
-      mockRepos.workoutSet.findByWorkoutAndExercise.mockResolvedValue(existingSets);
+      mockRepos.workoutSet.findVersionedByWorkoutAndExercise.mockResolvedValue(
+        existingSets.map((set) => ({ set, updateTime: 'v1' }))
+      );
       mockRepos.planDayExercise.findByPlanDayId.mockResolvedValue([pde]);
-      mockRepos.workoutSet.delete.mockResolvedValue(true);
+      mockRepos.workoutSet.deleteKnownSet.mockResolvedValue(true);
       mockRepos.workoutSet.create.mockResolvedValue(createWorkoutSet(workoutSetDefaults));
 
       await service.updateExerciseTargetsForFutureWorkouts(
@@ -464,7 +472,9 @@ describe('PlanModificationService', () => {
       const pde = createPlanDayExercise(planDayExerciseDefaults);
 
       mockRepos.workout.findByMesocycleId.mockResolvedValue(pendingWorkouts);
-      mockRepos.workoutSet.findByWorkoutAndExercise.mockResolvedValue(existingSets);
+      mockRepos.workoutSet.findVersionedByWorkoutAndExercise.mockResolvedValue(
+        existingSets.map((set) => ({ set, updateTime: 'v1' }))
+      );
       mockRepos.planDayExercise.findByPlanDayId.mockResolvedValue([pde]);
       mockRepos.workoutSet.create.mockResolvedValue(createWorkoutSet(workoutSetDefaults));
       mockProgressionService.calculateTargetsForWeek.mockReturnValue({
@@ -496,9 +506,11 @@ describe('PlanModificationService', () => {
       const pde = createPlanDayExercise(planDayExerciseDefaults);
 
       mockRepos.workout.findByMesocycleId.mockResolvedValue(pendingWorkouts);
-      mockRepos.workoutSet.findByWorkoutAndExercise.mockResolvedValue(existingSets);
+      mockRepos.workoutSet.findVersionedByWorkoutAndExercise.mockResolvedValue(
+        existingSets.map((set) => ({ set, updateTime: 'v1' }))
+      );
       mockRepos.planDayExercise.findByPlanDayId.mockResolvedValue([pde]);
-      mockRepos.workoutSet.delete.mockResolvedValue(true);
+      mockRepos.workoutSet.deleteKnownSet.mockResolvedValue(true);
       mockProgressionService.calculateTargetsForWeek.mockReturnValue({
         targetWeight: 100,
         targetReps: 8,
@@ -513,7 +525,13 @@ describe('PlanModificationService', () => {
         5
       );
 
-      expect(mockRepos.workoutSet.delete).toHaveBeenCalled();
+      expect(mockRepos.workoutSet.deleteKnownSet).toHaveBeenCalledTimes(2);
+      expect(mockRepos.workoutSet.deleteKnownSet).toHaveBeenNthCalledWith(1, {
+        set: existingSets[3], updateTime: 'v1',
+      });
+      expect(mockRepos.workoutSet.deleteKnownSet).toHaveBeenNthCalledWith(2, {
+        set: existingSets[2], updateTime: 'v1',
+      });
     });
 
     it('should not modify completed sets when updating targets', async () => {
@@ -525,9 +543,11 @@ describe('PlanModificationService', () => {
       const pde = createPlanDayExercise(planDayExerciseDefaults);
 
       mockRepos.workout.findByMesocycleId.mockResolvedValue(pendingWorkouts);
-      mockRepos.workoutSet.findByWorkoutAndExercise.mockResolvedValue(mixedSets);
+      mockRepos.workoutSet.findVersionedByWorkoutAndExercise.mockResolvedValue(
+        mixedSets.map((set) => ({ set, updateTime: 'v1' }))
+      );
       mockRepos.planDayExercise.findByPlanDayId.mockResolvedValue([pde]);
-      mockRepos.workoutSet.delete.mockResolvedValue(true);
+      mockRepos.workoutSet.deleteKnownSet.mockResolvedValue(true);
       mockRepos.workoutSet.create.mockResolvedValue(createWorkoutSet(workoutSetDefaults));
       mockProgressionService.calculateTargetsForWeek.mockReturnValue({
         targetWeight: 110,
@@ -544,13 +564,62 @@ describe('PlanModificationService', () => {
       );
 
       // Should only delete/recreate the pending set, not the completed one
-      const deleteCalls = mockRepos.workoutSet.delete.mock.calls as [string][];
-      const deletedIds = deleteCalls.map((call) => call[0]);
-      expect(deletedIds).not.toContain('set-1');
+      expect(mockRepos.workoutSet.deleteKnownSet).toHaveBeenCalledTimes(1);
+      expect(mockRepos.workoutSet.deleteKnownSet).toHaveBeenCalledWith({ set: mixedSets[1], updateTime: 'v1' });
+    });
+
+    it('rereads pending sets and versions after changing the count before replacing targets', async () => {
+      const first = createWorkoutSet(workoutSetDefaults);
+      const second = createWorkoutSet({ ...workoutSetDefaults, id: 'set-2', set_number: 2 });
+      mockRepos.workout.findByMesocycleId.mockResolvedValue([createWorkout(workoutDefaults)]);
+      mockRepos.planDayExercise.findByPlanDayId.mockResolvedValue([createPlanDayExercise(planDayExerciseDefaults)]);
+      mockRepos.workoutSet.findVersionedByWorkoutAndExercise
+        .mockResolvedValueOnce([{ set: first, updateTime: 'v1' }, { set: second, updateTime: 'v1' }])
+        .mockResolvedValueOnce([{ set: first, updateTime: 'v2' }]);
+      mockRepos.workoutSet.deleteKnownSet.mockResolvedValue(true);
+      mockRepos.workoutSet.create.mockResolvedValue(first);
+
+      const result = await service.updateExerciseTargetsForFutureWorkouts(
+        'meso-1', 'plan-day-1', 'exercise-1', { sets: 1, reps: 8 }, 5
+      );
+
+      expect(result).toEqual({ modifiedSetsCount: 2, affectedWorkoutCount: 1 });
+      expect(mockRepos.workoutSet.deleteKnownSet.mock.calls).toEqual([
+        [{ set: second, updateTime: 'v1' }], [{ set: first, updateTime: 'v2' }],
+      ]);
+      expect(mockRepos.workoutSet.create).toHaveBeenCalledTimes(1);
     });
   });
 
   describe('syncPlanToMesocycle', () => {
+    it('rechecks pending status and replaces only changed sets, deleting before creating', async () => {
+      const set = createWorkoutSet({ ...workoutSetDefaults, target_weight: 95 });
+      const logged = createWorkoutSet({ ...set, id: 'logged', set_number: 2 });
+      const same = createWorkoutSet({ ...workoutSetDefaults, id: 'same', set_number: 3 });
+      const versioned = { set, updateTime: 'v1' };
+      const effects: string[] = [];
+      mockRepos.workout.findByMesocycleId.mockResolvedValue([createWorkout(workoutDefaults)]);
+      mockRepos.workoutSet.findByWorkoutId.mockResolvedValue([set, logged, same]);
+      mockRepos.workoutSet.findVersionedByWorkoutAndExercise.mockResolvedValue([
+        versioned, { set: { ...logged, status: 'completed' } }, { set: same },
+      ]);
+      mockRepos.workoutSet.deleteKnownSet.mockImplementation(() => effects.push('delete'));
+      mockRepos.workoutSet.create.mockImplementation(() => effects.push('create'));
+
+      const result = await service.syncPlanToMesocycle(
+        'meso-1', 'plan-day-1', [createPlanDayExercise(planDayExerciseDefaults)],
+        new Map([[mockExercise.id, mockExercise]])
+      );
+
+      expect(result.modifiedSetsCount).toBe(1);
+      expect(effects).toEqual(['delete', 'create']);
+      expect(mockRepos.workoutSet.deleteKnownSet).toHaveBeenCalledWith(versioned);
+      expect(mockRepos.workoutSet.create).toHaveBeenCalledWith({
+        workout_id: 'workout-1', exercise_id: 'exercise-1', set_number: 1,
+        target_reps: 8, target_weight: 100,
+      });
+    });
+
     it('should add exercises not in workout', async () => {
       const pendingWorkouts = [createWorkout({ ...workoutDefaults, status: 'pending' })];
       const existingSets: WorkoutSet[] = [];
@@ -653,7 +722,9 @@ describe('PlanModificationService', () => {
 
       mockRepos.workout.findByMesocycleId.mockResolvedValue(pendingWorkouts);
       mockRepos.workoutSet.findByWorkoutId.mockResolvedValue(existingSets);
-      mockRepos.workoutSet.findByWorkoutAndExercise.mockResolvedValue(existingSets);
+      mockRepos.workoutSet.findVersionedByWorkoutAndExercise.mockResolvedValue(
+        existingSets.map((set) => ({ set, updateTime: 'v1' }))
+      );
       mockRepos.workoutSet.create.mockResolvedValue(createWorkoutSet(workoutSetDefaults));
       mockProgressionService.calculateTargetsForWeek.mockReturnValue({
         targetWeight: 100,

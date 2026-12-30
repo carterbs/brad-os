@@ -67,14 +67,14 @@ function createService(options: {
   repository?: MemoryIntervalsRepository;
   fetcher?: typeof fetch;
   now?: () => Date;
-  findActivity?: (userId: string, activityId: string) => Promise<{ id: string } | null>;
+  findActivities?: (userId: string, activityIds: string[]) => Promise<Array<{ id: string } | null>>;
 } = {}): { service: IntervalsCalendarService; repository: MemoryIntervalsRepository } {
   const repository = options.repository ?? new MemoryIntervalsRepository();
   const service = new IntervalsCalendarService({} as Firestore, {
     repository,
     fetcher: options.fetcher ?? (async () => response([providerEvent()])),
     now: options.now ?? (() => new Date('2026-12-24T12:00:00.000Z')),
-    findActivity: options.findActivity ?? (async (_userId, activityId) => ({ id: activityId })),
+    findActivities: options.findActivities ?? (async (_userId, ids) => ids.map((id) => ({ id }))),
   });
   return { service, repository };
 }
@@ -200,6 +200,40 @@ describe('IntervalsCalendarService', () => {
     expect(repository.state.confirmations['707']?.activityId).toBe('canonical-ride-1');
     const refreshed = await inProd(() => service.getPlannedRides('default-user', '2026-12-24', '2027-01-06'));
     expect(refreshed.events[0]?.confirmedActivityId).toBe('canonical-ride-1');
+  });
+
+  it('batches confirmed rides in order without reading across a moved-event write', async () => {
+    const findActivities = vi.fn(async (_user: string, ids: string[]) =>
+      ids.map((id) => id === 'missing' ? null : { id })
+    );
+    const { repository, service } = createService({ findActivities });
+    const clear = vi.spyOn(repository, 'clearConfirmation');
+    const date = '2026-12-25';
+    const confirmedAt = '2026-12-24T12:00:00.000Z';
+    repository.state = {
+      cache: {
+        startDate: '2026-12-24', endDate: '2027-01-06', fetchedAt: confirmedAt,
+        events: ['1', '2', '3', '4', '5'].map((providerId) =>
+          ({ date, providerId, activityType: 'Ride', title: 'Ride' })
+        ),
+      },
+      confirmations: {
+        '1': { eventDate: date, activityId: 'ride-1', confirmedAt },
+        '3': { eventDate: date, activityId: 'missing', confirmedAt },
+        '4': { eventDate: '2026-12-26', activityId: 'moved', confirmedAt },
+        '5': { eventDate: date, activityId: 'ride-5', confirmedAt },
+      },
+    };
+
+    const result = await inProd(() => service.getPlannedRides('user-1', '2026-12-24', '2027-01-06'));
+    expect(result.events.map((event) => event.confirmedActivityId))
+      .toEqual(['ride-1', undefined, undefined, undefined, 'ride-5']);
+    expect(findActivities.mock.calls).toEqual([
+      ['user-1', ['ride-1', 'missing']], ['user-1', ['ride-5']],
+    ]);
+    expect(clear).toHaveBeenCalledWith('user-1', '4');
+    expect(findActivities.mock.invocationCallOrder[0]).toBeLessThan(clear.mock.invocationCallOrder[0]);
+    expect(findActivities.mock.invocationCallOrder[1]).toBeGreaterThan(clear.mock.invocationCallOrder[0]);
   });
 
   it('keeps unmatched and delayed rides pending and rejects a second event linked to one canonical ride', async () => {

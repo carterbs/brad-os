@@ -283,6 +283,13 @@ describe('Apple Health history API (Integration)', () => {
     }>).data!;
     expect(status.enrolled).toBe(true);
     expect(status.generation).toBe(generation);
+    expect(status).toMatchObject({
+      enabled: true,
+      reportingTimeZone: 'America/New_York',
+      deletionPending: false,
+      disconnectedAt: null,
+      lastSuccessfulCommitAt: firstData.committedAt,
+    });
     expect(status.groups.dailyMovement?.coverageStart).toBe('2026-03-01');
 
     // Corrected upsert overwrites the observation.
@@ -393,6 +400,9 @@ describe('Apple Health history API (Integration)', () => {
       .post('/api/dev/health-sync/history/v1/disconnect')
       .send({ generation: newGeneration });
     expect(disconnected.status).toBe(200);
+    expect(disconnected.body).toMatchObject({
+      data: { enabled: false, disconnectedAt: expect.any(String), lastSuccessfulCommitAt: null },
+    });
     const disconnectGeneration = (disconnected.body as ApiResponse<{ generation: number }>).data!.generation;
     expect(disconnectGeneration).toBe(newGeneration + 1);
     const postDisconnectWrite = await request(app)
@@ -914,8 +924,22 @@ describe('Apple Health history API (Integration)', () => {
     }>).data!;
     expect(mappedData.legacyOwnerConfigured).toBe(true);
     expect(mappedData.activities.map((item) => item.kind).sort()).toEqual(['lift', 'ride']);
-    expect(mappedData.activities.find((item) => item.kind === 'lift')?.provider).toBe('brados');
-    expect(mappedData.activities.find((item) => item.kind === 'ride')?.name).toBe('Morning Ride');
+    expect(mappedData.activities[0]).toMatchObject({
+      kind: 'lift',
+      provider: 'brados',
+      name: 'Push Day',
+      startAt: '2026-03-02T18:00:00.000Z',
+    });
+    expect(mappedData.activities[1]).toMatchObject({
+      kind: 'ride',
+      name: 'Morning Ride',
+      startAt: '2026-03-03T12:00:00.000Z',
+      endAt: '2026-03-03T12:45:00.000Z',
+      durationMinutes: 45,
+      distanceMeters: 30000,
+      stravaId: 555,
+      sourceIdentities: { strava: '555' },
+    });
     expect(mappedData.activities.some((item) => item.name === 'Spoofed Ride')).toBe(false);
   });
 

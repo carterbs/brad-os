@@ -174,20 +174,16 @@ export class WorkoutService {
     if (!isValidLocalDate(startDate) || !isValidLocalDate(endDate) || startDate > endDate) {
       throw new ValidationError('Workout schedule dates must use an ordered YYYY-MM-DD range.');
     }
-    const [pending, inProgress, snapshot] = await Promise.all([
-      this.workoutRepo.findByStatus('pending'),
-      this.workoutRepo.findByStatus('in_progress'),
+    const [outstanding, snapshot] = await Promise.all([
+      this.workoutRepo.findOutstanding({ startDate, endDate }),
       this.loadVacation(),
     ]);
-    const workouts = new Map<string, Workout>();
-    for (const workout of [...pending.map((item) => this.withVacationPause(item, snapshot)), ...inProgress]) {
-      if (workout.scheduled_date >= startDate && workout.scheduled_date <= endDate) {
-        workouts.set(workout.id, workout);
-      }
-    }
-    return [...workouts.values()].sort(
-      (left, right) => left.scheduled_date.localeCompare(right.scheduled_date) || left.id.localeCompare(right.id)
-    );
+    return outstanding
+      .filter((workout) => workout.scheduled_date >= startDate && workout.scheduled_date <= endDate)
+      .map((workout) => this.withVacationPause(workout, snapshot))
+      .sort((left, right) =>
+        left.scheduled_date.localeCompare(right.scheduled_date) || left.id.localeCompare(right.id)
+      );
   }
 
   /**
@@ -231,35 +227,29 @@ export class WorkoutService {
     return updated;
   }
 
+  private async getPreviousWorkout(workout: Workout): Promise<Workout | null> {
+    if (workout.week_number <= 1) return null;
+    return this.workoutRepo.findPreviousWeekWorkout(
+      workout.mesocycle_id,
+      workout.plan_day_id,
+      workout.week_number
+    );
+  }
+
   /**
    * Get previous week performance data for each exercise.
    */
   private async getPreviousWeekPerformance(
     workout: Workout,
+    previousWorkout: Workout | null,
     planDayExercises: ReadonlyMap<string, PlanDayExercise>
   ): Promise<Map<string, PreviousWeekPerformance>> {
     const performanceByExercise = new Map<string, PreviousWeekPerformance>();
-
-    // Week 1 has no previous week data
-    if (workout.week_number <= 1) {
+    if (!previousWorkout || previousWorkout.status === 'skipped' || planDayExercises.size === 0) {
       return performanceByExercise;
     }
 
-    // Get the immediately previous week's workout
-    const previousWorkout = await this.workoutRepo.findPreviousWeekWorkout(
-      workout.mesocycle_id,
-      workout.plan_day_id,
-      workout.week_number
-    );
-
-    if (!previousWorkout || previousWorkout.status === 'skipped') {
-      return performanceByExercise;
-    }
-
-    const [previousSets, performanceHistory] = await Promise.all([
-      this.workoutSetRepo.findByWorkoutId(previousWorkout.id),
-      this.getPerformanceHistory(workout, planDayExercises, 5),
-    ]);
+    const previousSets = await this.workoutSetRepo.findByWorkoutId(previousWorkout.id);
 
     // Group completed sets by exercise
     const setsByExercise = new Map<
@@ -272,6 +262,7 @@ export class WorkoutService {
       }>
     >();
 
+    let missedMinimum = false;
     for (const set of previousSets) {
       if (
         set.status !== 'completed' ||
@@ -281,6 +272,9 @@ export class WorkoutService {
         continue;
       }
 
+      const planExercise = planDayExercises.get(set.exercise_id);
+      if (planExercise === undefined) continue;
+      if (set.actual_reps < (planExercise.min_reps ?? 8)) missedMinimum = true;
       const existing = setsByExercise.get(set.exercise_id) ?? [];
       existing.push({
         actualWeight: set.actual_weight,
@@ -290,6 +284,12 @@ export class WorkoutService {
       });
       setsByExercise.set(set.exercise_id, existing);
     }
+
+    // Older sets only influence regression after a miss. Deload targets never regress.
+    const isDeloadWeek = workout.week_number === (workout.duration_weeks ?? 7);
+    const performanceHistory = missedMinimum && !isDeloadWeek && workout.week_number >= 3
+      ? await this.getPerformanceHistory(workout, planDayExercises, 5)
+      : new Map<string, PreviousWeekPerformance[]>();
 
     // Build PreviousWeekPerformance for each exercise
     for (const [exerciseId, sets] of setsByExercise) {
@@ -336,21 +336,16 @@ export class WorkoutService {
       weeks.push(week);
     }
 
-    const history = await Promise.all(weeks.map(async (week) => {
-      const historicalWorkout = await this.workoutRepo.findPreviousWeekWorkout(
-        workout.mesocycle_id,
-        workout.plan_day_id,
-        week + 1
-      );
-      if (!historicalWorkout || historicalWorkout.status === 'skipped') return null;
-      const sets = await this.workoutSetRepo.findByWorkoutId(historicalWorkout.id);
-      return { historicalWorkout, sets };
-    }));
+    const workouts = await this.workoutRepo.findFirstForWeeks(
+      workout.mesocycle_id, workout.plan_day_id, weeks
+    );
+    const history = weeks.map((week) => workouts.get(week))
+      .filter((item): item is Workout => item != null && item.status !== 'skipped');
+    const setsByWorkout = await this.workoutSetRepo.findByWorkoutIds(history.map((item) => item.id));
 
     // Consecutive failure counts depend on newest-to-oldest order.
-    for (const entry of history) {
-      if (entry === null) continue;
-      const { historicalWorkout, sets } = entry;
+    for (const historicalWorkout of history) {
+      const sets = setsByWorkout.get(historicalWorkout.id) ?? [];
 
       // Group by exercise
       const setsByExercise = new Map<
@@ -420,6 +415,7 @@ export class WorkoutService {
    */
   private async calculateDynamicTargets(
     workout: Workout,
+    previousWorkout: Workout | null,
     planDayExercises: readonly PlanDayExercise[],
     exerciseBatch: Promise<ReadonlyMap<string, Exercise>>
   ): Promise<Map<string, DynamicProgressionResult>> {
@@ -427,7 +423,7 @@ export class WorkoutService {
     const planDayExercisesById = new Map(planDayExercises.map((pde) => [pde.exercise_id, pde]));
     const [exercises, previousPerformance] = await Promise.all([
       exerciseBatch,
-      this.getPreviousWeekPerformance(workout, planDayExercisesById),
+      this.getPreviousWeekPerformance(workout, previousWorkout, planDayExercisesById),
     ]);
     const isDeloadWeek = workout.week_number === (workout.duration_weeks ?? 7);
 
@@ -464,9 +460,13 @@ export class WorkoutService {
    * Persist dynamic progression targets to current workout's sets.
    */
   private async persistDynamicProgressionToSets(workout: Workout): Promise<void> {
-    const planDayExercises = await this.planDayExerciseRepo.findByPlanDayId(workout.plan_day_id);
+    const [planDayExercises, previousWorkout] = await Promise.all([
+      this.planDayExerciseRepo.findByPlanDayId(workout.plan_day_id),
+      this.getPreviousWorkout(workout),
+    ]);
     const dynamicTargets = await this.calculateDynamicTargets(
       workout,
+      previousWorkout,
       planDayExercises,
       this.exerciseRepo.findByIds(planDayExercises.map((pde) => pde.exercise_id))
     );
@@ -474,9 +474,10 @@ export class WorkoutService {
       return;
     }
 
-    const currentSets = await this.workoutSetRepo.findByWorkoutId(workout.id);
+    const currentSets = await this.workoutSetRepo.findVersionedByWorkoutId(workout.id);
 
-    for (const set of currentSets) {
+    for (const row of currentSets) {
+      const { set } = row;
       if (set.status !== 'pending') {
         continue;
       }
@@ -491,7 +492,7 @@ export class WorkoutService {
         targets.targetWeight !== set.target_weight ||
         targets.targetReps !== set.target_reps
       ) {
-        await this.workoutSetRepo.update(set.id, {
+        await this.workoutSetRepo.updateKnownSet(row, {
           target_weight: targets.targetWeight,
           target_reps: targets.targetReps,
         });
@@ -566,10 +567,10 @@ export class WorkoutService {
     }
 
     // Mark all pending sets as skipped
-    const sets = await this.workoutSetRepo.findByWorkoutId(id);
-    for (const set of sets) {
-      if (set.status === 'pending') {
-        await this.workoutSetRepo.update(set.id, { status: 'skipped' });
+    const sets = await this.workoutSetRepo.findVersionedByWorkoutId(id);
+    for (const row of sets) {
+      if (row.set.status === 'pending') {
+        await this.workoutSetRepo.updateKnownSet(row, { status: 'skipped' });
       }
     }
 
@@ -590,12 +591,13 @@ export class WorkoutService {
   ): Promise<WorkoutWithExercises> {
     const snapshot = workout.plan_day_snapshot;
     const isPending = workout.status === 'pending';
-    const [planDay, planDayExercises, sets] = await Promise.all([
+    const [planDay, planDayExercises, sets, previousWorkout] = await Promise.all([
       snapshot === undefined ? this.planDayRepo.findById(workout.plan_day_id) : null,
       snapshot === undefined || isPending
         ? this.planDayExerciseRepo.findByPlanDayId(workout.plan_day_id)
         : [],
       this.workoutSetRepo.findByWorkoutId(workout.id),
+      isPending ? this.getPreviousWorkout(workout) : null,
     ]);
 
     const setsByExercise = new Map<string, WorkoutSet[]>();
@@ -622,7 +624,7 @@ export class WorkoutService {
     const [exercisesById, dynamicTargets] = await Promise.all([
       exerciseBatch,
       isPending
-        ? this.calculateDynamicTargets(workout, planDayExercises, exerciseBatch)
+        ? this.calculateDynamicTargets(workout, previousWorkout, planDayExercises, exerciseBatch)
         : new Map<string, DynamicProgressionResult>(),
     ]);
 
