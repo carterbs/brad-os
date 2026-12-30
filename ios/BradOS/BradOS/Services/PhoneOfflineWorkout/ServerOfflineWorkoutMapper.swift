@@ -83,6 +83,36 @@ enum ServerOfflineWorkoutMapper {
         return package
     }
 
+    /// Reattach missing server metadata only when the entire Watch projection matches.
+    /// Preserve the original ID and instants for server validation and idempotent replay.
+    static func restore(
+        _ fresh: ServerOfflineWorkoutPackage,
+        for original: OfflineWorkoutPackage
+    ) throws -> ServerOfflineWorkoutPackage? {
+        guard let expiresAt = original.expiresAt, fresh.status == "pending" else { return nil }
+        let restored = ServerOfflineWorkoutPackage(
+            protocolVersion: fresh.protocolVersion,
+            schemaVersion: fresh.schemaVersion,
+            packageId: original.packageId,
+            sourceRevision: fresh.sourceRevision,
+            generatedAt: original.generatedAt,
+            expiresAt: expiresAt,
+            revision: fresh.revision,
+            workoutId: fresh.workoutId,
+            status: fresh.status,
+            mesocycleId: fresh.mesocycleId,
+            planDayId: fresh.planDayId,
+            weekNumber: fresh.weekNumber,
+            durationWeeks: fresh.durationWeeks,
+            scheduledDate: fresh.scheduledDate,
+            timeZone: fresh.timeZone,
+            planDayName: fresh.planDayName,
+            exercises: fresh.exercises
+        )
+        let shared = try sharedPackage(from: restored, scope: original.sourceScope)
+        return shared == original ? restored : nil
+    }
+
     static func operation(
         _ operation: OfflineWorkoutOperation,
         scope: OfflineWorkoutScope,

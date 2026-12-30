@@ -39,13 +39,25 @@ final class ServerPreparedPackageStore: @unchecked Sendable {
         return package
     }
 
-    func prune(keepingPackageIds: Set<String>, scope: OfflineWorkoutScope) throws {
+    func packages(matching references: [String: String], scope: OfflineWorkoutScope) throws
+        -> [String: ServerOfflineWorkoutPackage] {
+        lock.lock()
+        defer { lock.unlock() }
+        let packages = try loadDocument().packagesByScope[scope.identifier] ?? [:]
+        return packages.filter { id, package in references[id] == package.workoutId }
+    }
+
+    func prune(keepingPackageIds: Set<String>, scope: OfflineWorkoutScope, at now: Date) throws {
         lock.lock()
         defer { lock.unlock() }
         var document = try loadDocument()
         guard var scopePackages = document.packagesByScope[scope.identifier] else { return }
         let beforeCount = scopePackages.count
-        scopePackages = scopePackages.filter { keepingPackageIds.contains($0.key) }
+        // A disconnected Watch can still start any package we sent it. Its
+        // handoff contains the shared projection, not the server's full payload.
+        scopePackages = scopePackages.filter { id, package in
+            keepingPackageIds.contains(id) || package.expiresAt >= now
+        }
         guard scopePackages.count != beforeCount else { return }
         document.packagesByScope[scope.identifier] = scopePackages
         try persist(document)

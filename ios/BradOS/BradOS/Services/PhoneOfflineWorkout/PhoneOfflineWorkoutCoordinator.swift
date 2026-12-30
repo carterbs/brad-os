@@ -345,14 +345,33 @@ final class PhoneOfflineWorkoutCoordinator: ObservableObject, WatchOfflineWorkou
         timeZone: String,
         scope: OfflineWorkoutScope
     ) async throws -> PreparedOfflineWorkout {
-        let prepared = try await apiClient.prepareOfflineWorkout(
+        let fetched = try await apiClient.prepareOfflineWorkout(
             id: workoutId,
             timeZone: timeZone,
             scope: scope
         )
+        let prepared = try reusablePackage(for: fetched, scope: scope) ?? fetched
         try preparedPackageStore.save(prepared.serverPackage, scope: scope)
         _ = try await store.storePackage(prepared.package)
         return prepared
+    }
+
+    // Preparation changes the ID even for identical contents. Reuse today's
+    // version so repeated foreground refreshes don't grow both device caches.
+    private func reusablePackage(
+        for fetched: PreparedOfflineWorkout,
+        scope: OfflineWorkoutScope
+    ) throws -> PreparedOfflineWorkout? {
+        let incoming = fetched.serverPackage
+        guard let cached = packagesByWorkoutId[incoming.workoutId],
+              let previous = serverPackagesByPackageId[cached.package.packageId],
+              cached.package.sourceScope == scope,
+              previous.sourceRevision == incoming.sourceRevision,
+              previous.timeZone == incoming.timeZone,
+              previous.generatedAt <= incoming.generatedAt,
+              incoming.generatedAt.timeIntervalSince(previous.generatedAt) < 86_400,
+              previous.expiresAt > incoming.generatedAt else { return nil }
+        return try ServerOfflineWorkoutMapper.prepare(.init(package: previous), scope: scope)
     }
 
     private func prunePreparedPackageCache(scope: OfflineWorkoutScope) async throws {
@@ -362,7 +381,9 @@ final class PhoneOfflineWorkoutCoordinator: ObservableObject, WatchOfflineWorkou
         let attemptIds = Set(attempts
             .filter { $0.attempt.status != .superseded }
             .map { $0.attempt.packageId })
-        try preparedPackageStore.prune(keepingPackageIds: cachedIds.union(attemptIds), scope: scope)
+        try preparedPackageStore.prune(
+            keepingPackageIds: cachedIds.union(attemptIds), scope: scope, at: nowProvider()
+        )
     }
 
     private func latestPackagesByWorkoutId(
@@ -391,17 +412,7 @@ final class PhoneOfflineWorkoutCoordinator: ObservableObject, WatchOfflineWorkou
         for attempt in attempts where attempt.attempt.status != .superseded {
             packageRefs[attempt.attempt.packageId] = attempt.attempt.workoutId
         }
-        var result: [String: ServerOfflineWorkoutPackage] = [:]
-        for (packageId, workoutId) in packageRefs {
-            if let package = try? preparedPackageStore.package(
-                packageId: packageId,
-                workoutId: workoutId,
-                scope: scope
-            ) {
-                result[packageId] = package
-            }
-        }
-        return result
+        return (try? preparedPackageStore.packages(matching: packageRefs, scope: scope)) ?? [:]
     }
 
     func loadHealthEffects(scopeId: String) -> [String: PhoneWorkoutHealthEffect] {

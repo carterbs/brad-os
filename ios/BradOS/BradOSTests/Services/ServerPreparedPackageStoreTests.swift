@@ -39,7 +39,7 @@ struct ServerPreparedPackageStoreTests {
         #expect(loaded == nil)
     }
 
-    @Test("prune removes only packages no longer cached")
+    @Test("pruning keeps unexpired Watch packages and protects expired packages backing attempts")
     func prunesObsoletePackages() throws {
         let store = ServerPreparedPackageStore(storage: OfflineWorkoutMemoryStorage())
         let scope = try makeScope("https://api.example.test/api/dev")
@@ -48,7 +48,16 @@ struct ServerPreparedPackageStoreTests {
         try store.save(first, scope: scope)
         try store.save(second, scope: scope)
 
-        try store.prune(keepingPackageIds: [second.packageId], scope: scope)
+        try store.prune(keepingPackageIds: [], scope: scope, at: first.expiresAt)
+        #expect(try store.package(
+            packageId: first.packageId,
+            workoutId: first.workoutId,
+            scope: scope
+        ) == first)
+
+        try store.prune(
+            keepingPackageIds: [second.packageId], scope: scope, at: first.expiresAt.addingTimeInterval(1)
+        )
 
         #expect(try store.package(
             packageId: first.packageId,

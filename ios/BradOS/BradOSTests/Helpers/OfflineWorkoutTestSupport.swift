@@ -9,6 +9,7 @@ final class MockOfflineWorkoutAPIClient: OfflineWorkoutAPIClientProtocol, @unche
         let workoutId: String
         let operations: [OfflineWorkoutOperation]
         let expectedRevision: Int
+        let preparedPackage: ServerOfflineWorkoutPackage?
     }
 
     private let lock = NSLock()
@@ -89,11 +90,17 @@ final class MockOfflineWorkoutAPIClient: OfflineWorkoutAPIClientProtocol, @unche
         preparedPackage: ServerOfflineWorkoutPackage?,
         expectedRevision: Int
     ) async throws -> OfflineWorkoutOperationsResponse {
+        for operation in operations {
+            _ = try ServerOfflineWorkoutMapper.operation(
+                operation, scope: scope, preparedPackage: preparedPackage, expectedRevision: expectedRevision
+            )
+        }
         let handler = withLock {
             submitCalls.append(SubmitCall(
                 workoutId: workoutId,
                 operations: operations,
-                expectedRevision: expectedRevision
+                expectedRevision: expectedRevision,
+                preparedPackage: preparedPackage
             ))
             return submitHandler
         }
@@ -263,7 +270,8 @@ enum OfflineWorkoutTestFixtures {
     static func makeServerPackage(
         now: Date,
         workoutId: String = "workout-a",
-        packageId: String = "package-a-1234"
+        packageId: String = "package-a-1234",
+        targetReps: Int = 8
     ) -> ServerOfflineWorkoutPackage {
         ServerOfflineWorkoutPackage(
             protocolVersion: 1,
@@ -296,7 +304,7 @@ enum OfflineWorkoutTestFixtures {
                             setId: "bench-1",
                             setNumber: 1,
                             targetWeight: 100,
-                            targetReps: 8,
+                            targetReps: targetReps,
                             status: "pending",
                             actualWeight: nil,
                             actualReps: nil
