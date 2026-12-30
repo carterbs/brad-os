@@ -2,7 +2,7 @@
 
 Stereo 1.0 is the canonical light appearance for the BradOS iPhone app. It is a presentation-only system: preserve the current screens, data, bindings, routes, gestures, states, accessibility identifiers, and feature decisions when applying it.
 
-The source of truth is [stereo.tokens.json](stereo.tokens.json). The personal B mark is defined by [stereo-b.svg](stereo-b.svg) and is rendered for the iPhone app icon only. Widget, Live Activity, and Watch appearance remain outside this iPhone reskin.
+The source of truth is [stereo.tokens.json](stereo.tokens.json). The personal B mark is defined by [stereo-b.svg](stereo-b.svg) and is rendered for the iPhone and Watch app icons. Widget, Live Activity, and non-icon Watch appearance remain outside this iPhone reskin.
 
 ## Implementation map
 
@@ -52,7 +52,7 @@ Use `Theme.Font` roles so text scales with Dynamic Type. Do not cap Dynamic Type
 1. Update `stereo.tokens.json`, `ThemeColors`, and `Theme` together when values change.
 2. Run `ThemeColorsContrastTests` in `BradOSCoreTests`; it verifies every declared Stereo text and shape contrast pair plus the frozen extension palette.
 3. Keep extension views on `ExtensionThemeColors` unless widget or Live Activity artwork is intentionally changed.
-4. Regenerate the iPhone `AppIcon.png` locally from `stereo-b.svg`. Keep the Watch icon entry separate in `AppIcon.appiconset/Contents.json`.
+4. Regenerate the shared `AppIcon.png` locally from `stereo-b.svg`. The iPhone and Watch entries in `AppIcon.appiconset/Contents.json` both reference it.
 5. Verify native simulator and device behavior separately. Token checks do not replace visual QA.
 
 ## Verification checklist
