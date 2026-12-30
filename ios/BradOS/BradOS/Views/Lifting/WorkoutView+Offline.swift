@@ -153,7 +153,6 @@ extension WorkoutView {
 
     func logOfflineSet(
         _ set: WorkoutSet,
-        exercise: WorkoutExercise,
         coordinator: OfflineWorkoutService
     ) async {
         guard !offlineSetActionInFlight else { return }
@@ -185,12 +184,6 @@ extension WorkoutView {
             )
             if workout?.hasFinishedSets == true {
                 dismissRestTimer()
-            } else {
-                startRestTimer(
-                    targetSeconds: exercise.restSeconds,
-                    exerciseId: set.exerciseId,
-                    setNumber: set.setNumber
-                )
             }
             recordWorkoutOutcome(.write, outcome: .success)
         } catch {

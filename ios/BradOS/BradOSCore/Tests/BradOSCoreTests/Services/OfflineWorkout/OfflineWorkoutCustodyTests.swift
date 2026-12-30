@@ -64,6 +64,16 @@ struct OfflineWorkoutCustodyTests {
         if alreadyMirrored {
             _ = try await phone.storePackage(OfflineWorkoutTestFixtures.package(scope: scope), verifiedAt: clock.now())
             _ = try await phone.mergePeerAttempt(start.snapshot)
+            // The phone received the server receipt after the Watch froze its transfer.
+            _ = try await phone.applyServerReceipt(OfflineWorkoutReceipt(
+                receiptId: "receipt-start",
+                operationId: start.snapshot.operations[0].operationId,
+                workoutId: OfflineWorkoutTestFixtures.workoutId,
+                attemptId: attemptId,
+                status: .accepted,
+                serverRevision: 1,
+                acceptedAt: clock.now()
+            ))
         }
         let acknowledgement = try await phone.acceptHandoff(transfer)
         #expect(acknowledgement.ownerDeviceId == "device-phone")
@@ -79,6 +89,7 @@ struct OfflineWorkoutCustodyTests {
         let phoneAccepted = try await phone.recordLocalOperation(attemptId: attemptId, draft: phoneOperation)
         #expect(phoneAccepted.operation.writerGeneration == 2)
         #expect(phoneAccepted.operation.localSequence == 3)
+        #expect(phoneAccepted.snapshot.attempt.serverRevision == (alreadyMirrored ? 1 : nil))
 
         let transferred = try await relaunchedWatch.acknowledgeHandoff(acknowledgement)
         #expect(transferred.custody.state == .transferred)

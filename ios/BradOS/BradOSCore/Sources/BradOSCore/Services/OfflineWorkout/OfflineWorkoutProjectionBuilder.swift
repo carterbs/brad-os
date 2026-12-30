@@ -269,6 +269,9 @@ public enum OfflineWorkoutProjectionBuilder {
         guard !set.isRemoved, set.status == .completed else {
             throw OfflineWorkoutProjectionError.invalidSetState(set.id)
         }
+        if state.restState?.exerciseId == set.exerciseId, state.restState?.setNumber == set.setNumber {
+            state.restState = nil
+        }
         set.status = .pending
         set.actualReps = nil
         set.actualWeight = nil

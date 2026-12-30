@@ -160,6 +160,7 @@ enum WatchOfflineLocalMetadataError: Error, Equatable, LocalizedError {
 struct WatchOfflineScopeMetadata: Codable, Equatable, Sendable {
     var healthEffects: [String: WatchHealthEffectRecord]
     var equipmentCues: [String: [String: String]]
+    var standaloneRestOperationId: String?
     var dismissedRestOperationIds: [String: String]
     var peerDeviceId: String?
     var mirrorOutbox: [String: [WatchMirrorOutboxEntry]]
@@ -181,6 +182,7 @@ struct WatchOfflineScopeMetadata: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case healthEffects
         case equipmentCues
+        case standaloneRestOperationId
         case dismissedRestOperationIds
         case peerDeviceId
         case mirrorOutbox
@@ -196,6 +198,7 @@ struct WatchOfflineScopeMetadata: Codable, Equatable, Sendable {
             [String: [String: String]].self,
             forKey: .equipmentCues
         ) ?? [:]
+        standaloneRestOperationId = try values.decodeIfPresent(String.self, forKey: .standaloneRestOperationId)
         dismissedRestOperationIds = try values.decodeIfPresent(
             [String: String].self,
             forKey: .dismissedRestOperationIds
@@ -342,6 +345,18 @@ final class WatchOfflineLocalMetadataStore {
         document.scopes[scopeId] = metadata
         try persist(document)
         return normalized
+    }
+
+    func standaloneRestOperationId(scopeId: String) throws -> String? {
+        try currentDocument().scopes[scopeId]?.standaloneRestOperationId
+    }
+
+    func recordStandaloneRest(operationId: String, scopeId: String) throws {
+        var document = try currentDocument()
+        var metadata = document.scopes[scopeId] ?? WatchOfflineScopeMetadata()
+        metadata.standaloneRestOperationId = operationId
+        document.scopes[scopeId] = metadata
+        try persist(document)
     }
 
     func dismissedRestOperationId(scopeId: String, attemptId: String) throws -> String? {

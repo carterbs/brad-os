@@ -21,6 +21,8 @@ struct WorkoutViewOfflineIntegrationTests {
             session: CoordinatorTestWatchSession()
         )
         let publisher = OfflineTestLiveActivityPublisher()
+        harness.coordinator.restTimer = restTimer
+        harness.coordinator.liveActivityPublisher = publisher
         let viewState = WorkoutViewState()
         return WorkoutView(
             workoutId: "workout-a",
@@ -81,6 +83,57 @@ struct WorkoutViewOfflineIntegrationTests {
             #expect(other.sets.isEmpty)
             #expect(other.activeTimer == nil)
         }
+    }
+
+    @Test("A delayed Watch set drives all displays before the iPhone workout is opened")
+    func watchRestWithoutWorkoutView() async throws {
+        let harness = try await CoordinatorHarness.make()
+        let prepared = try await harness.seedPackage()
+        let view = try makeView(harness: harness)
+        let publisher = try #require(harness.coordinator.liveActivityPublisher as? OfflineTestLiveActivityPublisher)
+        let watch = OfflineWorkoutStore(
+            scope: harness.scope, localDeviceId: "watch", storage: OfflineWorkoutMemoryStorage(),
+            nowProvider: { harness.now }
+        )
+        _ = try await watch.storePackage(prepared.package)
+        let started = try await watch.startAttempt(workoutId: "workout-a")
+        let attemptId = started.snapshot.attempt.attemptId
+        _ = try await watch.recordLocalOperation(attemptId: attemptId, draft: .init(
+            kind: .addSet,
+            payload: .init(
+                exerciseId: "bench", newSetId: "bench-2", newSetNumber: 2,
+                targetReps: 8, targetWeight: 100, sourceSetId: "bench-1"
+            )
+        ))
+        let logged = try await watch.recordLocalOperation(attemptId: attemptId, draft: .init(
+            kind: .logSet,
+            payload: .init(exerciseId: "bench", setId: "bench-1", actualReps: 8, actualWeight: 100, status: .completed),
+            clientTimestamp: harness.now.addingTimeInterval(-35)
+        ))
+        let batch = WatchTestBatch(scope: harness.scope, snapshot: logged.snapshot, operations: logged.snapshot.operations)
+        let message = [WCMessageKey.offlineOperations: try OfflineWorkoutWireCoding.encode(batch)]
+        let reply = await harness.coordinator.handleOfflineWatchMessage(message)
+        let data = try #require(reply[WCMessageKey.restTimerEvent] as? Data)
+        let confirmed = try JSONDecoder().decode(RestTimerSnapshot.self, from: data)
+        let timer = try #require(view.restTimer.activeState)
+        #expect(timer.deadline == harness.now.addingTimeInterval(85))
+        #expect(confirmed.sourceOperationId == logged.operation.operationId)
+        #expect(confirmed.timer == timer)
+        #expect(publisher.lastSnapshot == confirmed)
+        #expect(publisher.lastWorkout?.exercises?.first?.sets.first?.status == .completed)
+        _ = await harness.coordinator.handleOfflineWatchMessage(message)
+        #expect(view.restTimer.latestSnapshot == confirmed)
+        let handoff = try await watch.beginHandoff(attemptId: attemptId, toDeviceId: "phone")
+        let transfer = try await watch.handoffTransfer(handoffId: handoff.handoffId, attemptId: attemptId)
+        let handoffReply = await harness.coordinator.handleOfflineWatchMessage([
+            WCMessageKey.offlineHandoff: try OfflineWorkoutWireCoding.encode(transfer)
+        ])
+        #expect(handoffReply["received"] as? Bool == true)
+        #expect(view.restTimer.latestSnapshot == confirmed)
+        view.restTimer.dismiss()
+        await harness.coordinator.refreshFromStore()
+        #expect(!view.restTimer.isActive)
+        #expect(view.restTimer.latestSnapshot.sourceOperationId == logged.operation.operationId)
     }
 
     @Test("loads, starts, logs a set, starts rest and completes locally")
@@ -149,13 +202,26 @@ private final class NoopOfflineRestCuePlayer: RestTimerCompletionCuePlaying {
     func playCompletionCue() {}
 }
 
+private struct WatchTestBatch: Encodable {
+    let scope: OfflineWorkoutScope
+    let senderDeviceId = "watch"
+    let snapshot: OfflineWorkoutAttemptSnapshot
+    let operations: [OfflineWorkoutOperation]
+}
+
 @MainActor
 private final class OfflineTestLiveActivityPublisher: WorkoutLiveActivityPublishing {
+    var lastSnapshot: RestTimerSnapshot?
+    var lastWorkout: Workout?
+
     func scheduleReconciliation(
         workout: Workout,
         restTimerSnapshot: RestTimerSnapshot,
         verifiedAt: Date
-    ) {}
+    ) {
+        lastWorkout = workout
+        lastSnapshot = restTimerSnapshot
+    }
 
     func scheduleUnavailable(forWorkoutId workoutId: String, requestedAt: Date) {}
 }

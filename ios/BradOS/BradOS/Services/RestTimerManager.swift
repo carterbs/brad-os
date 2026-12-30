@@ -162,7 +162,7 @@ final class RestTimerManager: ObservableObject {
     @Published private(set) var currentTime: Date
     @Published private(set) var latestSnapshot: RestTimerSnapshot
 
-    private let stateManager: WorkoutStateManager
+    let stateManager: WorkoutStateManager
     private let userDefaults: UserDefaultsProtocol
     private let clock: () -> Date
     private let notificationScheduler: RestTimerNotificationScheduling
@@ -240,6 +240,11 @@ final class RestTimerManager: ObservableObject {
             exerciseName: exerciseName,
             setNumber: setNumber
         )
+        return install(state, sourceOperationId: nil)
+    }
+
+    @discardableResult
+    func install(_ state: RestTimerState, sourceOperationId: String?) -> Bool {
         let storedState = StoredTimerState(
             id: state.id,
             startedAt: state.startedAt,
@@ -250,7 +255,7 @@ final class RestTimerManager: ObservableObject {
             setNumber: state.setNumber
         )
 
-        guard stateManager.saveTimerState(storedState, forWorkoutId: workoutId) else { return false }
+        guard stateManager.saveTimerState(storedState, forWorkoutId: state.workoutId) else { return false }
 
         clearCompletionResolution()
         suppressedCompletionTimerID = nil
@@ -259,9 +264,13 @@ final class RestTimerManager: ObservableObject {
         stopTimer()
         notificationScheduler.cancel()
         activeState = state
-        currentTime = start
-        publishSnapshot(timer: state)
-        notificationScheduler.schedule(deadline: state.deadline, now: start, timerID: state.id)
+        currentTime = clock()
+        publishSnapshot(timer: state, sourceOperationId: sourceOperationId)
+        if state.isComplete(at: currentTime) {
+            suppressedCompletionTimerID = state.id
+            return true
+        }
+        notificationScheduler.schedule(deadline: state.deadline, now: currentTime, timerID: state.id)
         startTimer()
         return true
     }
@@ -558,8 +567,13 @@ final class RestTimerManager: ObservableObject {
         }
     }
 
-    private func publishSnapshot(timer: RestTimerState?) {
-        let snapshot = RestTimerSnapshot(revision: latestSnapshot.revision + 1, timer: timer)
+    private func publishSnapshot(timer: RestTimerState?, sourceOperationId: String? = nil) {
+        let sameRest = timer == nil || timer?.id == latestSnapshot.timer?.id
+        let snapshot = RestTimerSnapshot(
+            revision: latestSnapshot.revision + 1,
+            timer: timer,
+            sourceOperationId: sameRest ? latestSnapshot.sourceOperationId : sourceOperationId
+        )
         latestSnapshot = snapshot
         do {
             let data = try JSONEncoder().encode(snapshot)

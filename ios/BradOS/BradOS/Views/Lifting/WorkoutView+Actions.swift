@@ -179,7 +179,7 @@ extension WorkoutView {
     func logSet(_ set: WorkoutSet, exercise: WorkoutExercise) async {
         if let offlineCoordinator,
            offlineCoordinator.activeAttempt(forWorkoutId: workoutId) != nil {
-            await logOfflineSet(set, exercise: exercise, coordinator: offlineCoordinator)
+            await logOfflineSet(set, coordinator: offlineCoordinator)
             return
         }
         guard !isWorkoutMutationInProgress,

@@ -217,7 +217,7 @@ struct WorkoutStateManagerTests {
         manager.updateCurrentExercise(exerciseId: "exercise-current")
         let timer = StoredTimerState(
             id: UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE") ?? UUID(),
-            startedAt: Date(timeIntervalSince1970: 100),
+            startedAt: Date(timeIntervalSince1970: 100.649),
             targetSeconds: 90,
             exerciseId: "exercise-current",
             exerciseName: "Bench Press",

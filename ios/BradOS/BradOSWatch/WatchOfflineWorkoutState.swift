@@ -37,6 +37,7 @@ struct WatchOfflineWorkoutState: Equatable, Sendable {
     var lastSyncedAt: Date?
     var phoneDeviceId: String?
     var isPhoneReachable: Bool = false
+    var standaloneRestOperationId: String?
     var isLoading: Bool = false
     var isSaving: Bool = false
     var errorMessage: String?
@@ -96,8 +97,30 @@ struct WatchOfflineWorkoutState: Equatable, Sendable {
         return WatchOfflineActiveSessionPolicy.completionRequiresRemainingConfirmation(in: projection)
     }
 
-    func restPresentation(at now: Date) -> WatchOfflineRestPresentation? {
-        guard let projection = activeProjection else { return nil }
+    func waitingForRest(_ phone: RestTimerSnapshot?) -> Bool {
+        guard let projection = activeProjection, projection.pendingSetCount > 0,
+              let rest = projection.restState else { return false }
+        return rest.sourceOperationId != standaloneRestOperationId && rest.sourceOperationId != phone?.sourceOperationId
+    }
+
+    func restPresentation(at now: Date, phone: RestTimerSnapshot? = nil) -> WatchOfflineRestPresentation? {
+        guard let projection = activeProjection, projection.pendingSetCount > 0,
+              let rest = projection.restState else { return nil }
+        if let phone, phone.sourceOperationId == rest.sourceOperationId {
+            // A matching clear is authoritative too, even after going offline.
+            guard let timer = phone.timer, timer.workoutId == projection.workoutId else { return nil }
+            return WatchOfflineRestPresentation(
+                deadline: timer.deadline,
+                remainingSeconds: timer.remainingSeconds(at: now),
+                isExpired: timer.isComplete(at: now),
+                targetSeconds: timer.targetSeconds,
+                exerciseId: timer.exerciseId,
+                exerciseName: timer.exerciseName,
+                setNumber: timer.setNumber,
+                sourceOperationId: rest.sourceOperationId
+            )
+        }
+        guard standaloneRestOperationId == rest.sourceOperationId else { return nil }
         return WatchOfflineActiveSessionPolicy.effectiveRest(
             in: projection,
             dismissedSourceOperationId: nil,

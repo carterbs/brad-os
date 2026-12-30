@@ -57,7 +57,11 @@ public struct RestTimerSnapshot: Codable, Equatable, Sendable {
     public let revision: UInt64
     public let timer: RestTimerState?
 
-    public init(revision: UInt64, timer: RestTimerState?) {
+    /// Identifies the exact logged set, including when this is its dismissal.
+    public let sourceOperationId: String?
+
+    public init(revision: UInt64, timer: RestTimerState?, sourceOperationId: String? = nil) {
+        self.sourceOperationId = sourceOperationId
         self.revision = revision
         self.timer = timer
     }

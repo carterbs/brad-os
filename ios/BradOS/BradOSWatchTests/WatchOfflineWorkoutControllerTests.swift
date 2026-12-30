@@ -4,6 +4,86 @@ import XCTest
 
 @MainActor
 final class WatchOfflineWorkoutControllerTests: XCTestCase {
+    func testConnectedSetWaitsForPhoneEvenIfConnectionDrops() async throws {
+        let scope = try WatchOfflineTestFixtures.scope()
+        let h = WatchOfflineControllerHarness.make(scope: scope)
+        let package = try WatchOfflineTestFixtures.package(scope: scope)
+        _ = try await h.store.storePackage(package)
+        h.transport.isPhoneReachable = true
+        _ = await h.controller.startAttempt(workoutId: package.workoutId)
+        let attemptId = try XCTUnwrap(h.controller.state.activeAttemptId)
+        _ = await h.controller.logSet(
+            attemptId: attemptId, exerciseId: "bench", setId: "bench-1", reps: 8, weight: 100
+        )
+        XCTAssertNil(h.controller.state.restPresentation(at: h.clock.now()))
+        h.transport.isPhoneReachable = false
+        await h.controller.refresh()
+        XCTAssertNil(h.controller.state.restPresentation(at: h.clock.now()))
+        let rest = try XCTUnwrap(h.controller.state.activeProjection?.restState)
+        let timer = RestTimerState(
+            workoutId: package.workoutId, startedAt: h.clock.now().addingTimeInterval(-10),
+            targetSeconds: 90, exerciseId: "bench", setNumber: 1
+        )
+        let stale = RestTimerSnapshot(revision: 2, timer: timer, sourceOperationId: "old")
+        let confirmed = RestTimerSnapshot(revision: 3, timer: timer, sourceOperationId: rest.sourceOperationId)
+        let clear = RestTimerSnapshot(revision: 4, timer: nil, sourceOperationId: rest.sourceOperationId)
+        let state = h.controller.state
+        XCTAssertTrue(state.waitingForRest(stale))
+        XCTAssertNil(state.restPresentation(at: h.clock.now(), phone: stale))
+        XCTAssertFalse(state.waitingForRest(confirmed))
+        let first = try XCTUnwrap(state.restPresentation(at: h.clock.now(), phone: confirmed))
+        XCTAssertEqual(first.remainingSeconds, 80)
+        h.clock.advance(12)
+        XCTAssertEqual(state.restPresentation(at: h.clock.now(), phone: confirmed)?.remainingSeconds, 68)
+        let changed = RestTimerState(
+            workoutId: package.workoutId, startedAt: timer.startedAt,
+            targetSeconds: 15, exerciseId: "bench", setNumber: 1
+        )
+        let update = RestTimerSnapshot(revision: 4, timer: changed, sourceOperationId: rest.sourceOperationId)
+        let expired = try XCTUnwrap(state.restPresentation(at: h.clock.now(), phone: update))
+        XCTAssertTrue(expired.isExpired)
+        XCTAssertFalse(expired.shouldNotify(after: first))
+        XCTAssertFalse(state.waitingForRest(clear))
+        XCTAssertNil(state.restPresentation(at: h.clock.now(), phone: clear))
+    }
+
+    func testStandaloneRestSurvivesRelaunchAndReconnectWithoutRestart() async throws {
+        let scope = try WatchOfflineTestFixtures.scope()
+        let h = WatchOfflineControllerHarness.make(scope: scope)
+        let package = try WatchOfflineTestFixtures.package(scope: scope)
+        _ = try await h.store.storePackage(package)
+        _ = await h.controller.startAttempt(workoutId: package.workoutId)
+        let attemptId = try XCTUnwrap(h.controller.state.activeAttemptId)
+        _ = await h.controller.logSet(
+            attemptId: attemptId, exerciseId: "bench", setId: "bench-1", reps: 8, weight: 100
+        )
+        let before = try XCTUnwrap(h.controller.state.restPresentation(at: h.clock.now()))
+        XCTAssertEqual(before.remainingSeconds, 90)
+        h.clock.advance(35)
+        let relaunched = WatchOfflineControllerHarness.make(
+            scope: scope, storeStorage: h.storeStorage, metadataStorage: h.metadataStorage, clock: h.clock
+        )
+        relaunched.transport.isPhoneReachable = true
+        await relaunched.controller.onConnectivityChanged()
+        let first = try XCTUnwrap(relaunched.transport.durableMessages.first?[WCMessageKey.offlineOperations] as? Data)
+        let batch = try XCTUnwrap(WatchOfflineWireDecoder.operations(from: first))
+        XCTAssertEqual(batch.operations.last?.operationId, before.sourceOperationId)
+        let state = relaunched.controller.state
+        XCTAssertEqual(state.restPresentation(at: h.clock.now())?.remainingSeconds, 55)
+        let timer = RestTimerState(
+            workoutId: package.workoutId, startedAt: h.clock.now().addingTimeInterval(-35),
+            targetSeconds: 90, exerciseId: "bench", setNumber: 1
+        )
+        let reply = RestTimerSnapshot(revision: 2, timer: timer, sourceOperationId: before.sourceOperationId)
+        let after = try XCTUnwrap(state.restPresentation(at: h.clock.now(), phone: reply))
+        XCTAssertEqual(after.remainingSeconds, 55)
+        XCTAssertFalse(after.shouldNotify(after: before))
+        h.clock.advance(55)
+        let end = try XCTUnwrap(state.restPresentation(at: h.clock.now(), phone: reply))
+        XCTAssertTrue(end.shouldNotify(after: after))
+        XCTAssertFalse(end.shouldNotify(after: end))
+    }
+
     func testPackagePrefetchPersistsOnlyCompleteValidPackages() async throws {
         let scope = try WatchOfflineTestFixtures.scope()
         let h = WatchOfflineControllerHarness.make(scope: nil)

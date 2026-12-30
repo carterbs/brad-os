@@ -523,6 +523,7 @@ final class WatchOfflineWorkoutStatusTests: XCTestCase {
         XCTAssertFalse(expiredRest.shouldNotify(after: expiredRest))
         XCTAssertFalse(activeRest.shouldNotify(after: activeRest))
         let otherSet = WatchOfflineRestPresentation(
+            deadline: activeRest.deadline,
             remainingSeconds: 1, isExpired: false, targetSeconds: 90,
             exerciseId: "bench", exerciseName: "Bench Press", setNumber: 2,
             sourceOperationId: "op-log-2"

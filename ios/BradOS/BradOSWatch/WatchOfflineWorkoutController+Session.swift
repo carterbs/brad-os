@@ -454,7 +454,13 @@ private extension WatchOfflineWorkoutController {
     ) async -> Bool {
         state.isSaving = true
         do {
-            _ = try await store.recordLocalOperation(attemptId: attemptId, draft: draft)
+            // Decide once at log time. A lost reply must never become a standalone timer.
+            let standalone = draft.kind == .logSet && transport?.isPhoneReachable != true
+            let saved = try await store.recordLocalOperation(attemptId: attemptId, draft: draft)
+            if standalone {
+                let scopeId = saved.snapshot.attempt.scope.identifier
+                try? localMetadata.recordStandaloneRest(operationId: draft.operationId, scopeId: scopeId)
+            }
             state.isSaving = false
             state.saveError = nil
             state.failedDraft = nil

@@ -1,6 +1,7 @@
 import Foundation
 
 struct WatchOfflineRestPresentation: Equatable, Sendable {
+    let deadline: Date
     let remainingSeconds: Int
     let isExpired: Bool
     let targetSeconds: Int
@@ -10,7 +11,9 @@ struct WatchOfflineRestPresentation: Equatable, Sendable {
     let sourceOperationId: String
 
     func shouldNotify(after previous: Self) -> Bool {
-        sourceOperationId == previous.sourceOperationId && !previous.isExpired && isExpired
+        // Catching up to a changed, already-expired deadline is not a new completion.
+        sourceOperationId == previous.sourceOperationId && deadline == previous.deadline
+            && !previous.isExpired && isExpired
     }
 }
 
@@ -63,6 +66,7 @@ enum WatchOfflineActiveSessionPolicy {
             return nil
         }
         return WatchOfflineRestPresentation(
+            deadline: rest.deadline,
             remainingSeconds: rest.remainingSeconds(at: now),
             isExpired: rest.isExpired(at: now),
             targetSeconds: rest.targetSeconds,

@@ -62,6 +62,9 @@ final class PhoneOfflineWorkoutCoordinator: ObservableObject, WatchOfflineWorkou
     var isReplayInFlight = false
     var pendingHandoffTransfer: OfflineWorkoutHandoffTransfer?
     private var isPrefetching = false
+    var restTimer: RestTimerManager?
+    var liveActivityPublisher: (any WorkoutLiveActivityPublishing)?
+    private var presentedProjection: OfflineWorkoutAttemptProjection?
 
     init(
         store: OfflineWorkoutStore,
@@ -141,6 +144,8 @@ final class PhoneOfflineWorkoutCoordinator: ObservableObject, WatchOfflineWorkou
     }
 
     func handleForeground(apiBaseURL: URL) async {
+        // Retry starting an activity that iOS may have refused while the phone was locked.
+        if presentedProjection?.status == .active { presentedProjection = nil }
         await activateCurrentScope(apiBaseURL: apiBaseURL)
         await refreshFromStore()
         await restorePendingHandoffIfNeeded()
@@ -174,10 +179,10 @@ final class PhoneOfflineWorkoutCoordinator: ObservableObject, WatchOfflineWorkou
             }
             activeScope = scope
             let cachedPackages = try await store.cachedPackages()
-            let attempts = try await store.attempts()
             let overlay = try await store.historyOverlay(includeSynced: false)
             let conflicts = try await store.conflicts()
             let drafts = try await store.legacyDrafts()
+            let attempts = try await store.attempts()
 
             packagesByWorkoutId = latestPackagesByWorkoutId(cachedPackages)
             packagesByPackageId = Dictionary(
@@ -198,9 +203,27 @@ final class PhoneOfflineWorkoutCoordinator: ObservableObject, WatchOfflineWorkou
             lastSuccessfulSyncAt = attempts
                 .flatMap { $0.receipts.compactMap(\.acceptedAt) }
                 .max()
+            reconcilePresentation(attempts)
         } catch {
             recordError(error)
         }
+    }
+
+    /// Watch actions must drive the same timer and Live Activity even with no workout view mounted.
+    private func reconcilePresentation(_ attempts: [OfflineWorkoutAttemptSnapshot]) {
+        guard let restTimer else { return }
+        let active = attempts.filter { $0.attempt.status == .active }
+            .max { $0.attempt.startedAt < $1.attempt.startedAt }
+        let previous = attempts.first { $0.attempt.attemptId == presentedProjection?.attemptId }
+        guard let snapshot = active ?? previous, snapshot.projection != presentedProjection,
+              let workout = workoutForDisplay(workoutId: snapshot.attempt.workoutId) else { return }
+        presentedProjection = snapshot.projection
+        restTimer.reconcileOfflineRest(snapshot.projection)
+        liveActivityPublisher?.scheduleReconciliation(
+            workout: workout,
+            restTimerSnapshot: restTimer.latestSnapshot,
+            verifiedAt: nowProvider()
+        )
     }
 
     func activeAttempt(forWorkoutId workoutId: String) -> OfflineWorkoutAttemptSnapshot? {

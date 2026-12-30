@@ -278,6 +278,14 @@ extension PhoneOfflineWorkoutCoordinator {
         }
     }
 
+    private func watchReply(custody: Data) -> [String: Any] {
+        var reply: [String: Any] = ["received": true, WCMessageKey.offlineCustody: custody]
+        if let restTimer, let data = try? JSONEncoder().encode(restTimer.latestSnapshot) {
+            reply[WCMessageKey.restTimerEvent] = data
+        }
+        return reply
+    }
+
     private func handleWatchOperations(_ data: Data) async -> [String: Any] {
         guard let batch = decodeOperations(data) else {
             return ["received": false]
@@ -320,11 +328,7 @@ extension PhoneOfflineWorkoutCoordinator {
                 sendOperationToWatch(last)
                 publishWatchContext(workoutId: first.workoutId)
             }
-            let encoded = try OfflineWorkoutWireCoding.encode(acknowledgement)
-            return [
-                "received": true,
-                WCMessageKey.offlineCustody: encoded
-            ]
+            return try watchReply(custody: OfflineWorkoutWireCoding.encode(acknowledgement))
         } catch {
             recordError(error)
             await refreshFromStore()
@@ -357,11 +361,7 @@ extension PhoneOfflineWorkoutCoordinator {
             let acknowledgement = try await store.acceptHandoff(transfer)
             await refreshFromStore()
             scheduleReplayIfNeeded()
-            let encoded = try OfflineWorkoutWireCoding.encode(acknowledgement)
-            return [
-                "received": true,
-                WCMessageKey.offlineCustody: encoded
-            ]
+            return try watchReply(custody: OfflineWorkoutWireCoding.encode(acknowledgement))
         } catch {
             recordError(error)
             await refreshFromStore()
