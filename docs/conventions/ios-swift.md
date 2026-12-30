@@ -19,7 +19,7 @@ Always use the shared `Theme` and `ThemeColors` system for UI components. Never 
 
 ### Stereo light theme
 
-Stereo is the canonical appearance for the iPhone app. Use light appearance, the shared semantic roles, and scalable Avenir Next text styles. The complete token reference and component rules live in [Stereo iPhone visual system](../design/stereo.md), with exact values in [stereo.tokens.json](../design/stereo.tokens.json).
+Stereo is the canonical appearance for the iPhone app and Meal Plan widget. Use light appearance, the shared semantic roles, and scalable Avenir Next text styles. The complete token reference and component rules live in [Stereo visual system](../design/stereo.md), with exact values in [stereo.tokens.json](../design/stereo.tokens.json).
 
 Use the semantic roles for copy:
 
@@ -32,7 +32,7 @@ Use the semantic roles for copy:
 
 Use named opaque fills (`successFill`, `warningFill`, `dangerFill`, `infoFill`, `neutralFill`) for badges and state rows. Reserve `marker` for tab or scale selection, and pair it with `markerEdge` when its position needs a contrast boundary. Use `AppBackground` for the canvas, `stereoPanel` for an existing focus, and shared field/button styles instead of local surface styling.
 
-`ExtensionThemeColors` freezes the Daymark palette used by the meal widget and lifting Live Activity. Do not point extension views at `ThemeColors`; extension appearance is intentionally decoupled from the iPhone reskin. Watch appearance is also outside the iPhone theme system.
+Use `ThemeColors` and `StereoFont` directly in the Meal Plan widget. `ExtensionThemeColors` preserves the Daymark palette for the lifting Live Activity. Watch screens and complications follow the watchOS appearance.
 
 Normal text must reach 4.5:1 contrast and essential shapes 3:1. `ThemeColorsContrastTests` verifies every Stereo text and shape pair declared in the token file, plus the frozen extension palette. Do not add ad hoc alpha blends when a named fill exists.
 
