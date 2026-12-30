@@ -3,6 +3,21 @@ import UIKit
 import BradOSCore
 
 extension RestTimerManager {
+    /// Wire up delivery before a background Watch message can arrive, even without an open workout screen.
+    func connect(watch: WatchWorkoutController, liveActivity: LiftingLiveActivityCoordinator) {
+        hasRestLiveActivity = { [weak liveActivity] workoutId in
+            liveActivity?.hasActivity(forWorkoutId: workoutId) == true
+        }
+        watch.setRestTimerSnapshotProvider { [weak self] in self?.latestSnapshot ?? .empty }
+        onSnapshotChange = { [weak watch, weak liveActivity, weak self] snapshot in
+            watch?.sendRestTimerSnapshot(snapshot)
+            Task { @MainActor in
+                await liveActivity?.reconcileRestTimer(snapshot)
+                self?.didPublishActivityRestSnapshot(snapshot)
+            }
+        }
+    }
+
     /// Use the logged set's timestamp even if Watch delivery or handoff took part of the rest.
     func reconcileOfflineRest(_ projection: OfflineWorkoutAttemptProjection) {
         let workoutId = projection.workoutId

@@ -519,35 +519,25 @@ struct WatchOfflineRestCard: View {
     let onDismiss: () -> Void
 
     var body: some View {
-        VStack(spacing: 0) {
-            if rest.isExpired {
-                Button(action: onDismiss) {
-                    HStack {
-                        Text("Rest complete")
-                            .font(.headline)
-                            .minimumScaleFactor(0.8)
-                        Spacer(minLength: 4)
-                        Image(systemName: "xmark")
-                            .font(.caption)
-                    }
-                    .frame(minHeight: 32)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Rest complete. Dismiss")
-            } else {
-                HStack {
-                    Text("Rest")
-                        .font(.headline)
-                    Spacer(minLength: 4)
+        Button(action: onDismiss) {
+            HStack(spacing: 6) {
+                Text(rest.isExpired ? "Rest complete" : "Rest")
+                    .font(.headline)
+                    .minimumScaleFactor(0.8)
+                Spacer(minLength: 2)
+                if !rest.isExpired {
                     Text(WatchOfflineFormatting.duration(Double(rest.remainingSeconds)))
                         .font(.system(.title3, design: .rounded))
                         .monospacedDigit()
                 }
-                .frame(minHeight: 32)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Rest \(rest.remainingSeconds) seconds remaining")
+                Image(systemName: "xmark")
+                    .font(.caption)
             }
+            .frame(minHeight: 32)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel(rest.isExpired ? "Rest complete. Dismiss" : "Rest \(rest.remainingSeconds) seconds remaining. Dismiss")
         .padding(.horizontal, 8)
         .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
         .onChange(of: rest) { previous, current in

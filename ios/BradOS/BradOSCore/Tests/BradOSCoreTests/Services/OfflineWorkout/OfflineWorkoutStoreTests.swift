@@ -875,7 +875,9 @@ struct OfflineWorkoutStoreTests {
         )
         #expect(selected.projection.currentExerciseId == OfflineWorkoutTestFixtures.exerciseTwoId)
         #expect(selected.projection.restState != nil)
-        let dismissed = try await started.store.dismissRest(attemptId: attemptId)
+        let stale = try await started.store.dismissRest(attemptId: attemptId, sourceOperationId: "earlier-set")
+        #expect(stale.projection.restState == selected.projection.restState)
+        let dismissed = try await started.store.dismissRest(attemptId: attemptId, sourceOperationId: logDraft.operationId)
         #expect(dismissed.projection.restState == nil)
 
         let relaunched = OfflineWorkoutTestFixtures.makeStore(

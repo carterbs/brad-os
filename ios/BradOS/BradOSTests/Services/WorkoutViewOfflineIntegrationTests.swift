@@ -6,7 +6,10 @@ import BradOSCore
 @MainActor
 @Suite("WorkoutView offline integration")
 struct WorkoutViewOfflineIntegrationTests {
-    private func makeView(harness: CoordinatorHarness) throws -> WorkoutView {
+    private func makeView(
+        harness: CoordinatorHarness,
+        session: CoordinatorTestWatchSession? = nil
+    ) throws -> WorkoutView {
         let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
         let stateManager = WorkoutStateManager(userDefaults: defaults)
         let restTimer = RestTimerManager(
@@ -18,8 +21,11 @@ struct WorkoutViewOfflineIntegrationTests {
         )
         let watchController = WatchWorkoutController(
             defaults: defaults,
-            session: CoordinatorTestWatchSession()
+            session: session ?? CoordinatorTestWatchSession()
         )
+        restTimer.connect(watch: watchController, liveActivity: LiftingLiveActivityCoordinator(
+            userDefaults: defaults, reconcileOnLaunch: false
+        ))
         let publisher = OfflineTestLiveActivityPublisher()
         harness.coordinator.restTimer = restTimer
         harness.coordinator.liveActivityPublisher = publisher
@@ -85,8 +91,8 @@ struct WorkoutViewOfflineIntegrationTests {
         }
     }
 
-    @Test("A delayed Watch set drives all displays before the iPhone workout is opened")
-    func watchRestWithoutWorkoutView() async throws {
+    @Test("A delayed Watch set drives all displays before the iPhone workout is opened", arguments: [false, true])
+    func watchRestWithoutWorkoutView(dismissedOnWatch: Bool) async throws {
         let harness = try await CoordinatorHarness.make()
         let prepared = try await harness.seedPackage()
         let view = try makeView(harness: harness)
@@ -123,6 +129,19 @@ struct WorkoutViewOfflineIntegrationTests {
         #expect(publisher.lastWorkout?.exercises?.first?.sets.first?.status == .completed)
         _ = await harness.coordinator.handleOfflineWatchMessage(message)
         #expect(view.restTimer.latestSnapshot == confirmed)
+        if dismissedOnWatch {
+            let dismissed = try await watch.dismissRest(attemptId: attemptId, sourceOperationId: logged.operation.operationId)
+            let sync = WatchTestBatch(scope: harness.scope, snapshot: dismissed, operations: dismissed.operations)
+            _ = await harness.coordinator.handleOfflineWatchMessage([
+                WCMessageKey.offlineOperations: try OfflineWorkoutWireCoding.encode(sync)
+            ])
+            #expect(view.restTimer.activeState == nil)
+            #expect(publisher.lastSnapshot?.timer == nil)
+            #expect(publisher.lastSnapshot?.sourceOperationId == logged.operation.operationId)
+            _ = await harness.coordinator.handleOfflineWatchMessage(message)
+            #expect(view.restTimer.activeState == nil)
+            return
+        }
         let handoff = try await watch.beginHandoff(attemptId: attemptId, toDeviceId: "phone")
         let transfer = try await watch.handoffTransfer(handoffId: handoff.handoffId, attemptId: attemptId)
         let handoffReply = await harness.coordinator.handleOfflineWatchMessage([
@@ -134,6 +153,77 @@ struct WorkoutViewOfflineIntegrationTests {
         await harness.coordinator.refreshFromStore()
         #expect(!view.restTimer.isActive)
         #expect(view.restTimer.latestSnapshot.sourceOperationId == logged.operation.operationId)
+    }
+
+    @Test("Phone dismissal sends a matching clear immediately and keeps it for reconnect", arguments: [true, false])
+    func dismissFromPhone(reachable: Bool) async throws {
+        let harness = try await CoordinatorHarness.make()
+        try await harness.seedPackage()
+        let session = CoordinatorTestWatchSession()
+        session.activationState = .activated
+        session.isReachable = reachable
+        let view = try makeView(harness: harness, session: session)
+        await view.loadWorkout()
+        await view.startWorkout()
+        let exercise = try #require(view.workout?.exercises?.first)
+        let first = try #require(exercise.sets.first)
+        _ = try await harness.coordinator.addSet(workoutId: view.workoutId, exerciseId: exercise.exerciseId)
+        await view.logSet(first, exercise: exercise)
+        let rest = view.restTimer.latestSnapshot
+        let source = try #require(rest.sourceOperationId)
+        session.messages.removeAll()
+        view.dismissRestTimer()
+        let clear = RestTimerSnapshot(revision: rest.revision + 1, timer: nil, sourceOperationId: source)
+        #expect(view.restTimer.latestSnapshot == clear)
+        let direct = session.messages.compactMap { $0[WCMessageKey.restTimerEvent] as? Data }
+        #expect(try direct.map { try JSONDecoder().decode(RestTimerSnapshot.self, from: $0) } == (reachable ? [clear] : []))
+        let context = try #require(session.applicationContext[WCMessageKey.applicationState] as? Data)
+        #expect(try JSONDecoder().decode(WorkoutApplicationContext.self, from: context).restTimerSnapshot == clear)
+        let reply = view.watchWorkoutController.makeRestTimerSyncReply()
+        let data = try #require(reply[WCMessageKey.applicationState] as? Data)
+        #expect(try JSONDecoder().decode(WorkoutApplicationContext.self, from: data).restTimerSnapshot == clear)
+    }
+
+    @Test("Watch dismissal clears the phone and Live Activity and never cancels a later set")
+    func dismissFromWatch() async throws {
+        let harness = try await CoordinatorHarness.make()
+        try await harness.seedPackage()
+        let view = try makeView(harness: harness)
+        let publisher = try #require(harness.coordinator.liveActivityPublisher as? OfflineTestLiveActivityPublisher)
+        await view.loadWorkout()
+        await view.startWorkout()
+        let exercise = try #require(view.workout?.exercises?.first)
+        let first = try #require(exercise.sets.first)
+        _ = try await harness.coordinator.addSet(workoutId: view.workoutId, exerciseId: exercise.exerciseId)
+        _ = try await harness.coordinator.addSet(workoutId: view.workoutId, exerciseId: exercise.exerciseId)
+        await view.logSet(first, exercise: exercise)
+        let timer = view.restTimer.latestSnapshot
+        let attempt = try #require(harness.coordinator.activeAttempt(forWorkoutId: view.workoutId))
+        let request = WatchDismissalBatch(
+            scope: harness.scope, attemptId: attempt.attempt.attemptId,
+            dismissedRestOperationId: try #require(timer.sourceOperationId)
+        )
+        let message = [WCMessageKey.offlineOperations: try OfflineWorkoutWireCoding.encode(request)]
+        let reply = await harness.coordinator.handleOfflineWatchMessage(message)
+        #expect(!view.restTimer.isActive)
+        #expect(view.stateManager.getTimerState(forWorkoutId: view.workoutId) == nil)
+        let clear = view.restTimer.latestSnapshot
+        #expect(clear.revision == timer.revision + 1)
+        #expect(clear.sourceOperationId == timer.sourceOperationId)
+        #expect(publisher.lastSnapshot == clear)
+        let data = try #require(reply[WCMessageKey.restTimerEvent] as? Data)
+        #expect(try JSONDecoder().decode(RestTimerSnapshot.self, from: data) == clear)
+        _ = await harness.coordinator.handleOfflineWatchMessage(message)
+        #expect(view.restTimer.latestSnapshot == clear)
+        let updated = try #require(view.workout?.exercises?.first)
+        let next = try #require(updated.sets.first { $0.id != first.id })
+        await view.logSet(next, exercise: updated)
+        let replacement = view.restTimer.latestSnapshot
+        try #require(replacement.timer != nil)
+        #expect(replacement.sourceOperationId != timer.sourceOperationId)
+        _ = await harness.coordinator.handleOfflineWatchMessage(message)
+        #expect(view.restTimer.latestSnapshot == replacement)
+        #expect(publisher.lastSnapshot == replacement)
     }
 
     @Test("loads, starts, logs a set, starts rest and completes locally")
@@ -200,6 +290,13 @@ private final class NoopOfflineRestScheduler: RestTimerNotificationScheduling {
 @MainActor
 private final class NoopOfflineRestCuePlayer: RestTimerCompletionCuePlaying {
     func playCompletionCue() {}
+}
+
+private struct WatchDismissalBatch: Encodable {
+    let scope: OfflineWorkoutScope
+    let senderDeviceId = "watch"
+    let attemptId: String
+    let dismissedRestOperationId: String
 }
 
 private struct WatchTestBatch: Encodable {

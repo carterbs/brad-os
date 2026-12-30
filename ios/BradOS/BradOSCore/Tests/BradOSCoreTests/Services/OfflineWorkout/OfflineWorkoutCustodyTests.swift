@@ -4,6 +4,34 @@ import Testing
 
 @Suite("OfflineWorkoutCustody")
 struct OfflineWorkoutCustodyTests {
+    @Test("A dismissal on the receiving device survives a handoff frozen before the dismissal")
+    func handoffPreservesMirrorDismissal() async throws {
+        let scope = try OfflineWorkoutTestFixtures.scope()
+        let clock = OfflineWorkoutTestClock()
+        let watch = OfflineWorkoutTestFixtures.makeStore(
+            scope: scope, storage: OfflineWorkoutMemoryStorage(), deviceId: "watch", clock: clock
+        )
+        let phone = OfflineWorkoutTestFixtures.makeStore(
+            scope: scope, storage: OfflineWorkoutMemoryStorage(), deviceId: "phone", clock: clock
+        )
+        let package = try OfflineWorkoutTestFixtures.package(scope: scope)
+        _ = try await watch.storePackage(package)
+        _ = try await phone.storePackage(package)
+        let started = try await watch.startAttempt(workoutId: package.workoutId)
+        let id = started.snapshot.attempt.attemptId
+        let logged = try await watch.recordLocalOperation(
+            attemptId: id, draft: OfflineWorkoutTestFixtures.logDraft(timestamp: clock.now())
+        )
+        _ = try await phone.mergePeerAttempt(logged.snapshot)
+        let handoff = try await watch.beginHandoff(attemptId: id, toDeviceId: "phone")
+        let transfer = try await watch.handoffTransfer(handoffId: handoff.handoffId, attemptId: id)
+        _ = try await phone.dismissRest(attemptId: id, sourceOperationId: logged.operation.operationId)
+        _ = try await phone.acceptHandoff(transfer)
+        let received = try await phone.attemptSnapshot(attemptId: id)
+        #expect(received.attempt.restDismissedOperationId == logged.operation.operationId)
+        #expect(received.projection.restState == nil)
+    }
+
     @Test("handoff freezes old writer, persists custody, and fences late operations", arguments: [false, true])
     func handoffFencesOldWriter(alreadyMirrored: Bool) async throws {
         let scope = try OfflineWorkoutTestFixtures.scope()

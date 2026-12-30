@@ -52,6 +52,7 @@ struct BradOSApp: App {
                 )
             }
         }
+        restTimer.connect(watch: watchController, liveActivity: activityCoordinator)
         _watchWorkoutController = StateObject(wrappedValue: watchController)
         let isTestHost = Self.configureFirebaseAndTelemetry()
         let offlineCoordinator = Self.makeOfflineCoordinator(watchController)
@@ -205,22 +206,6 @@ struct BradOSApp: App {
                 .preferredColorScheme(.light)
                 .onAppear {
                     RestTimerManager.configureNotificationHandling(for: restTimerManager)
-                    let watchController = watchWorkoutController
-                    let activityCoordinator = liftingLiveActivityCoordinator
-                    let timerManager = restTimerManager
-                    timerManager.hasRestLiveActivity = { [weak activityCoordinator] workoutId in
-                        activityCoordinator?.hasActivity(forWorkoutId: workoutId) == true
-                    }
-                    timerManager.onSnapshotChange = { [weak watchController, weak activityCoordinator, weak timerManager] snapshot in
-                        Task { @MainActor in
-                            watchController?.sendRestTimerSnapshot(snapshot)
-                            await activityCoordinator?.reconcileRestTimer(snapshot)
-                            timerManager?.didPublishActivityRestSnapshot(snapshot)
-                        }
-                    }
-                    watchWorkoutController.setRestTimerSnapshotProvider {
-                        restTimerManager.latestSnapshot
-                    }
                     watchWorkoutController.sendRestTimerSnapshot(restTimerManager.latestSnapshot)
                     restTimerManager.handleSceneActive()
                     if !isSkippingSystemPrompts {
