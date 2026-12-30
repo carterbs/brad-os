@@ -18,7 +18,12 @@ final class WatchConnectivityOfflineTransport: WatchOfflineTransport {
         guard let session = activeSession else { return nil }
         session.transferUserInfo(message)
         guard session.isReachable else { return nil }
-        return await sendReachable(session: session, message: message)
+        let reply = await sendReachable(session: session, message: message)
+        if let data = reply?[WCMessageKey.restTimerEvent] as? Data,
+           let snapshot = try? JSONDecoder().decode(RestTimerSnapshot.self, from: data) {
+            workoutManager?.handleRestTimerSnapshot(snapshot)
+        }
+        return reply
     }
 
     func sendUpdate(_ message: [String: Any]) {

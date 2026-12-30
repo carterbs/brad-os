@@ -55,6 +55,8 @@ struct BradOSApp: App {
         _watchWorkoutController = StateObject(wrappedValue: watchController)
         let isTestHost = Self.configureFirebaseAndTelemetry()
         let offlineCoordinator = Self.makeOfflineCoordinator(watchController)
+        offlineCoordinator.restTimer = restTimer
+        offlineCoordinator.liveActivityPublisher = activityCoordinator
         _offlineWorkoutCoordinator = StateObject(wrappedValue: offlineCoordinator)
         let legacyState = workoutState.currentState
         let apiBaseURL = APIClient.shared.configuration.baseURL

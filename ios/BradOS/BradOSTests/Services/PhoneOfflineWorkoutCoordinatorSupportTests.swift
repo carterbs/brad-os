@@ -104,22 +104,7 @@ struct PhoneOfflineWorkoutCoordinatorSupportTests {
     func acceptsWatchHandoff() async throws {
         let harness = try await CoordinatorHarness.make()
         let prepared = try await harness.seedPackage()
-        let watchStore = OfflineWorkoutStore(
-            scope: harness.scope,
-            localDeviceId: "watch",
-            storage: OfflineWorkoutMemoryStorage(),
-            nowProvider: { harness.now }
-        )
-        _ = try await watchStore.storePackage(prepared.package)
-        let started = try await watchStore.startAttempt(workoutId: "workout-a")
-        let handoff = try await watchStore.beginHandoff(
-            attemptId: started.snapshot.attempt.attemptId,
-            toDeviceId: "phone"
-        )
-        let transfer = try await watchStore.handoffTransfer(
-            handoffId: handoff.handoffId,
-            attemptId: started.snapshot.attempt.attemptId
-        )
+        let transfer = try await harness.makeWatchHandoff(package: prepared.package)
         let encoded = try OfflineWorkoutWireCoding.encode(transfer)
 
         let reply = await harness.coordinator.handleOfflineWatchMessage([
@@ -135,7 +120,7 @@ struct PhoneOfflineWorkoutCoordinatorSupportTests {
         #expect(acknowledgement.ownerDeviceId == "phone")
         #expect(acknowledgement.writerGeneration == 2)
         let snapshot = try await harness.store.attemptSnapshot(
-            attemptId: started.snapshot.attempt.attemptId
+            attemptId: acknowledgement.attemptId
         )
         #expect(snapshot.custody.ownerDeviceId == "phone")
         #expect(snapshot.custody.writerGeneration == 2)

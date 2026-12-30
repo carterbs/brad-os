@@ -37,7 +37,7 @@ extension WorkoutView {
         for setId in Array(localSetEdits.keys) where !pendingSetIds.contains(setId) {
             localSetEdits.removeValue(forKey: setId)
         }
-        if let storedState = stateManager.currentState {
+        if let storedState = stateManager.currentState, storedState.workoutId == workoutId {
             for setId in Array(storedState.pendingEdits.keys) where !pendingSetIds.contains(setId) {
                 stateManager.removePendingEdit(setId: setId)
             }
@@ -179,7 +179,7 @@ extension WorkoutView {
     func logSet(_ set: WorkoutSet, exercise: WorkoutExercise) async {
         if let offlineCoordinator,
            offlineCoordinator.activeAttempt(forWorkoutId: workoutId) != nil {
-            await logOfflineSet(set, exercise: exercise, coordinator: offlineCoordinator)
+            await logOfflineSet(set, coordinator: offlineCoordinator)
             return
         }
         guard !isWorkoutMutationInProgress,

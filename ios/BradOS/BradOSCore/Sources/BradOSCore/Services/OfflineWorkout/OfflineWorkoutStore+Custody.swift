@@ -375,6 +375,11 @@ extension OfflineWorkoutStore {
             }
             snapshot.receipts.append(receipt)
         }
+        // The receiver may have synced a set while the sender was freezing its journal.
+        // Keep the accepted revision with those receipts so the next write uses the right base.
+        if let revision = mirror.attempt.serverRevision {
+            snapshot.attempt.serverRevision = max(snapshot.attempt.serverRevision ?? 0, revision)
+        }
         for (id, delivery) in mirror.deliveries where delivery.isServerConfirmed {
             snapshot.deliveries[id] = delivery
         }

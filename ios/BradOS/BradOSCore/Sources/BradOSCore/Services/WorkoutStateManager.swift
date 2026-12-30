@@ -342,9 +342,8 @@ public final class WorkoutStateManager: ObservableObject {
 
     private func persistState(_ state: StoredWorkoutState) -> Bool {
         do {
-            let encoder = JSONEncoder()
-            encoder.dateEncodingStrategy = .iso8601
-            let data = try encoder.encode(state)
+            // Match RestTimerSnapshot. Whole-second ISO strings shorten a running rest on relaunch.
+            let data = try JSONEncoder().encode(state)
             userDefaults.set(data, forKey: stateStorageKey(for: state.workoutId))
             return true
         } catch {
@@ -389,6 +388,10 @@ public final class WorkoutStateManager: ObservableObject {
         guard let data = userDefaults.data(forKey: key) else { return nil }
         do {
             let decoder = JSONDecoder()
+            if let state = try? decoder.decode(StoredWorkoutState.self, from: data) {
+                return state
+            }
+            // Earlier workout drafts stored dates as ISO 8601 strings.
             decoder.dateDecodingStrategy = .iso8601
             return try decoder.decode(StoredWorkoutState.self, from: data)
         } catch {

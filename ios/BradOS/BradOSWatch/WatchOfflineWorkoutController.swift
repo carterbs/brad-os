@@ -107,6 +107,9 @@ final class WatchOfflineWorkoutController {
             lastSyncedAt: computeLastSyncedAt(packages: packages, attempts: attempts),
             phoneDeviceId: peerDeviceId,
             isPhoneReachable: transport?.isPhoneReachable ?? false,
+            standaloneRestOperationId: try scope.flatMap {
+                try localMetadata.standaloneRestOperationId(scopeId: $0.identifier)
+            },
             isLoading: false,
             isSaving: state.isSaving,
             errorMessage: state.errorMessage,
@@ -175,8 +178,9 @@ final class WatchOfflineWorkoutController {
     func onConnectivityChanged() async {
         await reconcileHealthEffects()
         await refresh()
-        await requestPackagePrefetch()
+        // Send the active set and its deadline before waiting for the next schedule.
         await syncPendingOperations()
+        await requestPackagePrefetch()
         await refresh()
     }
 

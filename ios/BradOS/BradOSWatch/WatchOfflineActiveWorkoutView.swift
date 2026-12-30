@@ -22,7 +22,6 @@ struct WatchOfflineActiveWorkoutView: View {
                     healthStatusLine
                     ownershipSection(snapshot)
                     handoffControl
-                    restSection(snapshot.projection)
                     if let exercise = WatchOfflineActiveSessionPolicy.currentExercise(
                         in: snapshot.projection
                     ) {
@@ -46,6 +45,12 @@ struct WatchOfflineActiveWorkoutView: View {
                 .padding(.bottom, 8)
             } else {
                 ProgressView("Loading workout")
+            }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let projection = state.activeProjection, projection.restState != nil {
+                restSection(projection)
+                    .background(.background)
             }
         }
         .sheet(isPresented: $showSchedule) {
@@ -271,7 +276,20 @@ struct WatchOfflineActiveWorkoutView: View {
     private func restSection(_ projection: OfflineWorkoutAttemptProjection) -> some View {
         if projection.pendingSetCount > 0 {
             TimelineView(.periodic(from: .now, by: 1)) { context in
-                if let rest = state.restPresentation(at: context.date),
+                let phone = workoutManager.restTimerSnapshot
+                if state.waitingForRest(phone) {
+                    Text("Waiting for iPhone…")
+                        .font(.caption)
+                        .frame(minHeight: 32)
+                        .task(id: projection.restState?.sourceOperationId) {
+                            while !Task.isCancelled {
+                                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                                if state.isPhoneReachable {
+                                    workoutManager.requestRestTimerSnapshot()
+                                }
+                            }
+                        }
+                } else if let rest = state.restPresentation(at: context.date, phone: phone),
                    let attemptId = state.activeAttemptId {
                     WatchOfflineRestCard(rest: rest) {
                         Task {

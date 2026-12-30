@@ -252,6 +252,25 @@ struct CoordinatorHarness {
         return cached
     }
 
+    func makeWatchHandoff(package: OfflineWorkoutPackage) async throws -> OfflineWorkoutHandoffTransfer {
+        let watchStore = OfflineWorkoutStore(
+            scope: scope,
+            localDeviceId: "watch",
+            storage: OfflineWorkoutMemoryStorage(),
+            nowProvider: { now }
+        )
+        _ = try await watchStore.storePackage(package)
+        let started = try await watchStore.startAttempt(workoutId: package.workoutId)
+        let handoff = try await watchStore.beginHandoff(
+            attemptId: started.snapshot.attempt.attemptId,
+            toDeviceId: coordinator.localDeviceId
+        )
+        return try await watchStore.handoffTransfer(
+            handoffId: handoff.handoffId,
+            attemptId: started.snapshot.attempt.attemptId
+        )
+    }
+
     func configureAcceptingServer() {
         api.setSubmitHandler(OfflineWorkoutTestFixtures.acceptingSubmitHandler(now: now))
     }

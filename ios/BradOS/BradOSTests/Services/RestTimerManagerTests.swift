@@ -109,6 +109,37 @@ private final class RestTimerFixture {
     }
 }
 
+private final class TestRestNotificationCenter: RestNotificationCenter {
+    var removed: [String] = []
+    var added: [UNNotificationRequest] = []
+
+    func removePendingNotificationRequests(withIdentifiers identifiers: [String]) {
+        #expect(!Thread.isMainThread)
+        removed += identifiers
+    }
+
+    func removeDeliveredNotifications(withIdentifiers identifiers: [String]) {}
+    func pendingNotificationRequests() async -> [UNNotificationRequest] { [] }
+    func add(_ request: UNNotificationRequest) async throws { added.append(request) }
+    func clearRestBadge() {}
+}
+
+@Test("Notification cleanup stays off the UI thread and a delayed cancel cannot erase newer rest")
+func restNotificationOrdering() async throws {
+    let center = TestRestNotificationCenter()
+    let worker = RestNotificationWorker(center: center)
+    let timerID = UUID()
+    await worker.replace(revision: 2, timerID: timerID, deadline: Date().addingTimeInterval(75))
+    await worker.replace(revision: 1, timerID: nil, deadline: nil)
+    let identifier = try #require(center.added.first?.identifier)
+    #expect(identifier == "restTimer.\(timerID.uuidString).2")
+    #expect(!center.removed.contains(identifier))
+    await worker.replace(revision: 3, timerID: nil, deadline: nil)
+    #expect(center.removed.contains(identifier))
+    await worker.replace(revision: 4, timerID: UUID(), deadline: .distantPast)
+    #expect(center.added.count == 1)
+}
+
 @Suite("RestTimerManager")
 @MainActor
 struct RestTimerManagerTests {

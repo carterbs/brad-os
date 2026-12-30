@@ -48,11 +48,7 @@ extension WorkoutManager {
 
     func refreshOfflineWorkout() {
         Task { [weak self] in
-            guard let self, let offlineWorkout = self.offlineWorkout else { return }
-            await offlineWorkout.reconcileHealthEffects()
-            await offlineWorkout.refresh()
-            await offlineWorkout.requestPackagePrefetch()
-            await offlineWorkout.syncPendingOperations()
+            await self?.offlineWorkout?.onConnectivityChanged()
         }
     }
 

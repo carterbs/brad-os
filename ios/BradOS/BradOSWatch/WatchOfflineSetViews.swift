@@ -517,43 +517,43 @@ struct WatchOfflineCorrectionSheet: View {
 struct WatchOfflineRestCard: View {
     let rest: WatchOfflineRestPresentation
     let onDismiss: () -> Void
-    @State private var previousRemaining: Int?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(rest.isExpired ? "Go!" : "Rest")
-                    .font(.headline)
-                Spacer(minLength: 0)
-                Text(rest.isExpired ? "Ready" : WatchOfflineFormatting.duration(Double(rest.remainingSeconds)))
-                    .font(.system(.title3, design: .rounded))
-                    .monospacedDigit()
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(rest.isExpired ? "Rest complete. Ready" : "Rest \(rest.remainingSeconds) seconds remaining")
-            if let name = rest.exerciseName, !name.isEmpty {
-                Text(name)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
+        VStack(spacing: 0) {
             if rest.isExpired {
-                Button("Ready") {
-                    onDismiss()
+                Button(action: onDismiss) {
+                    HStack {
+                        Text("Rest complete")
+                            .font(.headline)
+                            .minimumScaleFactor(0.8)
+                        Spacer(minLength: 4)
+                        Image(systemName: "xmark")
+                            .font(.caption)
+                    }
+                    .frame(minHeight: 32)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.plain)
+                .accessibilityLabel("Rest complete. Dismiss")
+            } else {
+                HStack {
+                    Text("Rest")
+                        .font(.headline)
+                    Spacer(minLength: 4)
+                    Text(WatchOfflineFormatting.duration(Double(rest.remainingSeconds)))
+                        .font(.system(.title3, design: .rounded))
+                        .monospacedDigit()
+                }
+                .frame(minHeight: 32)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Rest \(rest.remainingSeconds) seconds remaining")
             }
         }
-        .padding(8)
+        .padding(.horizontal, 8)
         .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
-        .onAppear {
-            previousRemaining = rest.remainingSeconds
-        }
-        .onChange(of: rest.remainingSeconds) { _, newValue in
-            if let previousRemaining, previousRemaining > 0, newValue == 0 {
+        .onChange(of: rest) { previous, current in
+            if current.shouldNotify(after: previous) {
                 WKInterfaceDevice.current().play(.notification)
             }
-            previousRemaining = newValue
         }
     }
 }
