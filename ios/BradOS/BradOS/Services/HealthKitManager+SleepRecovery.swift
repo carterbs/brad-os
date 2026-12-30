@@ -10,15 +10,13 @@ extension HealthKitManager {
     func fetchSleepData(for date: Date) async throws -> SleepMetrics {
         guard !SyntheticQAConfiguration.isEnabled else { throw HealthKitError.notAvailable }
         let sleepType = HKCategoryType(.sleepAnalysis)
-
-        // Sleep for a given date typically starts the evening before
-        // Look from 6 PM previous day to noon of the given day
         let calendar = Calendar.current
-        let startOfDay = calendar.startOfDay(for: date)
-        let sleepWindowStart = calendar.date(byAdding: .hour, value: -6, to: startOfDay) ?? startOfDay
-        let sleepWindowEnd = calendar.date(byAdding: .hour, value: 12, to: startOfDay) ?? date
-
-        let predicate = HKQuery.predicateForSamples(withStart: sleepWindowStart, end: sleepWindowEnd)
+        let wakeDate = calendar.startOfDay(for: date)
+        let window = HealthKitSleepAggregator.nightWindow(
+            for: wakeDate,
+            calendar: calendar
+        )
+        let predicate = HKQuery.predicateForSamples(withStart: window.start, end: window.end)
         let descriptor = HKSampleQueryDescriptor(
             predicates: [.categorySample(type: sleepType, predicate: predicate)],
             sortDescriptors: [SortDescriptor(\.startDate)]
@@ -26,31 +24,32 @@ extension HealthKitManager {
 
         do {
             let samples = try await descriptor.result(for: healthStore)
-            var metrics = SleepMetrics()
-            for sample in samples {
-                let duration = sample.endDate.timeIntervalSince(sample.startDate)
-                Self.accumulateSleepSample(value: sample.value, duration: duration, into: &metrics)
-            }
-
-            if metrics.inBed == 0 && metrics.totalSleep > 0 {
-                metrics.inBed = metrics.totalSleep + metrics.awake
-            }
-            return metrics
+            return HealthKitSleepAggregator.aggregate(
+                samples: samples.compactMap { Self.sleepSample(from: $0) },
+                forWakeDate: wakeDate,
+                calendar: calendar
+            )
         } catch {
             throw HealthKitError.queryFailed(error)
         }
     }
 
-    /// Fetch sleep history for multiple nights, grouped by date.
-    /// Uses 6 PM cutoff: samples after 6 PM are attributed to the next day's sleep.
+    /// Fetch sleep history for multiple nights, grouped by wake date.
     func fetchSleepHistory(days: Int) async throws -> [(date: String, metrics: SleepMetrics)] {
         guard !SyntheticQAConfiguration.isEnabled else { throw HealthKitError.notAvailable }
+        guard days > 0 else { return [] }
         let sleepType = HKCategoryType(.sleepAnalysis)
         let calendar = Calendar.current
         let now = Date()
-        let startDate = calendar.date(byAdding: .day, value: -days, to: now) ?? now
+        guard let window = HealthKitSleepAggregator.queryWindow(
+            days: days,
+            endingOn: now,
+            calendar: calendar
+        ) else {
+            return []
+        }
 
-        let predicate = HKQuery.predicateForSamples(withStart: startDate, end: now)
+        let predicate = HKQuery.predicateForSamples(withStart: window.start, end: window.end)
         let descriptor = HKSampleQueryDescriptor(
             predicates: [.categorySample(type: sleepType, predicate: predicate)],
             sortDescriptors: [SortDescriptor(\.startDate)]
@@ -59,31 +58,54 @@ extension HealthKitManager {
         let dateFormatter = DateFormatter()
         dateFormatter.dateFormat = "yyyy-MM-dd"
         dateFormatter.locale = Locale(identifier: "en_US_POSIX")
-        dateFormatter.timeZone = .current
+        dateFormatter.timeZone = calendar.timeZone
 
         do {
             let samples = try await descriptor.result(for: healthStore)
-            let nightMetrics = groupSamplesIntoNights(
-                samples, calendar: calendar, dateFormatter: dateFormatter
+            let nights = HealthKitSleepAggregator.nights(
+                samples: samples.compactMap { Self.sleepSample(from: $0) },
+                days: days,
+                endingOn: now,
+                calendar: calendar
             )
-
-            return nightMetrics.map { date, metrics in
-                var adjusted = metrics
-                if adjusted.inBed == 0 && adjusted.totalSleep > 0 {
-                    adjusted.inBed = adjusted.totalSleep + adjusted.awake
-                }
-                return (date: date, metrics: adjusted)
-            }.sorted { $0.date > $1.date }
+            return nights.map { night in
+                (date: dateFormatter.string(from: night.wakeDate), metrics: night.metrics)
+            }
         } catch {
             throw HealthKitError.queryFailed(error)
         }
+    }
+
+    private static func sleepKind(from value: Int) -> HealthKitSleepSampleKind? {
+        switch HKCategoryValueSleepAnalysis(rawValue: value) {
+        case .inBed:
+            return .inBed
+        case .asleepCore:
+            return .asleepCore
+        case .asleepDeep:
+            return .asleepDeep
+        case .asleepREM:
+            return .asleepREM
+        case .asleepUnspecified:
+            return .asleepUnspecified
+        case .awake:
+            return .awake
+        default:
+            return nil
+        }
+    }
+
+    private static func sleepSample(from sample: HKCategorySample) -> HealthKitSleepSample? {
+        guard let kind = sleepKind(from: sample.value) else { return nil }
+        return HealthKitSleepSample(start: sample.startDate, end: sample.endDate, kind: kind)
     }
 
     /// Accumulate a single sleep sample into metrics
     static func accumulateSleepSample(
         value: Int, duration: TimeInterval, into metrics: inout SleepMetrics
     ) {
-        switch HKCategoryValueSleepAnalysis(rawValue: value) {
+        guard let kind = sleepKind(from: value) else { return }
+        switch kind {
         case .inBed:
             metrics.inBed += duration
         case .asleepCore, .asleepUnspecified:
@@ -97,39 +119,7 @@ extension HealthKitManager {
             metrics.totalSleep += duration
         case .awake:
             metrics.awake += duration
-        default:
-            break
         }
-    }
-
-    /// Group sleep samples into nights using 6 PM cutoff
-    private func groupSamplesIntoNights(
-        _ samples: [HKCategorySample],
-        calendar: Calendar,
-        dateFormatter: DateFormatter
-    ) -> [String: SleepMetrics] {
-        var nightMetrics: [String: SleepMetrics] = [:]
-
-        for sample in samples {
-            let duration = sample.endDate.timeIntervalSince(sample.startDate)
-            let startHour = calendar.component(.hour, from: sample.startDate)
-            let nightDate: Date
-            if startHour >= 18 {
-                let startOfSampleDay = calendar.startOfDay(for: sample.startDate)
-                nightDate = calendar.date(
-                    byAdding: .day, value: 1, to: startOfSampleDay
-                ) ?? sample.startDate
-            } else {
-                nightDate = calendar.startOfDay(for: sample.startDate)
-            }
-            let dateStr = dateFormatter.string(from: nightDate)
-
-            var metrics = nightMetrics[dateStr] ?? SleepMetrics()
-            Self.accumulateSleepSample(value: sample.value, duration: duration, into: &metrics)
-            nightMetrics[dateStr] = metrics
-        }
-
-        return nightMetrics
     }
 }
 

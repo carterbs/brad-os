@@ -29,14 +29,6 @@ struct TodayDashboardView: View {
             ScrollView {
                 VStack(spacing: 0) {
                     primaryDashboardCards
-
-                    ReadinessCard()
-
-                    TodayActivitiesCard(
-                        activities: viewModel.todayActivities,
-                        isLoading: viewModel.isLoadingActivities,
-                        hasError: viewModel.activitiesError != nil
-                    )
                 }
             }
         }
@@ -142,10 +134,26 @@ struct TodayDashboardView: View {
 
     @ViewBuilder
     private var primaryDashboardCards: some View {
-        vacationBanner
-        nextActivitiesCard
-        TrainingStreakRow(summary: training.summary, failed: training.failed)
-        mealPlanDashboardCard
+        VStack(spacing: 0) {
+            vacationBanner
+            ForEach(TodayDashboardCardKind.allCases, id: \.self) { kind in
+                dashboardCard(kind)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func dashboardCard(_ kind: TodayDashboardCardKind) -> some View {
+        switch kind {
+        case .recovery:
+            ReadinessCard()
+        case .workouts:
+            workoutsCard
+        case .trainingStreak:
+            TrainingStreakRow(summary: training.summary, failed: training.failed)
+        case .meals:
+            mealPlanDashboardCard
+        }
     }
 
     @ViewBuilder
@@ -160,16 +168,6 @@ struct TodayDashboardView: View {
             endedBanner(returned)
                 .padding(.horizontal, Theme.Spacing.space5)
                 .padding(.top, Theme.Spacing.space4)
-        } else if viewModel.vacationSnapshot == nil, viewModel.vacationSnapshotError != nil {
-            VacationNoticeView(
-                text: "Vacation status is unavailable. Refresh to verify your saved dates.",
-                systemImage: "wifi.exclamationmark",
-                tone: .warning,
-                actionTitle: "Refresh",
-                action: { Task { await loadToday(forceRefreshIntervals: false) } }
-            )
-            .padding(.horizontal, Theme.Spacing.space5)
-            .padding(.top, Theme.Spacing.space4)
         }
     }
 
@@ -212,7 +210,7 @@ struct TodayDashboardView: View {
         )
     }
 
-    private var nextActivitiesCard: some View {
+    private var workoutsCard: some View {
         TodayNextActivitiesCard(
             dateLabel: displayedScheduleDateLabel,
             workouts: displayedScheduleWorkouts,
@@ -229,7 +227,10 @@ struct TodayDashboardView: View {
             pausedWorkoutCount: viewModel.pausedWorkouts.count,
             pausedRideCount: viewModel.pausedRides.count,
             onViewPausedPlans: viewPausedPlans,
-            vacationEmptyMessage: vacationEmptyMessage
+            vacationEmptyMessage: vacationEmptyMessage,
+            activities: viewModel.todayActivities,
+            isLoadingActivities: viewModel.isLoadingActivities,
+            hasActivitiesError: viewModel.activitiesError != nil
         )
     }
 
@@ -323,6 +324,7 @@ struct TodayDashboardView: View {
             isShowingCachedPlan: viewModel.isShowingCachedMealPlan,
             cachedPlanIsForCurrentWeek: viewModel.cachedMealPlanIsForCurrentWeek,
             cachedPlanWeekIsVerified: viewModel.cachedMealPlanWeekIsVerified,
+            isOffline: viewModel.isMealPlanOffline,
             cachedPlanVerifiedAt: viewModel.cachedMealPlanSnapshot?.verifiedAt,
             date: viewModel.todayDate,
             calendar: viewModel.planningCalendar,
@@ -352,6 +354,13 @@ enum TodayDashboardPrimaryCard: Equatable {
     }
 }
 
+enum TodayDashboardCardKind: CaseIterable, Hashable {
+    case recovery
+    case workouts
+    case trainingStreak
+    case meals
+}
+
 // MARK: - Previews
 
 #Preview("With Data") {
@@ -376,44 +385,4 @@ enum TodayDashboardPrimaryCard: Equatable {
         .environmentObject(HealthKitManager())
         .environmentObject(HealthKitSyncService(healthKitManager: HealthKitManager()))
         .preferredColorScheme(.light)
-}
-
-/// Calendar records for today, with completion shown exactly as recorded.
-private struct TodayActivitiesCard: View {
-    let activities: [CalendarActivity]
-    let isLoading: Bool
-    let hasError: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.space3) {
-            Text("Activities")
-                .font(Theme.Font.section)
-                .foregroundStyle(Theme.textPrimary)
-            if isLoading && activities.isEmpty {
-                ProgressView()
-            } else if hasError && activities.isEmpty {
-                Text("Activities unavailable")
-                    .foregroundStyle(Theme.textSecondary)
-            } else if activities.isEmpty {
-                Text("No other activities recorded today")
-                    .foregroundStyle(Theme.textSecondary)
-            } else {
-                ForEach(activities) { activity in
-                    HStack {
-                        Image(systemName: activity.type.iconName)
-                        Text(activity.summary.dayName ?? activity.type.displayName)
-                        Spacer()
-                        if activity.completedAt != nil {
-                            Label("Completed", systemImage: "checkmark.circle")
-                                .font(Theme.Font.caption)
-                                .foregroundStyle(Theme.textSecondary)
-                        }
-                    }
-                    .foregroundStyle(Theme.textPrimary)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .stereoSection()
-    }
 }

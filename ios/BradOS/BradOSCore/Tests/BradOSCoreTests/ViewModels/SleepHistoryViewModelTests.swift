@@ -170,6 +170,36 @@ struct SleepHistoryViewModelTests {
         #expect(abs(avg - 7.0) < 0.001)
     }
 
+    @Test("rolling 7-day summary uses calendar days and observed values only")
+    @MainActor
+    func rollingSummaryUsesCalendarDaysAndObservedValuesOnly() async {
+        let mock = MockAPIClient.empty
+        mock.mockSleepHistory = [
+            makeSleepEntry(id: "today", daysAgo: 0, totalSleepMinutes: 420, efficiency: 80.0),
+            makeSleepEntry(id: "day-6", daysAgo: 6, totalSleepMinutes: 540, efficiency: 100.0),
+            makeSleepEntry(id: "day-7", daysAgo: 7, totalSleepMinutes: 900, efficiency: 0.0)
+        ]
+        let vm = SleepHistoryViewModel(apiClient: mock)
+        await vm.loadData()
+
+        #expect(abs((vm.averageSleepHours ?? 0) - 8.0) < 0.001)
+        #expect(abs((vm.averageEfficiency ?? 0) - 90.0) < 0.001)
+    }
+
+    @Test("rolling 7-day summary retains actual short nights")
+    @MainActor
+    func rollingSummaryRetainsShortNights() async {
+        let mock = MockAPIClient.empty
+        mock.mockSleepHistory = [
+            makeSleepEntry(id: "today", daysAgo: 0, totalSleepMinutes: 420),
+            makeSleepEntry(id: "short-night", daysAgo: 1, totalSleepMinutes: 120)
+        ]
+        let vm = SleepHistoryViewModel(apiClient: mock)
+        await vm.loadData()
+
+        #expect(abs((vm.averageSleepHours ?? 0) - 4.5) < 0.001)
+    }
+
     @Test("averageEfficiency computes 7-entry average")
     @MainActor
     func averageEfficiencyComputes7EntryAverage() async {
@@ -183,6 +213,22 @@ struct SleepHistoryViewModelTests {
 
         let avg = vm.averageEfficiency ?? 0
         #expect(abs(avg - 90.0) < 0.001)
+    }
+
+    @Test("deduplication happens before rolling summary calculations")
+    @MainActor
+    func deduplicationHappensBeforeRollingSummary() async {
+        let mock = MockAPIClient.empty
+        mock.mockSleepHistory = [
+            makeSleepEntry(id: "today-a", daysAgo: 0, totalSleepMinutes: 420),
+            makeSleepEntry(id: "yesterday", daysAgo: 1, totalSleepMinutes: 120),
+            makeSleepEntry(id: "today-b", daysAgo: 0, totalSleepMinutes: 420)
+        ]
+        let vm = SleepHistoryViewModel(apiClient: mock)
+        await vm.loadData()
+
+        #expect(vm.allHistory.count == 2)
+        #expect(abs((vm.averageSleepHours ?? 0) - 4.5) < 0.001)
     }
 
     @Test("currentEntry returns last history entry")
@@ -221,6 +267,22 @@ struct SleepHistoryViewModelTests {
         #expect(oneWeekCount <= 8)
     }
 
+    @Test("one-week history uses seven inclusive calendar dates")
+    @MainActor
+    func oneWeekHistoryUsesSevenInclusiveCalendarDates() async {
+        let mock = MockAPIClient.empty
+        mock.mockSleepHistory = [
+            makeSleepEntry(id: "today", daysAgo: 0),
+            makeSleepEntry(id: "day-6", daysAgo: 6),
+            makeSleepEntry(id: "day-7", daysAgo: 7)
+        ]
+        let vm = SleepHistoryViewModel(apiClient: mock)
+        await vm.loadData()
+        vm.selectedRange = .oneWeek
+
+        #expect(vm.history.count == 2)
+    }
+
     // MARK: - Chart Helpers
 
     @Test("totalSleepPoints maps history to HealthMetricChartPoints")
@@ -257,6 +319,52 @@ struct SleepHistoryViewModelTests {
         for point in smoothed {
             #expect(abs(point.value - 7.0) < 0.001)
         }
+    }
+
+    @Test("smoothedTotalSleep uses full calendar lookback before the selected range")
+    @MainActor
+    func smoothedTotalSleepUsesFullLookbackBeforeSelectedRange() async {
+        let mock = MockAPIClient.empty
+        var entries = (7...12).map { daysAgo in
+            makeSleepEntry(id: "lookback-\(daysAgo)", daysAgo: daysAgo, totalSleepMinutes: 600)
+        }
+        entries.append(makeSleepEntry(id: "window-edge", daysAgo: 6, totalSleepMinutes: 300))
+        entries.append(contentsOf: (0...5).map { daysAgo in
+            makeSleepEntry(id: "recent-\(daysAgo)", daysAgo: daysAgo, totalSleepMinutes: 420)
+        })
+        mock.mockSleepHistory = entries
+        let vm = SleepHistoryViewModel(apiClient: mock)
+        await vm.loadData()
+        vm.selectedRange = .oneWeek
+
+        let points = vm.totalSleepPoints
+        let smoothed = vm.smoothedTotalSleep
+        #expect(smoothed.count == points.count)
+        #expect(smoothed.first?.date == points.first?.date)
+        #expect(abs((smoothed.first?.value ?? 0) - (65.0 / 7.0)) < 0.001)
+    }
+
+    @Test("smoothedTotalSleep uses observed dates without zero-filling gaps or dropping short nights")
+    @MainActor
+    func smoothedTotalSleepUsesObservedDatesWithoutZeroFillingGaps() async {
+        let mock = MockAPIClient.empty
+        mock.mockSleepHistory = [
+            makeSleepEntry(id: "day-6", daysAgo: 6, totalSleepMinutes: 420),
+            makeSleepEntry(id: "short-night", daysAgo: 4, totalSleepMinutes: 120),
+            makeSleepEntry(id: "today", daysAgo: 0, totalSleepMinutes: 480)
+        ]
+        let vm = SleepHistoryViewModel(apiClient: mock)
+        await vm.loadData()
+        vm.selectedRange = .oneWeek
+
+        let points = vm.totalSleepPoints
+        let smoothed = vm.smoothedTotalSleep
+        let expectedAverage = 17.0 / 3.0
+        #expect(points.count == 3)
+        #expect(smoothed.count == points.count)
+        #expect(smoothed.map(\.date) == points.map(\.date))
+        #expect(abs((smoothed.last?.value ?? 0) - expectedAverage) < 0.001)
+        #expect(abs((vm.averageSleepHours ?? 0) - expectedAverage) < 0.001)
     }
 
     @Test("chartYDomain provides padded range")

@@ -11,20 +11,14 @@ extension WeightGoalView {
     @ViewBuilder
     var weightTrendChart: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
-            HStack {
-                SectionHeader(title: "Weight Trend")
-                Spacer()
-                HStack(spacing: Theme.Spacing.space1) {
-                    ForEach(WeightChartRange.allCases, id: \.self) { range in
-                        FilterChip(
-                            title: range.rawValue,
-                            isSelected: viewModel.selectedRange == range
-                        ) {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                viewModel.selectedRange = range
-                            }
-                        }
-                    }
+            ChartRangeHeader(
+                title: "Weight Trend",
+                options: ChartRangePresentation.options(for: WeightChartRange.allCases),
+                selected: viewModel.selectedRange,
+                controlIdentifier: "bodyWeight.range"
+            ) { range in
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    viewModel.selectedRange = range
                 }
             }
 

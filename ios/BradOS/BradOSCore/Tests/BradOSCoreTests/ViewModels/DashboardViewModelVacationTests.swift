@@ -205,6 +205,62 @@ struct DashboardViewModelVacationTests {
         #expect(!vm.showsRestToday)
     }
 
+    @Test("unavailable policy without saved dates defaults to ordinary off behavior")
+    func unavailablePolicyDefaultsToOff() async throws {
+        let newYork = try calendar("America/New_York")
+        let today = try iso("2027-01-18T15:00:00Z")
+        let mock = MockAPIClient()
+        mock.mockVacationSnapshotError = APIError.network(URLError(.timedOut))
+        mock.mockWorkout = nil
+        mock.mockWorkoutSchedule = []
+        mock.mockIntervalsPlan = IntervalsPlannedRidesResponse(
+            status: .connected,
+            events: [],
+            lastSuccessfulAt: today,
+            isStale: false,
+            message: "Connected"
+        )
+        let vm = DashboardViewModel(apiClient: mock, calendar: newYork, todayDate: today)
+
+        await vm.loadDashboard(date: today)
+
+        #expect(vm.vacationSnapshot == nil)
+        #expect(vm.vacationSnapshotError == nil)
+        #expect(vm.vacationState.phase == .off)
+        #expect(!vm.isTrainingPausedToday)
+        #expect(!vm.isMealPlanningPausedToday)
+        #expect(vm.vacationStatusMessage == nil)
+        #expect(vm.showsRestToday)
+    }
+
+    @Test("cached off policy stays ordinary without a stale warning")
+    func cachedOffPolicyStaysOrdinary() async throws {
+        let newYork = try calendar("America/New_York")
+        let today = try iso("2027-01-18T15:00:00Z")
+        let mock = MockAPIClient()
+        mock.mockVacationSnapshot = snapshot(planningDate: "2027-01-18", windows: [])
+        mock.mockWorkout = nil
+        mock.mockWorkoutSchedule = []
+        mock.mockIntervalsPlan = IntervalsPlannedRidesResponse(
+            status: .connected,
+            events: [],
+            lastSuccessfulAt: today,
+            isStale: false,
+            message: "Connected"
+        )
+        let vm = DashboardViewModel(apiClient: mock, calendar: newYork, todayDate: today)
+        await vm.loadDashboard(date: today)
+
+        mock.mockVacationSnapshotError = APIError.network(URLError(.timedOut))
+        await vm.loadDashboard(date: today)
+
+        #expect(vm.vacationSnapshot?.revision == 3)
+        #expect(vm.vacationState.phase == .off)
+        #expect(!vm.isVacationSnapshotStale)
+        #expect(!vm.isShowingCachedVacationSnapshot)
+        #expect(vm.vacationStatusMessage == nil)
+    }
+
     @Test("Today meals suppress away dates, retain home slots, and flag prep during vacation")
     func datedMealsSuppressAwayAndPrepDuringVacation() async throws {
         let newYork = try calendar("America/New_York")
@@ -259,13 +315,16 @@ struct DashboardViewModelVacationTests {
         #expect(vm.prepFallsDuringVacationMealIds.contains("sat-home"))
     }
 
-    @Test("legacy cached sessions without a server week are never projected as today's meals")
-    func legacyWeekIsNotProjected() async throws {
+    @Test("legacy current-week responses resolve the planning week and show today's meals")
+    func legacyCurrentWeekIsProjected() async throws {
         let newYork = try calendar("America/New_York")
         let today = try iso("2027-01-19T15:00:00Z")
         let legacy = MealPlanSession(
-            id: "legacy",
-            plan: [MealPlanEntry(dayIndex: 1, mealType: .lunch, mealId: "legacy-lunch", mealName: "Old Lunch")],
+            id: "legacy-current",
+            plan: [
+                MealPlanEntry(dayIndex: 1, mealType: .lunch, mealId: "legacy-lunch", mealName: "Taco Bowl"),
+                MealPlanEntry(dayIndex: 2, mealType: .dinner, mealId: "legacy-wed", mealName: "Wednesday")
+            ],
             mealsSnapshot: [],
             history: [],
             isFinalized: true,
@@ -285,9 +344,175 @@ struct DashboardViewModelVacationTests {
 
         await vm.loadDashboard(date: today)
 
+        #expect(vm.todayMeals.map(\.mealId) == ["legacy-lunch"])
+        #expect(vm.cachedMealPlanIsForCurrentWeek)
+        #expect(vm.cachedMealPlanWeekIsVerified)
+        #expect(vm.cachedMealPlanSnapshot?.weekStartDate == "2027-01-18")
+        #expect(!vm.isMealPlanOffline)
+    }
+
+    @Test("legacy older-week responses stay saved without projecting today's meals")
+    func legacyOlderWeekIsNotProjected() async throws {
+        let newYork = try calendar("America/New_York")
+        let today = try iso("2027-01-19T15:00:00Z")
+        let lastWeek = try iso("2027-01-12T15:00:00Z")
+        let legacy = MealPlanSession(
+            id: "legacy-old",
+            plan: [
+                MealPlanEntry(dayIndex: 1, mealType: .lunch, mealId: "old-lunch", mealName: "Old Lunch"),
+                MealPlanEntry(dayIndex: 2, mealType: .dinner, mealId: "old-wed", mealName: "Old Wednesday")
+            ],
+            mealsSnapshot: [
+                Meal(
+                    id: "old-wed",
+                    name: "Old Wednesday",
+                    mealType: .dinner,
+                    effort: 2,
+                    hasRedMeat: false,
+                    prepAhead: true,
+                    createdAt: lastWeek,
+                    updatedAt: lastWeek
+                )
+            ],
+            history: [],
+            isFinalized: true,
+            createdAt: lastWeek,
+            updatedAt: lastWeek
+        )
+        let mock = MockAPIClient()
+        mock.mockLatestMealPlanSession = legacy
+        let vm = DashboardViewModel(
+            apiClient: mock,
+            cacheService: VacationRecordingMealPlanCacheService(),
+            userDefaults: MockUserDefaults(),
+            calendar: newYork,
+            locale: Locale(identifier: "en_US_POSIX"),
+            todayDate: today
+        )
+
+        await vm.loadDashboard(date: today)
+
         #expect(vm.todayMeals.isEmpty)
+        #expect(vm.prepAheadMeals.isEmpty)
         #expect(!vm.cachedMealPlanIsForCurrentWeek)
-        #expect(!vm.cachedMealPlanWeekIsVerified)
+        #expect(vm.cachedMealPlanWeekIsVerified)
+        #expect(vm.cachedMealPlanSnapshot?.session.id == "legacy-old")
+        #expect(vm.cachedMealPlanSnapshot?.weekStartDate == "2027-01-11")
+    }
+
+    @Test("legacy cached snapshots use captured week metadata for today's meals")
+    func legacyCachedSnapshotWeekMetadataProjectsToday() async throws {
+        let newYork = try calendar("America/New_York")
+        let today = try iso("2027-01-19T15:00:00Z")
+        let staleUpdatedAt = try iso("2026-12-15T15:00:00Z")
+        let cached = MealPlanSession(
+            id: "cached-legacy",
+            plan: [MealPlanEntry(dayIndex: 1, mealType: .lunch, mealId: "cached-lunch", mealName: "Cached Lunch")],
+            mealsSnapshot: [],
+            history: [],
+            isFinalized: true,
+            createdAt: staleUpdatedAt,
+            updatedAt: staleUpdatedAt
+        )
+        let cacheService = VacationRecordingMealPlanCacheService()
+        cacheService.cache(cached, verifiedAt: today, weekStartDate: "2027-01-18")
+        let mock = MockAPIClient()
+        mock.shouldFail = true
+        let vm = DashboardViewModel(
+            apiClient: mock,
+            cacheService: cacheService,
+            userDefaults: MockUserDefaults(),
+            calendar: newYork,
+            locale: Locale(identifier: "en_US_POSIX"),
+            todayDate: today
+        )
+
+        await vm.loadDashboard(date: today)
+
+        #expect(vm.todayMeals.map(\.mealId) == ["cached-lunch"])
+        #expect(vm.cachedMealPlanIsForCurrentWeek)
+        #expect(vm.cachedMealPlanWeekIsVerified)
+        #expect(vm.cachedMealPlanSnapshot?.weekStartDate == "2027-01-18")
+    }
+
+    @Test("legacy current-week away overrides survive week resolution")
+    func legacyAwayOverrideIsPreserved() async throws {
+        let newYork = try calendar("America/New_York")
+        let today = try iso("2027-01-19T15:00:00Z")
+        let session = MealPlanSession(
+            id: "legacy-away",
+            plan: [
+                MealPlanEntry(dayIndex: 1, mealType: .lunch, mealId: "tue", mealName: "Tuesday"),
+                MealPlanEntry(dayIndex: 5, mealType: .dinner, mealId: "sat", mealName: "Saturday")
+            ],
+            mealsSnapshot: [],
+            history: [],
+            isFinalized: true,
+            createdAt: today,
+            updatedAt: today,
+            weekStart: nil,
+            policyRevision: 5,
+            awayDayIndices: [1]
+        )
+        let mock = MockAPIClient()
+        mock.mockLatestMealPlanSession = session
+        mock.mockVacationSnapshot = snapshot(revision: 4, planningDate: "2027-01-19", windows: [])
+        let vm = DashboardViewModel(
+            apiClient: mock,
+            cacheService: VacationRecordingMealPlanCacheService(),
+            userDefaults: MockUserDefaults(),
+            calendar: newYork,
+            locale: Locale(identifier: "en_US_POSIX"),
+            todayDate: today
+        )
+
+        await vm.loadDashboard(date: today)
+
+        #expect(vm.isTodayMealPlanAway)
+        #expect(vm.todayMeals.isEmpty)
+        #expect(vm.cachedMealPlanSnapshot?.weekStartDate == "2027-01-18")
+
+        let saturday = try iso("2027-01-23T15:00:00Z")
+        await vm.loadDashboard(date: saturday)
+
+        #expect(!vm.isTodayMealPlanAway)
+        #expect(vm.todayMeals.map(\.mealId) == ["sat"])
+    }
+
+    @Test("offline refresh keeps the saved current plan visible and marks the card offline")
+    func offlineCachedPlanRemainsVisible() async throws {
+        let newYork = try calendar("America/New_York")
+        let today = try iso("2027-01-19T15:00:00Z")
+        let cached = MealPlanSession(
+            id: "cached-current",
+            plan: [MealPlanEntry(dayIndex: 1, mealType: .dinner, mealId: "tue-dinner", mealName: "Tuesday Dinner")],
+            mealsSnapshot: [],
+            history: [],
+            isFinalized: true,
+            createdAt: today,
+            updatedAt: today,
+            weekStart: "2027-01-18"
+        )
+        let cacheService = VacationRecordingMealPlanCacheService()
+        cacheService.cache(cached, verifiedAt: today, weekStartDate: "2027-01-18")
+        let mock = MockAPIClient()
+        mock.shouldFail = true
+        mock.mockError = APIError.network(URLError(.notConnectedToInternet))
+        let vm = DashboardViewModel(
+            apiClient: mock,
+            cacheService: cacheService,
+            userDefaults: MockUserDefaults(),
+            calendar: newYork,
+            locale: Locale(identifier: "en_US_POSIX"),
+            todayDate: today
+        )
+
+        await vm.refreshMealPlan(forceRefresh: true, date: today)
+
+        #expect(vm.isMealPlanOffline)
+        #expect(vm.isShowingCachedMealPlan)
+        #expect(vm.todayMeals.map(\.mealId) == ["tue-dinner"])
+        #expect(vm.cachedMealPlanIsForCurrentWeek)
     }
 
     @Test("terminal workout states cannot be resurrected by a stale schedule or load")

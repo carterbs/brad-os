@@ -56,6 +56,170 @@ struct TodayDashboardPriorityTests {
     }
 }
 
+@Suite("Today dashboard layout")
+struct TodayDashboardLayoutTests {
+    @Test("recovery is the first card and workouts group precedes streak and meals")
+    func recoveryLeadsDashboard() {
+        #expect(TodayDashboardCardKind.allCases == [.recovery, .workouts, .trainingStreak, .meals])
+        #expect(TodayWorkoutsCopy.heading == "Workouts")
+        #expect(TodayWorkoutsCopy.nextSublabel == "Up next")
+        #expect(TodayWorkoutsCopy.completedSublabel == "Completed today")
+    }
+}
+
+@Suite("Today workout rows")
+struct TodayWorkoutRowPresentationTests {
+    @Test("tomorrow lifting opens the exact workout without offering to start it")
+    func tomorrowLiftingOpensDetails() {
+        let workout = priorityWorkout(
+            id: "tomorrow-upper",
+            status: .pending,
+            planDayName: "Upper Body"
+        )
+        let row = TodayWorkoutRowPresentation(workout: workout, dateLabel: "Tomorrow")
+
+        #expect(row.workoutId == "tomorrow-upper")
+        #expect(row.title == "Upper Body")
+        #expect(row.subtitle == "Week 1")
+        #expect(row.statusLabel == "Scheduled")
+        #expect(row.actionLabel == "Open workout")
+        #expect(row.isFuture)
+        #expect(row.accessibilityLabel.contains("Tomorrow"))
+        #expect(!row.accessibilityLabel.localizedCaseInsensitiveContains("start"))
+        #expect(row.accessibilityHint == "Opens workout details without starting it.")
+        #expect(row.rowAccessibilityIdentifier == "today.nextWorkout.tomorrow-upper")
+        #expect(row.actionAccessibilityIdentifier == "today.openWorkout.tomorrow-upper")
+        #expect(row.futureAccessibilityIdentifier == "today.futureWorkout.tomorrow-upper")
+    }
+
+    @Test("in-progress, completed, and skipped rows keep their own states")
+    func workoutStatesRemainDistinct() {
+        let inProgress = TodayWorkoutRowPresentation(
+            workout: priorityWorkout(id: "active", status: .inProgress, planDayName: "Pull Day"),
+            dateLabel: "Today"
+        )
+        #expect(inProgress.title == "Pull Day")
+        #expect(inProgress.statusLabel == "In Progress")
+        #expect(inProgress.subtitle == "In progress · Week 1")
+        #expect(inProgress.actionLabel == "Continue")
+        #expect(!inProgress.isFuture)
+        #expect(!inProgress.accessibilityLabel.localizedCaseInsensitiveContains("start"))
+
+        let completed = TodayWorkoutRowPresentation(
+            workout: priorityWorkout(id: "local-complete", status: .completed, planDayName: "Upper Body"),
+            dateLabel: "Today"
+        )
+        #expect(completed.subtitle == "Finished · Saved on this iPhone")
+        #expect(completed.statusLabel == "Completed")
+        #expect(completed.actionLabel == "View workout")
+        #expect(completed.isCompleted)
+
+        let skipped = TodayWorkoutRowPresentation(
+            workout: priorityWorkout(id: "skipped", status: .skipped, planDayName: "Legs"),
+            dateLabel: "Today"
+        )
+        #expect(skipped.statusLabel == "Skipped")
+        #expect(skipped.actionLabel == "View workout")
+        #expect(!skipped.isCompleted)
+    }
+
+    @Test("row navigation preserves the exact scheduled workout id")
+    @MainActor
+    func rowNavigationUsesWorkoutId() {
+        let row = TodayWorkoutRowPresentation(
+            workout: priorityWorkout(id: "tomorrow-lower", status: .pending, planDayName: "Lower Body"),
+            dateLabel: "Tomorrow"
+        )
+        let appState = AppState()
+
+        appState.navigateToWorkout(row.workoutId)
+
+        #expect(appState.rootDestination == .lifting)
+        #expect(appState.selectedWorkoutId == "tomorrow-lower")
+        #expect(appState.liftingNavigationPath.count == 1)
+        #expect(!row.actionLabel.localizedCaseInsensitiveContains("start"))
+    }
+}
+
+@Suite("Today completed activities")
+struct TodayActivityRowPresentationTests {
+    @Test("completed activity summaries are meaningful by activity type")
+    func completedActivitySummaries() {
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        let workout = CalendarActivity(
+            id: "workout-upper-1",
+            type: .workout,
+            date: date,
+            completedAt: date,
+            summary: ActivitySummary(
+                dayName: "Push Day",
+                exerciseCount: 5,
+                setsCompleted: 15,
+                totalSets: 15,
+                weekNumber: 2
+            )
+        )
+        let workoutRow = TodayActivityRowPresentation(activity: workout)
+        #expect(workoutRow.title == "Push Day")
+        #expect(workoutRow.detail == "15/15 sets · Week 2")
+        #expect(workoutRow.statusLabel == "Completed")
+        #expect(workoutRow.workoutId == "upper-1")
+        #expect(workoutRow.rowAccessibilityIdentifier == "today.activity.workout-upper-1")
+
+        let stretch = CalendarActivity(
+            id: "stretch-1",
+            type: .stretch,
+            date: date,
+            completedAt: date,
+            summary: ActivitySummary(totalDurationSeconds: 480, regionsCompleted: 8)
+        )
+        let stretchRow = TodayActivityRowPresentation(activity: stretch)
+        #expect(stretchRow.title == "Stretch")
+        #expect(stretchRow.detail == "8 regions · 8 min")
+        #expect(stretchRow.statusLabel == "Completed")
+        #expect(stretchRow.workoutId == nil)
+
+        let meditation = CalendarActivity(
+            id: "meditation-1",
+            type: .meditation,
+            date: date,
+            completedAt: date,
+            summary: ActivitySummary(durationSeconds: 600, meditationType: "basic-breathing")
+        )
+        let meditationRow = TodayActivityRowPresentation(activity: meditation)
+        #expect(meditationRow.title == "Meditate")
+        #expect(meditationRow.detail == "Breathing · 10 min")
+
+        let cycling = CalendarActivity(
+            id: "cycling-1",
+            type: .cycling,
+            date: date,
+            completedAt: date,
+            summary: ActivitySummary(durationMinutes: 45, distanceMeters: 18_500, tss: 64, cyclingType: "threshold")
+        )
+        let cyclingRow = TodayActivityRowPresentation(activity: cycling)
+        #expect(cyclingRow.title == "Cycling")
+        #expect(cyclingRow.detail == "Threshold · 45 min · 18.5 km")
+    }
+
+    @Test("missing summaries omit placeholders and incomplete activities omit completion")
+    func missingSummaryDoesNotInventValues() {
+        let activity = CalendarActivity(
+            id: "stretch-empty",
+            type: .stretch,
+            date: Date(),
+            summary: ActivitySummary()
+        )
+        let row = TodayActivityRowPresentation(activity: activity)
+
+        #expect(row.title == "Stretch")
+        #expect(row.detail == nil)
+        #expect(row.statusLabel == nil)
+        #expect(row.accessibilityLabel == "Stretch")
+        #expect(row.workoutId == nil)
+    }
+}
+
 @Suite("Content view navigation")
 @MainActor
 struct ContentViewNavigationTests {
@@ -167,14 +331,18 @@ struct ContentViewNavigationTests {
     }
 }
 
-private func priorityWorkout(status: WorkoutStatus) -> Workout {
+private func priorityWorkout(
+    id: String = "today-workout",
+    status: WorkoutStatus,
+    planDayName: String? = "Upper Body"
+) -> Workout {
     Workout(
-        id: "today-workout",
+        id: id,
         mesocycleId: "mesocycle",
         planDayId: "plan-day",
         weekNumber: 1,
         scheduledDate: Date(timeIntervalSince1970: 0),
         status: status,
-        planDayName: "Upper Body"
+        planDayName: planDayName
     )
 }

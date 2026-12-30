@@ -123,6 +123,7 @@ struct MealPlanDashboardCard: View {
     var isShowingCachedPlan = false
     var cachedPlanIsForCurrentWeek = true
     var cachedPlanWeekIsVerified = true
+    var isOffline = false
     var cachedPlanVerifiedAt: Date?
     var date = Date()
     var calendar: Calendar = .current
@@ -226,8 +227,8 @@ struct MealPlanDashboardCard: View {
                 .font(Theme.Font.section)
                 .foregroundColor(Theme.textPrimary)
 
-            if isShowingCachedPlan {
-                Text(cachedPlanStatus)
+            if let savedPlanStatus {
+                Text(savedPlanStatus)
                     .font(Theme.Font.caption)
                     .foregroundColor(Theme.textSecondary)
                     .accessibilityIdentifier("today.mealPlanCacheStatus")
@@ -302,22 +303,25 @@ struct MealPlanDashboardCard: View {
         dateContext.weekdayName
     }
 
-    private var cachedPlanStatus: String {
-        guard cachedPlanWeekIsVerified else { return "Saved plan · week not verified" }
-        guard cachedPlanIsForCurrentWeek else { return "Saved plan is from an earlier week" }
-        guard let cachedPlanVerifiedAt else { return "Saved copy · not refreshed" }
-        let verifiedAt = DateFormatter.localizedString(from: cachedPlanVerifiedAt, dateStyle: .medium, timeStyle: .short)
-        return "Saved copy · last verified \(verifiedAt)"
+    private var savedPlanStatus: String? {
+        MealPlanSavedStateCopy.status(
+            hasSavedPlan: hasSavedPlan,
+            hasKnownWeek: cachedPlanWeekIsVerified,
+            planIsForCurrentWeek: cachedPlanIsForCurrentWeek,
+            isShowingCachedPlan: isShowingCachedPlan,
+            isOffline: isOffline,
+            cachedAt: cachedPlanVerifiedAt,
+            locale: locale
+        )
     }
 
     private var emptyMealPlanText: String {
-        if isShowingCachedPlan && !cachedPlanWeekIsVerified {
-            return "No verified plan for this week"
-        }
-        if isShowingCachedPlan && !cachedPlanIsForCurrentWeek {
-            return "No saved plan for this week"
-        }
-        return "No finalized meal plan"
+        MealPlanSavedStateCopy.emptyText(
+            hasSavedPlan: hasSavedPlan,
+            hasKnownWeek: cachedPlanWeekIsVerified,
+            planIsForCurrentWeek: cachedPlanIsForCurrentWeek,
+            isOffline: isOffline
+        )
     }
 
     private func refreshMealPlan() {

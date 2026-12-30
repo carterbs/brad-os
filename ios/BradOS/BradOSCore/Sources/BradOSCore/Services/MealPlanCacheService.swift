@@ -41,10 +41,13 @@ public struct MealPlanCacheScope: Equatable, Sendable {
 /// Stable date-only metadata for a Monday-through-Sunday meal plan week.
 public enum MealPlanWeekDate {
     public static func currentWeekStart(for instant: Date, calendar: Calendar) -> String? {
-        var weekCalendar = calendar
-        weekCalendar.firstWeekday = 2
-        guard let start = weekCalendar.dateInterval(of: .weekOfYear, for: instant)?.start else { return nil }
-        return localDate(for: start, calendar: calendar)
+        weekStart(for: instant, calendar: calendar)
+    }
+
+    /// The Monday date for the local calendar day containing `instant`.
+    public static func weekStart(for instant: Date, calendar: Calendar) -> String? {
+        guard let date = localDate(for: instant, calendar: calendar) else { return nil }
+        return VacationDates.weekStart(for: date)
     }
 
     public static func isCurrentWeek(_ weekStartDate: String, at instant: Date, calendar: Calendar) -> Bool {
@@ -117,6 +120,12 @@ public struct MealPlanCacheSnapshot: Equatable, Sendable {
         self.weekStartDate = weekStartDate
         self.generationToken = generationToken
     }
+
+    /// The week this snapshot belongs to. Server metadata wins, then the week
+    /// captured with the cache envelope, then the session's own update date.
+    public func resolvedWeekStart(calendar: Calendar = .current) -> String? {
+        session.resolvedWeekStart(cachedWeekStart: weekStartDate, calendar: calendar)
+    }
 }
 
 /// Protocol for meal plan cache operations (for testability).
@@ -152,7 +161,7 @@ public extension MealPlanCacheServiceProtocol {
             MealPlanCacheSnapshot(
                 session: $0,
                 verifiedAt: $0.updatedAt,
-                weekStartDate: nil,
+                weekStartDate: $0.weekStart,
                 generationToken: currentScopeToken()
             )
         }
@@ -163,7 +172,7 @@ public extension MealPlanCacheServiceProtocol {
             MealPlanCacheSnapshot(
                 session: $0,
                 verifiedAt: $0.updatedAt,
-                weekStartDate: nil,
+                weekStartDate: $0.weekStart,
                 generationToken: currentScopeToken()
             )
         }
@@ -301,11 +310,11 @@ public final class MealPlanCacheService: MealPlanCacheServiceProtocol, @unchecke
     }
 
     public func cache(_ session: MealPlanSession) {
-        cache(session, verifiedAt: Date(), weekStartDate: nil)
+        cache(session, verifiedAt: Date(), weekStartDate: session.weekStart)
     }
 
     public func cacheForScreen(_ session: MealPlanSession) {
-        cacheForScreen(session, verifiedAt: Date(), weekStartDate: nil)
+        cacheForScreen(session, verifiedAt: Date(), weekStartDate: session.weekStart)
     }
 
     public func cache(_ session: MealPlanSession, verifiedAt: Date, weekStartDate: String?) {
@@ -341,7 +350,8 @@ public final class MealPlanCacheService: MealPlanCacheServiceProtocol, @unchecke
         weekStartDate: String?,
         to url: URL
     ) {
-        guard weekStartDate == nil || MealPlanWeekDate.isValidMonday(weekStartDate ?? "") else { return }
+        let resolvedWeekStart = weekStartDate ?? session.weekStart
+        if let resolvedWeekStart, !MealPlanWeekDate.isValidMonday(resolvedWeekStart) { return }
         lock.lock()
         defer { lock.unlock() }
         guard let active = readActiveScope() else { return }
@@ -350,7 +360,7 @@ public final class MealPlanCacheService: MealPlanCacheServiceProtocol, @unchecke
             scopeIdentifier: active.identifier,
             generationToken: active.generationToken,
             verifiedAt: verifiedAt,
-            weekStartDate: weekStartDate,
+            weekStartDate: resolvedWeekStart,
             session: session
         )
         guard write(envelope, to: url) else { return }
@@ -381,7 +391,7 @@ public final class MealPlanCacheService: MealPlanCacheServiceProtocol, @unchecke
             return MealPlanCacheSnapshot(
                 session: envelope.session,
                 verifiedAt: envelope.verifiedAt,
-                weekStartDate: envelope.weekStartDate,
+                weekStartDate: envelope.weekStartDate ?? envelope.session.weekStart,
                 generationToken: envelope.generationToken
             )
         } catch {

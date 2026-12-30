@@ -13,6 +13,7 @@ extension MealPlanViewModel {
         error = nil
         hasNoSavedData = false
         isOfflineWithoutSavedData = false
+        isOffline = false
 
         if publishCachedIfAvailable() {
             finishInitialLoad(source: "cache", startedAt: loadStart)
@@ -32,6 +33,10 @@ extension MealPlanViewModel {
             }
         }
 
+        await loadLatestSession(generation: generation, scopeToken: scopeToken, loadStart: loadStart)
+    }
+
+    private func loadLatestSession(generation: Int, scopeToken: String?, loadStart: CFAbsoluteTime) async {
         do {
             var latest = try await apiClient.getLatestMealPlanSession(weekStart: planningWeekStart)
             guard generation == loadGeneration, cacheService.isCurrentScope(token: scopeToken) else { return }
@@ -44,12 +49,13 @@ extension MealPlanViewModel {
                 finishInitialLoad(source: "latest-session", startedAt: loadStart)
                 return
             }
-            hasNoSavedData = true
+            if session == nil { hasNoSavedData = true }
         } catch {
             guard generation == loadGeneration, cacheService.isCurrentScope(token: scopeToken) else { return }
+            isOffline = (error as? APIError)?.isNetworkError == true
             if session == nil {
                 hasNoSavedData = true
-                isOfflineWithoutSavedData = (error as? APIError)?.isNetworkError == true
+                isOfflineWithoutSavedData = isOffline
             }
         }
 
@@ -61,18 +67,20 @@ extension MealPlanViewModel {
         if let cached = cacheService.getCachedScreenSnapshot(),
            cacheService.isCurrentScope(token: cached.generationToken) {
             publishCachedSnapshot(cached)
-            if cached.session.weekStart == planningWeekStart { return true }
-            if !cached.session.isFinalized, cached.session.weekStart == nil { return true }
+            let resolvedWeek = cached.resolvedWeekStart(calendar: planningCalendar)
+            if resolvedWeek == planningWeekStart { return true }
+            if !cached.session.isFinalized, resolvedWeek == nil { return true }
         }
         if let cached = cacheService.getCachedSnapshot(), cached.session.isFinalized,
            cacheService.isCurrentScope(token: cached.generationToken) {
             publishCachedSnapshot(cached)
+            let resolvedWeek = cached.resolvedWeekStart(calendar: planningCalendar)
             cacheService.cacheForScreen(
                 cached.session,
                 verifiedAt: cached.verifiedAt,
-                weekStartDate: cached.session.weekStart
+                weekStartDate: resolvedWeek
             )
-            return cached.session.weekStart == planningWeekStart
+            return resolvedWeek == planningWeekStart
         }
         return false
     }
@@ -83,9 +91,15 @@ extension MealPlanViewModel {
            current.isFinalized, !snapshot.session.isFinalized {
             return
         }
+        let storedSnapshot = MealPlanCacheSnapshot(
+            session: snapshot.session,
+            verifiedAt: snapshot.verifiedAt,
+            weekStartDate: snapshot.resolvedWeekStart(calendar: planningCalendar) ?? snapshot.weekStartDate,
+            generationToken: snapshot.generationToken
+        )
         session = snapshot.session
         currentPlan = snapshot.session.plan
-        cachedSnapshot = snapshot
+        cachedSnapshot = storedSnapshot
         isShowingCachedData = true
         hasNoSavedData = false
         isOfflineWithoutSavedData = false
@@ -98,22 +112,23 @@ extension MealPlanViewModel {
            current.isFinalized, !loadedSession.isFinalized {
             return false
         }
+        let resolvedWeek = loadedSession.resolvedWeekStart(calendar: planningCalendar)
         session = loadedSession
         currentPlan = loadedSession.plan
-        let weekStartDate = loadedSession.weekStart
         let snapshot = MealPlanCacheSnapshot(
             session: loadedSession,
             verifiedAt: verifiedAt,
-            weekStartDate: weekStartDate,
+            weekStartDate: loadedSession.weekStart ?? resolvedWeek,
             generationToken: cacheService.currentScopeToken()
         )
         cachedSnapshot = snapshot
         isShowingCachedData = false
         hasNoSavedData = false
         isOfflineWithoutSavedData = false
-        cacheService.cacheForScreen(loadedSession, verifiedAt: verifiedAt, weekStartDate: weekStartDate)
+        isOffline = false
+        cacheService.cacheForScreen(loadedSession, verifiedAt: verifiedAt, weekStartDate: snapshot.weekStartDate)
         if loadedSession.isFinalized {
-            cacheService.cache(loadedSession, verifiedAt: verifiedAt, weekStartDate: weekStartDate)
+            cacheService.cache(loadedSession, verifiedAt: verifiedAt, weekStartDate: snapshot.weekStartDate)
             savedSessionId = nil
         } else {
             savedSessionId = loadedSession.id

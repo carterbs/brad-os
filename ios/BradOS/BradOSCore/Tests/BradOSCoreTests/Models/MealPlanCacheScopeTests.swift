@@ -73,6 +73,69 @@ struct MealPlanCacheScopeTests {
         #expect(!MealPlanWeekDate.isValidMonday("2026-02-30"))
     }
 
+    @Test("resolved week prefers server week, then cached week, then the legacy update date")
+    func resolvedWeekPrecedence() throws {
+        let newYork = try calendar(timeZone: "America/New_York")
+        let legacyUpdated = try #require(ISO8601DateFormatter().date(from: "2026-07-08T15:00:00Z"))
+        let legacy = MealPlanSession(
+            id: "legacy-week",
+            plan: [],
+            mealsSnapshot: [],
+            history: [],
+            isFinalized: true,
+            createdAt: legacyUpdated,
+            updatedAt: legacyUpdated
+        )
+
+        #expect(legacy.weekStart == nil)
+        #expect(legacy.resolvedWeekStart(calendar: newYork) == "2026-07-06")
+        #expect(legacy.resolvedWeekStart(cachedWeekStart: "2026-06-29", calendar: newYork) == "2026-06-29")
+
+        let dated = legacy.withWeekMetadata(weekStart: "2026-07-13")
+        #expect(dated.resolvedWeekStart(cachedWeekStart: "2026-06-29", calendar: newYork) == "2026-07-13")
+    }
+
+    @Test("legacy sessions preserve server away overrides and apply newer policy snapshots")
+    func legacySessionVacationMaskPreservesOverrides() throws {
+        let newYork = try calendar(timeZone: "America/New_York")
+        let updated = try #require(ISO8601DateFormatter().date(from: "2026-07-08T15:00:00Z"))
+        let legacy = MealPlanSession(
+            id: "legacy-away",
+            plan: [],
+            mealsSnapshot: [],
+            history: [],
+            isFinalized: true,
+            createdAt: updated,
+            updatedAt: updated,
+            weekStart: nil,
+            policyRevision: 5,
+            awayDayIndices: [1, 2]
+        )
+        let olderSnapshot = VacationSnapshot(
+            revision: 4,
+            planningDate: "2026-07-08",
+            planningTimeZone: "America/New_York",
+            verifiedAt: Date(timeIntervalSince1970: 1_800_000_000),
+            windows: [VacationWindow(id: "older", startDate: "2026-07-06", lastAwayDate: "2026-07-10", scopes: [.meals])]
+        )
+        let newerSnapshot = VacationSnapshot(
+            revision: 5,
+            planningDate: "2026-07-08",
+            planningTimeZone: "America/New_York",
+            verifiedAt: Date(timeIntervalSince1970: 1_800_000_000),
+            windows: [VacationWindow(id: "newer", startDate: "2026-07-06", lastAwayDate: "2026-07-06", scopes: [.meals])]
+        )
+
+        let serverOverride = legacy.vacationMask(vacationSnapshot: olderSnapshot, calendar: newYork)
+        #expect(serverOverride.weekStart == "2026-07-06")
+        #expect(serverOverride.hasVerifiedWeek)
+        #expect(serverOverride.awayDayIndices == [1, 2])
+        #expect(legacy.vacationMask(vacationSnapshot: nil, calendar: newYork).awayDayIndices == [1, 2])
+
+        let newerPolicy = legacy.vacationMask(vacationSnapshot: newerSnapshot, calendar: newYork)
+        #expect(newerPolicy.awayDayIndices == [0])
+    }
+
     private func calendar(timeZone: String) throws -> Calendar {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try #require(TimeZone(identifier: timeZone))

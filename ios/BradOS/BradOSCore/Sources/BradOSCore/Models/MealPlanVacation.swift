@@ -47,7 +47,14 @@ public struct MealPlanVacationMask: Equatable, Sendable {
 public extension MealPlanSession {
     /// Resolve away dates from the policy snapshot when it is at least as new as
     /// the session's policy revision; otherwise retain the server-provided mask.
-    func vacationMask(vacationSnapshot: VacationSnapshot?) -> MealPlanVacationMask {
+    /// The week falls back to the cache week and legacy update-date inference.
+    func vacationMask(
+        vacationSnapshot: VacationSnapshot?,
+        resolvedWeekStart: String? = nil,
+        calendar: Calendar = .current
+    ) -> MealPlanVacationMask {
+        let weekStart = resolvedWeekStart.flatMap { MealPlanWeekDate.isValidMonday($0) ? $0 : nil }
+            ?? self.resolvedWeekStart(calendar: calendar)
         guard let weekStart else {
             return MealPlanVacationMask(
                 weekStart: nil,
@@ -73,7 +80,15 @@ public extension MealPlanSession {
         )
     }
 
-    func awayDayIndices(vacationSnapshot: VacationSnapshot?) -> Set<Int> {
-        vacationMask(vacationSnapshot: vacationSnapshot).awayDayIndices
+    func awayDayIndices(
+        vacationSnapshot: VacationSnapshot?,
+        resolvedWeekStart: String? = nil,
+        calendar: Calendar = .current
+    ) -> Set<Int> {
+        vacationMask(
+            vacationSnapshot: vacationSnapshot,
+            resolvedWeekStart: resolvedWeekStart,
+            calendar: calendar
+        ).awayDayIndices
     }
 }

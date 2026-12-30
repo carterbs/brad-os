@@ -1,6 +1,14 @@
 import Foundation
 
 extension MealPlanViewModel {
+    public var planningCalendar: Calendar {
+        VacationPlanningContext(
+            instant: nowProvider(),
+            snapshot: vacationSnapshot,
+            fallbackCalendar: calendar
+        ).planningCalendar
+    }
+
     public var planningTimeZone: TimeZone {
         vacationSnapshot?.planningZone ?? calendar.timeZone
     }
@@ -18,8 +26,15 @@ extension MealPlanViewModel {
     }
 
     public var verifiedSessionWeekStart: String? {
-        guard let week = session?.weekStart, MealPlanWeekDate.isValidMonday(week) else { return nil }
-        return week
+        if let week = session?.weekStart, MealPlanWeekDate.isValidMonday(week) {
+            return week
+        }
+        if let snapshot = cachedSnapshot,
+           snapshot.session.id == session?.id,
+           let week = snapshot.resolvedWeekStart(calendar: planningCalendar) {
+            return week
+        }
+        return session?.resolvedWeekStart(calendar: planningCalendar)
     }
 
     public var isCurrentWeekVerified: Bool {
@@ -40,7 +55,11 @@ extension MealPlanViewModel {
                 hasVerifiedWeek: false
             )
         }
-        return session.vacationMask(vacationSnapshot: vacationSnapshot)
+        return session.vacationMask(
+            vacationSnapshot: vacationSnapshot,
+            resolvedWeekStart: verifiedSessionWeekStart,
+            calendar: planningCalendar
+        )
     }
 
     public var awayDayIndices: Set<Int> {
@@ -111,7 +130,8 @@ extension MealPlanViewModel {
     }
 
     func sessionHasCurrentWeek(_ candidate: MealPlanSession) -> Bool {
-        guard let week = candidate.weekStart, let current = planningWeekStart else { return false }
+        guard let week = candidate.resolvedWeekStart(calendar: planningCalendar),
+              let current = planningWeekStart else { return false }
         return week == current
     }
 

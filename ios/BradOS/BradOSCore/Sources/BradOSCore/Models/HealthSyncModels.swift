@@ -111,6 +111,8 @@ public struct SleepHistoryEntry: Codable, Identifiable, Sendable {
     public let remMinutes: Int
     public let awakeMinutes: Int
     public let sleepEfficiency: Double
+    /// Optional provenance from the backend; legacy HealthKit records omit it.
+    public let source: String?
 
     public init(
         id: String,
@@ -120,7 +122,8 @@ public struct SleepHistoryEntry: Codable, Identifiable, Sendable {
         deepMinutes: Int,
         remMinutes: Int,
         awakeMinutes: Int,
-        sleepEfficiency: Double
+        sleepEfficiency: Double,
+        source: String? = nil
     ) {
         self.id = id
         self.date = date
@@ -130,5 +133,6 @@ public struct SleepHistoryEntry: Codable, Identifiable, Sendable {
         self.remMinutes = remMinutes
         self.awakeMinutes = awakeMinutes
         self.sleepEfficiency = sleepEfficiency
+        self.source = source
     }
 }

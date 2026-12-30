@@ -242,10 +242,26 @@ public struct MealPlanSession: Identifiable, Codable, Hashable, Sendable {
             isFinalized: isFinalized,
             createdAt: createdAt,
             updatedAt: updatedAt,
-            weekStart: weekStart,
+            weekStart: weekStart ?? self.weekStart,
             policyRevision: policyRevision ?? self.policyRevision,
             awayDayIndices: awayDayIndices ?? self.awayDayIndices
         )
+    }
+
+    /// Resolves which Monday-through-Sunday week this session belongs to.
+    ///
+    /// Server `week_start` metadata wins, then a week captured with the cache
+    /// envelope. Legacy responses without either metadata use the session's own
+    /// update date; they are never rebound to the current Monday.
+    public func resolvedWeekStart(
+        cachedWeekStart: String? = nil,
+        calendar: Calendar = .current
+    ) -> String? {
+        if let weekStart { return weekStart }
+        if let cachedWeekStart, MealPlanWeekDate.isValidMonday(cachedWeekStart) {
+            return cachedWeekStart
+        }
+        return MealPlanWeekDate.weekStart(for: updatedAt, calendar: calendar)
     }
 
     private static func normalizedAwayDayIndices(_ indices: [Int]) -> [Int] {

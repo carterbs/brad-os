@@ -194,20 +194,14 @@ struct HealthMetricHistoryView: View {
     @ViewBuilder
     private var trendChart: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
-            HStack {
-                SectionHeader(title: metric.trendTitle)
-                Spacer()
-                HStack(spacing: Theme.Spacing.space1) {
-                    ForEach(HealthChartRange.allCases, id: \.self) { range in
-                        FilterChip(
-                            title: range.rawValue,
-                            isSelected: viewModel.selectedRange == range
-                        ) {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                viewModel.selectedRange = range
-                            }
-                        }
-                    }
+            ChartRangeHeader(
+                title: metric.trendTitle,
+                options: ChartRangePresentation.options(for: HealthChartRange.allCases),
+                selected: viewModel.selectedRange,
+                controlIdentifier: "health.metricHistory.range"
+            ) { range in
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    viewModel.selectedRange = range
                 }
             }
 

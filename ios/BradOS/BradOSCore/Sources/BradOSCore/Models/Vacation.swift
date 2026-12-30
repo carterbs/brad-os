@@ -388,6 +388,19 @@ public struct VacationState: Equatable, Sendable {
             returnDate: nil
         )
     }
+
+    public static func off(planningDate: String = "", planningTimeZone: String = "") -> VacationState {
+        VacationState(
+            phase: .off,
+            planningDate: planningDate,
+            planningTimeZone: planningTimeZone,
+            activeWindow: nil,
+            upcomingWindow: nil,
+            returnedWindow: nil,
+            pausedScopes: [],
+            returnDate: nil
+        )
+    }
 }
 
 /// Pure predicate mirroring the backend vacation service.
