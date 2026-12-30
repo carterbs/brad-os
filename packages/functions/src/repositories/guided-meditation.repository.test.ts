@@ -387,6 +387,10 @@ describe('GuidedMeditationRepository', () => {
   });
 
   describe('getCategories', () => {
+    beforeEach(() => {
+      mockCollection.select = vi.fn().mockReturnThis();
+    });
+
     it('should aggregate unique categories with script counts', async () => {
       const repository = new GuidedMeditationRepository(mockDb as Firestore);
       const scripts = [
@@ -399,6 +403,7 @@ describe('GuidedMeditationRepository', () => {
 
       const result = await repository.getCategories();
 
+      expect(mockCollection.select).toHaveBeenCalledWith('category');
       expect(mockCollection.get).toHaveBeenCalled();
       expect(result).toEqual([
         {

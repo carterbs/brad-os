@@ -99,6 +99,24 @@ export class PlanDayExerciseRepository extends BaseRepository<
       .filter((planDayExercise): planDayExercise is PlanDayExercise => planDayExercise !== null);
   }
 
+  async findByPlanDayIds(ids: readonly string[]): Promise<Map<string, PlanDayExercise[]>> {
+    const byDay = new Map<string, PlanDayExercise[]>(ids.map((id) => [id, []]));
+    const uniqueIds = [...byDay.keys()];
+    // Firestore permits up to 30 values per 'in' query.
+    const chunkSize = 30;
+    for (let i = 0; i < uniqueIds.length; i += chunkSize) {
+      const snapshot = await this.collection
+        .where('plan_day_id', 'in', uniqueIds.slice(i, i + chunkSize))
+        .orderBy('sort_order')
+        .get();
+      for (const doc of snapshot.docs) {
+        const lift = this.docToEntity(doc);
+        if (lift !== null) byDay.get(lift.plan_day_id)?.push(lift);
+      }
+    }
+    return byDay;
+  }
+
   async findAll(): Promise<PlanDayExercise[]> {
     const snapshot = await this.collection
       .orderBy('plan_day_id')

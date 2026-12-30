@@ -223,6 +223,7 @@ describe('WorkoutOfflineRepository', () => {
   it('reads workout offline state and parses sets from a transaction query', async () => {
     const transaction = {
       get: vi.fn(),
+      getAll: vi.fn(),
     };
     const created = createOfflineDbDouble(transaction as unknown as Partial<Transaction>);
     const repository = new WorkoutOfflineRepository(created.db as Firestore);
@@ -260,24 +261,56 @@ describe('WorkoutOfflineRepository', () => {
         },
       },
     ]);
-    transaction.get
-      .mockResolvedValueOnce(workoutSnapshot)
-      .mockResolvedValueOnce(setsSnapshot);
+    transaction.getAll.mockResolvedValueOnce([
+      createMockDoc('operation-start', { operationId: 'corrupt' }), workoutSnapshot,
+    ]);
+    transaction.get.mockResolvedValueOnce(setsSnapshot);
 
     const result = await repository.runTransaction(async (tx) => ({
-      workout: await tx.getWorkout('workout-1'),
+      ...await tx.getOperationAndWorkout('operation-start', 'workout-1'),
       sets: await tx.getSetsForWorkout('workout-1'),
     }));
 
+    expect(transaction.getAll).toHaveBeenCalledTimes(1);
+    expect(transaction.getAll).toHaveBeenCalledWith({ id: 'operation-start' }, { id: 'workout-1' });
+    expect(transaction.get).toHaveBeenCalledTimes(1);
+    expect(result.operation).toBeNull();
     expect(result.workout?.offline?.revision).toBe(2);
     expect(result.workout?.offline?.exerciseOrder).toEqual(['exercise-1']);
     expect(result.sets).toHaveLength(1);
     expect(result.sets[0]?.id).toBe('set-1');
   });
 
+  it('retains a valid operation even when the parent workout is malformed', async () => {
+    const operation = createStoredOperation();
+    const transaction = {
+      getAll: vi.fn().mockResolvedValue([
+        createMockDoc('operation-start', operation), createMockDoc('workout-1', { status: 'invalid' }),
+      ]),
+    };
+    const created = createOfflineDbDouble(transaction);
+    const repository = new WorkoutOfflineRepository(created.db as Firestore);
+    const result = await repository.runTransaction((tx) =>
+      tx.getOperationAndWorkout('operation-start', 'workout-1')
+    );
+    expect(result).toEqual({ operation, workout: null });
+  });
+
+  it('does not mistake a failed transaction read for a missing operation', async () => {
+    const error = new Error('transaction failed');
+    const transaction = { getAll: vi.fn().mockRejectedValue(error) };
+    const created = createOfflineDbDouble(transaction);
+    const repository = new WorkoutOfflineRepository(created.db as Firestore);
+    await expect(repository.runTransaction((tx) =>
+      tx.getOperationAndWorkout('operation-start', 'workout-1')
+    )).rejects.toBe(error);
+  });
+
   it('persists operation, attempt, workout, set, and effect writes in one transaction', async () => {
     const transaction = {
-      get: vi.fn().mockResolvedValue(createMockDoc('operation-start', createStoredOperation())),
+      getAll: vi.fn().mockResolvedValue([
+        createMockDoc('operation-start', createStoredOperation()), createMockDoc('workout-1', null),
+      ]),
       set: vi.fn(),
       update: vi.fn(),
       delete: vi.fn(),
@@ -289,7 +322,7 @@ describe('WorkoutOfflineRepository', () => {
     const effect = createStoredEffect();
 
     const newSetId = await repository.runTransaction(async (tx) => {
-      const existing = await tx.getOperation('operation-start');
+      const { operation: existing } = await tx.getOperationAndWorkout('operation-start', 'workout-1');
       expect(existing?.operationId).toBe('operation-start');
       tx.setOperation(operation);
       tx.setAttempt(attempt);

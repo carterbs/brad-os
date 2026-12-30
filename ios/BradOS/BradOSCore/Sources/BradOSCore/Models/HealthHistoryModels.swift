@@ -751,29 +751,59 @@ public enum HealthHistoryDates {
         return formatter
     }
 
+    // Foundation formatters are mutable. Keep them private to the calling thread
+    // and retain only its most recent reporting zone. Never cache health values.
+    private final class Formatters {
+        private static let key = "BradOSCore.HealthHistoryDates.Formatters"
+
+        static var current: Formatters {
+            let storage = Thread.current.threadDictionary
+            if let existing = storage[key] as? Formatters { return existing }
+            let formatters = Formatters()
+            storage[key] = formatters
+            return formatters
+        }
+
+        lazy var fractional: ISO8601DateFormatter = {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            formatter.timeZone = .gmt
+            return formatter
+        }()
+
+        lazy var plain: ISO8601DateFormatter = {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime]
+            return formatter
+        }()
+
+        private var dayFormatter: DateFormatter?
+
+        func day(in zone: TimeZone) -> DateFormatter {
+            if let dayFormatter, dayFormatter.timeZone == zone { return dayFormatter }
+            let formatter = HealthHistoryDates.dateFormatter("yyyy-MM-dd", timeZone: zone)
+            dayFormatter = formatter
+            return formatter
+        }
+    }
+
     public static func dayString(from date: Date, timeZone: TimeZone) -> String {
-        dateFormatter("yyyy-MM-dd", timeZone: timeZone).string(from: date)
+        Formatters.current.day(in: timeZone).string(from: date)
     }
 
     public static func parseDay(_ value: String, timeZone: TimeZone) -> Date? {
-        dateFormatter("yyyy-MM-dd", timeZone: timeZone).date(from: value)
+        Formatters.current.day(in: timeZone).date(from: value)
     }
 
     public static func instantString(from date: Date) -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        return formatter.string(from: date)
+        Formatters.current.fractional.string(from: date)
     }
 
     public static func parseInstant(_ value: String) -> Date? {
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = fractional.date(from: value) { return date }
-        let plain = ISO8601DateFormatter()
-        plain.formatOptions = [.withInternetDateTime]
-        if let date = plain.date(from: value) { return date }
-        return parseDay(value, timeZone: TimeZone(secondsFromGMT: 0) ?? .gmt)
+        let formatters = Formatters.current
+        return formatters.fractional.date(from: value)
+            ?? formatters.plain.date(from: value)
+            ?? formatters.day(in: .gmt).date(from: value)
     }
 
     public static func startOfDay(for date: Date, timeZone: TimeZone) -> Date {

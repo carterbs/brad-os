@@ -1,7 +1,12 @@
 import { ConflictError, NotFoundError } from '../types/errors.js';
 import { planDaySnapshotSchema } from '../schemas/workout.schema.js';
 import { workoutOfflineStateSchema } from '../schemas/workout-offline.schema.js';
-import type { Firestore, Transaction } from 'firebase-admin/firestore';
+import {
+  GrpcStatus,
+  type DocumentSnapshot,
+  type Firestore,
+  type Transaction,
+} from 'firebase-admin/firestore';
 import type {
   Workout,
   CreateWorkoutDTO,
@@ -52,11 +57,15 @@ export function parseWorkoutEntity(
     return null;
   }
 
-  const snapshot = planDaySnapshotSchema.safeParse(data['plan_day_snapshot']);
-  const offline = workoutOfflineStateSchema.safeParse(data['offline']);
+  const snapshot = data['plan_day_snapshot'] === undefined
+    ? undefined
+    : planDaySnapshotSchema.safeParse(data['plan_day_snapshot']);
+  const offline = data['offline'] === undefined
+    ? undefined
+    : workoutOfflineStateSchema.safeParse(data['offline']);
   return {
     id,
-    ...(snapshot.success ? { plan_day_snapshot: snapshot.data } : {}),
+    ...(snapshot?.success === true ? { plan_day_snapshot: snapshot.data } : {}),
     mesocycle_id: mesocycleId,
     plan_day_id: planDayId,
     ...(typeof data['duration_weeks'] === 'number' ? { duration_weeks: data['duration_weeks'] } : {}),
@@ -65,7 +74,7 @@ export function parseWorkoutEntity(
     status,
     started_at: startedAt,
     completed_at: completedAt,
-    ...(offline.success ? { offline: offline.data } : {}),
+    ...(offline?.success === true ? { offline: offline.data } : {}),
   };
 }
 
@@ -99,6 +108,13 @@ function localDateToUtcBoundary(
 
   const utcMs = localMs + timezoneOffsetMinutes * 60 * 1000;
   return new Date(utcMs).toISOString();
+}
+
+const workoutSnapshot = Symbol('workoutSnapshot');
+
+interface VersionedWorkout {
+  readonly workout: Workout;
+  readonly [workoutSnapshot]: DocumentSnapshot;
 }
 
 export class WorkoutRepository extends BaseRepository<
@@ -137,26 +153,62 @@ export class WorkoutRepository extends BaseRepository<
     return parseWorkoutEntity(id, data);
   }
 
-  override async update(
-    id: string,
-    data: UpdateWorkoutDTO & Record<string, unknown>
-  ): Promise<Workout | null> {
-    const existing = await this.findById(id);
-    if (existing === null) {
-      return null;
-    }
-    if (existing.offline !== undefined) {
+  /** Only a full, parsed snapshot can be used for a guarded legacy update. */
+  async findVersionedById(id: string): Promise<VersionedWorkout | null> {
+    return this.withFirestoreSpan('read', async () => {
+      const snapshot = await this.collection.doc(id).get();
+      const workout = this.docToEntity(snapshot);
+      return workout ? { workout, [workoutSnapshot]: snapshot } : null;
+    });
+  }
+
+  private assertOnline(workout: Workout): void {
+    if (workout.offline !== undefined) {
       throw new ConflictError('Workout is managed by an offline session', {
         reason: 'offline_session_conflict',
-        attemptId: existing.offline.attemptId,
-        status: existing.offline.status,
+        attemptId: workout.offline.attemptId,
+        status: workout.offline.status,
       });
     }
+  }
+
+  override async update(
+    id: string,
+    data: UpdateWorkoutDTO & Record<string, unknown>,
+    checked?: VersionedWorkout | null
+  ): Promise<Workout | null> {
+    const ref = this.collection.doc(id);
+    const snapshot = checked?.[workoutSnapshot];
     const updates = this.buildUpdatePayload(data);
-    if (Object.keys(updates).length === 0) {
-      return existing;
+    const empty = Object.keys(updates).length === 0;
+    if (!snapshot?.updateTime || !snapshot.ref.isEqual(ref) || empty) {
+      const existing = await this.findById(id);
+      if (!existing) return null;
+      this.assertOnline(existing);
+      if (empty) return existing;
+      await ref.update(updates);
+      return this.findById(id);
     }
-    await this.collection.doc(id).update(updates);
+
+    // Revalidate the immutable snapshot, not the object returned to the caller.
+    const initial = this.docToEntity(snapshot);
+    if (!initial) return null;
+    this.assertOnline(initial);
+    try {
+      await ref.update(updates, { lastUpdateTime: snapshot.updateTime });
+    } catch (error) {
+      if (!isRecord(error) ||
+          (error['code'] !== GrpcStatus.FAILED_PRECONDITION && error['code'] !== GrpcStatus.NOT_FOUND)) {
+        throw error;
+      }
+      // A racing writer may have handed the workout to an offline session.
+      const fresh = await this.findVersionedById(id);
+      if (!fresh) return null;
+      const version = fresh[workoutSnapshot].updateTime;
+      if (version && snapshot.updateTime.isEqual(version)) throw error;
+      this.assertOnline(fresh.workout);
+      await ref.update(updates);
+    }
     return this.findById(id);
   }
 
@@ -165,13 +217,7 @@ export class WorkoutRepository extends BaseRepository<
     if (existing === null) {
       return false;
     }
-    if (existing.offline !== undefined) {
-      throw new ConflictError('Workout is managed by an offline session', {
-        reason: 'offline_session_conflict',
-        attemptId: existing.offline.attemptId,
-        status: existing.offline.status,
-      });
-    }
+    this.assertOnline(existing);
     await this.collection.doc(id).delete();
     return true;
   }
@@ -245,6 +291,19 @@ export class WorkoutRepository extends BaseRepository<
       .filter((workout): workout is Workout => workout !== null);
   }
 
+  async findOutstanding(range?: { startDate: string; endDate: string }): Promise<Workout[]> {
+    let query = this.collection.where('status', 'in', ['pending', 'in_progress']);
+    if (range !== undefined) {
+      query = query
+        .where('scheduled_date', '>=', range.startDate)
+        .where('scheduled_date', '<=', range.endDate);
+    }
+    const snapshot = await query.orderBy('scheduled_date').get();
+    return snapshot.docs
+      .map((doc) => this.docToEntity(doc))
+      .filter((workout): workout is Workout => workout !== null);
+  }
+
   async findByDate(date: string): Promise<Workout[]> {
     const snapshot = await this.collection
       .where('scheduled_date', '==', date)
@@ -305,6 +364,32 @@ export class WorkoutRepository extends BaseRepository<
       return null;
     }
     return this.parseEntity(doc.id, data);
+  }
+
+  /** Batch the short progression history window using the existing plan day index. */
+  async findFirstForWeeks(
+    mesocycleId: string,
+    planDayId: string,
+    weeks: readonly number[]
+  ): Promise<Map<number, Workout | null>> {
+    const results = new Map<number, Workout | null>();
+    if (weeks.length === 0) return results;
+    const snapshot = await this.collection
+      .where('mesocycle_id', '==', mesocycleId)
+      .where('plan_day_id', '==', planDayId)
+      .where('week_number', 'in', weeks)
+      .get();
+
+    // As with a separate limit(1) for each week, the first document ID wins
+    // even when that document fails validation.
+    for (const doc of snapshot.docs) {
+      const data = doc.data();
+      if (!isRecord(data)) continue;
+      const week = readNumber(data, 'week_number');
+      if (week === null || results.has(week)) continue;
+      results.set(week, this.parseEntity(doc.id, data));
+    }
+    return results;
   }
 
   async findNextPending(

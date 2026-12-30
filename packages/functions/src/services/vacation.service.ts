@@ -61,7 +61,7 @@ export function isValidVacationDate(value: string): boolean {
 
 function validTimeZone(value: string): boolean {
   try {
-    new Intl.DateTimeFormat('en-US', { timeZone: value }).format(new Date(0));
+    planningFormatter(value).format(0);
     return true;
   } catch {
     return false;
@@ -100,7 +100,14 @@ interface ZonedParts {
   second: number;
 }
 
-function zonedParts(instant: Date, timeZone: string): ZonedParts {
+// Reuse only the formatter. Every instant still gets its own local parts and DST offset.
+const MAX_PLANNING_FORMATTERS = 8;
+const planningFormatters = new Map<string, Intl.DateTimeFormat>();
+
+function planningFormatter(timeZone: string): Intl.DateTimeFormat {
+  const existing = planningFormatters.get(timeZone);
+  if (existing !== undefined) return existing;
+
   const formatter = new Intl.DateTimeFormat('en-CA', {
     timeZone,
     year: 'numeric',
@@ -111,6 +118,16 @@ function zonedParts(instant: Date, timeZone: string): ZonedParts {
     second: '2-digit',
     hourCycle: 'h23',
   });
+  if (planningFormatters.size >= MAX_PLANNING_FORMATTERS) {
+    const oldest = planningFormatters.keys().next().value;
+    if (oldest !== undefined) planningFormatters.delete(oldest);
+  }
+  planningFormatters.set(timeZone, formatter);
+  return formatter;
+}
+
+function zonedParts(instant: Date, timeZone: string): ZonedParts {
+  const formatter = planningFormatter(timeZone);
   const values = new Map(
     formatter
       .formatToParts(instant)
@@ -585,12 +602,11 @@ function policyWindows(
 function defaultPreviewSources(db: Firestore, userId: string): VacationPreviewSources {
   return {
     listWorkouts: async () => {
-      const repository = new WorkoutRepository(db);
-      const [pending, inProgress] = await Promise.all([
-        repository.findByStatus('pending'),
-        repository.findByStatus('in_progress'),
-      ]);
-      return { pending, inProgress };
+      const workouts = await new WorkoutRepository(db).findOutstanding();
+      return {
+        pending: workouts.filter((workout) => workout.status === 'pending'),
+        inProgress: workouts.filter((workout) => workout.status === 'in_progress'),
+      };
     },
     readRides: async () => {
       const training = new TrainingRepository(db);

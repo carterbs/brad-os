@@ -3,70 +3,77 @@ import WidgetKit
 import BradOSCore
 
 struct MealPlanWidgetEntryView: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption2) private var mealIconWidth: CGFloat = 14
+
     let entry: MealPlanWidgetEntry
 
     var body: some View {
         if entry.isMealPlanningPaused {
-            pausedState
+            statusView(
+                icon: "pause.circle.fill",
+                title: "Meal planning paused",
+                detail: entry.hasSavedPlan ? "Open Meals to view saved plan" : "Open Meals to plan your week"
+            )
         } else if entry.isEmpty {
-            emptyState
+            statusView(icon: "fork.knife", title: "No Meal Plan", detail: "Open app to generate")
         } else {
             mealContent
         }
     }
 
-    private var pausedState: some View {
+    private func statusView(icon: String, title: LocalizedStringKey, detail: LocalizedStringKey) -> some View {
         VStack(spacing: 8) {
-            Image(systemName: "pause.circle.fill")
+            Image(systemName: icon)
                 .font(.title2)
-                .foregroundColor(ExtensionThemeColors.highlight)
-            Text("Meal planning paused")
-                .font(.headline)
-                .foregroundColor(ExtensionThemeColors.textPrimary)
-            Text(entry.hasSavedPlan ? "Open Meals to view saved plan" : "Open Meals to plan your week")
-                .font(.caption)
-                .foregroundColor(ExtensionThemeColors.textSecondary)
-                .multilineTextAlignment(.center)
+                .foregroundStyle(ThemeColors.mealPlan)
+                .widgetAccentable()
+                .accessibilityHidden(true)
+            Text(title)
+                .font(StereoFont.button)
+                .foregroundStyle(ThemeColors.textPrimary)
+            Text(detail)
+                .font(StereoFont.caption)
+                .foregroundStyle(ThemeColors.textSecondary)
         }
+        .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .widgetURL(destinationURL)
     }
 
     private var mealContent: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                Image(systemName: "fork.knife")
-                    .font(.caption2.weight(.bold))
-                    .foregroundColor(.white)
-                    .frame(width: 20, height: 20)
-                    .background(mealPlanColor, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(entry.dayName)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundColor(ExtensionThemeColors.textPrimary)
-                    Text("FOOD FOR TODAY")
-                        .font(.caption2.weight(.bold))
-                        .foregroundColor(ExtensionThemeColors.textSecondary)
-                }
-
+        let meals = displayedMeals
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(entry.dayName)
+                    .font(StereoFont.section)
+                    .foregroundStyle(ThemeColors.textPrimary)
+                    .accessibilityAddTraits(.isHeader)
+                    .layoutPriority(1)
                 Spacer(minLength: 0)
+                Text("Food for today")
+                    .font(StereoFont.badge)
+                    .foregroundStyle(ThemeColors.textSecondary)
             }
 
-            LazyVGrid(
-                columns: [
-                    GridItem(.flexible(), spacing: 6),
-                    GridItem(.flexible(), spacing: 6),
-                ],
-                spacing: 4
-            ) {
-                ForEach(displayedMeals) { meal in
-                    mealTile(meal)
-                }
+            Rectangle()
+                .fill(ThemeColors.divider)
+                .frame(height: 1)
+                .accessibilityHidden(true)
+
+            mealRow(meals.prefix(2))
+            mealRow(meals.dropFirst(2))
+        }
+        .widgetURL(destinationURL)
+    }
+
+    private func mealRow(_ meals: ArraySlice<WidgetMealSlot>) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            ForEach(meals) { meal in
+                mealTile(meal)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .widgetURL(destinationURL)
     }
 
     private var displayedMeals: [WidgetMealSlot] {
@@ -89,52 +96,31 @@ struct MealPlanWidgetEntryView: View {
     }
 
     private func mealTile(_ slot: WidgetMealSlot) -> some View {
-        HStack(alignment: .top, spacing: 5) {
-            Image(systemName: slot.icon)
-                .font(.caption2.weight(.semibold))
-                .foregroundColor(mealPlanColor)
-                .frame(width: 14, height: 14)
-
-            VStack(alignment: .leading, spacing: 0) {
-                Text(slot.label.uppercased())
-                    .font(.caption2.weight(.bold))
-                    .foregroundColor(ExtensionThemeColors.textSecondary)
-                Text(slot.meal?.mealName ?? "\u{2014}")
-                    .font(.caption.weight(.medium))
-                    .foregroundColor(slot.meal?.mealName != nil ? ExtensionThemeColors.textPrimary : ExtensionThemeColors.textSecondary)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            if !dynamicTypeSize.isAccessibilitySize {
+                Image(systemName: slot.icon)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(ThemeColors.mealPlan)
+                    .frame(width: mealIconWidth)
+                    .widgetAccentable()
+                    .accessibilityHidden(true)
             }
 
-            Spacer(minLength: 0)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(slot.label)
+                    .font(StereoFont.badge)
+                    .foregroundStyle(ThemeColors.textSecondary)
+                Text(slot.meal?.mealName ?? "\u{2014}")
+                    .font(StereoFont.caption)
+                    .foregroundStyle(slot.meal?.mealName != nil ? ThemeColors.textPrimary : ThemeColors.textSecondary)
+                    .lineLimit(2)
+            }
         }
-        .frame(maxWidth: .infinity, minHeight: 42, alignment: .topLeading)
-        .padding(.horizontal, 6)
-        .padding(.vertical, 4)
-    }
-
-    private var emptyState: some View {
-        VStack(spacing: 8) {
-            Image(systemName: "fork.knife")
-                .font(.title2)
-                .foregroundColor(mealPlanColor)
-            Text("No Meal Plan")
-                .font(.headline)
-                .foregroundColor(ExtensionThemeColors.textPrimary)
-            Text("Open app to generate")
-                .font(.caption)
-                .foregroundColor(ExtensionThemeColors.textSecondary)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .widgetURL(destinationURL)
+        .accessibilityElement(children: .combine)
     }
 
     private var destinationURL: URL? {
         entry.route?.url ?? URL(string: "brados://mealplan")
-    }
-
-    private var mealPlanColor: Color {
-        ExtensionThemeColors.mealPlan
     }
 }
 

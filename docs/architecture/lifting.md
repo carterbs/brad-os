@@ -25,6 +25,21 @@ View -> AppState/WorkoutStateManager -> APIClient -> Firebase Hosting -> Cloud R
   - `ios/BradOS/BradOSCore/Sources/BradOSCore/Models/Exercise.swift` — Exercise type
   - `ios/BradOS/BradOSCore/Sources/BradOSCore/Services/WorkoutStateManager.swift` — pending edits & rest timer
 
+## Offline Watch starts
+
+The Watch can start an older plan while the phone refreshes upcoming workouts.
+The phone keeps the full server package for each unexpired plan, even after
+removing it from the schedule. A saved attempt keeps its package past expiry.
+For 24 hours, the phone reuses a valid package when the source revision and
+time zone are unchanged.
+
+If a start lost its server package before handoff, the phone checks for an
+accepted receipt in the same scope. Without a receipt, it prepares the workout
+again and compares the entire Watch plan before replaying the original start.
+The server checks the original package ID against the full contents. A plan
+mismatch leaves the logged sets on the device for review. A successful retry
+preserves the original operation IDs so the server can recognize duplicates.
+
 ## Lifting Live Activity
 
 The existing widget extension renders one local, read-only ActivityKit activity
@@ -105,7 +120,9 @@ usable when system Live Activities are disabled.
 
 ## Key Endpoints
 - `GET /api/exercises` — list all (default + custom)
-- `GET /api/exercises/:id/history` — exercise performance history
+- `GET /api/exercises/:id/history` — full history for the individual exercise detail screen
+- `POST /api/exercises/previous-sessions` — the workout screen sends up to 100 `exercise_ids` and an `exclude_workout_id`. Each unique ID gets a row in request order with its last logged session or an explicit null. The repository queries sets for up to 30 exercises at a time and fetches parent dates together. Each lift must have a completed set with actual weight and reps, even if the previous workout ended early.
+- `GET /api/exercises/:id/previous-session` — single-exercise retry and compatibility with older servers. The workout screen publishes comparisons together after loading them in parallel with equipment setup.
 - `POST /api/plans` — create plan with days/exercises
 - `POST /api/mesocycles` — create mesocycle from plan
 - `PUT /api/mesocycles/:id/start` — start mesocycle (generates workouts)

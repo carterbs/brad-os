@@ -34,10 +34,11 @@ export class WorkoutSetService {
   }
 
   async log(id: string, data: LogWorkoutSetInput): Promise<WorkoutSet> {
-    const workoutSet = await this.workoutSetRepo.findById(id);
-    if (!workoutSet) {
+    const row = await this.workoutSetRepo.findVersionedById(id);
+    if (!row) {
       throw new NotFoundError('WorkoutSet', id);
     }
+    const workoutSet = row.set;
 
     if (data.actual_reps < 0) {
       throw new ValidationError('Reps must be a non-negative number');
@@ -68,7 +69,7 @@ export class WorkoutSetService {
       });
     }
 
-    const updated = await this.workoutSetRepo.update(id, {
+    const updated = await this.workoutSetRepo.updateKnownSetAndRead(row, {
       actual_reps: data.actual_reps,
       actual_weight: data.actual_weight,
       status: 'completed',
@@ -113,10 +114,11 @@ export class WorkoutSetService {
   }
 
   async skip(id: string): Promise<WorkoutSet> {
-    const workoutSet = await this.workoutSetRepo.findById(id);
-    if (!workoutSet) {
+    const row = await this.workoutSetRepo.findVersionedById(id);
+    if (!row) {
       throw new NotFoundError('WorkoutSet', id);
     }
+    const workoutSet = row.set;
 
     const workout = await this.workoutRepo.findById(workoutSet.workout_id);
     if (!workout) {
@@ -139,7 +141,7 @@ export class WorkoutSetService {
       });
     }
 
-    const updated = await this.workoutSetRepo.update(id, {
+    const updated = await this.workoutSetRepo.updateKnownSetAndRead(row, {
       actual_reps: null,
       actual_weight: null,
       status: 'skipped',
@@ -153,10 +155,11 @@ export class WorkoutSetService {
   }
 
   async unlog(id: string): Promise<WorkoutSet> {
-    const workoutSet = await this.workoutSetRepo.findById(id);
-    if (!workoutSet) {
+    const row = await this.workoutSetRepo.findVersionedById(id);
+    if (!row) {
       throw new NotFoundError('WorkoutSet', id);
     }
+    const workoutSet = row.set;
 
     const workout = await this.workoutRepo.findById(workoutSet.workout_id);
     if (!workout) {
@@ -172,7 +175,7 @@ export class WorkoutSetService {
       throw new ValidationError('Cannot unlog sets for a skipped workout');
     }
 
-    const updated = await this.workoutSetRepo.update(id, {
+    const updated = await this.workoutSetRepo.updateKnownSetAndRead(row, {
       actual_reps: null,
       actual_weight: null,
       status: 'pending',

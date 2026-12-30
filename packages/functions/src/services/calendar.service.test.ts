@@ -138,6 +138,7 @@ describe('CalendarService', () => {
     mockWorkoutRepo = createMockWorkoutRepository();
     mockWorkoutSetRepo = createMockWorkoutSetRepository();
     mockPlanDayRepo = createMockPlanDayRepository();
+    mockPlanDayRepo.findByIds.mockResolvedValue(new Map([[mockPlanDay.id, mockPlanDay]]));
     mockStretchSessionRepo = createMockStretchSessionRepository();
     mockMeditationSessionRepo = createMockMeditationSessionRepository();
 
@@ -273,8 +274,7 @@ describe('CalendarService', () => {
       const meditationSession = createMeditationSession(meditationSessionDefaults);
 
       mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([workout]);
-      mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue(sets);
-      mockPlanDayRepo.findById.mockResolvedValue(mockPlanDay);
+      mockWorkoutSetRepo.findByWorkoutIds.mockResolvedValue(new Map([[workout.id, sets]]));
       mockStretchSessionRepo.findInDateRange.mockResolvedValue([stretchSession]);
       mockMeditationSessionRepo.findInDateRange.mockResolvedValue([meditationSession]);
 
@@ -293,8 +293,7 @@ describe('CalendarService', () => {
       ];
 
       mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([workout]);
-      mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue(sets);
-      mockPlanDayRepo.findById.mockResolvedValue(mockPlanDay);
+      mockWorkoutSetRepo.findByWorkoutIds.mockResolvedValue(new Map([[workout.id, sets]]));
       mockStretchSessionRepo.findInDateRange.mockResolvedValue([]);
       mockMeditationSessionRepo.findInDateRange.mockResolvedValue([]);
 
@@ -405,8 +404,7 @@ describe('CalendarService', () => {
       const sets = [createWorkoutSet(workoutSetDefaults)];
 
       mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([workout]);
-      mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue(sets);
-      mockPlanDayRepo.findById.mockResolvedValue(mockPlanDay);
+      mockWorkoutSetRepo.findByWorkoutIds.mockResolvedValue(new Map([[workout.id, sets]]));
       mockStretchSessionRepo.findInDateRange.mockResolvedValue([]);
       mockMeditationSessionRepo.findInDateRange.mockResolvedValue([]);
       mockCyclingRepo.getCyclingActivities.mockResolvedValue([cyclingActivity]);
@@ -495,8 +493,7 @@ describe('CalendarService', () => {
       const meditationSession = createMeditationSession(meditationSessionDefaults);
 
       mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([workout]);
-      mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue(sets);
-      mockPlanDayRepo.findById.mockResolvedValue(mockPlanDay);
+      mockWorkoutSetRepo.findByWorkoutIds.mockResolvedValue(new Map([[workout.id, sets]]));
       mockStretchSessionRepo.findInDateRange.mockResolvedValue([stretchSession]);
       mockMeditationSessionRepo.findInDateRange.mockResolvedValue([meditationSession]);
 
@@ -516,8 +513,7 @@ describe('CalendarService', () => {
       const sets = [createWorkoutSet(workoutSetDefaults)];
 
       mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([workout1, workout2]);
-      mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue(sets);
-      mockPlanDayRepo.findById.mockResolvedValue(mockPlanDay);
+      mockWorkoutSetRepo.findByWorkoutIds.mockResolvedValue(new Map([[workout1.id, sets], [workout2.id, []]]));
       mockStretchSessionRepo.findInDateRange.mockResolvedValue([]);
       mockMeditationSessionRepo.findInDateRange.mockResolvedValue([]);
 
@@ -533,8 +529,7 @@ describe('CalendarService', () => {
       const meditationSession = createMeditationSession({ ...meditationSessionDefaults, completedAt: '2024-01-15T07:00:00Z' });
 
       mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([workout]);
-      mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue(sets);
-      mockPlanDayRepo.findById.mockResolvedValue(mockPlanDay);
+      mockWorkoutSetRepo.findByWorkoutIds.mockResolvedValue(new Map([[workout.id, sets]]));
       mockStretchSessionRepo.findInDateRange.mockResolvedValue([stretchSession]);
       mockMeditationSessionRepo.findInDateRange.mockResolvedValue([meditationSession]);
 
@@ -599,8 +594,7 @@ describe('CalendarService', () => {
       const sets = [createWorkoutSet(workoutSetDefaults)];
 
       mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([workout]);
-      mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue(sets);
-      mockPlanDayRepo.findById.mockResolvedValue(mockPlanDay);
+      mockWorkoutSetRepo.findByWorkoutIds.mockResolvedValue(new Map([[workout.id, sets]]));
       mockStretchSessionRepo.findInDateRange.mockResolvedValue([]);
       mockMeditationSessionRepo.findInDateRange.mockResolvedValue([]);
 
@@ -617,6 +611,8 @@ describe('CalendarService', () => {
       const result = await service.getMonthData(2024, 1);
 
       expect(Object.keys(result.days)).toHaveLength(0);
+      expect(mockWorkoutSetRepo.findByWorkoutIds).not.toHaveBeenCalled();
+      expect(mockPlanDayRepo.findByIds).not.toHaveBeenCalled();
     });
 
     it('should pass timezone offset to repositories', async () => {
@@ -648,8 +644,7 @@ describe('CalendarService', () => {
       const sets = [createWorkoutSet(workoutSetDefaults)];
 
       mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([deloadWorkout]);
-      mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue(sets);
-      mockPlanDayRepo.findById.mockResolvedValue(mockPlanDay);
+      mockWorkoutSetRepo.findByWorkoutIds.mockResolvedValue(new Map([[deloadWorkout.id, sets]]));
       mockStretchSessionRepo.findInDateRange.mockResolvedValue([]);
       mockMeditationSessionRepo.findInDateRange.mockResolvedValue([]);
 
@@ -687,8 +682,8 @@ describe('CalendarService', () => {
       const sets = [createWorkoutSet(workoutSetDefaults)];
 
       mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([workout]);
-      mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue(sets);
-      mockPlanDayRepo.findById.mockResolvedValue(null);
+      mockWorkoutSetRepo.findByWorkoutIds.mockResolvedValue(new Map([[workout.id, sets]]));
+      mockPlanDayRepo.findByIds.mockResolvedValue(new Map());
       mockStretchSessionRepo.findInDateRange.mockResolvedValue([]);
       mockMeditationSessionRepo.findInDateRange.mockResolvedValue([]);
 
@@ -711,8 +706,7 @@ describe('CalendarService', () => {
       const sets = [createWorkoutSet(workoutSetDefaults)];
 
       mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([workout]);
-      mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue(sets);
-      mockPlanDayRepo.findById.mockResolvedValue(mockPlanDay);
+      mockWorkoutSetRepo.findByWorkoutIds.mockResolvedValue(new Map([[workout.id, sets]]));
       mockStretchSessionRepo.findInDateRange.mockResolvedValue([]);
       mockMeditationSessionRepo.findInDateRange.mockResolvedValue([]);
 
@@ -726,8 +720,7 @@ describe('CalendarService', () => {
       const workout = createWorkout(workoutDefaults);
 
       mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([workout]);
-      mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue([]);
-      mockPlanDayRepo.findById.mockResolvedValue(mockPlanDay);
+      mockWorkoutSetRepo.findByWorkoutIds.mockResolvedValue(new Map());
       mockStretchSessionRepo.findInDateRange.mockResolvedValue([]);
       mockMeditationSessionRepo.findInDateRange.mockResolvedValue([]);
 
@@ -752,8 +745,7 @@ describe('CalendarService', () => {
       ];
 
       mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([workout]);
-      mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue(sets);
-      mockPlanDayRepo.findById.mockResolvedValue(mockPlanDay);
+      mockWorkoutSetRepo.findByWorkoutIds.mockResolvedValue(new Map([[workout.id, sets]]));
       mockStretchSessionRepo.findInDateRange.mockResolvedValue([]);
       mockMeditationSessionRepo.findInDateRange.mockResolvedValue([]);
 
@@ -774,8 +766,7 @@ describe('CalendarService', () => {
       const meditationSession = createMeditationSession({ ...meditationSessionDefaults, id: 'm-123' });
 
       mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([workout]);
-      mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue(sets);
-      mockPlanDayRepo.findById.mockResolvedValue(mockPlanDay);
+      mockWorkoutSetRepo.findByWorkoutIds.mockResolvedValue(new Map([[workout.id, sets]]));
       mockStretchSessionRepo.findInDateRange.mockResolvedValue([stretchSession]);
       mockMeditationSessionRepo.findInDateRange.mockResolvedValue([meditationSession]);
 
@@ -824,8 +815,7 @@ describe('CalendarService', () => {
       });
 
       mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([workout]);
-      mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue(sets);
-      mockPlanDayRepo.findById.mockResolvedValue(mockPlanDay);
+      mockWorkoutSetRepo.findByWorkoutIds.mockResolvedValue(new Map([[workout.id, sets]]));
       mockStretchSessionRepo.findInDateRange.mockResolvedValue([stretchSession]);
       mockMeditationSessionRepo.findInDateRange.mockResolvedValue([]);
 
@@ -854,8 +844,7 @@ describe('CalendarService', () => {
       const sets = [createWorkoutSet(workoutSetDefaults)];
 
       mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([workout]);
-      mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue(sets);
-      mockPlanDayRepo.findById.mockResolvedValue(mockPlanDay);
+      mockWorkoutSetRepo.findByWorkoutIds.mockResolvedValue(new Map([[workout.id, sets]]));
       mockStretchSessionRepo.findInDateRange.mockResolvedValue([]);
       mockMeditationSessionRepo.findInDateRange.mockResolvedValue([]);
 
@@ -876,8 +865,7 @@ describe('CalendarService', () => {
       const sets = [createWorkoutSet(workoutSetDefaults)];
 
       mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([workout]);
-      mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue(sets);
-      mockPlanDayRepo.findById.mockResolvedValue(mockPlanDay);
+      mockWorkoutSetRepo.findByWorkoutIds.mockResolvedValue(new Map([[workout.id, sets]]));
       mockStretchSessionRepo.findInDateRange.mockResolvedValue([]);
       mockMeditationSessionRepo.findInDateRange.mockResolvedValue([]);
 
@@ -913,41 +901,71 @@ describe('CalendarService', () => {
       );
     });
 
-    it('should call findById and findByWorkoutId for each workout', async () => {
+    it('batches sets and raw plan day keys while preferring historical names', async () => {
+      const legacyKey = 'legacy/days/pd-1';
       const workout1 = createWorkout({ ...workoutDefaults, id: 'w-1', plan_day_id: 'pd-1' });
-      const workout2 = createWorkout({ ...workoutDefaults, id: 'w-2', plan_day_id: 'pd-2', completed_at: '2024-01-16T10:00:00Z', scheduled_date: '2024-01-16' });
-
-      mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([workout1, workout2]);
-      mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue([createWorkoutSet(workoutSetDefaults)]);
-      mockPlanDayRepo.findById
-        .mockResolvedValueOnce(createPlanDay({ id: 'pd-1', plan_id: 'plan-1', day_of_week: 1, name: 'Push Day', sort_order: 0 }))
-        .mockResolvedValueOnce(createPlanDay({ id: 'pd-2', plan_id: 'plan-1', day_of_week: 2, name: 'Pull Day', sort_order: 1 }));
+      const workout2 = createWorkout({
+        ...workoutDefaults, id: 'w-2', plan_day_id: legacyKey,
+        completed_at: '2024-01-16T10:00:00Z', scheduled_date: '2024-01-16',
+      });
+      const workout3 = createWorkout({
+        ...workoutDefaults, id: 'w-3', plan_day_id: legacyKey,
+        plan_day_snapshot: { name: 'Archived', exercises: [] },
+      });
+      mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([workout1, workout2, workout3]);
+      mockWorkoutSetRepo.findByWorkoutIds.mockResolvedValue(new Map([
+        ['w-2', [createWorkoutSet({ ...workoutSetDefaults, workout_id: 'w-2' })]],
+        ['w-1', []],
+      ]));
+      mockPlanDayRepo.findByIds.mockResolvedValue(new Map([
+        [legacyKey, createPlanDay({ id: 'pd-1', name: 'Pull Day' })],
+        ['pd-1', createPlanDay({ id: 'pd-1', name: 'Push Day' })],
+      ]));
       mockStretchSessionRepo.findInDateRange.mockResolvedValue([]);
       mockMeditationSessionRepo.findInDateRange.mockResolvedValue([]);
 
       const result = await service.getMonthData(2024, 1);
 
-      // Verify per-workout repo calls
-      expect(mockPlanDayRepo.findById).toHaveBeenCalledTimes(2);
-      expect(mockPlanDayRepo.findById).toHaveBeenCalledWith('pd-1');
-      expect(mockPlanDayRepo.findById).toHaveBeenCalledWith('pd-2');
-      expect(mockWorkoutSetRepo.findByWorkoutId).toHaveBeenCalledTimes(2);
-      expect(mockWorkoutSetRepo.findByWorkoutId).toHaveBeenCalledWith('w-1');
-      expect(mockWorkoutSetRepo.findByWorkoutId).toHaveBeenCalledWith('w-2');
+      expect(mockPlanDayRepo.findByIds).toHaveBeenCalledTimes(1);
+      expect(mockPlanDayRepo.findByIds).toHaveBeenCalledWith(['pd-1', legacyKey, legacyKey]);
+      expect(mockWorkoutSetRepo.findByWorkoutIds).toHaveBeenCalledTimes(1);
+      expect(mockWorkoutSetRepo.findByWorkoutIds).toHaveBeenCalledWith(['w-1', 'w-2', 'w-3']);
+      expect(mockPlanDayRepo.findById).not.toHaveBeenCalled();
+      expect(mockWorkoutSetRepo.findByWorkoutId).not.toHaveBeenCalled();
+      expect(result.days['2024-01-15']?.activities).toMatchObject([
+        { id: 'workout-w-1', summary: { dayName: 'Push Day', totalSets: 0 } },
+        { id: 'workout-w-3', summary: { dayName: 'Archived', totalSets: 0 } },
+      ]);
+      expect(result.days['2024-01-16']?.activities).toMatchObject([
+        { id: 'workout-w-2', summary: { dayName: 'Pull Day', totalSets: 1 } },
+      ]);
+    });
 
-      // Verify both workouts appear with correct plan day names
-      const pushActivities = result.days['2024-01-15']?.activities;
-      const pullActivities = result.days['2024-01-16']?.activities;
-      if (!pushActivities || !pullActivities) {
-        throw new Error('Expected month data to include activities for both workout days');
-      }
-      const push = pushActivities.find(a => a.id === 'workout-w-1');
-      const pull = pullActivities.find(a => a.id === 'workout-w-2');
-      if (!push || !pull) {
-        throw new Error('Expected workouts to be present in calendar activity lists');
-      }
-      expect((push.summary as WorkoutActivitySummary).dayName).toBe('Push Day');
-      expect((pull.summary as WorkoutActivitySummary).dayName).toBe('Pull Day');
+    it('preserves invalid plan path errors even when a workout has a snapshot', async () => {
+      mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([
+        createWorkout({
+          ...workoutDefaults, plan_day_id: '',
+          plan_day_snapshot: { name: 'Archived', exercises: [] },
+        }),
+      ]);
+      mockPlanDayRepo.findByIds.mockImplementation(async (ids: string[]) => {
+        if (ids.includes('')) throw new Error('Path must be a non-empty string.');
+        return new Map();
+      });
+      mockWorkoutSetRepo.findByWorkoutIds.mockResolvedValue(new Map());
+      mockStretchSessionRepo.findInDateRange.mockResolvedValue([]);
+      mockMeditationSessionRepo.findInDateRange.mockResolvedValue([]);
+
+      await expect(service.getMonthData(2024, 1)).rejects.toThrow('Path must be a non-empty string.');
+    });
+
+    it('propagates batch read failures instead of returning empty workout summaries', async () => {
+      mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([createWorkout(workoutDefaults)]);
+      mockWorkoutSetRepo.findByWorkoutIds.mockRejectedValue(new Error('failed to read sets'));
+      mockStretchSessionRepo.findInDateRange.mockResolvedValue([]);
+      mockMeditationSessionRepo.findInDateRange.mockResolvedValue([]);
+
+      await expect(service.getMonthData(2024, 1)).rejects.toThrow('failed to read sets');
     });
 
     it('should sort activities with deterministic tie-breaker when completedAt is identical', async () => {

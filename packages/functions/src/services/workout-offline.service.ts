@@ -435,11 +435,16 @@ export class WorkoutOfflineService {
     let serverRevision = 0;
     for (const operation of operations) {
       const outcome = await this.repository.runTransaction(async (transaction) => {
-        const existing = await transaction.getOperation(operation.operationId);
+        // Both paths read the operation and workout. Only lock the attempt after
+        // deciding whether a missing workout represents a replay or a new request.
+        const { operation: existing, workout } = await transaction.getOperationAndWorkout(
+          operation.operationId, workoutId
+        );
         if (existing !== null) {
-          return this.replayOrConflict(transaction, workoutId, operation, existing);
+          return this.replayOrConflict(transaction, workoutId, operation, existing, workout);
         }
-        return this.applyNewOperation(transaction, workoutId, operation);
+        if (workout === null) throw new NotFoundError('Workout', workoutId);
+        return this.applyNewOperation(transaction, workout, operation);
       });
       outcomes.push(outcome);
       attemptId = outcome.attemptId ?? attemptId;
@@ -511,11 +516,11 @@ export class WorkoutOfflineService {
     transaction: WorkoutOfflineTransaction,
     workoutId: string,
     operation: OfflineWorkoutOperation,
-    existing: StoredWorkoutOfflineOperation
+    existing: StoredWorkoutOfflineOperation,
+    workout: Workout | null
   ): Promise<OfflineWorkoutOperationOutcome> {
     const scope = normalizeScope(operation.scope);
     const payloadHash = computeOperationPayloadHash(operation);
-    const workout = await transaction.getWorkout(workoutId);
     const attempt = await transaction.getAttempt(operation.attemptId);
     const serverRevision =
       workout?.offline?.revision ?? attempt?.revision ?? existing.receipt.revision;
@@ -562,13 +567,9 @@ export class WorkoutOfflineService {
 
   private async applyNewOperation(
     transaction: WorkoutOfflineTransaction,
-    workoutId: string,
+    workout: Workout,
     operation: OfflineWorkoutOperation
   ): Promise<OfflineWorkoutOperationOutcome> {
-    const workout = await transaction.getWorkout(workoutId);
-    if (workout === null) {
-      throw new NotFoundError('Workout', workoutId);
-    }
     const attempt = await transaction.getAttempt(operation.attemptId);
     const scope = normalizeScope(operation.scope);
     const payloadHash = computeOperationPayloadHash(operation);

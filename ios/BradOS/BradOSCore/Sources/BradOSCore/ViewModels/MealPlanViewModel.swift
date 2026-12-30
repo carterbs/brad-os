@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import os
 
@@ -21,6 +22,7 @@ public class MealPlanViewModel: ObservableObject {
     @Published public var lastExplanation: String?
     @Published public var changedSlots: Set<String> = []
     @Published public var shoppingList: [ShoppingListSection] = []
+    @Published public private(set) var shoppingListWarning: String?
     @Published public var isExportingToReminders = false
     @Published public var remindersExportResult: RemindersExportResult?
     @Published public var remindersError: String?
@@ -53,6 +55,10 @@ public class MealPlanViewModel: ObservableObject {
     let nowProvider: @Sendable () -> Date
     private var shoppingListTask: Task<Void, Never>?
     var loadGeneration = 0
+    var displayLoadGeneration: Int?
+    var checkSharedPlan = true
+    private var cacheObserver: AnyCancellable?
+    @Published var lookup = MealPlanLookup.pending
 
     // MARK: - Initialization
 
@@ -76,6 +82,11 @@ public class MealPlanViewModel: ObservableObject {
         self.calendar = calendar
         self.nowProvider = now
         self.vacationSnapshot = vacationSnapshot
+        let observedCache = self.cacheService as AnyObject
+        cacheObserver = NotificationCenter.default.publisher(for: MealPlanCacheService.cacheDidChangeNotification)
+            .filter { ($0.object as AnyObject?) === observedCache }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.sharedPlanDidChange() }
     }
 
     // MARK: - Session Persistence
@@ -370,6 +381,7 @@ public class MealPlanViewModel: ObservableObject {
         critiqueText = ""
         changedSlots = []
         shoppingList = []
+        shoppingListWarning = nil
         isLoading = false
         isRefreshing = false
         isSending = false
@@ -385,57 +397,10 @@ public class MealPlanViewModel: ObservableObject {
         cachedSnapshot = nil
         isShowingCachedData = false
         hasNoSavedData = false
+        lookup = .cleared
         cacheService.invalidate()
         cacheService.invalidateScreenCache()
         savedSessionId = nil
-    }
-
-    // MARK: - Force Refresh
-
-    public func forceRefresh() async {
-        guard !isRefreshing else { return }
-        let refreshStart = CFAbsoluteTimeGetCurrent()
-        let generation = nextLoadGeneration()
-        isRefreshing = true
-        let scopeToken = cacheService.currentScopeToken()
-        error = nil
-        defer {
-            if generation == loadGeneration { isRefreshing = false }
-            let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - refreshStart) * 1000)
-            timingLog.notice("[TIMING] mealPlan refresh elapsed=\(elapsedMs)ms")
-        }
-
-        do {
-            let dated = try await apiClient.getLatestMealPlanSession(weekStart: planningWeekStart)
-            guard generation == loadGeneration, cacheService.isCurrentScope(token: scopeToken) else { return }
-            var reloaded = dated
-            if reloaded == nil {
-                reloaded = try await apiClient.getLatestMealPlanSession()
-            }
-            guard let latestSession = reloaded else {
-                error = "No meal plan found"
-                isOffline = false
-                if session == nil {
-                    hasNoSavedData = true
-                    isOfflineWithoutSavedData = false
-                }
-                return
-            }
-            guard generation == loadGeneration, cacheService.isCurrentScope(token: scopeToken) else { return }
-            guard publishVerifiedSession(latestSession) else { return }
-            scheduleShoppingListUpdate()
-        } catch {
-            guard generation == loadGeneration, cacheService.isCurrentScope(token: scopeToken) else { return }
-            self.error = "Failed to refresh meal plan"
-            isOffline = (error as? APIError)?.isNetworkError == true
-            if session == nil {
-                hasNoSavedData = true
-                isOfflineWithoutSavedData = isOffline
-            }
-            #if DEBUG
-            print("[MealPlanViewModel] Refresh error: \(error)")
-            #endif
-        }
     }
 
     /// Clears in-memory data when the active installation or API environment changes.
@@ -443,6 +408,8 @@ public class MealPlanViewModel: ObservableObject {
         _ = nextLoadGeneration()
         shoppingListTask?.cancel()
         shoppingListTask = nil
+        lookup = .pending
+        checkSharedPlan = true
         recipeCache.resetForScopeChange()
         session = nil
         currentPlan = []
@@ -452,6 +419,7 @@ public class MealPlanViewModel: ObservableObject {
         isOfflineWithoutSavedData = false
         isOffline = false
         shoppingList = []
+        shoppingListWarning = nil
         queuedActions.clear()
         savedSessionId = nil
         userDefaults.removeObject(forKey: Self.sessionIdKey)
@@ -499,23 +467,7 @@ public class MealPlanViewModel: ObservableObject {
         await recipeCache.loadIfNeeded()
         guard !Task.isCancelled else { return }
 
-        // Check which meals have recipes and which don't
-        var missingRecipeMeals: [String] = []
-        for entry in plan {
-            guard let mealId = entry.mealId else { continue }
-            let hasRecipe = recipeCache.recipe(forMealId: mealId) != nil
-            let symbol = hasRecipe ? "+" : "MISSING"
-            shoppingLog.info("[meal→recipe] \(symbol, privacy: .public) \(entry.slotKey, privacy: .public): \(entry.mealName ?? "?", privacy: .public) (id=\(mealId, privacy: .public))")
-            if !hasRecipe {
-                missingRecipeMeals.append(entry.mealName ?? mealId)
-            }
-        }
-
-        if !missingRecipeMeals.isEmpty {
-            let names = missingRecipeMeals.joined(separator: ", ")
-            self.error = "Shopping list incomplete — \(missingRecipeMeals.count) meals missing recipes: \(names)"
-            shoppingLog.error("[updateShoppingList] \(missingRecipeMeals.count) meals have no recipe: \(names, privacy: .public)")
-        }
+        shoppingListWarning = groceryWarning(for: plan)
 
         shoppingList = ShoppingListBuilder.build(fromMealIds: mealIds, using: recipeCache)
 
@@ -531,11 +483,36 @@ public class MealPlanViewModel: ObservableObject {
         }
     }
 
+    private func groceryWarning(for plan: [MealPlanEntry]) -> String? {
+        guard plan.contains(where: { $0.mealId != nil }) else { return nil }
+        guard recipeCache.isLoaded else {
+            return "Couldn’t load recipes or ingredients. Refresh the meal plan to try again."
+        }
+        var seen = Set<String>()
+        let missing = plan.compactMap { entry -> String? in
+            guard let id = entry.mealId, seen.insert(id).inserted,
+                  recipeCache.recipe(forMealId: id) == nil else { return nil }
+            return entry.mealName.map { "“\($0)”" } ?? "an unnamed meal"
+        }
+        guard let first = missing.first else { return nil }
+        if missing.count == 1 {
+            return "No recipe for \(first). Add its ingredients separately."
+        }
+        return "Missing recipes for \(missing.formatted(.list(type: .and))). Add their ingredients separately."
+    }
+
+    public var canExportShoppingList: Bool {
+        shoppingListWarning == nil || !shoppingList.isEmpty
+    }
+
     public func exportToReminders() async {
         isExportingToReminders = true
+        defer { isExportingToReminders = false }
         remindersError = nil
         remindersExportResult = nil
         await prepareShoppingList()
+        // Export replaces existing reminders. Never replace them with an empty list after a recipe failure.
+        guard canExportShoppingList else { return }
 
         let itemCount = shoppingList.reduce(0) { $0 + $1.items.count }
         shoppingLog.info("[exportToReminders] starting — \(self.shoppingList.count) sections, \(itemCount) items")
@@ -567,8 +544,6 @@ public class MealPlanViewModel: ObservableObject {
             shoppingLog.error("[exportToReminders] unexpected error: \(error)")
             remindersError = "Export failed: \(error.localizedDescription)"
         }
-
-        isExportingToReminders = false
     }
 }
 

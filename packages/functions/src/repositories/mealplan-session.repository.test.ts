@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import type { Firestore, CollectionReference, DocumentReference, Transaction } from 'firebase-admin/firestore';
+import type { Firestore, CollectionReference, DocumentReference, Query, Transaction } from 'firebase-admin/firestore';
 import {
   createMockDoc,
   createMockQuery,
@@ -24,6 +24,7 @@ describe('MealPlanSessionRepository', () => {
   let mockCollection: Partial<CollectionReference>;
   let mockDocRef: Partial<DocumentReference>;
   let transactionGet: ReturnType<typeof vi.fn>;
+  let transactionGetAll: ReturnType<typeof vi.fn>;
   let transactionUpdate: ReturnType<typeof vi.fn>;
   let transactionSet: ReturnType<typeof vi.fn>;
 
@@ -35,10 +36,11 @@ describe('MealPlanSessionRepository', () => {
     mockDocRef = mocks.mockDocRef;
 
     transactionGet = vi.fn();
+    transactionGetAll = vi.fn();
     transactionUpdate = vi.fn();
     transactionSet = vi.fn();
     mockDb.runTransaction = vi.fn(async (callback: (transaction: Transaction) => Promise<unknown>): Promise<unknown> =>
-      callback({ get: transactionGet, update: transactionUpdate, set: transactionSet } as unknown as Transaction)
+      callback({ get: transactionGet, getAll: transactionGetAll, update: transactionUpdate, set: transactionSet } as unknown as Transaction)
     ) as unknown as Firestore['runTransaction'];
   });
 
@@ -149,6 +151,138 @@ describe('MealPlanSessionRepository', () => {
       ).rejects.toBeInstanceOf(MealPlanPolicyConflictError);
       expect(transactionSet).not.toHaveBeenCalled();
       expect(mockCollection.add).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('findFinalizedForRecency', () => {
+    const version = { isEqual: (other: unknown): boolean => other === version };
+    const legacy = {
+      is_finalized: true,
+      plan: [{ day_index: 0, meal_type: 'dinner', meal_id: 'meal', meal_name: 'Dinner' }],
+      meals_snapshot: [],
+      history: [],
+      created_at: '2024-01-01T00:00:00Z',
+      updated_at: '2024-01-02T00:00:00Z',
+    };
+
+    function mockFinalizedQuery(records: { id: string; data: Record<string, unknown> }[]): Partial<Query> {
+      const docs = records.map(({ id, data }) => ({
+        id, ref: { id }, updateTime: version,
+        data: () => ({ plan: data['plan'], updated_at: data['updated_at'] }),
+      }));
+      const query = {
+        ...createMockQuery(createMockQuerySnapshot(records)),
+        select: vi.fn().mockReturnValue({ get: vi.fn().mockResolvedValue({ docs }) }),
+      };
+      (mockCollection.where as ReturnType<typeof vi.fn>).mockReturnValue(query);
+      return query;
+    }
+
+    it('reads only the latest candidate per requested meal and validates each unique document once', async () => {
+      const repository = new MealPlanSessionRepository(mockDb as Firestore);
+      const latest = { ...legacy, updated_at: '2024-02-02', plan: [
+        ...legacy.plan, { ...legacy.plan[0], meal_id: 'meal-2' },
+      ] };
+      const query = mockFinalizedQuery([
+        { id: 'older', data: legacy },
+        { id: 'latest', data: latest },
+        { id: 'other', data: { ...legacy, plan: [{ ...legacy.plan[0], meal_id: 'other' }] } },
+      ]);
+      mockDb.getAll = vi.fn().mockResolvedValue([{ ...createMockDoc('latest', latest), updateTime: version }]);
+
+      const sessions = await repository.findFinalizedForRecency(['meal', 'meal-2', 'absent']);
+
+      expect(mockCollection.where).toHaveBeenCalledWith('is_finalized', '==', true);
+      expect(query.orderBy).not.toHaveBeenCalled();
+      expect(query.select).toHaveBeenCalledWith('plan', 'updated_at');
+      expect(query.get).not.toHaveBeenCalled();
+      expect(mockDb.getAll).toHaveBeenCalledTimes(1);
+      expect(mockDb.getAll).toHaveBeenCalledWith({ id: 'latest' });
+      expect(sessions.map((session) => session.id)).toEqual(['latest']);
+      expect(sessions[0]?.plan[0]?.meal_track).toBe('family');
+    });
+
+    it('does not read full documents when no requested meal occurs', async () => {
+      const repository = new MealPlanSessionRepository(mockDb as Firestore);
+      const query = mockFinalizedQuery([
+        { id: 'unrelated', data: legacy },
+        { id: 'malformed', data: { ...legacy, plan: [null, 'invalid'] } },
+        { id: 'absent', data: { updated_at: '2024-02-02' } },
+        { id: 'no-date', data: { plan: legacy.plan } },
+      ]);
+      mockDb.getAll = vi.fn();
+      expect(await repository.findFinalizedForRecency(['absent'])).toEqual([]);
+      expect(mockDb.getAll).not.toHaveBeenCalled();
+      expect(query.get).not.toHaveBeenCalled();
+    });
+
+    it('uses the original string ordering and exact IDs, independent of creation order and clocks', async () => {
+      const repository = new MealPlanSessionRepository(mockDb as Firestore);
+      const first = {
+        ...legacy, updated_at: '9', created_at: '1',
+        plan: [{ ...legacy.plan[0], meal_id: '__proto__' }, { ...legacy.plan[0], meal_id: 'a/b/c' }],
+      };
+      const second = {
+        ...legacy, updated_at: '10', created_at: '2',
+        plan: [{ ...legacy.plan[0], meal_id: '__proto__' }, { ...legacy.plan[0], meal_id: 'constructor' }],
+      };
+      const query = mockFinalizedQuery([
+        { id: 'second', data: second },
+        { id: 'first', data: first },
+        { id: 'tie', data: { ...first, created_at: '3' } },
+      ]);
+      mockDb.getAll = vi.fn().mockResolvedValue([
+        { ...createMockDoc('first', first), updateTime: version },
+        { ...createMockDoc('second', second), updateTime: version },
+      ]);
+
+      const sessions = await repository.findFinalizedForRecency(['__proto__', 'constructor', 'a/b/c']);
+      expect(mockDb.getAll).toHaveBeenCalledWith({ id: 'first' }, { id: 'second' });
+      expect(sessions.map(({ id }) => id)).toEqual(['first', 'second']);
+      expect(query.get).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { created_at: undefined }, { history: [{}] }, { meals_snapshot: [{}] },
+      { week_start: 'malformed' }, { policy_revision: 0.5 },
+      { plan: [...legacy.plan, { meal_id: 'invalid' }] },
+      { history: [{ role: 'assistant', content: 'prior', previous_assignments: [{}] }] },
+    ])('retains an older valid plan when the newest candidate fails full validation: %j', async (invalid) => {
+      const repository = new MealPlanSessionRepository(mockDb as Firestore);
+      const bad = { ...legacy, ...invalid, updated_at: '2024-02-02' };
+      const query = mockFinalizedQuery([{ id: 'older', data: legacy }, { id: 'bad', data: bad }]);
+      mockDb.getAll = vi.fn().mockResolvedValue([{ ...createMockDoc('bad', bad), updateTime: version }]);
+      const result = await repository.findFinalizedForRecency(['meal']);
+      expect(result.map(({ id }) => id)).toEqual(['older']);
+      expect(query.get).toHaveBeenCalledOnce();
+    });
+
+    it('uses one fresh full query if Firestore versions changed without a timestamp change', async () => {
+      const repository = new MealPlanSessionRepository(mockDb as Firestore);
+      const query = mockFinalizedQuery([{ id: 'candidate', data: legacy }]);
+      mockDb.getAll = vi.fn().mockResolvedValue([{
+        ...createMockDoc('candidate', { ...legacy, plan: [] }), updateTime: { isEqual: () => false },
+      }]);
+      const result = await repository.findFinalizedForRecency(['meal']);
+      expect(query.get).toHaveBeenCalledOnce();
+      expect(result[0]?.plan[0]?.meal_id).toBe('meal');
+    });
+
+    it('discards the projection if the candidate was deleted before the batch read', async () => {
+      const repository = new MealPlanSessionRepository(mockDb as Firestore);
+      const query = mockFinalizedQuery([{ id: 'deleted', data: legacy }]);
+      (query.get as ReturnType<typeof vi.fn>).mockResolvedValue(createMockQuerySnapshot([]));
+      mockDb.getAll = vi.fn().mockResolvedValue([createMockDoc('deleted', null)]);
+      expect(await repository.findFinalizedForRecency(['meal'])).toEqual([]);
+      expect(query.get).toHaveBeenCalledOnce();
+    });
+
+    it('propagates candidate read failures before recency writes', async () => {
+      const repository = new MealPlanSessionRepository(mockDb as Firestore);
+      const query = mockFinalizedQuery([{ id: 'candidate', data: legacy }]);
+      mockDb.getAll = vi.fn().mockRejectedValue(new Error('candidate read failed'));
+      await expect(repository.findFinalizedForRecency(['meal'])).rejects.toThrow('candidate read failed');
+      expect(query.get).not.toHaveBeenCalled();
     });
   });
 
@@ -677,8 +811,9 @@ describe('MealPlanSessionRepository', () => {
       (mockDb.collection as ReturnType<typeof vi.fn>).mockImplementation((name: string) =>
         name === 'test_meals' ? { doc: mealDoc } : mockCollection
       );
-      transactionGet.mockImplementation(async (ref: DocumentReference) =>
-        createMockDoc(ref.id, ref.id === 'missing' ? null : ref.id === 'invalid' ? { name: 'Invalid meal' } : mealData)
+      transactionGetAll.mockImplementation(async (...refs: DocumentReference[]) =>
+        refs.map((ref) => createMockDoc(ref.id,
+          ref.id === 'missing' ? null : ref.id === 'invalid' ? { name: 'Invalid meal' } : mealData))
       );
     });
 
@@ -708,7 +843,8 @@ describe('MealPlanSessionRepository', () => {
         last_planned: finalized?.updated_at, updated_at: finalized?.updated_at,
       });
       expect(mockDb.collection).toHaveBeenCalledWith('test_meals');
-      expect(Math.max(...transactionGet.mock.invocationCallOrder)).toBeLessThan(Math.min(...transactionUpdate.mock.invocationCallOrder));
+      expect(Math.max(...transactionGet.mock.invocationCallOrder, ...transactionGetAll.mock.invocationCallOrder))
+        .toBeLessThan(Math.min(...transactionUpdate.mock.invocationCallOrder));
       expect(mockDocRef.update).not.toHaveBeenCalled();
     });
 
@@ -724,14 +860,26 @@ describe('MealPlanSessionRepository', () => {
       transactionGet.mockResolvedValueOnce(createMockDoc('session-1', original));
       expect(await repository.finalize('session-1', original)).not.toBeNull();
       expect(mealDoc.mock.calls.map(([id]) => id)).toEqual(['meal-1', 'missing', 'invalid']);
+      expect(transactionGet).toHaveBeenCalledTimes(1);
+      expect(transactionGetAll).toHaveBeenCalledTimes(1);
+      expect(transactionGetAll).toHaveBeenCalledWith(...mealRefs.values());
       expect(transactionUpdate).toHaveBeenCalledTimes(2);
       expect(transactionUpdate).not.toHaveBeenCalledWith(mealRefs.get('missing'), expect.anything());
       expect(transactionUpdate).not.toHaveBeenCalledWith(mealRefs.get('invalid'), expect.anything());
     });
 
+    it('can finalize without an empty batch read when there are no active meals', async () => {
+      const repository = new MealPlanSessionRepository(mockDb as Firestore);
+      transactionGet.mockResolvedValueOnce(createMockDoc('session-1', expectedSession));
+      expect((await repository.finalize('session-1', expectedSession, []))?.is_finalized).toBe(true);
+      expect(transactionGetAll).not.toHaveBeenCalled();
+      expect(transactionUpdate).toHaveBeenCalledTimes(1);
+    });
+
     it('does not stage finalization or recency writes if a meal read fails', async () => {
       const repository = new MealPlanSessionRepository(mockDb as Firestore);
-      transactionGet.mockResolvedValueOnce(createMockDoc('session-1', expectedSession)).mockRejectedValueOnce(new Error('Meal read failed'));
+      transactionGet.mockResolvedValueOnce(createMockDoc('session-1', expectedSession));
+      transactionGetAll.mockRejectedValueOnce(new Error('Meal read failed'));
       await expect(repository.finalize('session-1', expectedSession)).rejects.toThrow('Meal read failed');
       expect(transactionUpdate).not.toHaveBeenCalled();
       expect(mockDocRef.update).not.toHaveBeenCalled();
@@ -741,7 +889,7 @@ describe('MealPlanSessionRepository', () => {
       const repository = new MealPlanSessionRepository(mockDb as Firestore);
       transactionGet.mockResolvedValueOnce(createMockDoc('session-1', expectedSession));
       (mockDb.runTransaction as ReturnType<typeof vi.fn>).mockImplementationOnce(async (callback: (transaction: Transaction) => Promise<unknown>): Promise<unknown> => {
-        await callback({ get: transactionGet, update: transactionUpdate } as unknown as Transaction);
+        await callback({ get: transactionGet, getAll: transactionGetAll, update: transactionUpdate } as unknown as Transaction);
         throw new Error('Atomic commit failed');
       });
       await expect(repository.finalize('session-1', expectedSession)).rejects.toThrow('Atomic commit failed');

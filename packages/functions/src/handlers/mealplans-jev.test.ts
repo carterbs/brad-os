@@ -184,6 +184,7 @@ function expectNoUnrelatedMealPlanCalls(): void {
   expect(mockSessionRepo.update).not.toHaveBeenCalled();
   expect(mockMealRepo.findAll).not.toHaveBeenCalled();
   expect(mockMealRepo.updateLastPlanned).not.toHaveBeenCalled();
+  expect(mockMealRepo.updateLastPlannedForMeals).not.toHaveBeenCalled();
   expect(mockRecipeRepo.findAll).not.toHaveBeenCalled();
   expect(mockIngredientRepo.findAll).not.toHaveBeenCalled();
   expect(mockGetUniquePlannedMealIds).not.toHaveBeenCalled();

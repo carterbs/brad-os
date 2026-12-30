@@ -2,9 +2,13 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { autoLink, readTraining } from './training-history.service.js';
 const mocks = vi.hoisted(() => ({
   history: vi.fn(),
+  integrations: vi.fn(),
+  calendar: vi.fn(),
   rides: vi.fn(),
   workouts: vi.fn(),
   vacation: vi.fn(),
+  cycles: vi.fn(),
+  stretches: vi.fn(),
 }));
 vi.mock('../firebase.js', () => ({ getFirestoreDb: () => ({}) }));
 vi.mock('./vacation.service.js', async (importOriginal) => {
@@ -14,12 +18,12 @@ vi.mock('./vacation.service.js', async (importOriginal) => {
 vi.mock('../repositories/training.repository.js', () => ({
   TrainingRepository: class {
     history = mocks.history;
-    verifiedThrough = async () => '2026-06-21';
+    historyIntegrations = mocks.integrations;
   },
 }));
 vi.mock('../repositories/intervals-calendar.repository.js', () => ({
   IntervalsCalendarRepository: class {
-    read = async () => ({ cache: null, confirmations: {} });
+    read = mocks.calendar;
   },
 }));
 vi.mock('../repositories/index.js', () => {
@@ -32,9 +36,13 @@ vi.mock('../repositories/index.js', () => {
   }
   return {
     WorkoutRepository: Workouts,
-    MesocycleRepository: Empty,
+    MesocycleRepository: class extends Empty {
+      findByStatus = mocks.cycles;
+    },
     PlanDayRepository: Empty,
-    StretchSessionRepository: Empty,
+    StretchSessionRepository: class extends Empty {
+      findInDateRange = mocks.stretches;
+    },
     MeditationSessionRepository: Empty,
     CyclingActivityRepository: class {
       findAllByUser = mocks.rides;
@@ -42,6 +50,13 @@ vi.mock('../repositories/index.js', () => {
   };
 });
 beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.calendar.mockResolvedValue({ cache: null, confirmations: {} });
+  mocks.integrations.mockResolvedValue({
+    calendar: { cache: null, confirmations: {} }, verifiedThrough: '2026-06-21',
+  });
+  mocks.cycles.mockResolvedValue([]);
+  mocks.stretches.mockResolvedValue([]);
   mocks.workouts.mockReset();
   mocks.workouts.mockResolvedValue([]);
   mocks.vacation.mockReset();
@@ -55,6 +70,54 @@ beforeEach(() => {
     },
     activatedAtByWindow: {},
   });
+});
+
+it('starts independent history reads together but projects every date in the persisted zone', async () => {
+  mocks.history.mockResolvedValue([]);
+  mocks.rides.mockResolvedValue([
+    { id: 'evening', date: '2026-06-24T05:30:00.000Z', durationMinutes: 30 },
+  ]);
+  mocks.stretches.mockResolvedValue([
+    { id: 'stretch', completedAt: '2026-06-24T06:30:00.000Z', totalDurationSeconds: 180 },
+  ]);
+  mocks.vacation.mockResolvedValue({
+    snapshot: { revision: 3, planningTimeZone: 'America/Los_Angeles', windows: [] },
+    activatedAtByWindow: {},
+  });
+  mocks.cycles.mockResolvedValue([
+    { id: 'cancelled', status: 'cancelled', updated_at: '2026-06-24T05:00:00.000Z' },
+  ]);
+  mocks.workouts.mockResolvedValue([
+    { id: 'pending', mesocycle_id: 'cancelled', scheduled_date: '2026-06-23', status: 'pending' },
+  ]);
+
+  const calendar = readTraining({ from: '2026-06-23', to: '2026-06-23' });
+  expect(mocks.vacation).toHaveBeenCalledOnce();
+  expect(mocks.workouts).toHaveBeenCalledOnce();
+  expect(mocks.cycles).toHaveBeenCalledWith('cancelled');
+  expect(mocks.rides).toHaveBeenCalledOnce();
+  expect(mocks.stretches).toHaveBeenCalledWith('2026-06-22', '2026-06-24');
+  const result = await calendar;
+  expect(mocks.integrations).toHaveBeenCalledOnce();
+  expect(mocks.calendar).not.toHaveBeenCalled();
+  expect(result.summary.verifiedThrough).toBe('2026-06-21');
+  expect(result.entries).toMatchObject([
+    { id: 'ride-evening', date: '2026-06-23' },
+    { id: 'stretch-stretch', date: '2026-06-23' },
+  ]);
+  expect((await readTraining()).summary).toEqual(result.summary);
+  expect(mocks.stretches).toHaveBeenCalledOnce();
+});
+
+it('preserves vacation error priority when another history read fails first', async () => {
+  mocks.vacation.mockImplementationOnce(async () => {
+    await Promise.resolve();
+    throw new Error('Invalid policy');
+  });
+  mocks.integrations.mockRejectedValueOnce(new Error('Integration read failed'));
+  mocks.history.mockResolvedValue([]);
+  mocks.rides.mockResolvedValue([]);
+  await expect(readTraining()).rejects.toThrow('Invalid policy');
 });
 it('links a stored ride to exactly the same event on Today and in history', async () => {
   const events = [
@@ -77,6 +140,8 @@ it('links a stored ride to exactly the same event on Today and in history', asyn
   expect(await autoLink('default-user', events)).toMatchObject([
     { confirmedActivityId: 'local' },
   ]);
+  expect(mocks.calendar).toHaveBeenCalledWith('default-user');
+  expect(mocks.integrations).not.toHaveBeenCalled();
   const history = await readTraining();
   expect(history.entries).toMatchObject([
     { status: 'fulfilled' },

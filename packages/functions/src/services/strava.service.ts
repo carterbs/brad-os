@@ -415,6 +415,43 @@ export async function fetchActivityStreams(
   return data;
 }
 
+// For strictly increasing whole seconds, the original scan accepts exactly
+// those windows whose first and last samples are windowSeconds - 1 apart.
+// Each sample enters and leaves the running sum once, even across gaps.
+function integerStreamPeak(
+  watts: number[],
+  seconds: number[],
+  windowSeconds: number
+): number | null {
+  if (watts.length !== seconds.length || !Number.isSafeInteger(windowSeconds) || windowSeconds <= 0) {
+    return null;
+  }
+  let previous = -1;
+  let start = 0;
+  let sum = 0;
+  let best = 0;
+  for (let end = 0; end < seconds.length; end++) {
+    const time = seconds[end];
+    const power = watts[end];
+    if (
+      time === undefined || !Number.isSafeInteger(time) || time <= previous ||
+      power === undefined || !Number.isSafeInteger(power) || power < 0
+    ) return null;
+    previous = time;
+    // All samples from start through end have now been checked.
+    while (time - seconds[start]! >= windowSeconds) {
+      sum -= watts[start]!;
+      start++;
+    }
+    sum += power;
+    if (!Number.isSafeInteger(sum)) return null;
+    if (time - seconds[start]! === windowSeconds - 1) {
+      best = Math.max(best, sum / (end - start + 1));
+    }
+  }
+  return Math.round(best);
+}
+
 /**
  * Calculate peak (best) average power over a rolling window.
  *
@@ -435,7 +472,10 @@ export function calculatePeakPower(
     return 0;
   }
 
-  // Find indices that span the window duration
+  const peak = integerStreamPeak(wattsStream, timeStream, windowSeconds);
+  if (peak !== null) return peak;
+
+  // Keep the original summation order for fractional or irregular samples.
   let maxAvg = 0;
 
   for (let startIdx = 0; startIdx < wattsStream.length; startIdx++) {

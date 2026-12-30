@@ -1,6 +1,6 @@
 import Foundation
 
-struct HealthExplorerMetricReduction {
+struct HealthExplorerMetricReduction: Sendable {
     let details: [HealthMetricID: HealthMetricDetail]
     let coverages: [HealthSourceKind: HealthSourceCoverage]
     let notes: [String]
@@ -14,7 +14,7 @@ enum HealthExplorerMetricsReducer {
         var details: [HealthMetricID: HealthMetricDetail] = [:]
         var coverages: [HealthSourceKind: HealthSourceCoverage] = [:]
         var notes: [String] = []
-        if metrics.contains(where: { $0.category == .recovery }) {
+        if !Task.isCancelled, metrics.contains(where: { $0.category == .recovery }) {
             let recovery = HealthExplorerRecoveryReducer.reduce(snapshot)
             let values = [
                 recovery.sleep, recovery.hrv, recovery.restingHeartRate,
@@ -24,7 +24,7 @@ enum HealthExplorerMetricsReducer {
             mergeCoverage(recovery.coverage, into: &coverages)
             notes.append(contentsOf: recovery.notes)
         }
-        if metrics.contains(where: { $0.category == .body }) {
+        if !Task.isCancelled, metrics.contains(where: { $0.category == .body }) {
             let body = HealthExplorerBodyReducer.reduce(snapshot)
             details[.weight] = body.weight
             details[.bodyFat] = body.bodyFat
@@ -32,7 +32,7 @@ enum HealthExplorerMetricsReducer {
             mergeCoverage(body.coverage, into: &coverages)
             notes.append(contentsOf: body.notes)
         }
-        if metrics.contains(where: { $0.category == .cardio }) {
+        if !Task.isCancelled, metrics.contains(where: { $0.category == .cardio }) {
             let cardio = HealthExplorerCardioReducer.reduce(snapshot)
             let values = [
                 cardio.steps, cardio.walkingMinutes, cardio.heartRateRecovery,
@@ -99,13 +99,10 @@ enum HealthExplorerMetricsReducer {
 enum HealthExplorerOverviewReducer {
     static func reduce(
         snapshot: HealthExplorerSnapshot,
-        pins: [HealthMetricID]
+        pins: [HealthMetricID],
+        metrics: HealthExplorerMetricReduction,
+        training: HealthTrainingData
     ) -> HealthOverviewData {
-        let metrics = HealthExplorerMetricsReducer.reduce(
-            metrics: Set(pins),
-            snapshot: snapshot
-        )
-        let training = HealthExplorerTrainingReducer.reduce(snapshot)
         let pinnedDetails = pins.map { metricID in
             metrics.details[metricID]
                 ?? HealthExplorerMetricsReducer.placeholderDetail(

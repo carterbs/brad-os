@@ -425,6 +425,71 @@ describe('MealRepository', () => {
     });
   });
 
+  describe('updateLastPlannedForMeals', () => {
+    const valid = {
+      name: 'Rice', meal_type: 'dinner', effort: 1, has_red_meat: false, prep_ahead: false,
+      url: null, created_at: '2026-01-01', updated_at: '2026-01-01',
+    };
+
+    it('validates once, skips missing and invalid meals, and writes dates without readback', async () => {
+      const repository = new MealRepository(mockDb as Firestore);
+      const update = vi.fn();
+      const get = vi.fn();
+      (mockCollection.doc as ReturnType<typeof vi.fn>).mockImplementation((id: string) => ({
+        id, get, update: (data: unknown) => update(id, data),
+      }));
+      mockDb.getAll = vi.fn().mockResolvedValue([
+        createMockDoc('meal', valid),
+        createMockDoc('missing', null),
+        createMockDoc('invalid', { ...valid, last_planned: 1 }),
+        createMockDoc('meal', valid),
+      ]);
+
+      await repository.updateLastPlannedForMeals(new Map([
+        ['meal', '2026-01-02'], ['missing', null], ['invalid', null], ['a/b/meal', null],
+      ]));
+
+      expect(mockDb.getAll).toHaveBeenCalledTimes(1);
+      expect(get).not.toHaveBeenCalled();
+      expect(update).toHaveBeenCalledTimes(2);
+      expect(update).toHaveBeenNthCalledWith(1, 'meal', {
+        last_planned: '2026-01-02', updated_at: expect.any(String),
+      });
+      expect(update).toHaveBeenNthCalledWith(2, 'a/b/meal', {
+        last_planned: null, updated_at: expect.any(String),
+      });
+    });
+
+    it('falls back to independent updates only on a failed batch read', async () => {
+      const repository = new MealRepository(mockDb as Firestore);
+      mockDb.getAll = vi.fn().mockRejectedValue(new Error('Batch read failed'));
+      const individual = vi.spyOn(repository, 'updateLastPlanned')
+        .mockRejectedValueOnce(new Error('Individual read failed'))
+        .mockResolvedValueOnce(null);
+
+      await expect(repository.updateLastPlannedForMeals(new Map([
+        ['bad', null], ['ok', '2026-01-02'],
+      ]))).rejects.toThrow('Individual read failed');
+      expect(individual).toHaveBeenCalledTimes(2);
+      expect(individual).toHaveBeenCalledWith('ok', '2026-01-02');
+      expect(mockDocRef.update).not.toHaveBeenCalled();
+    });
+
+    it('propagates partial write failures without retrying or cancelling other updates', async () => {
+      const repository = new MealRepository(mockDb as Firestore);
+      mockDb.getAll = vi.fn().mockResolvedValue([createMockDoc('a', valid), createMockDoc('b', valid)]);
+      (mockDocRef.update as ReturnType<typeof vi.fn>)
+        .mockRejectedValueOnce(new Error('Write failed')).mockResolvedValueOnce(undefined);
+      const individual = vi.spyOn(repository, 'updateLastPlanned');
+
+      await expect(repository.updateLastPlannedForMeals(new Map([
+        ['a', null], ['b', null],
+      ]))).rejects.toThrow('Write failed');
+      expect(mockDocRef.update).toHaveBeenCalledTimes(2);
+      expect(individual).not.toHaveBeenCalled();
+    });
+  });
+
   describe('updateLastPlanned', () => {
     it('should update last_planned timestamp', async () => {
       const repository = new MealRepository(mockDb as Firestore);

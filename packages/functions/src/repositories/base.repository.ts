@@ -47,6 +47,27 @@ export abstract class BaseRepository<
     });
   }
 
+  protected async readByIds(
+    ids: readonly string[],
+    keyBy: 'document' | 'path' = 'document'
+  ): Promise<Map<string, T>> {
+    const entities = new Map<string, T>();
+    if (ids.length === 0) return entities;
+
+    return this.withFirestoreSpan('read', async () => {
+      const collection = this.collection;
+      const paths = [...new Set(ids)];
+      const refs = paths.map((path) => collection.doc(path));
+      // getAll preserves request order. Relative paths may have the same leaf ID.
+      for (const [index, doc] of (await this.db.getAll(...refs)).entries()) {
+        const entity = this.docToEntity(doc);
+        const key = keyBy === 'path' ? paths[index] : doc.id;
+        if (entity !== null && key !== undefined) entities.set(key, entity);
+      }
+      return entities;
+    });
+  }
+
   async update(id: string, data: UpdateDTO): Promise<T | null> {
     return this.withFirestoreSpan('update', async () => {
       const existing = await this.findById(id);

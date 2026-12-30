@@ -1,6 +1,6 @@
 import Foundation
 
-struct HealthExplorerSnapshot {
+struct HealthExplorerSnapshot: Sendable {
     let window: HealthRangeWindow
     let now: Date
     let status: HealthHistorySyncStatus?
@@ -369,23 +369,28 @@ enum HealthExplorerChartReducer {
         samples: [HealthMetricSample],
         timeZone: TimeZone
     ) -> [HealthChartPoint] {
+        guard !samples.isEmpty, !Task.isCancelled else { return [] }
+        let calendar = HealthHistoryDates.calendar(timeZone: timeZone)
+        let formatter = HealthHistoryDates.dateFormatter("MMM d, yyyy", timeZone: timeZone)
         let sorted = samples.sorted { lhs, rhs in
             if lhs.date != rhs.date { return lhs.date < rhs.date }
             return lhs.id < rhs.id
         }
         var previousDay: Date?
-        return sorted.map { sample in
-            let day = HealthHistoryDates.startOfDay(for: sample.date, timeZone: timeZone)
+        var points: [HealthChartPoint] = []
+        points.reserveCapacity(sorted.count)
+        for sample in sorted {
+            guard !Task.isCancelled else { return [] }
+            let day = calendar.startOfDay(for: sample.date)
             let connects: Bool
             if let previousDay {
-                let delta = HealthHistoryDates.calendar(timeZone: timeZone)
-                    .dateComponents([.day], from: previousDay, to: day).day ?? 0
+                let delta = calendar.dateComponents([.day], from: previousDay, to: day).day ?? 0
                 connects = delta <= 1
             } else {
                 connects = false
             }
             previousDay = day
-            return HealthChartPoint(
+            points.append(HealthChartPoint(
                 id: sample.id,
                 date: sample.date,
                 endDate: sample.date,
@@ -397,12 +402,10 @@ enum HealthExplorerChartReducer {
                 isDerived: sample.isDerived,
                 isPartial: sample.isPartial,
                 connectsToPrevious: connects,
-                accessibilityLabel: accessibilityLabel(
-                    sample: sample,
-                    timeZone: timeZone
-                )
-            )
+                accessibilityLabel: accessibilityLabel(sample: sample, formatter: formatter)
+            ))
         }
+        return points
     }
 
     static func movementPoints(
@@ -413,15 +416,22 @@ enum HealthExplorerChartReducer {
         granularity: HealthChartGranularity,
         sampleNoun: String = "day"
     ) -> [HealthChartPoint] {
+        guard !samples.isEmpty, !Task.isCancelled else { return [] }
         let calendar = HealthHistoryDates.calendar(timeZone: timeZone)
         let inBounds = samples.filter { bounds.contains($0.date) }
         let grouped = Dictionary(grouping: inBounds) { sample in
             bucketStart(for: sample.date, granularity: granularity, calendar: calendar)
         }
         let sortedBuckets = grouped.keys.sorted()
+        let formatter = HealthHistoryDates.dateFormatter(
+            granularity == .month ? "MMMM yyyy" : "MMM d, yyyy",
+            timeZone: timeZone
+        )
         var points: [HealthChartPoint] = []
+        points.reserveCapacity(sortedBuckets.count)
         var previousBucketEnd: Date?
         for bucketStart in sortedBuckets {
+            guard !Task.isCancelled else { return [] }
             guard let nextBucketEnd = bucketEnd(
                 for: bucketStart,
                 granularity: granularity,
@@ -451,11 +461,10 @@ enum HealthExplorerChartReducer {
                 connectsToPrevious: previousBucketEnd == bucketStart,
                 accessibilityLabel: movementAccessibilityLabel(MovementLabelInput(
                     metricID: metricID,
-                    bucketStart: bucketStart,
+                    dateLabel: formatter.string(from: bucketStart),
                     average: average,
                     coveredDays: entries.count,
                     granularity: granularity,
-                    timeZone: timeZone,
                     sampleNoun: sampleNoun
                 ))
             )
@@ -510,9 +519,8 @@ enum HealthExplorerChartReducer {
 
     private static func accessibilityLabel(
         sample: HealthMetricSample,
-        timeZone: TimeZone
+        formatter: DateFormatter
     ) -> String {
-        let formatter = HealthHistoryDates.dateFormatter("MMM d, yyyy", timeZone: timeZone)
         let value = String(format: "%.\(sample.metricID.precision)f", sample.value)
         let source = sample.sourceLabel.map { " from \($0)" } ?? ""
         let derived = sample.isDerived ? ", derived" : ""
@@ -521,11 +529,10 @@ enum HealthExplorerChartReducer {
 
     private struct MovementLabelInput {
         let metricID: HealthMetricID
-        let bucketStart: Date
+        let dateLabel: String
         let average: Double
         let coveredDays: Int
         let granularity: HealthChartGranularity
-        let timeZone: TimeZone
         let sampleNoun: String
     }
 
@@ -533,19 +540,13 @@ enum HealthExplorerChartReducer {
         _ input: MovementLabelInput
     ) -> String {
         let metricID = input.metricID
-        let bucketStart = input.bucketStart
         let average = input.average
         let coveredDays = input.coveredDays
         let granularity = input.granularity
-        let timeZone = input.timeZone
         let sampleNoun = input.sampleNoun
-        let formatter = HealthHistoryDates.dateFormatter(
-            granularity == .month ? "MMMM yyyy" : "MMM d, yyyy",
-            timeZone: timeZone
-        )
         let prefix = granularity == .week ? "Week of " : ""
         let value = String(format: "%.\(metricID.precision)f", average)
         let dayLabel = coveredDays == 1 ? sampleNoun : "\(sampleNoun)s"
-        return "\(prefix)\(formatter.string(from: bucketStart)): \(value) \(metricID.aggregatedUnit), averaged over \(coveredDays) covered \(dayLabel)"
+        return "\(prefix)\(input.dateLabel): \(value) \(metricID.aggregatedUnit), averaged over \(coveredDays) covered \(dayLabel)"
     }
 }

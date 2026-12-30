@@ -3,6 +3,10 @@ import BradOSCore
 import FirebaseAppCheck
 import FirebaseCore
 
+extension Notification.Name {
+    static let healthRecoveryDidChange = Notification.Name("BradOS.healthRecoveryDidChange")
+}
+
 /// Empty body for POST/PUT requests that don't need a body
 struct EmptyBody: Encodable {}
 
@@ -49,6 +53,15 @@ final class ResponseCache: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         cache = cache.filter { !$0.key.contains(substring) }
+    }
+}
+
+extension APIClient: HealthExplorerResponseCacheInvalidating {
+    func invalidateHealthExplorerResponses() {
+        // Removing cached reads is not a data change. Do not emit write notifications here.
+        for path in ["/health-sync/history", "/health-sync/hrv", "/health-sync/rhr", "/health-sync/sleep"] {
+            responseCache.invalidate(matching: path)
+        }
     }
 }
 
@@ -144,8 +157,21 @@ final class APIClient: APIClientProtocol {
     // MARK: - Cache Management
 
     /// Invalidate cached responses matching a URL path substring
-    func invalidateCache(matching path: String) {
+    func invalidateCache(matching path: String, historyAccessChanged: Bool = false) {
         responseCache.invalidate(matching: path)
+        if path == "/health-sync/recovery" {
+            NotificationCenter.default.post(name: .healthRecoveryDidChange, object: self)
+        }
+        let activityChanged = ["/workouts", "/cycling/activities", "/stretch-sessions", "/meditation-sessions"].contains(path)
+        if activityChanged {
+            responseCache.invalidate(matching: "/health-sync/history/v1/legacy-activities")
+        }
+        if path.hasPrefix("/health-sync/") || activityChanged {
+            NotificationCenter.default.post(
+                name: historyAccessChanged ? .healthHistoryAccessDidChange : .healthExplorerDataDidChange,
+                object: self
+            )
+        }
     }
 
     // MARK: - Core Request Methods
@@ -355,7 +381,7 @@ final class APIClient: APIClientProtocol {
         try validateResponse(data: data, response: response)
 
         // Cache successful GET response
-        if let ttl = cacheTTL, !cacheKey.isEmpty {
+        if let ttl = cacheTTL, !cacheKey.isEmpty, !Task.isCancelled {
             responseCache.set(cacheKey, data: data, ttl: ttl)
         }
 
@@ -386,7 +412,7 @@ final class APIClient: APIClientProtocol {
         try validateResponse(data: data, response: response)
 
         // Cache successful GET response
-        if let ttl = cacheTTL, !cacheKey.isEmpty {
+        if let ttl = cacheTTL, !cacheKey.isEmpty, !Task.isCancelled {
             responseCache.set(cacheKey, data: data, ttl: ttl)
         }
 

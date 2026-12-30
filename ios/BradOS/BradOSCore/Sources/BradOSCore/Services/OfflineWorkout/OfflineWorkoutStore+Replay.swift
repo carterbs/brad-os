@@ -138,7 +138,8 @@ extension OfflineWorkoutStore {
     public func beginReplay(
         attemptId: String,
         at instant: Date? = nil,
-        leaseDuration: TimeInterval = 60
+        leaseDuration: TimeInterval = 60,
+        missingStartPackageId: String? = nil
     ) async throws -> OfflineWorkoutReplayBatch? {
         let (scope, initial) = try activeState()
         var state = initial
@@ -150,9 +151,9 @@ extension OfflineWorkoutStore {
         if replayLeaseByAttempt[attemptId] != nil {
             throw OfflineWorkoutStoreError.replayLeaseUnavailable
         }
-        guard snapshot.attempt.status != .needsReview else { return nil }
+        guard snapshot.attempt.status != .needsReview, snapshot.attempt.status != .superseded else { return nil }
 
-        guard let operation = nextReplayCandidate(in: snapshot) else {
+        guard let operation = nextReplayCandidate(in: snapshot, missingStartPackageId: missingStartPackageId) else {
             return nil
         }
         if operation.kind == .undoSkipSet {
@@ -195,6 +196,29 @@ extension OfflineWorkoutStore {
             issuedAt: now,
             expiresAt: expiresAt
         )
+    }
+
+    public func recordStartPackageConflict(_ batch: OfflineWorkoutReplayBatch) throws {
+        let (scope, initial) = try activeState()
+        var state = initial
+        guard scope == batch.scope, replayLeaseByAttempt[batch.attemptId] == batch.leaseId,
+              var snapshot = state.attempts[batch.attemptId],
+              let start = batch.operations.first, start.kind == .start,
+              snapshot.receipt(for: start.operationId) == nil else {
+            throw OfflineWorkoutStoreError.invalidReplayLease
+        }
+        let conflict = OfflineWorkoutConflict(
+            code: .invalidPackage,
+            message: "The plan has changed since this workout started. Your logged sets are saved on this device.",
+            workoutId: batch.workoutId,
+            attemptId: batch.attemptId,
+            operationId: start.operationId,
+            detectedAt: nowProvider()
+        )
+        appendConflict(conflict, to: &snapshot)
+        snapshot.attempt.status = .needsReview
+        state.attempts[batch.attemptId] = snapshot
+        try commitState(state, scope: scope)
     }
 
     public func endReplay(leaseId: String) async throws {
@@ -296,7 +320,8 @@ extension OfflineWorkoutStore {
     }
 
     private func nextReplayCandidate(
-        in snapshot: OfflineWorkoutAttemptSnapshot
+        in snapshot: OfflineWorkoutAttemptSnapshot,
+        missingStartPackageId: String?
     ) -> OfflineWorkoutOperation? {
         for operation in snapshot.operations {
             let delivery = snapshot.deliveries[operation.operationId]
@@ -304,12 +329,14 @@ extension OfflineWorkoutStore {
             if delivery.isServerConfirmed {
                 continue
             }
-            if delivery.state == .rejected
-                || delivery.state == .conflict
-                || delivery.state == .blocked
-                || delivery.requiresManualRetry {
-                return nil
-            }
+            // Earlier iPhone builds marked a missing Watch plan as permanent
+            // before making a request. Only this unreceipted start can be recovered.
+            let recoverStart = missingStartPackageId == snapshot.attempt.packageId
+                && operation.kind == .start && operation.localSequence == 1
+                && snapshot.receipts.isEmpty && snapshot.unresolvedConflicts.isEmpty
+                && delivery.state == .blocked && delivery.lastFailure == .permanentValidation
+            if delivery.state == .rejected || delivery.state == .conflict { return nil }
+            if (delivery.state == .blocked || delivery.requiresManualRetry) && !recoverStart { return nil }
             guard prerequisitesAreServerConfirmed(operation, in: snapshot) else {
                 return nil
             }

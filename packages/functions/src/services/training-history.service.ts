@@ -12,6 +12,7 @@ import { TrainingRepository } from '../repositories/training.repository.js';
 import type {
   IntervalsPlannedRide,
   IntervalsCalendarCache,
+  IntervalsCalendarState,
 } from '../types/intervals-calendar.js';
 import type {
   TrainingPlan,
@@ -34,12 +35,14 @@ const owner = 'default-user';
 async function rideData(
   db: Firestore,
   user: string,
-  timeZone?: string
+  zone: string | Promise<string>,
+  calendar?: Promise<IntervalsCalendarState>
 ): Promise<{ plans: TrainingPlan[]; sessions: Session[] }> {
-  const [history, stored, rides] = await Promise.all([
+  const [history, stored, rides, timeZone] = await Promise.all([
     new TrainingRepository(db).history(user),
-    new IntervalsCalendarRepository(db).read(user),
+    calendar ?? new IntervalsCalendarRepository(db).read(user),
     new CyclingActivityRepository(db).findAllByUser(user),
+    zone,
   ]);
   const byId = new Map(
     [...(stored.cache?.events ?? []), ...history].map((event) => [
@@ -131,12 +134,13 @@ export async function autoLink(
 async function recovery(
   db: Firestore,
   range: { from: string; to: string },
-  timeZone?: string
+  zone: Promise<string>
 ): Promise<Session[]> {
   const bounds = [offsetDay(range.from, -1), offsetDay(range.to, 1)] as const;
-  const [stretches, meditations] = await Promise.all([
+  const [stretches, meditations, timeZone] = await Promise.all([
     new StretchSessionRepository(db).findInDateRange(...bounds),
     new MeditationSessionRepository(db).findInDateRange(...bounds),
+    zone,
   ]);
   return [
     ...stretches.map(
@@ -168,22 +172,28 @@ export async function readTraining(range?: {
 }): Promise<TrainingHistory> {
   const db = getFirestoreDb();
   const now = new Date();
-  const vacation = await readVacationProjectionContext({ db, userId: owner, now });
-  const timeZone = vacation.snapshot.planningTimeZone;
-  const [workouts, cycles, days, { plans, sessions }, verifiedThrough, other] =
+  // The policy determines local dates, but none of the Firestore queries depend on it.
+  const policy = readVacationProjectionContext({ db, userId: owner, now });
+  const zone = policy.then(({ snapshot }) => snapshot.planningTimeZone);
+  const integrations = new TrainingRepository(db).historyIntegrations(owner);
+  const [vacation, workouts, cycles, days, { plans, sessions }, { verifiedThrough }, other] =
     await Promise.all([
+      policy,
       new WorkoutRepository(db).findAll(),
-      new MesocycleRepository(db).findAll(),
+      new MesocycleRepository(db).findByStatus('cancelled'),
       new PlanDayRepository(db).findAll(),
-      rideData(db, owner, timeZone),
-      new TrainingRepository(db).verifiedThrough(),
-      range ? recovery(db, range, timeZone) : [],
-    ]);
+      rideData(db, owner, zone, integrations.then(({ calendar }) => calendar)),
+      integrations,
+      range ? recovery(db, range, zone) : [],
+    ]).catch(async (error: unknown) => {
+      // A policy failure still takes precedence over any history read failure.
+      await policy;
+      throw error;
+    });
+  const timeZone = vacation.snapshot.planningTimeZone;
   const names = new Map(days.map((d) => [d.id, d.name]));
   const cancelled = new Map(
-    cycles
-      .filter((c) => c.status === 'cancelled')
-      .map((c) => [c.id, dayAt(new Date(c.updated_at), timeZone)])
+    cycles.map((c) => [c.id, dayAt(new Date(c.updated_at), timeZone)])
   );
   for (const w of workouts) {
     const stop = cancelled.get(w.mesocycle_id);

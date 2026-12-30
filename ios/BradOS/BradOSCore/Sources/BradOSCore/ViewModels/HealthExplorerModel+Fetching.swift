@@ -214,7 +214,8 @@ extension HealthExplorerModel {
         )
         let statusResult = try await loadStatus(initialWindow: initialWindow)
         guard requestID == loadRequestID else { throw CancellationError() }
-        var effectiveZone = reportingTimeZone
+        var effectiveZone = fallbackTimeZone ?? .current
+        if case .failed = statusResult.accessState { effectiveZone = reportingTimeZone }
         if let identifier = statusResult.status?.reportingTimeZone,
            let zone = TimeZone(identifier: identifier) {
             effectiveZone = zone
@@ -480,8 +481,11 @@ extension HealthExplorerModel {
         operation: @escaping @Sendable () async throws -> T
     ) async throws -> HealthExplorerSourceOutcome<T> {
         guard enabled else { return .success(fallback) }
+        try Task.checkCancellation()
         do {
-            return .success(try await operation())
+            let value = try await operation()
+            try Task.checkCancellation()
+            return .success(value)
         } catch is CancellationError {
             throw CancellationError()
         } catch let error as APIError {

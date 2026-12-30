@@ -9,9 +9,12 @@ enum HealthShellRoute: String, Hashable {
 
 /// Chart-led Health tab with shared category and time-range navigation.
 struct HealthView: View {
+    @Environment(\.isTabActive) private var isTabActive
+    @Environment(\.scenePhase) private var scenePhase
     @State private var model: HealthExplorerModel
     @State var healthHistoryViewModel: HealthHistoryViewModel
     @State var selectedWeekStart = Date()
+    @State private var hasMountedExplorer = false
     @State private var showingStartSheet = false
     @State private var showingPinEditor = false
     @State private var route: HealthShellRoute?
@@ -28,11 +31,15 @@ struct HealthView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: Theme.Spacing.space3) {
-                    controlsSection
-                    if let message = inlineErrorMessage {
-                        inlineErrorBanner(message)
+                    if hasMountedExplorer {
+                        controlsSection
+                        if let message = inlineErrorMessage {
+                            inlineErrorBanner(message)
+                        }
+                        categoryContent
+                    } else {
+                        HealthExplorerPlaceholder()
                     }
-                    categoryContent
                 }
                 .padding(.horizontal, Theme.Spacing.space5)
                 .padding(.top, Theme.Spacing.space1)
@@ -76,17 +83,35 @@ struct HealthView: View {
                     HistoryView()
                 }
             }
-            .onChange(of: route) { oldValue, newValue in
-                if oldValue == .healthSync && newValue == nil {
-                    Task { await model.refresh() }
-                }
-            }
             .task(id: loadKey) {
+                guard !Task.isCancelled else { return }
+                guard isActive else {
+                    model.cancelLoad()
+                    return
+                }
+                if !hasMountedExplorer {
+                    // Show navigation and the Start button before mounting the filter
+                    // scrollers. A yield can still run within the same SwiftUI update.
+                    await HealthFirstFrame().wait()
+                    guard !Task.isCancelled else { return }
+                    hasMountedExplorer = true
+                }
                 await model.load()
             }
             .refreshable {
+                guard isActive else { return }
                 await model.refresh()
             }
+        }
+        #if DEBUG && targetEnvironment(simulator)
+        .modifier(TabUXDestinationView(tab: "Health"))
+        #endif
+        .onDisappear { model.cancelLoad() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in
+            model.invalidateSources(accessChanged: false)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            model.invalidateSources(accessChanged: false)
         }
     }
 
@@ -163,13 +188,22 @@ struct HealthView: View {
 
     private var pinEditorSheet: some View {
         HealthPinEditorView(pins: model.pins) { updatedPins in
-            model.setPins(updatedPins)
-            Task { await model.load() }
+            if updatedPins != model.pins { model.setPins(updatedPins) }
         }
     }
 
+    private var isActive: Bool {
+        isTabActive && scenePhase == .active && route == nil
+    }
+
     private var loadKey: HealthLoadKey {
-        HealthLoadKey(category: model.selectedCategory, range: model.selectedRange)
+        HealthLoadKey(
+            active: isActive,
+            category: model.selectedCategory,
+            range: model.selectedRange,
+            pins: model.pins,
+            revision: model.sourceRevision
+        )
     }
 
     private var inlineErrorMessage: String? {
@@ -242,13 +276,17 @@ struct HealthView: View {
     }
 
     private func retry() {
-        Task { await model.refresh() }
+        guard isActive else { return }
+        model.invalidateSources(accessChanged: false)
     }
 }
 
 private struct HealthLoadKey: Hashable {
+    let active: Bool
     let category: HealthCategory
     let range: HealthTimeRange
+    let pins: [HealthMetricID]
+    let revision: Int
 }
 
 struct RecentActivityRowPlaceholder: View {
@@ -284,4 +322,48 @@ struct RecentActivityRowPlaceholder: View {
         .environmentObject(AppState())
         .preferredColorScheme(.light)
         .background(AppBackground().ignoresSafeArea())
+}
+
+private struct HealthExplorerPlaceholder: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.space2) {
+            ForEach(0..<2) { _ in
+                Capsule()
+                    .fill(Theme.neutralFill)
+                    .frame(height: Theme.Dimensions.tapMin)
+            }
+            Text("Loading health overview…")
+                .font(Theme.Font.caption)
+                .redacted(reason: .placeholder)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Loading health overview")
+    }
+}
+
+/// A one-shot display callback. Releasing the tab must not leave a display link running.
+@MainActor
+private final class HealthFirstFrame: NSObject {
+    private var link: CADisplayLink?
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    func wait() async {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                self.continuation = continuation
+                let link = CADisplayLink(target: self, selector: #selector(finish))
+                self.link = link
+                link.add(to: .main, forMode: .common)
+            }
+        } onCancel: {
+            Task { @MainActor in self.finish() }
+        }
+    }
+
+    @objc private func finish() {
+        link?.invalidate()
+        link = nil
+        continuation?.resume()
+        continuation = nil
+    }
 }

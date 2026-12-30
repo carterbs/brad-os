@@ -136,7 +136,9 @@ extension APIClient {
     }
 
     func getLatestRecovery() async throws -> RecoverySnapshotResponse? {
-        try await getOptional("/health-sync/recovery", cacheTTL: CacheTTL.medium)
+        // ReadinessRecoveryStore owns the dated cache and coalesces overlapping requests.
+        // A second cache here could replay yesterday's result after a day or scope change.
+        try await getOptional("/health-sync/recovery")
     }
 
     func syncRecovery(

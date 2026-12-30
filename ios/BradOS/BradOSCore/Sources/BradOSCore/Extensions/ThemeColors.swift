@@ -31,8 +31,7 @@ public extension Color {
 
 // MARK: - Stereo Palette
 
-/// Canonical iPhone Stereo palette. Widgets and Live Activities use
-/// `ExtensionThemeColors` so shared app tokens cannot restyle extension surfaces.
+/// Canonical Stereo palette shared by the iPhone app and its meal widget.
 public enum ThemeColors {
     public static let bgDeepHex = "E5EDF3"
     public static let bgBaseHex = "F1F4F7"
@@ -114,8 +113,7 @@ public enum ThemeColors {
 
 // MARK: - Frozen Extension Palette
 
-/// Daymark values retained for the meal widget and lifting Live Activity.
-/// Keep these decoupled from iPhone Stereo tokens unless extension artwork changes.
+/// Daymark values retained for the lifting Live Activity.
 public enum ExtensionThemeColors {
     public static let bgDeepHex = "EFEAE0"
     public static let bgBaseHex = "F7F3EC"

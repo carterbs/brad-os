@@ -26,7 +26,7 @@ struct ProfileView: View {
             .navigationBarTitleDisplayMode(.large)
             .toolbarBackground(.hidden, for: .navigationBar)
             .task {
-                await appState.vacationViewModel.load()
+                await appState.vacationViewModel.loadIfNeeded()
             }
         }
     }

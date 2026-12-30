@@ -58,6 +58,7 @@ final class SyntheticFixtureStore: @unchecked Sendable {
     private var mealSession: MealPlanSession
     var vacationSnapshot: VacationSnapshot
     var cyclingSyncStatus: CyclingSyncStatus
+    private var hasServedFinalizedPlan = false
     private var previousSessionFailuresRemaining = 0
 
     private init() {
@@ -74,6 +75,25 @@ final class SyntheticFixtureStore: @unchecked Sendable {
         guard let url = request.url else { throw URLError(.badURL) }
         let method = (request.httpMethod ?? "GET").uppercased()
         let path = Self.apiPath(url.path)
+        #if DEBUG && targetEnvironment(simulator)
+        if TabUXScenario.isEnabled, method == "GET" {
+            Task { @MainActor in TabUXRecorder.shared.recordRead(path: path) }
+            if let fixture = TabUXScenario.healthFixture(for: path) {
+                return try Self.encodeEnvelope(fixture)
+            }
+            if path == "/recipes", ProcessInfo.processInfo.arguments.contains("-missingMealRecipe") {
+                return try Self.encodeEnvelope(Self.recipes().filter { $0.mealId != "synthetic-breakfast" })
+            }
+            if path == "/mealplans/latest" || path == "/mealplans/\(Self.sessionID)" {
+                if path == "/mealplans/latest", hasServedFinalizedPlan,
+                   ProcessInfo.processInfo.arguments.contains("-newerMealDraft") {
+                    return try Self.encodeEnvelope(Self.makeMealSession(id: "synthetic-newer-draft"))
+                }
+                hasServedFinalizedPlan = true
+                return try Self.encodeEnvelope(Self.copy(mealSession, isFinalized: true))
+            }
+        }
+        #endif
         let data = try responseData(method: method, path: path, request: request)
         return try Self.encodeEnvelope(data)
     }
@@ -93,7 +113,7 @@ final class SyntheticFixtureStore: @unchecked Sendable {
             return try healthResponse(method: method, path: path, request: request)
         }
         if path.hasPrefix("/cycling/") { return try cyclingResponse(method: method, path: path) }
-        return try auxiliaryResponse(method: method, path: path)
+        return try auxiliaryResponse(method: method, path: path, request: request)
     }
 
     private func workoutResponse(method: String, path: String, request: URLRequest) throws -> any Encodable {
@@ -159,7 +179,7 @@ final class SyntheticFixtureStore: @unchecked Sendable {
         }
     }
 
-    private func auxiliaryResponse(method: String, path: String) throws -> any Encodable {
+    private func auxiliaryResponse(method: String, path: String, request: URLRequest) throws -> any Encodable {
         switch (method, path) {
         case ("GET", "/stretch-sessions/latest"), ("GET", "/meditation-sessions/latest"):
             return Optional<String>.none
@@ -174,13 +194,21 @@ final class SyntheticFixtureStore: @unchecked Sendable {
         case ("GET", let route) where route.hasPrefix("/exercises/") && route.hasSuffix("/history"):
             return Self.exerciseHistory(path: route)
         case ("GET", let route) where route.hasPrefix("/exercises/") && route.hasSuffix("/previous-session"):
-            if previousSessionFailuresRemaining > 0 {
-                previousSessionFailuresRemaining -= 1
-                throw URLError(.timedOut)
-            }
-            return Self.previousExerciseSession(path: route)
+            try checkPreviousSessionAvailability()
+            let id = route.split(separator: "/").dropFirst().first.map(String.init) ?? "synthetic-bench"
+            return Self.previousExerciseSession(exerciseId: id)
+        case ("POST", "/exercises/previous-sessions"):
+            try checkPreviousSessionAvailability()
+            return try Self.previousExerciseSessions(for: request)
         default:
             throw URLError(.unsupportedURL)
+        }
+    }
+
+    private func checkPreviousSessionAvailability() throws {
+        if previousSessionFailuresRemaining > 0 {
+            previousSessionFailuresRemaining -= 1
+            throw URLError(.timedOut)
         }
     }
 
@@ -191,6 +219,7 @@ final class SyntheticFixtureStore: @unchecked Sendable {
         mealSession = Self.makeMealSession()
         vacationSnapshot = Self.makeVacationSnapshot()
         cyclingSyncStatus = Self.makeCyclingSyncStatus()
+        hasServedFinalizedPlan = false
         previousSessionFailuresRemaining = 0
     }
 
@@ -415,7 +444,7 @@ extension SyntheticFixtureStore {
         )
     }
 
-    private static func makeMealSession() -> MealPlanSession {
+    private static func makeMealSession(id: String = sessionID) -> MealPlanSession {
         let now = Date()
         let meals = [
             makeMeal(id: "synthetic-breakfast", name: "Scrambled Eggs", type: .breakfast, effort: 2),
@@ -446,7 +475,7 @@ extension SyntheticFixtureStore {
             ]
         }
         return MealPlanSession(
-            id: sessionID,
+            id: id,
             plan: plan,
             mealsSnapshot: meals,
             history: [],
@@ -591,25 +620,6 @@ extension SyntheticFixtureStore {
             exerciseName: "Bench Press",
             entries: [],
             personalRecord: nil
-        )
-    }
-
-    private static func previousExerciseSession(path: String) -> PreviousExerciseSession {
-        let components = path.split(separator: "/")
-        let exerciseId = components.count > 1 ? String(components[1]) : "synthetic-bench"
-        let now = Date()
-        let previousDate = Calendar.current.date(byAdding: .day, value: -1, to: now) ?? now
-        return PreviousExerciseSession(
-            exerciseId: exerciseId,
-            workoutId: "synthetic-previous-workout",
-            completedAt: nil,
-            startedAt: previousDate,
-            scheduledDate: Calendar.current.startOfDay(for: previousDate),
-            sets: [
-                PreviousExerciseSet(setNumber: 1, status: .completed, actualWeight: 130.5, actualReps: 10),
-                PreviousExerciseSet(setNumber: 2, status: .skipped, actualWeight: nil, actualReps: nil),
-                PreviousExerciseSet(setNumber: 3, status: .completed, actualWeight: 132.5, actualReps: 8),
-            ]
         )
     }
 

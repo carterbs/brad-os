@@ -2,6 +2,7 @@ import type { Firestore } from 'firebase-admin/firestore';
 import type {
   IntervalsCalendarCache,
   IntervalsCalendarRepositoryProtocol,
+  IntervalsCalendarState,
   IntervalsCalendarStatus,
   IntervalsPlannedRide,
   IntervalsPlannedRidesResponse,
@@ -45,7 +46,7 @@ interface Dependencies {
   fetcher: typeof fetch;
   now: () => Date;
   repository: IntervalsCalendarRepositoryProtocol;
-  findActivity: (userId: string, activityId: string) => Promise<{ id: string } | null>;
+  findActivities: (userId: string, activityIds: string[]) => Promise<Array<{ id: string } | null>>;
 }
 
 function validLocalDate(value: string): boolean {
@@ -138,10 +139,7 @@ export class IntervalsCalendarService {
       fetcher: dependencies.fetcher ?? fetch,
       now: dependencies.now ?? (() => new Date()),
       repository: dependencies.repository ?? new IntervalsCalendarRepository(db),
-      findActivity: dependencies.findActivity ?? (async (userId, activityId) => {
-        const activity = await activities.findById(userId, activityId);
-        return activity === null ? null : { id: activity.id };
-      }),
+      findActivities: dependencies.findActivities ?? ((userId, ids) => activities.findByIds(userId, ids)),
     };
   }
 
@@ -149,10 +147,11 @@ export class IntervalsCalendarService {
     userId: string,
     startDate: string,
     endDate: string,
-    forceRefresh = false
+    forceRefresh = false,
+    initialState?: IntervalsCalendarState
   ): Promise<IntervalsPlannedRidesResponse> {
     validateIntervalsCalendarRange(startDate, endDate);
-    const stored = await this.dependencies.repository.read(userId);
+    const stored = initialState ?? await this.dependencies.repository.read(userId);
     const now = this.dependencies.now();
     const cache = stored.cache;
     const cacheDate = cache === null ? Number.NaN : Date.parse(cache.fetchedAt);
@@ -240,8 +239,8 @@ export class IntervalsCalendarService {
     }
     const event = response.events.find((candidate) => candidate.providerId === providerId);
     if (event === undefined) throw new NotFoundError('Planned ride', providerId);
-    const activity = await this.dependencies.findActivity(userId, activityId);
-    if (activity === null) throw new NotFoundError('Cycling activity', activityId);
+    const [activity] = await this.dependencies.findActivities(userId, [activityId]);
+    if (!activity) throw new NotFoundError('Cycling activity', activityId);
     const now = this.dependencies.now().toISOString();
     const stored = await this.dependencies.repository.read(userId);
     const existing = stored.confirmations[providerId];
@@ -280,19 +279,30 @@ export class IntervalsCalendarService {
     message: string,
     userId: string
   ): Promise<IntervalsPlannedRidesResponse> {
-    const events: IntervalsPlannedRide[] = [];
-    for (const event of cache.events) {
+    const events = cache.events.slice();
+    const pending: { index: number; activityId: string }[] = [];
+    const applyConfirmations = async (): Promise<void> => {
+      if (pending.length === 0) return;
+      const rides = await this.dependencies.findActivities(userId, pending.map((p) => p.activityId));
+      pending.forEach(({ index }, offset) => {
+        const event = events[index];
+        const ride = rides[offset];
+        if (event && ride) events[index] = { ...event, confirmedActivityId: ride.id };
+      });
+      pending.length = 0;
+    };
+    for (const [index, event] of cache.events.entries()) {
       const confirmation = confirmations[event.providerId];
-      if (confirmation === undefined || confirmation.eventDate !== event.date) {
-        if (confirmation !== undefined && confirmation.eventDate !== event.date) {
-          await this.dependencies.repository.clearConfirmation(userId, event.providerId);
-        }
-        events.push(event);
-        continue;
+      if (confirmation === undefined) continue;
+      if (confirmation.eventDate === event.date) {
+        pending.push({ index, activityId: confirmation.activityId });
+      } else {
+        // Resolve preceding reads before clearing a moved event, even on a failed read.
+        await applyConfirmations();
+        await this.dependencies.repository.clearConfirmation(userId, event.providerId);
       }
-      const activity = await this.dependencies.findActivity(userId, confirmation.activityId);
-      events.push(activity === null ? event : { ...event, confirmedActivityId: activity.id });
     }
+    await applyConfirmations();
     return {
       status,
       events: (await this.dependencies.autoLink?.(userId, events)) ?? events,

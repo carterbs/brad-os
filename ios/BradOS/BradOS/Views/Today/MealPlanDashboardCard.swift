@@ -130,6 +130,7 @@ struct MealPlanDashboardCard: View {
     var locale: Locale = .current
     var isMealPlanningPaused = false
     var hasSavedPlan = false
+    var failed = false
 
     private var dateContext: MealPlanDateContext {
         MealPlanDateContext(instant: date, calendar: calendar, locale: locale)
@@ -142,6 +143,7 @@ struct MealPlanDashboardCard: View {
     var body: some View {
         Button(action: onTap) {
             cardContent
+                .modifier(TodayCardReveal(loading: isLoading))
                 .contentShape(Rectangle())
         }
         .buttonStyle(PlainButtonStyle())
@@ -163,7 +165,7 @@ struct MealPlanDashboardCard: View {
         if isMealPlanningPaused {
             pausedContent
         } else if isLoading && todayMeals.isEmpty {
-            loadingState
+            TodayMealsPlaceholder()
         } else {
             mealContent
         }
@@ -204,21 +206,6 @@ struct MealPlanDashboardCard: View {
         .accessibilityIdentifier("today.mealPlanPaused")
     }
 
-    // MARK: - Loading State
-
-    private var loadingState: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
-            Text("Meal Plan")
-                .font(Theme.Font.section)
-                .foregroundColor(Theme.textSecondary)
-            Text("Loading...")
-                .font(Theme.Font.subheadline)
-                .foregroundColor(Theme.textTertiary)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .stereoSection()
-    }
-
     // MARK: - Meal Content
 
     private var mealContent: some View {
@@ -227,18 +214,22 @@ struct MealPlanDashboardCard: View {
                 .font(Theme.Font.section)
                 .foregroundColor(Theme.textPrimary)
 
-            if let savedPlanStatus {
+            if failed && !isOffline {
+                Text(hasSavedPlan ? "Showing saved meals. Refresh failed." : "Couldn’t load meals. Touch and hold to retry.")
+                    .font(Theme.Font.caption)
+                    .foregroundColor(Theme.textSecondary)
+            } else if let savedPlanStatus {
                 Text(savedPlanStatus)
                     .font(Theme.Font.caption)
                     .foregroundColor(Theme.textSecondary)
                     .accessibilityIdentifier("today.mealPlanCacheStatus")
             }
 
-            if todayMeals.isEmpty {
+            if todayMeals.isEmpty && (!failed || hasSavedPlan || isOffline) {
                 Text(emptyMealPlanText)
                     .font(Theme.Font.subheadline)
                     .foregroundColor(Theme.textSecondary)
-            } else {
+            } else if !todayMeals.isEmpty {
                 MealDayContent(
                     dayName: todayDayName,
                     meals: todayMeals,

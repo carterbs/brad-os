@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { GrpcStatus, Timestamp } from 'firebase-admin/firestore';
 import type { Firestore, CollectionReference, DocumentReference } from 'firebase-admin/firestore';
 import {
   createMockDoc,
@@ -18,18 +19,25 @@ describe('WorkoutSetRepository', () => {
   let mockDocRef: Partial<DocumentReference>;
   let mockWorkoutsCollection: Partial<CollectionReference>;
 
+  const mockWorkouts = (
+    workoutDataById: Record<string, Record<string, unknown> | null>
+  ): void => {
+    mockDb.getAll = vi.fn().mockImplementation((...refs: Array<{ id: string }>) =>
+      Promise.resolve(refs.slice(0, -1).map(({ id }) => createMockDoc(id, workoutDataById[id] ?? null)))
+    );
+  };
+
   beforeEach(() => {
     const mocks = createFirestoreMocks();
     mockDocRef = mocks.mockDocRef;
     mockCollection = mocks.mockCollection;
 
     mockWorkoutsCollection = {
-      doc: vi.fn().mockReturnValue({
-        get: vi.fn().mockResolvedValue(createMockDoc('w-1', null)),
-      }),
+      doc: vi.fn().mockImplementation((id: string) => ({ id })),
     };
 
     mockDb = {
+      getAll: vi.fn(),
       collection: vi.fn().mockImplementation((name: string) => {
         if (name.includes('workouts')) {
           return mockWorkoutsCollection;
@@ -159,6 +167,117 @@ describe('WorkoutSetRepository', () => {
       const result = await repository.findByWorkoutId('w-empty');
 
       expect(result).toEqual([]);
+    });
+  });
+
+  describe('findByWorkoutIds', () => {
+    it('deduplicates ids, chunks queries and preserves set order within each workout', async () => {
+      const repository = new WorkoutSetRepository(mockDb as Firestore);
+      const ids = Array.from({ length: 31 }, (_, i) => `w-${i}`);
+      const set = {
+        exercise_id: 'ex-1', set_number: 1, target_reps: 10, target_weight: 100,
+        actual_reps: null, actual_weight: null, status: 'pending',
+      };
+      const first = createMockQuery(createMockQuerySnapshot([
+        { id: 'a', data: { ...set, workout_id: 'w-1' } },
+        { id: 'b', data: { ...set, workout_id: 'w-0' } },
+        { id: 'bad', data: { ...set, workout_id: 'w-1', set_number: 'two' } },
+        { id: 'c', data: { ...set, workout_id: 'w-1', set_number: 2 } },
+      ]));
+      const last = createMockQuery(createMockQuerySnapshot([
+        { id: 'd', data: { ...set, workout_id: 'w-30' } },
+      ]));
+      (mockCollection.where as ReturnType<typeof vi.fn>)
+        .mockReturnValueOnce(first)
+        .mockReturnValueOnce(last);
+
+      const result = await repository.findByWorkoutIds([...ids, 'w-0']);
+
+      expect(mockCollection.where).toHaveBeenCalledTimes(2);
+      expect(mockCollection.where).toHaveBeenNthCalledWith(1, 'workout_id', 'in', ids.slice(0, 30));
+      expect(mockCollection.where).toHaveBeenNthCalledWith(2, 'workout_id', 'in', ['w-30']);
+      for (const query of [first, last]) {
+        expect(query.orderBy).toHaveBeenNthCalledWith(1, 'exercise_id');
+        expect(query.orderBy).toHaveBeenNthCalledWith(2, 'set_number');
+      }
+      expect([...result.keys()]).toEqual(ids);
+      expect(result.get('w-0')?.map((row) => row.id)).toEqual(['b']);
+      expect(result.get('w-1')?.map((row) => row.id)).toEqual(['a', 'c']);
+      expect(result.get('w-2')).toEqual([]);
+      expect(result.get('w-30')?.map((row) => row.id)).toEqual(['d']);
+    });
+
+    it('narrows a single-lift history batch by equality without changing set order', async () => {
+      const repository = new WorkoutSetRepository(mockDb as Firestore);
+      const set = {
+        workout_id: 'w-1', exercise_id: 'ex-1', set_number: 1, target_reps: 10, target_weight: 100,
+        actual_reps: 7, actual_weight: 100, status: 'completed',
+      };
+      const query = createMockQuery(createMockQuerySnapshot([
+        { id: 'a', data: set },
+        { id: 'bad', data: { ...set, actual_reps: 'eight' } },
+        { id: 'b', data: { ...set, set_number: 2 } },
+        { id: 'c', data: { ...set, workout_id: 'w-2', exercise_id: 'ex-2' } },
+      ]));
+      (mockCollection.where as ReturnType<typeof vi.fn>).mockReturnValue(query);
+
+      const result = await repository.findByWorkoutIds(['w-2', 'w-1'], new Set(['ex-1']));
+
+      expect(mockCollection.where).toHaveBeenCalledWith('workout_id', 'in', ['w-2', 'w-1']);
+      expect(query.where).toHaveBeenCalledWith('exercise_id', '==', 'ex-1');
+      expect(query.orderBy).toHaveBeenCalledTimes(1);
+      expect(query.orderBy).toHaveBeenCalledWith('set_number');
+      expect(query.get).toHaveBeenCalledTimes(1);
+      expect(result.get('w-1')?.map((row) => row.id)).toEqual(['a', 'b']);
+      expect(result.get('w-2')).toEqual([]);
+    });
+
+    it.each([2, 3, 8])('filters %i lifts in memory without multiplying Firestore disjunctions', async (count) => {
+      const repository = new WorkoutSetRepository(mockDb as Firestore);
+      const set = {
+        workout_id: 'w-1', exercise_id: 'ex-1', set_number: 1, target_reps: 10, target_weight: 100,
+        actual_reps: 7, actual_weight: 100, status: 'completed',
+      };
+      const query = createMockQuery(createMockQuerySnapshot([
+        { id: 'a', data: set },
+        { id: 'b', data: { ...set, exercise_id: 'other' } },
+      ]));
+      (mockCollection.where as ReturnType<typeof vi.fn>).mockReturnValue(query);
+      const exerciseIds = new Set(Array.from({ length: count }, (_, i) => `ex-${i}`));
+
+      const result = await repository.findByWorkoutIds(['w-1', 'w-2', 'w-3', 'w-4'], exerciseIds);
+
+      expect(query.where).not.toHaveBeenCalled();
+      expect(query.orderBy).toHaveBeenNthCalledWith(1, 'exercise_id');
+      expect(query.orderBy).toHaveBeenNthCalledWith(2, 'set_number');
+      expect(query.get).toHaveBeenCalledTimes(1);
+      expect(result.get('w-1')?.map((row) => row.id)).toEqual(['a']);
+      expect(result.get('w-2')).toEqual([]);
+    });
+
+    it.each([
+      { count: 30, length: 750, narrowed: true },
+      { count: 1, length: 751, narrowed: false },
+    ])('bounds compound query expansion and indexed exercise ID bytes ($count workouts, $length characters)', async ({
+      count, length, narrowed,
+    }) => {
+      const repository = new WorkoutSetRepository(mockDb as Firestore);
+      const query = createMockQuery(createMockQuerySnapshot([]));
+      (mockCollection.where as ReturnType<typeof vi.fn>).mockReturnValue(query);
+      const workoutIds = Array.from({ length: count }, (_, i) => `w-${i}`);
+      const exerciseId = 'é'.repeat(length);
+
+      await repository.findByWorkoutIds(workoutIds, new Set([exerciseId]));
+
+      expect(query.where).toHaveBeenCalledTimes(narrowed ? 1 : 0);
+      expect(query.get).toHaveBeenCalledTimes(1);
+    });
+
+    it('skips Firestore for empty input', async () => {
+      const repository = new WorkoutSetRepository(mockDb as Firestore);
+      await expect(repository.findByWorkoutIds([])).resolves.toEqual(new Map());
+      await expect(repository.findByWorkoutIds(['w-1'], new Set())).resolves.toEqual(new Map([['w-1', []]]));
+      expect(mockCollection.where).not.toHaveBeenCalled();
     });
   });
 
@@ -498,6 +617,147 @@ describe('WorkoutSetRepository', () => {
     });
   });
 
+  describe('updateKnownSet', () => {
+    const updateTime = Timestamp.fromMillis(1234);
+    const data = {
+      workout_id: 'w-1', exercise_id: 'ex-1', set_number: 1,
+      target_reps: 10, target_weight: 100, actual_reps: null, actual_weight: null,
+      status: 'pending' as const,
+    };
+    const versioned = { set: { id: 'set-1', ...data }, updateTime };
+    const patch = { status: 'skipped' as const };
+
+    it('uses the original path for a versioned update and returns only the final stored set', async () => {
+      const repository = new WorkoutSetRepository(mockDb as Firestore);
+      const path = 'parent/nested/set-1';
+      const final = { ...data, ...patch, target_weight: 115 };
+      (mockDocRef.get as ReturnType<typeof vi.fn>)
+        .mockResolvedValueOnce({ ...createMockDoc('set-1', data), updateTime })
+        .mockResolvedValueOnce(createMockDoc('set-1', final));
+      const row = await repository.findVersionedById(path);
+      if (!row) throw new Error('Missing versioned set');
+      const result = await repository.updateKnownSetAndRead(row, patch);
+
+      expect(mockDocRef.update).toHaveBeenCalledWith(patch, { lastUpdateTime: updateTime });
+      expect(mockDocRef.get).toHaveBeenCalledTimes(2);
+      expect(vi.mocked(mockCollection.doc!).mock.calls).toEqual([[path], [path], [path]]);
+      expect(result).toEqual({ id: 'set-1', ...final });
+    });
+
+    it('returns the original update fallback result once when the version changed', async () => {
+      const repository = new WorkoutSetRepository(mockDb as Firestore);
+      const path = '/set-1/';
+      const final = { ...data, ...patch, target_reps: 12 };
+      (mockDocRef.update as ReturnType<typeof vi.fn>)
+        .mockRejectedValueOnce({ code: GrpcStatus.FAILED_PRECONDITION });
+      (mockDocRef.get as ReturnType<typeof vi.fn>)
+        .mockResolvedValueOnce(createMockDoc('set-1', data))
+        .mockResolvedValueOnce(createMockDoc('set-1', final));
+      const result = await repository.updateKnownSetAndRead({ ...versioned, path }, patch);
+
+      expect(result).toEqual({ id: 'set-1', ...final });
+      expect(mockDocRef.get).toHaveBeenCalledTimes(2);
+      expect(mockDocRef.update).toHaveBeenLastCalledWith(patch);
+      expect(vi.mocked(mockCollection.doc!).mock.calls).toEqual([[path], [path], [path], [path]]);
+    });
+
+    it.each([null, {}])('omits a missing or malformed set (%j)', async (current) => {
+      const repository = new WorkoutSetRepository(mockDb as Firestore);
+      (mockDocRef.get as ReturnType<typeof vi.fn>)
+        .mockResolvedValue({ ...createMockDoc('set-1', current), updateTime });
+      expect(await repository.findVersionedById('set-1')).toBeNull();
+      expect(mockDocRef.update).not.toHaveBeenCalled();
+    });
+
+    it('updates the validated version without fetching the set again', async () => {
+      const repository = new WorkoutSetRepository(mockDb as Firestore);
+      const query = createMockQuery({ empty: false, docs: [
+        { ...createMockDoc('set-1', data), updateTime },
+        { ...createMockDoc('invalid', {}), updateTime },
+      ] });
+      (mockCollection.where as ReturnType<typeof vi.fn>).mockReturnValue(query);
+
+      const rows = await repository.findVersionedByWorkoutId('w-1');
+      expect(rows).toEqual([versioned]);
+      await repository.updateKnownSet(versioned, { ...patch, actual_reps: undefined });
+
+      expect(mockCollection.doc).toHaveBeenCalledWith('set-1');
+      expect(mockDocRef.update).toHaveBeenCalledWith(patch, { lastUpdateTime: updateTime });
+      expect(mockDocRef.get).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [GrpcStatus.FAILED_PRECONDITION, {}, false],
+      [GrpcStatus.FAILED_PRECONDITION, { ...data, target_reps: 12 }, true],
+      [GrpcStatus.NOT_FOUND, null, false],
+    ] as const)('revalidates before retrying a stale set (code %i)', async (code, current, shouldWrite) => {
+      const repository = new WorkoutSetRepository(mockDb as Firestore);
+      (mockDocRef.update as ReturnType<typeof vi.fn>).mockRejectedValueOnce({ code });
+      (mockDocRef.get as ReturnType<typeof vi.fn>).mockResolvedValue(createMockDoc('set-1', current));
+
+      await repository.updateKnownSet(versioned, patch);
+
+      expect(mockDocRef.get).toHaveBeenCalledTimes(shouldWrite ? 2 : 1);
+      expect(mockDocRef.update).toHaveBeenCalledTimes(shouldWrite ? 2 : 1);
+      if (shouldWrite) expect(mockDocRef.update).toHaveBeenLastCalledWith(patch);
+    });
+
+    it('does not retry unrelated write failures', async () => {
+      const repository = new WorkoutSetRepository(mockDb as Firestore);
+      const error = { code: GrpcStatus.PERMISSION_DENIED };
+      (mockDocRef.update as ReturnType<typeof vi.fn>).mockRejectedValueOnce(error);
+      await expect(repository.updateKnownSet(versioned, patch)).rejects.toBe(error);
+      expect(mockDocRef.get).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('deleteKnownSet', () => {
+    const updateTime = Timestamp.fromMillis(1234);
+    const data = {
+      workout_id: 'w-1', exercise_id: 'ex-1', set_number: 1,
+      target_reps: 10, target_weight: 100, actual_reps: null, actual_weight: null,
+      status: 'pending' as const,
+    };
+    const versioned = { set: { id: 'set-1', ...data }, updateTime };
+
+    it('deletes the exact version just read without another existence check', async () => {
+      const repository = new WorkoutSetRepository(mockDb as Firestore);
+      const query = createMockQuery({ empty: false, docs: [
+        { ...createMockDoc('set-1', data), updateTime },
+        { ...createMockDoc('malformed', {}), updateTime },
+      ] });
+      (mockCollection.where as ReturnType<typeof vi.fn>).mockReturnValue(query);
+
+      const rows = await repository.findVersionedByWorkoutAndExercise('w-1', 'ex-1');
+      expect(rows).toEqual([versioned]);
+      expect(await repository.deleteKnownSet(rows[0]!)).toBe(true);
+      expect(mockDocRef.delete).toHaveBeenCalledWith({ lastUpdateTime: updateTime });
+      expect(mockDocRef.get).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [GrpcStatus.FAILED_PRECONDITION, {}, false],
+      [GrpcStatus.FAILED_PRECONDITION, data, true],
+      [GrpcStatus.NOT_FOUND, null, false],
+    ] as const)('revalidates changed or missing sets (code %i)', async (code, current, deleted) => {
+      const repository = new WorkoutSetRepository(mockDb as Firestore);
+      (mockDocRef.delete as ReturnType<typeof vi.fn>).mockRejectedValueOnce({ code });
+      (mockDocRef.get as ReturnType<typeof vi.fn>).mockResolvedValue(createMockDoc('set-1', current));
+
+      expect(await repository.deleteKnownSet(versioned)).toBe(deleted);
+      expect(mockDocRef.get).toHaveBeenCalledTimes(1);
+      expect(mockDocRef.delete).toHaveBeenCalledTimes(deleted ? 2 : 1);
+    });
+
+    it('propagates unrelated storage errors without retrying', async () => {
+      const repository = new WorkoutSetRepository(mockDb as Firestore);
+      const error = { code: GrpcStatus.PERMISSION_DENIED };
+      (mockDocRef.delete as ReturnType<typeof vi.fn>).mockRejectedValueOnce(error);
+      await expect(repository.deleteKnownSet(versioned)).rejects.toBe(error);
+      expect(mockDocRef.get).not.toHaveBeenCalled();
+    });
+  });
+
   describe('delete', () => {
     it('should delete existing set and return true', async () => {
       const repository = new WorkoutSetRepository(mockDb as Firestore);
@@ -531,12 +791,13 @@ describe('WorkoutSetRepository', () => {
     });
   });
 
-  describe('findPreviousLoggedSessionByExerciseId', () => {
+  describe('previous logged exercise sessions', () => {
     const makeSet = (
       id: string,
       workoutId: string,
       setNumber: number,
       overrides: Partial<{
+        exercise_id: string;
         status: 'pending' | 'completed' | 'skipped';
         actual_weight: number | null;
         actual_reps: number | null;
@@ -545,7 +806,7 @@ describe('WorkoutSetRepository', () => {
       id,
       data: {
         workout_id: workoutId,
-        exercise_id: 'ex-1',
+        exercise_id: overrides.exercise_id ?? 'ex-1',
         set_number: setNumber,
         target_reps: 10,
         target_weight: 135,
@@ -561,13 +822,71 @@ describe('WorkoutSetRepository', () => {
       );
     };
 
-    const mockWorkouts = (
-      workoutDataById: Record<string, Record<string, unknown> | null>
-    ): void => {
-      (mockWorkoutsCollection.doc as ReturnType<typeof vi.fn>).mockImplementation((id: string) => ({
-        get: vi.fn().mockResolvedValue(createMockDoc(id, workoutDataById[id] ?? null)),
-      }));
-    };
+    it('reads one set query and one parent batch, qualifying each lift independently', async () => {
+      const repository = new WorkoutSetRepository(mockDb as Firestore);
+      const logged = { status: 'completed', actual_weight: 0, actual_reps: 4 } as const;
+      const query = createMockQuery(createMockQuerySnapshot([
+        makeSet('a', 'current', 1, logged),
+        makeSet('b', 'recent', 2, { status: 'skipped' }),
+        makeSet('c', 'recent', 1, logged),
+        makeSet('d', 'recent', 1, { exercise_id: 'ex-2', status: 'skipped' }),
+        makeSet('e', 'old', 1, logged),
+        makeSet('f', 'old', 1, { ...logged, exercise_id: 'ex-2', actual_weight: 42.5 }),
+        makeSet('g', 'old', 1, { exercise_id: 'ex-3', status: 'pending' }),
+      ]));
+      (mockCollection.where as ReturnType<typeof vi.fn>).mockReturnValue(query);
+      mockWorkouts({
+        recent: { scheduled_date: '2024-02-02', started_at: '2024-02-03T09:00:00Z' },
+        old: { scheduled_date: '2024-02-01', completed_at: '2024-02-01T09:00:00Z' },
+      });
+
+      const sessions = await repository.findPreviousLoggedSessionsByExerciseIds(
+        ['ex-2', 'ex-1', 'ex-3', 'ex-1', 'new'], 'current'
+      );
+
+      expect(mockCollection.where).toHaveBeenCalledWith('exercise_id', 'in', ['ex-2', 'ex-1', 'ex-3', 'new']);
+      expect(query.get).toHaveBeenCalledTimes(1);
+      expect(mockDb.getAll).toHaveBeenCalledTimes(1);
+      expect(mockDb.getAll).toHaveBeenCalledWith(
+        { id: 'recent' }, { id: 'old' }, { fieldMask: ['scheduled_date', 'completed_at', 'started_at'] }
+      );
+      expect([...sessions.keys()]).toEqual(['ex-2', 'ex-1', 'ex-3', 'new']);
+      expect(sessions.get('ex-2')).toMatchObject({
+        exercise_id: 'ex-2', workout_id: 'old',
+        sets: [{ set_number: 1, status: 'completed', actual_weight: 42.5, actual_reps: 4 }],
+      });
+      expect(sessions.get('ex-1')).toMatchObject({
+        exercise_id: 'ex-1', workout_id: 'recent', completed_at: null, started_at: '2024-02-03T09:00:00Z',
+        sets: [
+          { set_number: 1, status: 'completed', actual_weight: 0, actual_reps: 4 },
+          { set_number: 2, status: 'skipped', actual_weight: null, actual_reps: null },
+        ],
+      });
+      expect(sessions.get('ex-3')).toBeNull();
+      expect(sessions.get('new')).toBeNull();
+    });
+
+    it('splits large batches by the Firestore limit and shares parent reads across chunks', async () => {
+      const repository = new WorkoutSetRepository(mockDb as Firestore);
+      const ids = Array.from({ length: 100 }, (_, i) => `ex-${i}`);
+      (mockCollection.where as ReturnType<typeof vi.fn>).mockImplementation(
+        (_field: string, _operator: string, chunk: string[]) => createMockQuery(createMockQuerySnapshot(
+          chunk.map((exerciseId) => makeSet(exerciseId, 'prior', 1, {
+            exercise_id: exerciseId, status: 'completed', actual_weight: 5, actual_reps: 6,
+          }))
+        ))
+      );
+      mockWorkouts({ prior: { scheduled_date: '2024-04-01' } });
+
+      const sessions = await repository.findPreviousLoggedSessionsByExerciseIds(ids, 'current');
+
+      expect(mockCollection.where).toHaveBeenCalledTimes(4);
+      expect(mockCollection.where).toHaveBeenNthCalledWith(1, 'exercise_id', 'in', ids.slice(0, 30));
+      expect(mockCollection.where).toHaveBeenNthCalledWith(4, 'exercise_id', 'in', ids.slice(90));
+      expect(mockDb.getAll).toHaveBeenCalledTimes(1);
+      expect(mockWorkoutsCollection.doc).toHaveBeenCalledTimes(1);
+      expect([...sessions.values()].map((session) => session?.exercise_id)).toEqual(ids);
+    });
 
     it('chooses the newest qualifying logged session and returns its complete ordered working sets', async () => {
       const repository = new WorkoutSetRepository(mockDb as Firestore);
@@ -591,6 +910,11 @@ describe('WorkoutSetRepository', () => {
       const result = await repository.findPreviousLoggedSessionByExerciseId('ex-1', 'w-current');
 
       expect(mockCollection.where).toHaveBeenCalledWith('exercise_id', '==', 'ex-1');
+      expect(mockDb.getAll).toHaveBeenCalledTimes(1);
+      expect(mockDb.getAll).toHaveBeenCalledWith(
+        { id: 'w-unfinished' }, { id: 'w-old' },
+        { fieldMask: ['scheduled_date', 'completed_at', 'started_at'] }
+      );
       expect(result).toEqual({
         exercise_id: 'ex-1',
         workout_id: 'w-unfinished',
@@ -648,6 +972,7 @@ describe('WorkoutSetRepository', () => {
 
       expect(result).toBeNull();
       expect(mockWorkoutsCollection.doc).not.toHaveBeenCalled();
+      expect(mockDb.getAll).not.toHaveBeenCalled();
     });
 
     it('omits orphaned sets without a parent workout and falls back to an older qualifying session', async () => {
@@ -760,6 +1085,39 @@ describe('WorkoutSetRepository', () => {
   });
 
   describe('findCompletedByExerciseId', () => {
+    it('batches distinct parents, skips orphans and malformed workouts, and keeps chronological order', async () => {
+      const repository = new WorkoutSetRepository(mockDb as Firestore);
+      const data = {
+        exercise_id: 'ex-1', set_number: 1, target_reps: 10, target_weight: 100,
+        actual_reps: 10, actual_weight: 100, status: 'completed',
+      };
+      const sets = [
+        { id: 's-1', data: { ...data, workout_id: 'new', set_number: 2 } },
+        { id: 's-2', data: { ...data, workout_id: 'missing' } },
+        { id: 's-3', data: { ...data, workout_id: 'bad' } },
+        { id: 's-4', data: { ...data, workout_id: 'old' } },
+        { id: 's-5', data: { ...data, workout_id: 'new' } },
+      ];
+      (mockCollection.where as ReturnType<typeof vi.fn>).mockReturnValue(createMockQuery(createMockQuerySnapshot(sets)));
+      const workout = { completed_at: null, status: 'completed', week_number: 1, mesocycle_id: 'm-1' };
+      mockWorkouts({
+        old: { ...workout, scheduled_date: '2024-01-01' },
+        bad: { ...workout, scheduled_date: 100 },
+        new: { ...workout, scheduled_date: '2024-01-02' },
+      });
+
+      const rows = await repository.findCompletedByExerciseId('ex-1');
+
+      expect(mockDb.getAll).toHaveBeenCalledTimes(1);
+      expect(mockDb.getAll).toHaveBeenCalledWith(
+        { id: 'new' }, { id: 'missing' }, { id: 'bad' }, { id: 'old' },
+        { fieldMask: ['scheduled_date', 'completed_at', 'week_number', 'mesocycle_id', 'status'] }
+      );
+      expect(rows.map((row) => [row.workout_id, row.set_number])).toEqual([
+        ['old', 1], ['new', 1], ['new', 2],
+      ]);
+    });
+
     it('should return completed sets for exercise with workout details', async () => {
       const repository = new WorkoutSetRepository(mockDb as Firestore);
       const sets = [
@@ -777,9 +1135,7 @@ describe('WorkoutSetRepository', () => {
       const mockQuery = createMockQuery(createMockQuerySnapshot(sets));
       (mockCollection.where as ReturnType<typeof vi.fn>).mockReturnValue(mockQuery);
 
-      (mockWorkoutsCollection.doc as ReturnType<typeof vi.fn>).mockReturnValue({
-        get: vi.fn().mockResolvedValue(createMockDoc('w-1', workoutData)),
-      });
+      mockWorkouts({ 'w-1': workoutData });
 
       const result = await repository.findCompletedByExerciseId('ex-1');
 
@@ -816,9 +1172,7 @@ describe('WorkoutSetRepository', () => {
       const mockQuery = createMockQuery(createMockQuerySnapshot(sets));
       (mockCollection.where as ReturnType<typeof vi.fn>).mockReturnValue(mockQuery);
 
-      (mockWorkoutsCollection.doc as ReturnType<typeof vi.fn>).mockReturnValue({
-        get: vi.fn().mockResolvedValue(createMockDoc('w-1', workoutData)),
-      });
+      mockWorkouts({ 'w-1': workoutData });
 
       const result = await repository.findCompletedByExerciseId('ex-1');
 
@@ -857,9 +1211,7 @@ describe('WorkoutSetRepository', () => {
       const mockQuery = createMockQuery(createMockQuerySnapshot(sets));
       (mockCollection.where as ReturnType<typeof vi.fn>).mockReturnValue(mockQuery);
 
-      (mockWorkoutsCollection.doc as ReturnType<typeof vi.fn>).mockReturnValue({
-        get: vi.fn().mockResolvedValue(createMockDoc('w-1', workoutData)),
-      });
+      mockWorkouts({ 'w-1': workoutData });
 
       const result = await repository.findCompletedByExerciseId('ex-1');
 
@@ -885,9 +1237,7 @@ describe('WorkoutSetRepository', () => {
       const mockQuery = createMockQuery(createMockQuerySnapshot(sets));
       (mockCollection.where as ReturnType<typeof vi.fn>).mockReturnValue(mockQuery);
 
-      (mockWorkoutsCollection.doc as ReturnType<typeof vi.fn>).mockReturnValue({
-        get: vi.fn().mockResolvedValue(createMockDoc('w-1', workoutData)),
-      });
+      mockWorkouts({ 'w-1': workoutData });
 
       const result = await repository.findCompletedByExerciseId('ex-1');
 

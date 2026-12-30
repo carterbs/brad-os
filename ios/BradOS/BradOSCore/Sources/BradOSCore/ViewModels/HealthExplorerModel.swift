@@ -1,4 +1,10 @@
 import Foundation
+import Combine
+
+public extension Notification.Name {
+    static let healthHistoryAccessDidChange = Notification.Name("BradOS.healthHistoryAccessDidChange")
+    static let healthExplorerDataDidChange = Notification.Name("BradOS.healthExplorerDataDidChange")
+}
 
 @MainActor
 @Observable
@@ -6,6 +12,8 @@ public final class HealthExplorerModel {
     public var selectedCategory: HealthCategory = .overview {
         didSet {
             guard oldValue != selectedCategory else { return }
+            cancelLoad()
+            state = loadedCategories.contains(selectedCategory) ? .loaded : .idle
             errorMessage = nil
         }
     }
@@ -13,6 +21,7 @@ public final class HealthExplorerModel {
     public var selectedRange: HealthTimeRange = .oneMonth {
         didSet {
             guard oldValue != selectedRange else { return }
+            cancelLoad()
             window = HealthRangeCalendar.window(
                 for: selectedRange,
                 endingOn: nowProvider(),
@@ -57,12 +66,19 @@ public final class HealthExplorerModel {
 
     let scope: HealthExplorerScope
     let loader: HealthExplorerDataLoader
+    let fallbackTimeZone: TimeZone?
     let nowProvider: @Sendable () -> Date
     var dataGeneration = 0
     var loadRequestID = 0
     var activeLoadTask: Task<Void, Never>?
     var hasLoadedOnce = false
-    var lastSnapshot: HealthExplorerSnapshot?
+    var loadedMetrics: Set<HealthMetricID> = []
+    private var resumeAfterWrite: ContinuousClock.Instant?
+    private var cacheStartedAt: Date?
+    private static let cacheLifetime: TimeInterval = 300
+    private var stateBeforeLoad: HealthExplorerLoadState = .idle
+    public private(set) var sourceRevision = 0
+    @ObservationIgnored private var sourceChanges: AnyCancellable?
 
     public init(
         apiClient: any APIClientProtocol,
@@ -79,6 +95,7 @@ public final class HealthExplorerModel {
             userDefaults: userDefaults
         )
         self.loader = HealthExplorerDataLoader(apiClient: apiClient)
+        self.fallbackTimeZone = timeZone
         self.reportingTimeZone = resolvedZone
         self.nowProvider = now
         self.window = HealthRangeCalendar.window(
@@ -86,21 +103,101 @@ public final class HealthExplorerModel {
             endingOn: now(),
             timeZone: resolvedZone
         )
+        let center = NotificationCenter.default
+        sourceChanges = center.publisher(for: .healthExplorerDataDidChange)
+            .merge(with: center.publisher(for: .healthHistoryAccessDidChange))
+            .receive(on: DispatchQueue.main)
+            .filter { ($0.object as AnyObject?) === (apiClient as AnyObject) }
+            .sink { [weak self] note in
+                guard let self else { return }
+                let accessChanged = note.name == .healthHistoryAccessDidChange
+                // One HealthKit sync may commit many pages in quick succession.
+                self.resumeAfterWrite = accessChanged ? nil : .now.advanced(by: .milliseconds(250))
+                self.invalidateSources(accessChanged: accessChanged)
+            }
     }
 
     public func load() async {
-        await runLoad(isRefresh: false, metrics: nil)
+        guard !Task.isCancelled else { return }
+        checkCacheWindow()
+        if loadedCategories.contains(selectedCategory) {
+            state = .loaded
+            errorMessage = nil
+            return
+        }
+        await runLoad(isRefresh: hasLoadedOnce, metrics: nil)
     }
 
     public func refresh() async {
-        dataGeneration &+= 1
-        loader.clearCache()
+        guard !Task.isCancelled else { return }
+        resumeAfterWrite = nil
+        clearSourceCache(includingResponses: true)
+        checkCacheWindow()
         await runLoad(isRefresh: true, metrics: nil)
     }
 
     public func loadMetricDetail(for metric: HealthMetricID) async {
-        if metricDetails[metric] != nil { return }
+        guard !Task.isCancelled else { return }
+        checkCacheWindow()
+        if loadedMetrics.contains(metric) { return }
+        if let activeLoadTask, !activeLoadTask.isCancelled {
+            let requestID = loadRequestID
+            await activeLoadTask.value
+            guard !Task.isCancelled, requestID == loadRequestID, !loadedMetrics.contains(metric) else { return }
+        }
         await runLoad(isRefresh: false, metrics: [metric])
+    }
+
+    /// Stop waiting immediately. Some providers only notice cancellation after returning.
+    public func cancelLoad() {
+        guard let activeLoadTask else { return }
+        loadRequestID &+= 1
+        activeLoadTask.cancel()
+        self.activeLoadTask = nil
+        if isLoading { state = stateBeforeLoad }
+        isLoading = false
+        isRefreshing = false
+    }
+
+    /// A successful write makes the next visit refresh. Remove data immediately on access changes.
+    public func invalidateSources(accessChanged: Bool) {
+        cancelLoad()
+        clearSourceCache()
+        if accessChanged {
+            clearDisplayedData()
+            historyStatus = nil
+            historyAccessState = .unknown
+            errorMessage = nil
+            state = .idle
+        }
+        sourceRevision &+= 1
+    }
+
+    private func clearSourceCache(includingResponses: Bool = false) {
+        dataGeneration &+= 1
+        loader.clearCache(includingResponses: includingResponses)
+        loadedCategories = []
+        loadedMetrics = []
+        cacheStartedAt = nil
+    }
+
+    private func checkCacheWindow() {
+        let now = nowProvider()
+        let localZone = fallbackTimeZone ?? .current
+        let changedZone = historyStatus?.reportingTimeZone == nil && localZone.identifier != reportingTimeZone.identifier
+        if changedZone { reportingTimeZone = localZone }
+        let calendar = HealthHistoryDates.calendar(timeZone: reportingTimeZone)
+        if changedZone || !calendar.isDate(now, inSameDayAs: window.reportingDate) {
+            clearSourceCache(includingResponses: true)
+            clearDisplayedData()
+            window = HealthRangeCalendar.window(for: selectedRange, endingOn: now, timeZone: reportingTimeZone)
+            state = .idle
+            errorMessage = nil
+        }
+        if let cacheStartedAt, !(0..<Self.cacheLifetime).contains(now.timeIntervalSince(cacheStartedAt)) {
+            clearSourceCache(includingResponses: true)
+        }
+        if cacheStartedAt == nil { cacheStartedAt = now }
     }
 
     public func detail(for metric: HealthMetricID) -> HealthMetricDetail? {
@@ -150,9 +247,9 @@ public final class HealthExplorerModel {
         isRefresh: Bool,
         metrics: Set<HealthMetricID>?
     ) async {
+        cancelLoad()
         loadRequestID &+= 1
         let requestID = loadRequestID
-        activeLoadTask?.cancel()
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             await self.performLoad(
@@ -164,8 +261,12 @@ public final class HealthExplorerModel {
         activeLoadTask = task
         await withTaskCancellationHandler {
             await task.value
-        } onCancel: {
+        } onCancel: { [weak self] in
             task.cancel()
+            Task { @MainActor in
+                guard let self, self.loadRequestID == requestID else { return }
+                self.cancelLoad()
+            }
         }
         if loadRequestID == requestID {
             activeLoadTask = nil
@@ -177,14 +278,11 @@ public final class HealthExplorerModel {
         isRefresh: Bool,
         metrics: Set<HealthMetricID>?
     ) async {
-        let category = selectedCategory
-        let range = selectedRange
-        let previousState = state
-        if requestID == loadRequestID {
-            isLoading = true
-            isRefreshing = isRefresh && hasLoadedOnce
-            state = .loading
-        }
+        guard requestID == loadRequestID, !Task.isCancelled else { return }
+        stateBeforeLoad = state
+        isLoading = true
+        isRefreshing = isRefresh && hasLoadedOnce
+        state = .loading
         defer {
             if requestID == loadRequestID {
                 isLoading = false
@@ -192,33 +290,18 @@ public final class HealthExplorerModel {
             }
         }
         do {
-            let context = try await fetchContext(requestID: requestID)
-            try Task.checkCancellation()
-            let needs = metrics.map(HealthDataNeeds.forMetrics)
-                ?? HealthDataNeeds.forCategory(category, pins: pinStore.pins)
-            let snapshot = try await fetchSnapshot(needs: needs, context: context)
-            try Task.checkCancellation()
-            guard requestID == loadRequestID, selectedRange == range else { return }
-            if hasLoadedOnce, Self.isTotalFailure(snapshot) {
-                applyOutcome(snapshot: snapshot)
-                return
-            }
-            applyContext(context)
-            if let metrics {
-                publish(metrics: metrics, snapshot: snapshot)
-            } else if selectedCategory == category {
-                lastSnapshot = snapshot
-                publish(category: category, snapshot: snapshot)
-            }
-            hasLoadedOnce = true
-            applyOutcome(snapshot: snapshot)
+            try await prepareAndPublish(requestID: requestID, metrics: metrics)
         } catch is CancellationError {
             if requestID == loadRequestID {
-                state = previousState
+                state = stateBeforeLoad
             }
             return
         } catch {
             guard requestID == loadRequestID else { return }
+            if Task.isCancelled {
+                state = stateBeforeLoad
+                return
+            }
             let message = (error as? APIError).map(Self.message(for:))
                 ?? error.localizedDescription
             errorMessage = message
@@ -226,11 +309,66 @@ public final class HealthExplorerModel {
         }
     }
 
-    private func applyContext(_ context: HealthExplorerLoadContext) {
-        if context.window != window {
-            clearDisplayedData()
-            window = context.window
+    private func prepareAndPublish(requestID: Int, metrics: Set<HealthMetricID>?) async throws {
+        let category = selectedCategory
+        let range = selectedRange
+        let pins = pinStore.pins
+        if let resumeAfterWrite, resumeAfterWrite > .now {
+            try await Task.sleep(until: resumeAfterWrite, clock: .continuous)
         }
+        try Task.checkCancellation()
+        let context = try await fetchContext(requestID: requestID)
+        try Task.checkCancellation()
+        discardIncompatibleData(for: context)
+        let needs = metrics.map(HealthDataNeeds.forMetrics)
+            ?? HealthDataNeeds.forCategory(category, pins: pins)
+        let snapshot = try await fetchSnapshot(needs: needs, context: context)
+        try Task.checkCancellation()
+        guard requestID == loadRequestID, selectedRange == range else { return }
+        if hasLoadedOnce, Self.isTotalFailure(snapshot) {
+            applyOutcome(snapshot: snapshot)
+            return
+        }
+        let result = try await HealthExplorerPresentation.prepare(
+            category: category, pins: pins, metrics: metrics, snapshot: snapshot
+        )
+        try Task.checkCancellation()
+        guard requestID == loadRequestID, selectedRange == range, selectedCategory == category else { return }
+        applyContext(context)
+        publish(result, snapshot: snapshot)
+        hasLoadedOnce = true
+        applyOutcome(snapshot: snapshot)
+        guard state == .loaded, errorMessage == nil, snapshot.notes.isEmpty else { return }
+        if case .failed = snapshot.trainingCalendarState { return }
+        if let metrics {
+            loadedMetrics.formUnion(metrics)
+        } else {
+            loadedCategories.insert(category)
+            loadedMetrics.formUnion(category == .overview ? pins : category.metrics)
+        }
+    }
+
+    private func discardIncompatibleData(for context: HealthExplorerLoadContext) {
+        let changedWindow = context.window.current != window.current
+            || context.window.timeZoneIdentifier != window.timeZoneIdentifier
+        let changedAccess: Bool
+        switch context.accessState {
+        case .unknown, .failed:
+            changedAccess = false
+        default:
+            changedAccess = historyAccessState != context.accessState
+                || historyStatus?.generation != context.status?.generation
+        }
+        guard changedWindow || (hasLoadedOnce && changedAccess) else { return }
+        clearDisplayedData()
+        isRefreshing = false
+        stateBeforeLoad = .idle
+        errorMessage = nil
+        applyContext(context)
+    }
+
+    private func applyContext(_ context: HealthExplorerLoadContext) {
+        window = context.window
         reportingTimeZone = context.window.timeZone
         historyStatus = context.status
         historyAccessState = context.accessState
@@ -270,7 +408,8 @@ public final class HealthExplorerModel {
     private func markOverviewFailed(_ message: String, window: HealthRangeWindow) {
         guard selectedCategory == .overview,
               let overview = overviewData,
-              overview.window == window else {
+              overview.window.current == window.current,
+              overview.window.timeZoneIdentifier == window.timeZoneIdentifier else {
             return
         }
         overviewData = HealthOverviewData(
@@ -303,25 +442,14 @@ public final class HealthExplorerModel {
         bodyData = nil
         cardioData = nil
         metricDetails = [:]
+        loadedMetrics = []
         loadedCategories = []
         freshness = nil
-        lastSnapshot = nil
+        hasLoadedOnce = false
     }
 
     func pinPreferencesDidChange() {
-        guard selectedCategory == .overview, let snapshot = lastSnapshot else { return }
-        let reduction = HealthExplorerMetricsReducer.reduce(
-            metrics: Set(pinStore.pins),
-            snapshot: snapshot
-        )
-        for pin in pinStore.pins where metricDetails[pin] != nil {
-            if let detail = reduction.details[pin] {
-                metricDetails[pin] = detail
-            }
-        }
-        overviewData = HealthExplorerOverviewReducer.reduce(
-            snapshot: snapshot,
-            pins: pinStore.pins
-        )
+        loadedCategories.remove(.overview)
+        if selectedCategory == .overview { cancelLoad() }
     }
 }

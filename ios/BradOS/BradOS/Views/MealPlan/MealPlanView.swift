@@ -5,8 +5,11 @@ import BradOSCore
 struct MealPlanView: View {
     @State private var showNewPlanConfirmation = false
     @EnvironmentObject var appState: AppState
+    @Environment(\.isTabActive) private var isTabActive
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var viewModel: MealPlanViewModel
     @State private var hasFinishedInitialLoad = false
+    @State private var loadRevision = 0
     @State private var widgetDaySelection: MealPlanDaySelection?
     @State private var isViewingSavedPlan = false
 
@@ -23,6 +26,9 @@ struct MealPlanView: View {
         NavigationStack {
             lifecycleModifiers(mealPlanContent)
         }
+        #if DEBUG && targetEnvironment(simulator)
+        .modifier(TabUXDestinationView(tab: "Meals"))
+        #endif
     }
 
     private var mealPlanContent: some View {
@@ -32,25 +38,44 @@ struct MealPlanView: View {
             ZStack {
                 AppBackground()
 
-                if viewModel.isLoading {
+                switch viewModel.displayState {
+                case .loading:
                     loadingState
-                } else if let session = viewModel.session {
-                    sessionContent(session)
-                } else if viewModel.isMealPlanningPausedForCurrentWeek {
+                        #if DEBUG && targetEnvironment(simulator)
+                        .onAppear { TabUXRecorder.shared.didShowLoadingMeals() }
+                        #endif
+                case .content:
+                    if let session = viewModel.session { sessionContent(session) }
+                case .paused:
                     pausedWeekState(session: nil)
-                } else {
+                case .unavailable:
+                    unavailableState
+                case .empty:
                     emptyState
+                        #if DEBUG && targetEnvironment(simulator)
+                        .onAppear { TabUXRecorder.shared.didShowEmptyMeals() }
+                        #endif
                 }
             }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: viewModel.displayState == .loading)
         }
         .toolbar(.hidden, for: .navigationBar)
     }
 
     private func lifecycleModifiers<Content: View>(_ content: Content) -> some View {
         content
-            .task { await loadMealPlan() }
+            .task(id: isTabActive ? loadRevision : nil) {
+                guard isTabActive else { return }
+                await loadMealPlan()
+            }
+            .onDisappear {
+                viewModel.cancelDisplayLoad()
+                isViewingSavedPlan = false
+            }
             .onChange(of: appState.mealPlanWidgetRouteDelivery) { _, delivery in
-                guard hasFinishedInitialLoad, let delivery else { return }
+                guard isTabActive, hasFinishedInitialLoad, let delivery else { return }
+                viewModel.prepareForDisplay(vacationSnapshot: appState.vacationViewModel.snapshot, widgetSessionID: delivery.route?.sessionId)
+                if viewModel.isLoading || viewModel.isRefreshing { return }
                 applyMealPlanWidgetRoute(delivery)
             }
             .onChange(of: appState.vacationViewModel.snapshot?.revision) { _, _ in
@@ -60,7 +85,7 @@ struct MealPlanView: View {
                 reloadForVacationChange()
             }
             .onChange(of: appState.mealPlanShowsSavedPlan) { _, showSavedPlan in
-                guard showSavedPlan else { return }
+                guard isTabActive, showSavedPlan else { return }
                 isViewingSavedPlan = true
                 appState.mealPlanShowsSavedPlan = false
             }
@@ -72,6 +97,8 @@ struct MealPlanView: View {
                 viewModel.resetForScopeChange()
                 widgetDaySelection = nil
                 isViewingSavedPlan = false
+                hasFinishedInitialLoad = false
+                loadRevision += 1
             }
             .onReceive(NotificationCenter.default.publisher(for: VacationCacheService.scopeDidChangeNotification)) { _ in
                 viewModel.updateVacationSnapshot(nil)
@@ -80,16 +107,27 @@ struct MealPlanView: View {
     }
 
     private func loadMealPlan() async {
-        await appState.vacationViewModel.load()
-        viewModel.updateVacationSnapshot(appState.vacationViewModel.snapshot)
+        let vacation = appState.vacationViewModel
+        let route = appState.mealPlanWidgetRouteDelivery
+        viewModel.prepareForDisplay(vacationSnapshot: vacation.snapshot, widgetSessionID: route?.route?.sessionId)
+        if let route, let session = viewModel.session, route.route?.sessionId == session.id {
+            applyMealPlanWidgetRoute(route)
+        }
         if appState.mealPlanShowsSavedPlan {
             isViewingSavedPlan = true
             appState.mealPlanShowsSavedPlan = false
         }
-        await viewModel.loadExistingSession()
+        await vacation.loadIfNeeded()
+        guard !Task.isCancelled else { return }
+        if viewModel.vacationSnapshot != vacation.snapshot {
+            viewModel.prepareForDisplay(vacationSnapshot: vacation.snapshot)
+        }
+        await viewModel.loadForDisplay()
+        guard !Task.isCancelled else { return }
         #if DEBUG
-        if ProcessInfo.processInfo.environment["BRAD_OS_FORCE_MEAL_PLAN_REFRESH"] == "1" {
+        if !hasFinishedInitialLoad, ProcessInfo.processInfo.environment["BRAD_OS_FORCE_MEAL_PLAN_REFRESH"] == "1" {
             await viewModel.forceRefresh()
+            guard !Task.isCancelled else { return }
         }
         #endif
         hasFinishedInitialLoad = true
@@ -100,9 +138,9 @@ struct MealPlanView: View {
 
     private func reloadForVacationChange() {
         guard hasFinishedInitialLoad else { return }
-        viewModel.updateVacationSnapshot(appState.vacationViewModel.snapshot)
+        viewModel.cancelDisplayLoad()
         isViewingSavedPlan = false
-        Task { await viewModel.loadExistingSession() }
+        loadRevision += 1
     }
 
     private func recordMealPlanFailure() {
@@ -115,8 +153,6 @@ struct MealPlanView: View {
         Telemetry.recordEvent(.iosMealplanFailed, attributes: attributes)
         Telemetry.count(.bradIosMealplans, attributes: attributes)
     }
-
-    // MARK: - Empty State (No Session)
 
     private var stereoHeader: some View {
         HStack(spacing: Theme.Spacing.space3) {
@@ -153,7 +189,7 @@ struct MealPlanView: View {
                 .frame(width: 44, height: 44)
             }
             .foregroundColor(Theme.interactivePrimary)
-            .disabled(viewModel.isLoading || viewModel.isRefreshing)
+            .disabled(viewModel.displayState == .loading || viewModel.isRefreshing || viewModel.isSending || viewModel.isFinalizing)
             .accessibilityLabel("Refresh meal plan")
         }
         .padding(.horizontal, Theme.Spacing.space5)
@@ -166,34 +202,22 @@ struct MealPlanView: View {
         }
     }
 
-    @ViewBuilder
     private var emptyState: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space4) {
             Spacer()
             emptyStateHeader
 
-            if viewModel.hasNoSavedData {
-                Text(viewModel.isOfflineWithoutSavedData
-                    ? "No saved meal plan is available on this device. Connect to check the current plan."
-                    : "No saved meal plan is available on this device. Connect to check the current plan or generate one.")
-                    .font(Theme.Font.subheadline)
-                    .foregroundColor(Theme.textSecondary)
-                    .accessibilityIdentifier("meal-plan-no-saved-data")
-            }
-
-            if !viewModel.isOfflineWithoutSavedData {
-                Button(action: {
-                    Task { await viewModel.generatePlan() }
-                }, label: {
-                    HStack {
-                        Image(systemName: "sparkles")
-                        Text("Generate Plan")
-                    }
-                    .frame(maxWidth: .infinity)
-                })
-                .buttonStyle(PrimaryButtonStyle())
-                .padding(.top, Theme.Spacing.space2)
-            }
+            Button(action: {
+                Task { await viewModel.generatePlan() }
+            }, label: {
+                HStack {
+                    Image(systemName: "sparkles")
+                    Text("Generate Plan")
+                }
+                .frame(maxWidth: .infinity)
+            })
+            .buttonStyle(PrimaryButtonStyle())
+            .padding(.top, Theme.Spacing.space2)
 
             if let error = viewModel.error {
                 Text(error)
@@ -238,18 +262,52 @@ struct MealPlanView: View {
 
     // MARK: - Loading State
 
-    @ViewBuilder
     private var loadingState: some View {
-        VStack(spacing: Theme.Spacing.space4) {
-            ProgressView()
-                .tint(Theme.mealPlan)
-                .scaleEffect(1.5)
+        ScrollView {
+            VStack(spacing: Theme.Spacing.space5) {
+                finalizedBadge
+                VStack(spacing: Theme.Spacing.space4) {
+                    MealDayContent(dayName: "Wednesday", meals: Self.placeholderEntries)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .stereoSection()
+                    HStack(spacing: 10) {
+                        ForEach(0..<3) { _ in
+                            RoundedRectangle(cornerRadius: Theme.CornerRadius.lg)
+                                .fill(Theme.neutralFill)
+                                .frame(height: 72 + 2 * Theme.Spacing.space2)
+                        }
+                    }
+                }
+            }
+            .padding(Theme.Spacing.space4)
+            .redacted(reason: .placeholder)
+            .accessibilityHidden(true)
+        }
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Loading meal plan")
+        .accessibilityIdentifier("meal-plan-loading")
+    }
 
-            Text("Loading meal plan...")
+    // Mirror the focused day without building seven days of buttons or scrolling offscreen chips.
+    private static let placeholderEntries = MealPlanFeatureFlags.current.visibleEntries(
+        in: MealType.allCases.map { type in
+            MealPlanEntry(dayIndex: 0, mealType: type, mealId: nil, mealName: "Planned meal for today")
+        } + [MealPlanEntry(dayIndex: 0, mealTrack: .adult, mealType: .breakfast, mealId: nil, mealName: "Adult breakfast")]
+    )
+
+    private var unavailableState: some View {
+        VStack(spacing: Theme.Spacing.space4) {
+            Text(viewModel.isOfflineWithoutSavedData
+                ? "No saved meal plan is available on this device. Connect to check the current plan."
+                : "Couldn’t load your meal plan.")
                 .font(Theme.Font.subheadline)
                 .foregroundColor(Theme.textSecondary)
+                .accessibilityIdentifier("meal-plan-no-saved-data")
+            Button("Try Again") { Task { await viewModel.forceRefresh() } }
+                .buttonStyle(SecondaryButtonStyle())
         }
-        .padding(Theme.Spacing.space7)
+        .padding(Theme.Spacing.space5)
     }
 
     // MARK: - Session Content
@@ -270,11 +328,10 @@ struct MealPlanView: View {
 
     // MARK: - Finalized Content (read-only)
 
-    @ViewBuilder
     private func finalizedContent(_: MealPlanSession) -> some View {
         ScrollView {
-            VStack(spacing: 20) {
-                cacheStatusBanner
+            VStack(spacing: Theme.Spacing.space5) {
+                if !viewModel.isCurrentWeekVerified { cacheStatusBanner }
                 if viewModel.isCurrentDayAway && !isViewingSavedPlan {
                     pausedDayState(session: viewModel.session)
                 } else {
@@ -307,7 +364,11 @@ struct MealPlanView: View {
                         locale: .current
                     )
 
+                    if viewModel.isCurrentWeekVerified { cacheStatusBanner }
                     if !viewModel.isShowingCachedData, !isViewingSavedPlan {
+                        if let warning = viewModel.shoppingListWarning {
+                            GroceryListWarning(message: warning)
+                        }
                         SaveToGroceryListButton(viewModel: viewModel)
                         newPlanButton
                     }
@@ -318,7 +379,6 @@ struct MealPlanView: View {
         }
     }
 
-    @ViewBuilder
     private var cachedDraftContent: some View {
         ScrollView {
             VStack(spacing: 20) {
@@ -351,7 +411,7 @@ struct MealPlanView: View {
 
     @ViewBuilder
     private var cacheStatusBanner: some View {
-        if viewModel.isShowingCachedData, let snapshot = viewModel.cachedSnapshot {
+        if let snapshot = viewModel.cachedSnapshot, viewModel.isShowingCachedData || cacheDetailText != nil {
             VStack(alignment: .leading, spacing: Theme.Spacing.space1) {
                 Label(cacheStatusText(snapshot), systemImage: "clock.arrow.circlepath")
                 .font(Theme.Font.caption)
@@ -361,7 +421,6 @@ struct MealPlanView: View {
                     Text(detail)
                         .font(Theme.Font.caption)
                         .foregroundColor(Theme.textSecondary)
-                        .accessibilityLabel(viewModel.error ?? detail)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -396,11 +455,8 @@ extension MealPlanView {
     }
 
     fileprivate var cacheDetailText: String? {
-        if let error = viewModel.error {
-            return MealPlanSavedPlanCopy.cacheDetail(error: error, isOffline: viewModel.isOffline)
-        }
-        guard viewModel.isOffline else { return nil }
-        return MealPlanSavedPlanCopy.cacheDetail(error: nil, isOffline: true)
+        guard viewModel.refreshError != nil || viewModel.isOffline else { return nil }
+        return MealPlanSavedPlanCopy.cacheDetail(error: viewModel.refreshError, isOffline: viewModel.isOffline)
     }
 
     fileprivate func cacheStatusText(_ snapshot: MealPlanCacheSnapshot) -> String {
@@ -494,7 +550,6 @@ extension MealPlanView {
 
     // MARK: - Finalized Badge
 
-    @ViewBuilder
     fileprivate var finalizedBadge: some View {
         HStack(spacing: Theme.Spacing.space2) {
             Image(systemName: "checkmark.seal.fill")
@@ -516,7 +571,6 @@ extension MealPlanView {
 
     // MARK: - New Plan Button
 
-    @ViewBuilder
     fileprivate var newPlanButton: some View {
         Button(action: {
             showNewPlanConfirmation = true

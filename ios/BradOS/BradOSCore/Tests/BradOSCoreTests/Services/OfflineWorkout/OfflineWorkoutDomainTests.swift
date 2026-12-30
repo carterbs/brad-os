@@ -4,6 +4,36 @@ import Testing
 
 @Suite("OfflineWorkoutDomain")
 struct OfflineWorkoutDomainTests {
+    @Test("concurrent wire decoders preserve fractional seconds, offsets and standard timestamps")
+    func concurrentWireDates() async throws {
+        let bytes = Data("""
+        ["2024-01-01T00:00:00.125Z", "2023-12-31T19:00:00-05:00",
+         "2024-01-01T05:30:00.125+05:30", "2024-01-01T00:00:00Z"]
+        """.utf8)
+        let start = Date(timeIntervalSince1970: 1_704_067_200)
+        let fractional = start.addingTimeInterval(0.125)
+        try await withThrowingTaskGroup(of: [Date].self) { group in
+            for _ in 0..<16 {
+                group.addTask { try OfflineWorkoutWireCoding.decode([Date].self, from: bytes) }
+            }
+            for try await dates in group {
+                #expect(dates == [fractional, start, fractional, start])
+            }
+        }
+        let canonical = try OfflineWorkoutDigest.canonicalJSONData(fractional)
+        #expect(canonical == Data(#""2024-01-01T00:00:00.125Z""#.utf8))
+    }
+
+    @Test("malformed wire dates remain invalid between successful reads")
+    func invalidWireDates() throws {
+        let valid = Data(#""2024-01-01T00:00:00Z""#.utf8)
+        let date = try OfflineWorkoutWireCoding.decode(Date.self, from: valid)
+        #expect(throws: DecodingError.self) {
+            try OfflineWorkoutWireCoding.decode(Date.self, from: Data(#""not-a-date""#.utf8))
+        }
+        #expect(try OfflineWorkoutWireCoding.decode(Date.self, from: valid) == date)
+    }
+
     @Test("operation timestamps retain server precision after a disk or peer round trip")
     func millisecondReplay() throws {
         let timestamp = Date(timeIntervalSince1970: 1_800_000_000.731)

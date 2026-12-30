@@ -110,6 +110,7 @@ export const TELEMETRY_STATIC_ROUTE_SEGMENTS = new Set<string>([
   'planned-rides',
   'prepare',
   'previous-session',
+  'previous-sessions',
   'preview',
   'profile',
   'recommend',

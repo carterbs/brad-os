@@ -131,7 +131,8 @@ Jev returns typed selections, not generated operations or explanation prose. Bra
 - No external calendar integration or scheduled-agent workflow is added by the Jev critique replacement. OpenClaw's calendar reads, normal generation command, saved-draft verification, Telegram delivery, and approval process remain separate.
 - Critique operations include `meal_track`; missing legacy values default to `family`. Replacement validation enforces both `meal_type` and `audience`.
 - Shopping list generation includes active planned entries. Adult breakfast ingredients are excluded while the feature is disabled, including for previously saved 28-entry plans.
-- MealPlanCacheService stores finalized plan in App Group shared container for widget access
+- MealPlanCacheService stores the finalized plan in the shared App Group and keeps a separate screen cache for drafts.
+- On manual or automatic refresh, Meals accepts a finalized plan for the current week. If the latest lookup returns a draft or misses that week while a current finalized plan is visible, Meals verifies the active session by ID. A failed check keeps the saved plan visible. On a cold start, the current week's shared finalized plan takes precedence over a conflicting draft for the same week. Starting a new plan explicitly clears both caches.
 - Widget reads from cache (no API calls); refreshes at midnight + on-demand via WidgetCenter
 - Sessions track full conversation history for multi-turn critique
 

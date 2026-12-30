@@ -1,6 +1,8 @@
 import { beforeEach, describe, it, expect, vi } from 'vitest';
 import {
   createMockPlanDayRepository,
+  createMockMesocycleRepository,
+  createMockPlanRepository,
   createMockWorkoutRepository,
   createMockWorkoutSetRepository,
 } from '../__tests__/utils/index.js';
@@ -8,9 +10,8 @@ import {
 const mockWorkoutRepo = createMockWorkoutRepository();
 const mockPlanDayRepo = createMockPlanDayRepository();
 const mockWorkoutSetRepo = createMockWorkoutSetRepository();
-const mockMesocycleService = {
-  getActive: vi.fn(),
-};
+const mockMesocycleRepo = createMockMesocycleRepository();
+const mockPlanRepo = createMockPlanRepository();
 const vacationState = vi.hoisted(() => ({
   snapshot: {
     revision: 0,
@@ -24,12 +25,10 @@ const vacationState = vi.hoisted(() => ({
 // Mock modules — getters return our mock objects
 vi.mock('../repositories/index.js', () => ({
   getWorkoutRepository: (): typeof mockWorkoutRepo => mockWorkoutRepo,
+  getPlanRepository: (): typeof mockPlanRepo => mockPlanRepo,
+  getMesocycleRepository: (): typeof mockMesocycleRepo => mockMesocycleRepo,
   getPlanDayRepository: (): typeof mockPlanDayRepo => mockPlanDayRepo,
   getWorkoutSetRepository: (): typeof mockWorkoutSetRepo => mockWorkoutSetRepo,
-}));
-
-vi.mock('./mesocycle.service.js', () => ({
-  MesocycleService: vi.fn().mockImplementation(() => mockMesocycleService),
 }));
 
 vi.mock('../firebase.js', () => ({
@@ -46,10 +45,19 @@ import {
   createWorkout,
   createWorkoutSet,
   createPlanDay,
+  createPlan,
   createMesocycle,
 } from '../__tests__/utils/fixtures.js';
 
+function mockPlanDay(id: string, name: string): void {
+  mockPlanDayRepo.findByIds.mockResolvedValue(new Map([[id, createPlanDay({ id, name })]]));
+}
+
 beforeEach(() => {
+  mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([]);
+  mockWorkoutRepo.findByDate.mockResolvedValue([]);
+  mockPlanDayRepo.findByIds.mockResolvedValue(new Map());
+  mockWorkoutSetRepo.findByWorkoutIds.mockResolvedValue(new Map());
   vacationState.snapshot = {
     revision: 0,
     planningDate: '2026-02-10',
@@ -65,6 +73,8 @@ describe('buildLiftingContext', () => {
     mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([]);
     const result = await buildLiftingContext(0);
     expect(result).toEqual([]);
+    expect(mockPlanDayRepo.findByIds).not.toHaveBeenCalled();
+    expect(mockWorkoutSetRepo.findByWorkoutIds).not.toHaveBeenCalled();
   });
 
   it('should pass timezoneOffset to findCompletedInDateRange', async () => {
@@ -88,17 +98,17 @@ describe('buildLiftingContext', () => {
     expect(diffDays).toBe(7);
   });
 
-  it('should build summary with plan day name and isLowerBody flag', async () => {
+  it('uses the current plan day name for coach history even with a workout snapshot', async () => {
     const workout = createWorkout({
       id: 'w-1',
       plan_day_id: 'pd-1',
+      plan_day_snapshot: { name: 'Old Plan Name', exercises: [] },
       status: 'completed' as const,
       started_at: '2026-02-20T10:00:00Z',
       completed_at: '2026-02-20T11:00:00Z',
     });
     mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([workout]);
-    mockPlanDayRepo.findById.mockResolvedValue(createPlanDay({ id: 'pd-1', name: 'Leg Day' }));
-    mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue([]);
+    mockPlanDay('pd-1', 'Leg Day');
 
     const result = await buildLiftingContext(0);
 
@@ -124,8 +134,7 @@ describe('buildLiftingContext', () => {
       completed_at: '2026-02-20T10:30:00Z',
     });
     mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([workout]);
-    mockPlanDayRepo.findById.mockResolvedValue(createPlanDay({ id: 'pd-x', name }));
-    mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue([]);
+    mockPlanDay('pd-x', name);
 
     const result = await buildLiftingContext(0);
     expect(result[0]?.isLowerBody).toBe(expected);
@@ -140,9 +149,9 @@ describe('buildLiftingContext', () => {
       completed_at: '2026-02-20T10:45:00Z',
     });
     mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([workout]);
-    mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue([]);
 
     const result = await buildLiftingContext(0);
+    expect(mockPlanDayRepo.findByIds).toHaveBeenCalledWith([]);
     expect(result[0]?.workoutDayName).toBe('Workout');
     expect(result[0]?.isLowerBody).toBe(false);
   });
@@ -161,8 +170,8 @@ describe('buildLiftingContext', () => {
       createWorkoutSet({ workout_id: 'w-3', status: 'pending' as const, actual_weight: null, actual_reps: null }),
     ];
     mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([workout]);
-    mockPlanDayRepo.findById.mockResolvedValue(createPlanDay({ id: 'pd-3', name: 'Push Day' }));
-    mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue(sets);
+    mockPlanDay('pd-3', 'Push Day');
+    mockWorkoutSetRepo.findByWorkoutIds.mockResolvedValue(new Map([[workout.id, sets]]));
 
     const result = await buildLiftingContext(0);
     expect(result[0]?.setsCompleted).toBe(2);
@@ -182,8 +191,8 @@ describe('buildLiftingContext', () => {
       createWorkoutSet({ workout_id: 'w-4', status: 'completed' as const, actual_weight: null, actual_reps: 10 }),
     ];
     mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([workout]);
-    mockPlanDayRepo.findById.mockResolvedValue(createPlanDay({ id: 'pd-4', name: 'Pull Day' }));
-    mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue(sets);
+    mockPlanDay('pd-4', 'Pull Day');
+    mockWorkoutSetRepo.findByWorkoutIds.mockResolvedValue(new Map([[workout.id, sets]]));
 
     const result = await buildLiftingContext(0);
     expect(result[0]?.setsCompleted).toBe(2);
@@ -199,8 +208,7 @@ describe('buildLiftingContext', () => {
       completed_at: '2026-02-20T10:45:00Z', // 45 minutes later
     });
     mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([workout]);
-    mockPlanDayRepo.findById.mockResolvedValue(createPlanDay({ id: 'pd-5', name: 'Push' }));
-    mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue([]);
+    mockPlanDay('pd-5', 'Push');
 
     const result = await buildLiftingContext(0);
     expect(result[0]?.durationMinutes).toBe(45);
@@ -215,8 +223,7 @@ describe('buildLiftingContext', () => {
       completed_at: null,
     });
     mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([workout]);
-    mockPlanDayRepo.findById.mockResolvedValue(createPlanDay({ id: 'pd-6', name: 'Pull' }));
-    mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue([]);
+    mockPlanDay('pd-6', 'Pull');
 
     const result = await buildLiftingContext(0);
     expect(result[0]?.durationMinutes).toBe(0);
@@ -232,7 +239,6 @@ describe('buildLiftingContext', () => {
       completed_at: null,
     });
     mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([workout]);
-    mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue([]);
 
     const result = await buildLiftingContext(0);
     expect(result[0]?.date).toBe('2026-02-19'); // falls back to scheduled_date
@@ -247,8 +253,7 @@ describe('buildLiftingContext', () => {
       completed_at: '2026-02-20T11:00:00Z',
     });
     mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([workout]);
-    mockPlanDayRepo.findById.mockResolvedValue(createPlanDay({ id: 'pd-8', name: 'Push' }));
-    mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue([]);
+    mockPlanDay('pd-8', 'Push');
 
     const result = await buildLiftingContext(0);
     expect(result[0]?.avgHeartRate).toBe(0);
@@ -257,18 +262,28 @@ describe('buildLiftingContext', () => {
   });
 
   it('should build summaries for multiple completed workouts', async () => {
+    const legacyKey = 'archive/days/pd-a';
     const workouts = [
       createWorkout({ id: 'w-a', plan_day_id: 'pd-a', status: 'completed' as const, started_at: '2026-02-19T10:00:00Z', completed_at: '2026-02-19T11:00:00Z' }),
-      createWorkout({ id: 'w-b', plan_day_id: 'pd-b', status: 'completed' as const, started_at: '2026-02-20T10:00:00Z', completed_at: '2026-02-20T10:30:00Z' }),
+      createWorkout({ id: 'w-b', plan_day_id: legacyKey, status: 'completed' as const, started_at: '2026-02-20T10:00:00Z', completed_at: '2026-02-20T10:30:00Z' }),
     ];
     mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue(workouts);
-    mockPlanDayRepo.findById
-      .mockResolvedValueOnce(createPlanDay({ id: 'pd-a', name: 'Push Day' }))
-      .mockResolvedValueOnce(createPlanDay({ id: 'pd-b', name: 'Leg Day' }));
-    mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue([]);
+    mockPlanDayRepo.findByIds.mockResolvedValue(new Map([
+      [legacyKey, createPlanDay({ id: 'pd-a', name: 'Leg Day' })],
+      ['pd-a', createPlanDay({ id: 'pd-a', name: 'Push Day' })],
+    ]));
+    mockWorkoutSetRepo.findByWorkoutIds.mockResolvedValue(new Map([
+      ['w-b', [createWorkoutSet({ workout_id: 'w-b', status: 'completed' })]],
+    ]));
 
     const result = await buildLiftingContext(0);
+    expect(mockPlanDayRepo.findByIds).toHaveBeenCalledTimes(1);
+    expect(mockPlanDayRepo.findByIds).toHaveBeenCalledWith(['pd-a', legacyKey]);
+    expect(mockWorkoutSetRepo.findByWorkoutIds).toHaveBeenCalledTimes(1);
+    expect(mockWorkoutSetRepo.findByWorkoutIds).toHaveBeenCalledWith(['w-a', 'w-b']);
     expect(result).toHaveLength(2);
+    expect(result[0]?.setsCompleted).toBe(0);
+    expect(result[1]?.setsCompleted).toBe(1);
     expect(result[0]?.workoutDayName).toBe('Push Day');
     expect(result[1]?.workoutDayName).toBe('Leg Day');
     expect(result[1]?.isLowerBody).toBe(true);
@@ -288,13 +303,40 @@ describe('buildLiftingSchedule', () => {
     expect(result.tomorrow).toEqual({ planned: false });
   });
 
+  it('reuses the shared planning date and workouts, batching only selected plan days', async () => {
+    const yesterday = createWorkout({ plan_day_id: 'a', status: 'completed' });
+    const today = createWorkout({ plan_day_id: 'b', status: 'in_progress' });
+    const tomorrow = createWorkout({ plan_day_id: 'c', status: 'pending' });
+    mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([yesterday]);
+    mockWorkoutRepo.findByDate.mockResolvedValue([tomorrow]);
+    mockPlanDayRepo.findByIds.mockResolvedValue(new Map([
+      ['b', createPlanDay({ id: 'b', name: 'Legs' })],
+      ['a', createPlanDay({ id: 'a', name: 'Push' })],
+    ]));
+
+    const result = await buildLiftingSchedule({
+      vacation: vacationState.snapshot,
+      scheduledToday: [today, createWorkout({ plan_day_id: 'unused' })],
+    });
+
+    expect(mockWorkoutRepo.findByDate).toHaveBeenCalledTimes(1);
+    expect(mockWorkoutRepo.findByDate).toHaveBeenCalledWith('2026-02-11');
+    expect(mockPlanDayRepo.findByIds).toHaveBeenCalledTimes(1);
+    expect(mockPlanDayRepo.findByIds).toHaveBeenCalledWith(['a', 'b', 'c']);
+    expect(result).toEqual({
+      yesterday: { completed: true, workoutName: 'Push', isLowerBody: false },
+      today: { planned: true, workoutName: 'Legs', isLowerBody: true },
+      tomorrow: { planned: true, workoutName: 'Workout', isLowerBody: false },
+    });
+  });
+
   it('should show yesterday as completed with workout name', async () => {
     const yesterdayWorkout = createWorkout({
       id: 'w-y', plan_day_id: 'pd-y', status: 'completed' as const,
     });
     mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([yesterdayWorkout]);
     mockWorkoutRepo.findByDate.mockResolvedValue([]);
-    mockPlanDayRepo.findById.mockResolvedValue(createPlanDay({ id: 'pd-y', name: 'Push Day' }));
+    mockPlanDay('pd-y', 'Push Day');
 
     const result = await buildLiftingSchedule();
 
@@ -309,7 +351,7 @@ describe('buildLiftingSchedule', () => {
     });
     mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([]);
     mockWorkoutRepo.findByDate.mockResolvedValue([todayWorkout]);
-    mockPlanDayRepo.findById.mockResolvedValue(createPlanDay({ id: 'pd-t', name: 'Squat Day' }));
+    mockPlanDay('pd-t', 'Squat Day');
 
     const result = await buildLiftingSchedule();
 
@@ -356,7 +398,7 @@ describe('buildLiftingSchedule', () => {
     mockWorkoutRepo.findByDate
       .mockResolvedValueOnce([])            // today
       .mockResolvedValueOnce([tomorrowWorkout]); // tomorrow
-    mockPlanDayRepo.findById.mockResolvedValue(createPlanDay({ id: 'pd-tm', name: 'Deadlift Day' }));
+    mockPlanDay('pd-tm', 'Deadlift Day');
 
     const result = await buildLiftingSchedule();
 
@@ -385,7 +427,7 @@ describe('buildLiftingSchedule', () => {
     });
     mockWorkoutRepo.findCompletedInDateRange.mockResolvedValue([workout]);
     mockWorkoutRepo.findByDate.mockResolvedValue([]);
-    mockPlanDayRepo.findById.mockResolvedValue(null);
+    mockPlanDayRepo.findByIds.mockResolvedValue(new Map());
 
     const result = await buildLiftingSchedule();
 
@@ -395,57 +437,42 @@ describe('buildLiftingSchedule', () => {
 });
 
 describe('buildMesocycleContext', () => {
-
   it('should return undefined when no active mesocycle', async () => {
-    mockMesocycleService.getActive.mockResolvedValue(null);
-    const result = await buildMesocycleContext();
-    expect(result).toBeUndefined();
+    mockMesocycleRepo.findActive.mockResolvedValue([]);
+    expect(await buildMesocycleContext()).toBeUndefined();
+    expect(mockPlanRepo.findById).not.toHaveBeenCalled();
   });
 
-  it('should return mesocycle context with currentWeek and planName', async () => {
-    mockMesocycleService.getActive.mockResolvedValue({
-      ...createMesocycle({ current_week: 3 }),
-      plan_name: 'PPL Program',
-      weeks: [],
-      total_workouts: 18,
-      completed_workouts: 9,
-    });
+  it('uses the first active mesocycle and plan name without loading workouts or sets', async () => {
+    mockMesocycleRepo.findActive.mockResolvedValue([
+      createMesocycle({ current_week: 3, plan_id: 'first' }),
+      createMesocycle({ current_week: 5, plan_id: 'second' }),
+    ]);
+    mockPlanRepo.findById.mockResolvedValue(createPlan({ id: 'first', name: 'PPL Program' }));
 
-    const result = await buildMesocycleContext();
-
-    expect(result).toEqual({
+    expect(await buildMesocycleContext()).toEqual({
       currentWeek: 3,
       isDeloadWeek: false,
       planName: 'PPL Program',
     });
+    expect(mockPlanRepo.findById).toHaveBeenCalledWith('first');
+    expect(mockWorkoutRepo.findByMesocycleId).not.toHaveBeenCalled();
+    expect(mockWorkoutSetRepo.findByWorkoutIds).not.toHaveBeenCalled();
   });
 
-  it('should set isDeloadWeek to true when current_week is 7', async () => {
-    mockMesocycleService.getActive.mockResolvedValue({
-      ...createMesocycle({ current_week: 7 }),
-      plan_name: 'Deload Test',
-      weeks: [],
-      total_workouts: 21,
-      completed_workouts: 18,
+  it.each([
+    [7, 7, true],
+    [1, 7, false],
+    [5, 5, true],
+  ])('handles week %i of %i with a missing plan', async (week, duration, deload) => {
+    mockMesocycleRepo.findActive.mockResolvedValue([
+      createMesocycle({ current_week: week, duration_weeks: duration }),
+    ]);
+    mockPlanRepo.findById.mockResolvedValue(null);
+    expect(await buildMesocycleContext()).toEqual({
+      currentWeek: week,
+      isDeloadWeek: deload,
+      planName: 'Unknown',
     });
-
-    const result = await buildMesocycleContext();
-
-    expect(result?.isDeloadWeek).toBe(true);
-    expect(result?.currentWeek).toBe(7);
-  });
-
-  it('should set isDeloadWeek to false for non-deload weeks', async () => {
-    mockMesocycleService.getActive.mockResolvedValue({
-      ...createMesocycle({ current_week: 1 }),
-      plan_name: 'Week 1 Test',
-      weeks: [],
-      total_workouts: 3,
-      completed_workouts: 0,
-    });
-
-    const result = await buildMesocycleContext();
-
-    expect(result?.isDeloadWeek).toBe(false);
   });
 });

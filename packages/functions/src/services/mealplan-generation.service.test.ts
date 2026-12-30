@@ -139,6 +139,24 @@ function createRealisticMealSet(): Meal[] {
 
 describe('MealPlan Generation Service', () => {
   describe('generateMealPlan', () => {
+    it('preserves shuffle order, recency ties and fallback selection across a partial week', () => {
+      const meals = createRealisticMealSet();
+      for (const meal of meals) meal.last_planned = '2024-06-14T00:00:00Z';
+      meals[1]!.last_planned = 'invalid';
+      meals[3]!.last_planned = '2024-06-10T00:00:00Z';
+      const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+      try {
+        const plan = generateMealPlan(meals, new Date('2024-06-15T12:00:00Z'), [3, 4, 5, 6]);
+        expect(plan.map((entry) => entry.meal_id)).toEqual([
+          'meal-4', 'meal-12', 'meal-22', 'meal-32',
+          'meal-3', 'meal-13', 'meal-23', 'meal-33',
+          'meal-5', 'meal-14', 'meal-24', 'meal-34',
+        ]);
+        expect(random).toHaveBeenCalledTimes(123);
+      } finally {
+        random.mockRestore();
+      }
+    });
     it('should generate a plan with 28 slots', () => {
       const meals = createRealisticMealSet();
       const plan = generateMealPlan(meals);

@@ -42,6 +42,8 @@ import {
   createMeal,
   createMealPlanSession,
   createMealPlanEntry,
+  createRecipe,
+  createIngredient,
   createMockIngredientRepository,
   createMockMealRepository,
   createMockMealPlanSessionRepository,
@@ -99,7 +101,7 @@ vi.mock('../middleware/app-check.js', () => ({
 const mockMealRepo = createMockMealRepository();
 const mockSessionRepo = createMockMealPlanSessionRepository();
 const mockRecipeRepo = createMockRecipeRepository();
-const mockIngredientRepo = createMockIngredientRepository();
+const mockIngredientRepo = { ...createMockIngredientRepository(), findForRecipes: vi.fn() };
 
 vi.mock('../repositories/meal.repository.js', () => ({
   MealRepository: vi.fn().mockImplementation(() => mockMealRepo),
@@ -1554,14 +1556,20 @@ describe('Mealplans Handler', () => {
         })
       );
       mockSessionRepo.findById.mockResolvedValue(session);
-      mockRecipeRepo.findAll.mockResolvedValue([]);
-      mockIngredientRepo.findAll.mockResolvedValue([]);
+      const recipes = [createRecipe({ meal_id: 'home-meal' })];
+      const ingredients = [createIngredient({ id: 'ing-1' })];
+      mockRecipeRepo.findByMealIds.mockResolvedValue(recipes);
+      mockIngredientRepo.findForRecipes.mockResolvedValue(ingredients);
       mockBuildShoppingList.mockReturnValue({ sections: [] });
 
       const response = await request(mealplansApp).get('/session-1/shopping-list');
 
       expect(response.status).toBe(200);
-      expect(mockBuildShoppingList).toHaveBeenCalledWith([home], [], []);
+      expect(mockRecipeRepo.findByMealIds).toHaveBeenCalledWith(['home-meal']);
+      expect(mockIngredientRepo.findForRecipes).toHaveBeenCalledWith(recipes);
+      expect(mockRecipeRepo.findAll).not.toHaveBeenCalled();
+      expect(mockIngredientRepo.findAll).not.toHaveBeenCalled();
+      expect(mockBuildShoppingList).toHaveBeenCalledWith([home], recipes, ingredients);
       expect(response.body).toEqual({
         success: true,
         data: {

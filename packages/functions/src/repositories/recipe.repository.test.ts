@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { Firestore, CollectionReference } from 'firebase-admin/firestore';
 import {
+  createMockDoc,
   createMockQuerySnapshot,
   createMockQuery,
   createFirestoreMocks,
@@ -80,6 +81,28 @@ describe('RecipeRepository', () => {
   });
 
   describe('findByMealIds', () => {
+    it('respects the in-query limit and the original created_at and document ID ordering', async () => {
+      const repository = new RecipeRepository(mockDb as Firestore);
+      const ids = Array.from({ length: 31 }, (_, index) => `meal-${index}`);
+      const data = { meal_id: ids[0], ingredients: [], updated_at: '2026-01-02' };
+      const first = createMockQuery(createMockQuerySnapshot([
+        { id: 'a', data: { ...data, created_at: '2026-01-02' } },
+        { id: 'b', data: { ...data, created_at: '2026-01-01' } },
+        { id: 'c', data: { ...data, created_at: '2026-01-02' } },
+      ]));
+      const second = createMockQuery(createMockQuerySnapshot([
+        { id: 'd', data: { ...data, meal_id: ids[30], created_at: '2026-01-03' } },
+      ]));
+      (mockCollection.where as ReturnType<typeof vi.fn>)
+        .mockReturnValueOnce(first).mockReturnValueOnce(second);
+
+      const recipes = await repository.findByMealIds([...ids, 'meal-0']);
+
+      expect(mockCollection.where).toHaveBeenNthCalledWith(1, 'meal_id', 'in', ids.slice(0, 30));
+      expect(mockCollection.where).toHaveBeenNthCalledWith(2, 'meal_id', 'in', ['meal-30']);
+      expect(recipes.map(({ id }) => id)).toEqual(['b', 'a', 'c', 'd']);
+    });
+
     it('should return recipes matching given meal IDs', async () => {
       const repository = new RecipeRepository(mockDb as Firestore);
       const recipes = [
@@ -392,7 +415,7 @@ describe('RecipeRepository', () => {
       const emptyQuery = createMockQuery(createMockQuerySnapshot([]));
       (mockCollection.where as ReturnType<typeof vi.fn>).mockReturnValue(emptyQuery);
 
-      // Mock MealRepository.findById and IngredientRepository.findById via collection.doc
+      // The meal check precedes batch validation of all referenced ingredients.
       const mockDocRef = {
         get: vi.fn()
           .mockResolvedValueOnce({
@@ -401,15 +424,13 @@ describe('RecipeRepository', () => {
               has_red_meat: false, prep_ahead: false, url: null, last_planned: null,
               created_at: '2024-01-01T00:00:00Z', updated_at: '2024-01-01T00:00:00Z',
             }),
-          })
-          .mockResolvedValueOnce({
-            id: 'ing-1', exists: true, data: () => ({
-              name: 'Chicken', store_section: 'Meat & Seafood',
-              created_at: '2024-01-01T00:00:00Z', updated_at: '2024-01-01T00:00:00Z',
-            }),
           }),
       };
       (mockCollection.doc as ReturnType<typeof vi.fn>).mockReturnValue(mockDocRef);
+      mockDb.getAll = vi.fn().mockResolvedValue([createMockDoc('ing-1', {
+        name: 'Chicken', store_section: 'Meat & Seafood',
+        created_at: '2024-01-01T00:00:00Z', updated_at: '2024-01-01T00:00:00Z',
+      })]);
 
       (mockCollection.add as ReturnType<typeof vi.fn>).mockResolvedValue({ id: 'new-recipe-id' });
 
@@ -425,6 +446,36 @@ describe('RecipeRepository', () => {
       expect(result.steps).toHaveLength(1);
       expect(result.created_at).toBeDefined();
       expect(result.updated_at).toBeDefined();
+      expect(mockDocRef.get).toHaveBeenCalledTimes(1);
+      expect(mockDb.getAll).toHaveBeenCalledTimes(1);
+    });
+
+    it('batches distinct ingredient IDs and preserves missing or malformed IDs in input order', async () => {
+      const repository = new RecipeRepository(mockDb as Firestore);
+      (mockCollection.where as ReturnType<typeof vi.fn>)
+        .mockReturnValue(createMockQuery(createMockQuerySnapshot([])));
+      const meal = createMockDoc('meal-1', {
+        name: 'Dinner', meal_type: 'dinner', effort: 1, has_red_meat: false,
+        prep_ahead: false, url: null, created_at: '2024-01-01', updated_at: '2024-01-01',
+      });
+      (mockCollection.doc as ReturnType<typeof vi.fn>).mockImplementation((id: string) =>
+        id === 'meal-1' ? { get: vi.fn().mockResolvedValue(meal) } : { id });
+      mockDb.getAll = vi.fn().mockResolvedValue([
+        createMockDoc('missing', null),
+        createMockDoc('good', {
+          name: 'Kale', store_section: 'Produce', created_at: '2024-01-01', updated_at: '2024-01-01',
+        }),
+        createMockDoc('bad', { name: 'Malformed' }),
+      ]);
+      const ingredients = ['missing', 'good', 'bad', 'missing'].map((ingredient_id) => ({
+        ingredient_id, quantity: null, unit: null,
+      }));
+
+      await expect(repository.create({ meal_id: 'meal-1', ingredients, steps: null }))
+        .rejects.toThrow('Missing ingredient IDs: missing, bad, missing');
+      expect(mockDb.getAll).toHaveBeenCalledTimes(1);
+      expect(mockDb.getAll).toHaveBeenCalledWith({ id: 'missing' }, { id: 'good' }, { id: 'bad' });
+      expect(mockCollection.add).not.toHaveBeenCalled();
     });
 
     it('should throw 409 when recipe already exists for meal', async () => {

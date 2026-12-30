@@ -59,10 +59,13 @@ export function createMockExerciseRepository(): MockExerciseRepository {
 // ============ Workout Repository Mock ============
 
 export interface MockWorkoutRepository extends MockBaseRepository {
+  findVersionedById: MockFn;
   findByMesocycleId: MockFn;
+  findOutstanding: MockFn;
   findByStatus: MockFn;
   findByDate: MockFn;
   findPreviousWeekWorkout: MockFn;
+  findFirstForWeeks: MockFn;
   findNextPending: MockFn;
   findCompletedInDateRange: MockFn;
   findByCompletedAtRange: MockFn;
@@ -71,15 +74,18 @@ export interface MockWorkoutRepository extends MockBaseRepository {
 
 export function createMockWorkoutRepository(): MockWorkoutRepository {
   return {
+    findVersionedById: vi.fn(),
     create: vi.fn(),
     findById: vi.fn(),
     findAll: vi.fn(),
     update: vi.fn(),
     delete: vi.fn(),
     findByMesocycleId: vi.fn(),
+    findOutstanding: vi.fn(),
     findByStatus: vi.fn(),
     findByDate: vi.fn(),
     findPreviousWeekWorkout: vi.fn(),
+    findFirstForWeeks: vi.fn(),
     findNextPending: vi.fn(),
     findCompletedInDateRange: vi.fn(),
     findByCompletedAtRange: vi.fn(),
@@ -90,11 +96,19 @@ export function createMockWorkoutRepository(): MockWorkoutRepository {
 // ============ Workout Set Repository Mock ============
 
 export interface MockWorkoutSetRepository extends MockBaseRepository {
+  findVersionedById: MockFn;
+  updateKnownSetAndRead: MockFn;
   findByWorkoutId: MockFn;
+  findVersionedByWorkoutId: MockFn;
+  updateKnownSet: MockFn;
+  findByWorkoutIds: MockFn;
   findByWorkoutAndExercise: MockFn;
+  findVersionedByWorkoutAndExercise: MockFn;
+  deleteKnownSet: MockFn;
   findByStatus: MockFn;
   findCompletedByExerciseId: MockFn;
   findPreviousLoggedSessionByExerciseId: MockFn;
+  findPreviousLoggedSessionsByExerciseIds: MockFn;
   correctCompletedSet: MockFn;
 }
 
@@ -102,14 +116,22 @@ export function createMockWorkoutSetRepository(): MockWorkoutSetRepository {
   return {
     create: vi.fn(),
     findById: vi.fn(),
+    findVersionedById: vi.fn(),
+    updateKnownSetAndRead: vi.fn(),
     findAll: vi.fn(),
     update: vi.fn(),
     delete: vi.fn(),
     findByWorkoutId: vi.fn(),
+    findVersionedByWorkoutId: vi.fn(),
+    updateKnownSet: vi.fn(),
+    findByWorkoutIds: vi.fn(),
     findByWorkoutAndExercise: vi.fn(),
+    findVersionedByWorkoutAndExercise: vi.fn(),
+    deleteKnownSet: vi.fn(),
     findByStatus: vi.fn(),
     findCompletedByExerciseId: vi.fn(),
     findPreviousLoggedSessionByExerciseId: vi.fn(),
+    findPreviousLoggedSessionsByExerciseIds: vi.fn(),
     correctCompletedSet: vi.fn(),
   };
 }
@@ -119,6 +141,7 @@ export function createMockWorkoutSetRepository(): MockWorkoutSetRepository {
 export interface MockMesocycleRepository extends MockBaseRepository {
   findByPlanId: MockFn;
   findActive: MockFn;
+  findByStatus: MockFn;
 }
 
 export function createMockMesocycleRepository(): MockMesocycleRepository {
@@ -130,6 +153,7 @@ export function createMockMesocycleRepository(): MockMesocycleRepository {
     delete: vi.fn(),
     findByPlanId: vi.fn(),
     findActive: vi.fn(),
+    findByStatus: vi.fn(),
   };
 }
 
@@ -153,6 +177,7 @@ export function createMockPlanRepository(): MockPlanRepository {
 // ============ Plan Day Repository Mock ============
 
 export interface MockPlanDayRepository extends MockBaseRepository {
+  findByIds: MockFn;
   findByPlanId: MockFn;
 }
 
@@ -160,6 +185,7 @@ export function createMockPlanDayRepository(): MockPlanDayRepository {
   return {
     create: vi.fn(),
     findById: vi.fn(),
+    findByIds: vi.fn(),
     findAll: vi.fn(),
     update: vi.fn(),
     delete: vi.fn(),
@@ -171,6 +197,7 @@ export function createMockPlanDayRepository(): MockPlanDayRepository {
 
 export interface MockPlanDayExerciseRepository extends MockBaseRepository {
   findByPlanDayId: MockFn;
+  findByPlanDayIds: MockFn;
 }
 
 export function createMockPlanDayExerciseRepository(): MockPlanDayExerciseRepository {
@@ -181,6 +208,7 @@ export function createMockPlanDayExerciseRepository(): MockPlanDayExerciseReposi
     update: vi.fn(),
     delete: vi.fn(),
     findByPlanDayId: vi.fn(),
+    findByPlanDayIds: vi.fn(),
   };
 }
 
@@ -237,6 +265,7 @@ export function createMockMeditationSessionRepository(): MockMeditationSessionRe
 export interface MockMealRepository extends MockBaseRepository {
   findByType: MockFn;
   updateLastPlanned: MockFn;
+  updateLastPlannedForMeals: MockFn;
 }
 
 export function createMockMealRepository(): MockMealRepository {
@@ -248,6 +277,7 @@ export function createMockMealRepository(): MockMealRepository {
     delete: vi.fn(),
     findByType: vi.fn(),
     updateLastPlanned: vi.fn(),
+    updateLastPlannedForMeals: vi.fn(),
   };
 }
 
@@ -320,6 +350,7 @@ export function createMockBarcodeRepository(): MockBarcodeRepository {
 // ============ MealPlan Session Repository Mock ============
 
 export interface MockMealPlanSessionRepository extends MockBaseRepository {
+  findFinalizedForRecency: MockFn;
   findLatest: MockFn;
   findLatestForWeek: MockFn;
   appendHistory: MockFn;
@@ -333,6 +364,7 @@ export function createMockMealPlanSessionRepository(): MockMealPlanSessionReposi
     create: vi.fn(),
     findById: vi.fn(),
     findAll: vi.fn(),
+    findFinalizedForRecency: vi.fn(),
     findLatest: vi.fn(),
     findLatestForWeek: vi.fn(),
     update: vi.fn(),

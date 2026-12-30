@@ -65,14 +65,27 @@ public enum OfflineWorkoutWireCoding {
         try makeDecoder().decode(type, from: data)
     }
 
+    private static let dateParser = WireDateParser()
+
     public static func parseISO8601Date(_ rawValue: String) -> Date? {
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = fractional.date(from: rawValue) {
-            return date
+        dateParser.parse(rawValue)
+    }
+
+    // Package reads can overlap. Only access the reused formatters under this lock.
+    private final class WireDateParser: @unchecked Sendable {
+        private let lock = NSLock()
+        private let fractional = ISO8601DateFormatter()
+        private let standard = ISO8601DateFormatter()
+
+        init() {
+            fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            standard.formatOptions = [.withInternetDateTime]
         }
-        let standard = ISO8601DateFormatter()
-        standard.formatOptions = [.withInternetDateTime]
-        return standard.date(from: rawValue)
+
+        func parse(_ value: String) -> Date? {
+            lock.withLock {
+                fractional.date(from: value) ?? standard.date(from: value)
+            }
+        }
     }
 }

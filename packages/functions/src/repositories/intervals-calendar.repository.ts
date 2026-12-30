@@ -80,7 +80,7 @@ function parseConfirmations(value: unknown): Record<string, IntervalsRideConfirm
 export class IntervalsCalendarRepository implements IntervalsCalendarRepositoryProtocol {
   constructor(private readonly db: Firestore) {}
 
-  private reference(userId: string): FirebaseFirestore.DocumentReference {
+  reference(userId: string): FirebaseFirestore.DocumentReference {
     return this.db
       .collection(getCollectionName('users'))
       .doc(userId)
@@ -90,7 +90,10 @@ export class IntervalsCalendarRepository implements IntervalsCalendarRepositoryP
 
   async read(userId: string): Promise<IntervalsCalendarState> {
     const snapshot = await this.reference(userId).get();
-    const data = snapshot.data();
+    return this.parseState(snapshot.data());
+  }
+
+  parseState(data: unknown): IntervalsCalendarState {
     if (!isRecord(data)) return { cache: null, confirmations: {} };
     return {
       cache: parseCache(data['plannedRidesCache']),

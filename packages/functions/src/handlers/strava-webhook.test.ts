@@ -264,12 +264,44 @@ describe('Strava Webhook Handler', () => {
       expect(mockCyclingService.createCyclingActivity).not.toHaveBeenCalled();
     });
 
-    it('should route duplicate create events through idempotent import persistence', async () => {
+    it.each(['create', 'update'] as const)('waits for the %s ride lookup before reading credentials', async (aspect) => {
+      mockCyclingService.getCyclingActivityByStravaId.mockImplementationOnce(async () => {
+        await Promise.resolve();
+        expect(mockCyclingService.getStravaTokens).not.toHaveBeenCalled();
+        return aspect === 'update' ? { id: 'ride', stravaId: 999 } : null;
+      });
+      mockCyclingService.getStravaTokens.mockResolvedValueOnce(null);
+
+      await processStravaActivityEvent(activityEvent(aspect));
+
+      expect(mockCyclingService.getCyclingActivityByStravaId).toHaveBeenCalledTimes(1);
+      expect(mockCyclingService.getStravaTokens).toHaveBeenCalledTimes(1);
+      expect(mockStravaService.fetchStravaActivity).not.toHaveBeenCalled();
+      expect(mockCyclingService.recordStravaSyncCompletion).not.toHaveBeenCalled();
+    });
+
+    it('reports a failed recheck before reading credentials for an update with no stored ride', async () => {
+      const lookupError = Object.assign(new Error('lookup unavailable'), { statusCode: 429 });
+      mockCyclingService.getCyclingActivityByStravaId
+        .mockResolvedValueOnce(null)
+        .mockRejectedValueOnce(lookupError);
+
+      await expect(processStravaActivityEvent(activityEvent('update'))).rejects.toBe(lookupError);
+
+      expect(mockCyclingService.getStravaTokens).not.toHaveBeenCalled();
+      expect(mockCyclingService.recordStravaSyncCompletion).toHaveBeenCalledWith(
+        'default-user',
+        { outcome: 'failure', errorCode: 'rate_limited' }
+      );
+      expect(mockStravaService.fetchStravaActivity).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { label: 'duplicate create', aspect: 'create', existing: { id: 'existing-activity-id', stravaId: 999 } },
+      { label: 'missing update', aspect: 'update', existing: null },
+    ] as const)('routes a $label through idempotent import persistence', async ({ aspect, existing }) => {
         const processedActivity = { stravaId: 999, sourceRecordId: '999' };
-        mockCyclingService.getCyclingActivityByStravaId.mockResolvedValue({
-          id: 'existing-activity-id',
-          stravaId: 999,
-        });
+        mockCyclingService.getCyclingActivityByStravaId.mockResolvedValue(existing);
         mockCyclingService.getStravaTokens.mockResolvedValue({
           accessToken: 'test-access-token',
           refreshToken: 'test-refresh-token',
@@ -294,8 +326,10 @@ describe('Strava Webhook Handler', () => {
         mockStravaService.processStravaActivity.mockReturnValue(processedActivity);
         mockStravaService.fetchActivityStreams.mockResolvedValue({});
 
-        await processStravaActivityEvent(activityEvent('create'));
+        await processStravaActivityEvent(activityEvent(aspect));
 
+        expect(mockCyclingService.getCyclingActivityByStravaId).toHaveBeenCalledTimes(aspect === 'update' ? 2 : 1);
+        expect(mockCyclingService.getStravaTokens).toHaveBeenCalledTimes(1);
         expect(mockStravaService.fetchStravaActivity).toHaveBeenCalledWith(
           'test-access-token',
           999
@@ -304,6 +338,11 @@ describe('Strava Webhook Handler', () => {
           'default-user',
           processedActivity
         );
+        expect(mockCyclingService.recordStravaSyncCompletion).toHaveBeenCalledWith('default-user', {
+          outcome: 'success',
+          imported: true,
+          historyState: 'available',
+        });
         expect(mockCyclingService.deleteCyclingActivity).not.toHaveBeenCalled();
     });
 
@@ -650,6 +689,7 @@ describe('Strava Webhook Handler', () => {
         'default-user',
         'activity-to-delete'
       );
+      expect(mockCyclingService.getStravaTokens).not.toHaveBeenCalled();
     });
   });
 

@@ -73,10 +73,11 @@ export interface MealPlanFinalizeOptions {
 
 export interface MealPlanRecencyMealRepository {
   updateLastPlanned(id: string, timestamp: string | null): Promise<Meal | null>;
+  updateLastPlannedForMeals(updates: ReadonlyMap<string, string | null>): Promise<void>;
 }
 
 export interface MealPlanRecencySessionRepository {
-  findAll(): Promise<MealPlanSession[]>;
+  findFinalizedForRecency(mealIds: readonly string[]): Promise<MealPlanSession[]>;
 }
 
 export interface MealPlanRecencyReconciliationParams {

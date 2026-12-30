@@ -1,7 +1,7 @@
 {
   "name": "BradOS Stereo",
   "version": "1.0",
-  "scope": "iPhone presentation only. Use current production behavior. No feature changes.",
+  "scope": "iPhone app and Meal Plan widget presentation. Use current production behavior. No feature changes.",
   "baseline": "carterbs/brad-os@d0707f55531cea00cf4b83912735f929471cab64",
   "colorSpace": "sRGB",
   "colors": {

@@ -6,10 +6,13 @@ struct ShoppingListView: View {
     @ObservedObject var viewModel: MealPlanViewModel
 
     var body: some View {
-        if viewModel.shoppingList.isEmpty {
-            emptyState
-        } else {
-            VStack(spacing: Theme.Spacing.space4) {
+        VStack(spacing: Theme.Spacing.space4) {
+            if let warning = viewModel.shoppingListWarning {
+                GroceryListWarning(message: warning)
+            }
+            if viewModel.shoppingList.isEmpty {
+                if viewModel.shoppingListWarning == nil { emptyState }
+            } else {
                 ForEach(viewModel.shoppingList) { section in
                     sectionCard(section)
                 }
@@ -90,6 +93,28 @@ struct ShoppingListView: View {
     }
 }
 
+struct GroceryListWarning: View {
+    let message: String
+
+    var body: some View {
+        Label {
+            VStack(alignment: .leading, spacing: Theme.Spacing.space1) {
+                Text("Grocery list incomplete")
+                    .font(Theme.Font.subheadline).bold()
+                Text(message)
+                    .font(Theme.Font.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } icon: {
+            Image(systemName: "exclamationmark.triangle")
+        }
+        .foregroundStyle(Theme.warning)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("meal-plan-grocery-warning")
+    }
+}
+
 // MARK: - Save to Grocery List Button (reusable)
 
 /// Standalone button for exporting the shopping list to Apple Reminders.
@@ -119,7 +144,7 @@ struct SaveToGroceryListButton: View {
                 .padding(.vertical, Theme.Spacing.space2)
             })
             .buttonStyle(PrimaryButtonStyle())
-            .disabled(viewModel.isExportingToReminders)
+            .disabled(viewModel.isExportingToReminders || !viewModel.canExportShoppingList)
 
             if let errorMsg = viewModel.remindersError {
                 Text(errorMsg)

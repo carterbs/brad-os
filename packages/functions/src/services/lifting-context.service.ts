@@ -8,11 +8,11 @@
 
 import {
   getWorkoutRepository,
+  getMesocycleRepository,
+  getPlanRepository,
   getPlanDayRepository,
   getWorkoutSetRepository,
 } from '../repositories/index.js';
-import { MesocycleService } from './mesocycle.service.js';
-import { getFirestoreDb } from '../firebase.js';
 import {
   offsetCalendarDay,
   readVacationSnapshot,
@@ -22,6 +22,7 @@ import type {
   LiftingWorkoutSummary,
   LiftingScheduleContext,
   MesocycleContext,
+  VacationSnapshot,
   Workout,
 } from '../shared.js';
 
@@ -69,20 +70,15 @@ export async function buildLiftingContext(timezoneOffset: number): Promise<Lifti
     timezoneOffset
   );
 
-  const summaries: LiftingWorkoutSummary[] = [];
+  if (completedWorkouts.length === 0) return [];
+  const [planDays, setsByWorkout] = await Promise.all([
+    planDayRepo.findByIds(completedWorkouts.map((workout) => workout.plan_day_id).filter(Boolean)),
+    workoutSetRepo.findByWorkoutIds(completedWorkouts.map((workout) => workout.id)),
+  ]);
 
-  for (const workout of completedWorkouts) {
-    let workoutDayName = 'Workout';
-    let lowerBody = false;
-    if (workout.plan_day_id) {
-      const planDay = await planDayRepo.findById(workout.plan_day_id);
-      if (planDay) {
-        workoutDayName = planDay.name;
-        lowerBody = isLowerBodyWorkout(planDay.name);
-      }
-    }
-
-    const sets = await workoutSetRepo.findByWorkoutId(workout.id);
+  return completedWorkouts.map((workout): LiftingWorkoutSummary => {
+    const workoutDayName = planDays.get(workout.plan_day_id)?.name ?? 'Workout';
+    const sets = setsByWorkout.get(workout.id) ?? [];
     let setsCompleted = 0;
     let totalVolume = 0;
 
@@ -102,7 +98,7 @@ export async function buildLiftingContext(timezoneOffset: number): Promise<Lifti
       durationMinutes = Math.round((endMs - startMs) / (1000 * 60));
     }
 
-    summaries.push({
+    return {
       date: workout.completed_at ?? workout.scheduled_date,
       durationMinutes,
       avgHeartRate: 0,
@@ -111,93 +107,70 @@ export async function buildLiftingContext(timezoneOffset: number): Promise<Lifti
       workoutDayName,
       setsCompleted,
       totalVolume,
-      isLowerBody: lowerBody,
-    });
-  }
-
-  return summaries;
+      isLowerBody: isLowerBodyWorkout(workoutDayName),
+    };
+  });
 }
 
 /**
  * Build lifting schedule context for today/tomorrow/yesterday.
  */
-export async function buildLiftingSchedule(): Promise<LiftingScheduleContext> {
+export async function buildLiftingSchedule(
+  today?: { vacation: VacationSnapshot; scheduledToday: Workout[] }
+): Promise<LiftingScheduleContext> {
   const workoutRepo = getWorkoutRepository();
   const planDayRepo = getPlanDayRepository();
-  const vacation = await readVacationSnapshot();
+  const vacation = today?.vacation ?? await readVacationSnapshot();
 
   const todayStr = vacation.planningDate;
   const yesterdayStr = offsetCalendarDay(todayStr, -1);
   const tomorrowStr = offsetCalendarDay(todayStr, 1);
 
-  async function getWorkoutInfo(workout: Workout): Promise<{ name: string; isLowerBody: boolean }> {
-    if (workout.plan_day_id) {
-      const planDay = await planDayRepo.findById(workout.plan_day_id);
-      if (planDay) {
-        return { name: planDay.name, isLowerBody: isLowerBodyWorkout(planDay.name) };
-      }
-    }
-    return { name: 'Workout', isLowerBody: false };
-  }
-
-  const yesterdayWorkouts = await workoutRepo.findCompletedInDateRange(yesterdayStr, yesterdayStr);
-  let yesterdayResult: LiftingScheduleContext['yesterday'] = { completed: false };
-  if (yesterdayWorkouts.length > 0 && yesterdayWorkouts[0]) {
-    const info = await getWorkoutInfo(yesterdayWorkouts[0]);
-    yesterdayResult = { completed: true, workoutName: info.name, isLowerBody: info.isLowerBody };
-  }
-
-  const todayWorkouts = await workoutRepo.findByDate(todayStr);
-  const todayPlanned = todayWorkouts.filter(
+  const [yesterdayWorkouts, todayWorkouts, tomorrowWorkouts] = await Promise.all([
+    workoutRepo.findCompletedInDateRange(yesterdayStr, yesterdayStr),
+    today?.scheduledToday ?? workoutRepo.findByDate(todayStr),
+    workoutRepo.findByDate(tomorrowStr),
+  ]);
+  const yesterday = yesterdayWorkouts[0];
+  const todayPlanned = todayWorkouts.find(
     (w) =>
       w.status === 'in_progress' ||
       (w.status === 'pending' && trainingPauseForDate(vacation, todayStr) === null)
   );
-  let todayResult: LiftingScheduleContext['today'] = { planned: false };
-  if (todayPlanned.length > 0 && todayPlanned[0]) {
-    const info = await getWorkoutInfo(todayPlanned[0]);
-    todayResult = { planned: true, workoutName: info.name, isLowerBody: info.isLowerBody };
-  }
-
-  const tomorrowWorkouts = await workoutRepo.findByDate(tomorrowStr);
-  const tomorrowPlanned = tomorrowWorkouts.filter(
+  const tomorrowPlanned = tomorrowWorkouts.find(
     (w) => w.status === 'pending' && trainingPauseForDate(vacation, tomorrowStr) === null
   );
-  let tomorrowResult: LiftingScheduleContext['tomorrow'] = { planned: false };
-  if (tomorrowPlanned.length > 0 && tomorrowPlanned[0]) {
-    const info = await getWorkoutInfo(tomorrowPlanned[0]);
-    tomorrowResult = { planned: true, workoutName: info.name, isLowerBody: info.isLowerBody };
+
+  const dayIds = [yesterday, todayPlanned, tomorrowPlanned]
+    .flatMap((workout) => workout?.plan_day_id ? [workout.plan_day_id] : []);
+  const planDays = await planDayRepo.findByIds(dayIds);
+
+  function getWorkoutInfo(workout: Workout): { workoutName: string; isLowerBody: boolean } {
+    const workoutName = planDays.get(workout.plan_day_id)?.name ?? 'Workout';
+    return { workoutName, isLowerBody: isLowerBodyWorkout(workoutName) };
   }
 
   return {
-    today: todayResult,
-    tomorrow: tomorrowResult,
-    yesterday: yesterdayResult,
+    today: todayPlanned ? { planned: true, ...getWorkoutInfo(todayPlanned) } : { planned: false },
+    tomorrow: tomorrowPlanned ? { planned: true, ...getWorkoutInfo(tomorrowPlanned) } : { planned: false },
+    yesterday: yesterday ? { completed: true, ...getWorkoutInfo(yesterday) } : { completed: false },
   };
 }
 
-// Lazy MesocycleService initialization
-let mesocycleServiceInstance: MesocycleService | null = null;
-function getMesocycleServiceInstance(): MesocycleService {
-  if (mesocycleServiceInstance === null) {
-    mesocycleServiceInstance = new MesocycleService(getFirestoreDb());
-  }
-  return mesocycleServiceInstance;
-}
-
 /**
- * Build mesocycle context.
+ * Only the active week and plan name go to the coach. Avoid loading the whole
+ * mesocycle's workouts, plan days and sets for the detailed week summaries.
  */
 export async function buildMesocycleContext(): Promise<MesocycleContext | undefined> {
-  const service = getMesocycleServiceInstance();
-  const active = await service.getActive();
+  const [active] = await getMesocycleRepository().findActive();
   if (!active) {
     return undefined;
   }
+  const plan = await getPlanRepository().findById(active.plan_id);
 
   return {
     currentWeek: active.current_week,
     isDeloadWeek: active.current_week === (active.duration_weeks ?? 7),
-    planName: active.plan_name,
+    planName: plan?.name ?? 'Unknown',
   };
 }

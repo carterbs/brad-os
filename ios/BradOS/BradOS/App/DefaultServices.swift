@@ -32,7 +32,7 @@ enum ViewModelFactory {
             userDefaults: SyntheticQAConfiguration.isEnabled ? syntheticUserDefaults : UserDefaults.standard,
             vacationCacheService: VacationCacheService.shared,
             recoveryLoader: {
-                try await DefaultAPIClient.concrete.getLatestRecovery()?.toRecoveryData()
+                await ReadinessRecoveryStore.shared.latest()
             }
         )
     }
@@ -69,6 +69,14 @@ enum ViewModelFactory {
 private enum MealPlanCacheProvider {
     private static let syntheticService: MealPlanCacheService = {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-reportTabUX") {
+            let store = MealPlanCacheService(containerURL: caches.appendingPathComponent("synthetic-tab-ux", isDirectory: true))
+            store.invalidate()
+            store.invalidateScreenCache()
+            return store
+        }
+        #endif
         return MealPlanCacheService(containerURL: caches.appendingPathComponent("synthetic-meal-plan", isDirectory: true))
     }()
 

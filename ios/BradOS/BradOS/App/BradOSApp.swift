@@ -233,7 +233,7 @@ struct BradOSApp: App {
                     }
                     appState.vacationViewModel.startPlanningDateMonitor()
                     Task {
-                        await appState.vacationViewModel.load()
+                        await appState.vacationViewModel.loadIfNeeded()
                     }
                 }
                 .onOpenURL { url in

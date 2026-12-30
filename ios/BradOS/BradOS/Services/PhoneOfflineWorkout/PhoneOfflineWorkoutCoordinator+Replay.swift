@@ -100,20 +100,22 @@ extension PhoneOfflineWorkoutCoordinator {
         for _ in 0..<100 {
             if Task.isCancelled { return .stopped }
             do {
-                guard let batch = try await store.beginReplay(attemptId: attemptId) else {
+                let snapshot = try await store.attemptSnapshot(attemptId: attemptId)
+                let package = rawServerPackage(for: snapshot)
+                guard let batch = try await store.beginReplay(
+                    attemptId: attemptId,
+                    missingStartPackageId: package == nil ? snapshot.attempt.packageId : nil
+                ) else {
                     return .complete
                 }
-                let snapshot = try await store.attemptSnapshot(attemptId: attemptId)
                 let response: OfflineWorkoutOperationsResponse
                 do {
-                    response = try await apiClient.submitOfflineOperations(
-                        workoutId: batch.workoutId,
-                        operations: batch.operations,
-                        scope: batch.scope,
-                        preparedPackage: rawServerPackage(for: snapshot),
-                        expectedRevision: snapshot.attempt.serverRevision ?? 0
-                    )
+                    response = try await submitBatch(batch, snapshot: snapshot, package: package)
                     try await store.endReplay(leaseId: batch.leaseId)
+                } catch StartRecoveryError.planChanged {
+                    try? await store.recordStartPackageConflict(batch)
+                    try? await store.endReplay(leaseId: batch.leaseId)
+                    return .stopped
                 } catch {
                     try? await store.endReplay(leaseId: batch.leaseId)
                     await recordTransportFailure(error, batch: batch)
@@ -127,6 +129,91 @@ extension PhoneOfflineWorkoutCoordinator {
             }
         }
         return .stopped
+    }
+
+    private enum StartRecoveryError: Error {
+        case planChanged
+    }
+
+    private func submitBatch(
+        _ batch: OfflineWorkoutReplayBatch,
+        snapshot: OfflineWorkoutAttemptSnapshot,
+        package: ServerOfflineWorkoutPackage?
+    ) async throws -> OfflineWorkoutOperationsResponse {
+        var prepared = package
+        if package == nil, let start = batch.operations.first, start.kind == .start {
+            if let response = try await recoveredReceipt(for: start, scope: batch.scope) {
+                return response
+            }
+            prepared = try await recoverStartPackage(snapshot, scope: batch.scope)
+        }
+        guard await store.currentScope() == batch.scope else { throw OfflineWorkoutStoreError.scopeMismatch }
+        let response: OfflineWorkoutOperationsResponse
+        do {
+            response = try await apiClient.submitOfflineOperations(
+                workoutId: batch.workoutId,
+                operations: batch.operations,
+                scope: batch.scope,
+                preparedPackage: prepared,
+                expectedRevision: snapshot.attempt.serverRevision ?? 0
+            )
+        } catch let error as APIError where package == nil && prepared != nil && error.isValidationError {
+            // The server checks the original package ID against all fields,
+            // including metadata absent from the Watch's copy.
+            throw StartRecoveryError.planChanged
+        }
+        if package == nil, let prepared, response.results.first?.receipt?.status == .accepted {
+            try preparedPackageStore.save(prepared, scope: batch.scope)
+        }
+        return response
+    }
+
+    private func recoveredReceipt(
+        for start: OfflineWorkoutOperation,
+        scope: OfflineWorkoutScope
+    ) async throws -> OfflineWorkoutOperationsResponse? {
+        let receipt: OfflineWorkoutReceipt
+        do {
+            receipt = try await apiClient.getOfflineOperation(
+                workoutId: start.workoutId, operationId: start.operationId, scope: scope
+            )
+        } catch let error as APIError where error.isNotFoundError {
+            return nil
+        }
+        guard receipt.operationId == start.operationId, receipt.workoutId == start.workoutId,
+              receipt.attemptId == start.attemptId, receipt.status == .accepted,
+              let revision = receipt.serverRevision else {
+            throw OfflineWorkoutAPIError.invalidReceiptResponse
+        }
+        return OfflineWorkoutOperationsResponse(
+            workoutId: start.workoutId, attemptId: start.attemptId, serverRevision: revision,
+            results: [.init(
+                operationId: start.operationId, status: .replayed, receipt: receipt,
+                errorCode: nil, errorMessage: nil
+            )]
+        )
+    }
+
+    private func recoverStartPackage(
+        _ snapshot: OfflineWorkoutAttemptSnapshot,
+        scope: OfflineWorkoutScope
+    ) async throws -> ServerOfflineWorkoutPackage {
+        let attempt = snapshot.attempt
+        guard let cached = packagesByPackageId[attempt.packageId],
+              cached.package.sourceScope == scope, cached.contentDigest == attempt.packageHash,
+              cached.package.workoutId == attempt.workoutId else { throw StartRecoveryError.planChanged }
+        let fresh: PreparedOfflineWorkout
+        do {
+            fresh = try await apiClient.prepareOfflineWorkout(
+                id: attempt.workoutId, timeZone: cached.package.scheduledTimeZone, scope: scope
+            )
+        } catch let error as APIError where error.code == .conflict || error.isNotFoundError {
+            throw StartRecoveryError.planChanged
+        }
+        guard let restored = try ServerOfflineWorkoutMapper.restore(fresh.serverPackage, for: cached.package) else {
+            throw StartRecoveryError.planChanged
+        }
+        return restored
     }
 
     private func applyOperationResponse(

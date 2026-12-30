@@ -441,23 +441,32 @@ export async function addHRVEntries(
   return written;
 }
 
+function queryMetricHistory(
+  userId: string,
+  collection: 'hrvHistory' | 'rhrHistory' | 'sleepHistory',
+  days: number | 'latest'
+): Promise<FirebaseFirestore.QuerySnapshot> {
+  const userDoc = getUserDoc(userId);
+  const cutoffDate = new Date();
+  // Latest still excludes stale readings. An explicit ?days=1 returns all matches.
+  cutoffDate.setDate(cutoffDate.getDate() - (days === 'latest' ? 1 : days));
+  const cutoffStr = cutoffDate.toISOString().split('T')[0];
+
+  const query = userDoc
+    .collection(collection)
+    .where('date', '>=', cutoffStr)
+    .orderBy('date', 'desc');
+  return (days === 'latest' ? query.limit(1) : query).get();
+}
+
 /**
  * Get HRV history for a user.
  */
 export async function getHRVHistory(
   userId: string,
-  days: number
+  days: number | 'latest'
 ): Promise<HRVEntry[]> {
-  const userDoc = getUserDoc(userId);
-  const cutoffDate = new Date();
-  cutoffDate.setDate(cutoffDate.getDate() - days);
-  const cutoffStr = cutoffDate.toISOString().split('T')[0];
-
-  const snapshot = await userDoc
-    .collection('hrvHistory')
-    .where('date', '>=', cutoffStr)
-    .orderBy('date', 'desc')
-    .get();
+  const snapshot = await queryMetricHistory(userId, 'hrvHistory', days);
 
   return snapshot.docs.map((doc) => {
     const data = doc.data();
@@ -524,18 +533,9 @@ export async function addRHREntries(
  */
 export async function getRHRHistory(
   userId: string,
-  days: number
+  days: number | 'latest'
 ): Promise<RHREntry[]> {
-  const userDoc = getUserDoc(userId);
-  const cutoffDate = new Date();
-  cutoffDate.setDate(cutoffDate.getDate() - days);
-  const cutoffStr = cutoffDate.toISOString().split('T')[0];
-
-  const snapshot = await userDoc
-    .collection('rhrHistory')
-    .where('date', '>=', cutoffStr)
-    .orderBy('date', 'desc')
-    .get();
+  const snapshot = await queryMetricHistory(userId, 'rhrHistory', days);
 
   return snapshot.docs.map((doc) => {
     const data = doc.data();
@@ -615,18 +615,9 @@ export async function addSleepEntries(
  */
 export async function getSleepHistory(
   userId: string,
-  days: number
+  days: number | 'latest'
 ): Promise<SleepEntry[]> {
-  const userDoc = getUserDoc(userId);
-  const cutoffDate = new Date();
-  cutoffDate.setDate(cutoffDate.getDate() - days);
-  const cutoffStr = cutoffDate.toISOString().split('T')[0];
-
-  const snapshot = await userDoc
-    .collection('sleepHistory')
-    .where('date', '>=', cutoffStr)
-    .orderBy('date', 'desc')
-    .get();
+  const snapshot = await queryMetricHistory(userId, 'sleepHistory', days);
 
   return snapshot.docs.map((doc) => {
     const data = doc.data();

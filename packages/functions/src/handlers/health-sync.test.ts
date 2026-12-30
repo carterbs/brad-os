@@ -692,7 +692,7 @@ describe('Health Sync Handler', () => {
       mockRecoveryService.getHRVHistory.mockResolvedValue([entry]);
 
       await request(healthSyncApp).get('/hrv?days=abc');
-      expect(mockRecoveryService.getHRVHistory).toHaveBeenCalledWith('default-user', 1);
+      expect(mockRecoveryService.getHRVHistory).toHaveBeenCalledWith('default-user', 'latest');
     });
   });
 
@@ -791,7 +791,7 @@ describe('Health Sync Handler', () => {
       mockRecoveryService.getRHRHistory.mockResolvedValue([entry]);
 
       await request(healthSyncApp).get('/rhr?days=abc');
-      expect(mockRecoveryService.getRHRHistory).toHaveBeenCalledWith('default-user', 1);
+      expect(mockRecoveryService.getRHRHistory).toHaveBeenCalledWith('default-user', 'latest');
     });
   });
 
@@ -914,7 +914,7 @@ describe('Health Sync Handler', () => {
       mockRecoveryService.getSleepHistory.mockResolvedValue([entry]);
 
       await request(healthSyncApp).get('/sleep?days=abc');
-      expect(mockRecoveryService.getSleepHistory).toHaveBeenCalledWith('default-user', 1);
+      expect(mockRecoveryService.getSleepHistory).toHaveBeenCalledWith('default-user', 'latest');
     });
   });
 

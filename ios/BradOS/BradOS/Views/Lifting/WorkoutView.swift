@@ -107,9 +107,7 @@ struct WorkoutView: View {
 
     @State var selectedCompletedSet: WorkoutSet?
 
-    // Most recent completed set by exercise ID, loaded independently of logging
-    @State var lastSetByExerciseID: [String: HistorySet] = [:]
-    @State var previousSessionStateByExerciseID: [String: PreviousSessionReferenceState] = [:]
+    @StateObject private var history = WorkoutHistoryReferences()
 
     // Full-screen timer overlay
     @State var showingTimerOverlay = false
@@ -290,27 +288,27 @@ struct WorkoutView: View {
             restTimer.reconcile(forWorkoutId: workoutId)
             await loadWorkout()
         }
-        .task(id: workout?.id) {
-            guard let exercises = workout?.exercises else {
-                lastSetByExerciseID = [:]
-                previousSessionStateByExerciseID = [:]
-                return
-            }
-
-            lastSetByExerciseID = [:]
-            previousSessionStateByExerciseID = [:]
-            applyCachedEquipmentSetups(for: exercises)
-            await refreshEquipmentSetupsFromAPI(for: exercises)
-            await loadLastSetReferences(for: exercises)
-            await loadPreviousSessionReferences(for: exercises, currentWorkoutID: workoutId)
+        .task(id: historyRequest) {
+            await loadWorkoutReferences()
         }
         .refreshable {
+            let previous = historyRequest
             await loadWorkout()
-            if let exercises = workout?.exercises {
-                await loadPreviousSessionReferences(for: exercises, currentWorkoutID: workoutId)
-                await loadEquipmentSetups(for: exercises)
-            }
+            // Changed exercises already trigger the task above.
+            if historyRequest == previous { await loadWorkoutReferences() }
         }
+    }
+
+    private var historyRequest: WorkoutHistoryRequest? {
+        guard workout?.id == workoutId, let exercises = workout?.exercises else { return nil }
+        return WorkoutHistoryRequest(workoutID: workoutId, exerciseIDs: exercises.map(\.exerciseId))
+    }
+
+    private func loadWorkoutReferences() async {
+        guard let request = historyRequest, let exercises = workout?.exercises else { return }
+        async let comparisons: Void = history.load(request, fetch: apiClient.getPreviousExerciseSessions)
+        await loadEquipmentSetups(for: exercises)
+        await comparisons
     }
 
     var body: some View {
@@ -535,9 +533,8 @@ extension WorkoutView {
             ForEach(exercises) { exercise in
                 ExerciseCard(
                     exercise: exercise,
-                    lastSet: lastSetByExerciseID[exercise.exerciseId],
                     currentWorkoutID: workoutId,
-                    previousSessionState: previousSessionStateByExerciseID[exercise.exerciseId] ?? PreviousSessionReferenceState(),
+                    previousSessionState: history.state(for: exercise.exerciseId, in: workoutId),
                     equipmentSetup: equipmentSetupPresentation(for: exercise.exerciseId, status: workoutStatus),
                     isEditable: workoutStatus == .inProgress,
                     isCompletedWorkout: workoutStatus == .completed,
@@ -566,9 +563,10 @@ extension WorkoutView {
                     },
                     onRetryPreviousSession: {
                         Task {
-                            await loadPreviousSessionReference(
-                                for: exercise.exerciseId,
-                                excludingWorkoutID: workoutId
+                            await history.retry(
+                                exerciseID: exercise.exerciseId,
+                                workoutID: workoutId,
+                                fetch: apiClient.getPreviousExerciseSession
                             )
                         }
                     },

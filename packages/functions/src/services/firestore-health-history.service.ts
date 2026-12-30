@@ -11,6 +11,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { GrpcStatus } from 'firebase-admin/firestore';
 import type {
   DocumentReference,
   Firestore,
@@ -155,8 +156,11 @@ function toStatus(
 export async function getHealthHistoryStatus(
   uid: string
 ): Promise<HealthSyncStatusResponse> {
-  const snapshot = await getStateDoc(uid).get();
-  return toStatus(snapshot.exists ? readState(snapshot.data()) : null);
+  // Keep request receipts and writer metadata out of read-only status polls.
+  const [snapshot] = await getDb().getAll(getStateDoc(uid), {
+    fieldMask: ['generation', 'reportingTimeZone', 'enabled', 'deletionPending', 'disconnectedAt', 'groups'],
+  });
+  return toStatus(readState(snapshot?.data()));
 }
 
 export async function enrollHealthHistory(
@@ -513,10 +517,10 @@ async function listByDate(
     .get();
   const docs = snapshot.docs.slice(0, limit);
   const hasMore = snapshot.docs.length > limit;
-  const items = docs.map((doc) => ({
-    ...stripInternalFields(doc.data()),
-    date: readString(doc.data(), 'date') ?? doc.id,
-  }));
+  const items = docs.map((doc) => {
+    const data = doc.data();
+    return { ...stripInternalFields(data), date: readString(data, 'date') ?? doc.id };
+  });
   return {
     items,
     nextCursor: hasMore ? docs.at(-1)?.id ?? null : null,
@@ -769,14 +773,56 @@ async function readDeletionState(
   return snapshot.exists ? readState(snapshot.data()) : null;
 }
 
+type PageRead = Promise<FirebaseFirestore.QuerySnapshot | { error: unknown }>;
+
+interface DeletionPage {
+  deleted: number;
+  fenced: boolean;
+  next?: PageRead;
+}
+
+async function readNextDeletionPage(
+  query: Query,
+  after: FirebaseFirestore.QueryDocumentSnapshot
+): PageRead {
+  try {
+    return await query.startAfter(after).get();
+  } catch (error) {
+    // Defer the error to the next page. This commit may fail or lose its lease.
+    return { error };
+  }
+}
+
+function sameDeletionPage(
+  current: FirebaseFirestore.QuerySnapshot,
+  previous: FirebaseFirestore.QuerySnapshot
+): boolean {
+  return current.docs.length === previous.docs.length && current.docs.every((doc, index) => {
+    const old = previous.docs[index];
+    return old !== undefined && doc.id === old.id && doc.updateTime.isEqual(old.updateTime);
+  });
+}
+
 async function deleteCollectionPage(
   collectionRef: FirebaseFirestore.CollectionReference,
   stateRef: DocumentReference,
-  lease: DeletionLease
-): Promise<{ deleted: number; empty: boolean; fenced: boolean }> {
+  lease: DeletionLease,
+  pending?: PageRead
+): Promise<DeletionPage> {
   const db = getDb();
   const pageSize = 400;
-  return db.runTransaction(async (transaction) => {
+  // A stalled prefetch must not keep the transaction's deletion-state lock.
+  // Inspect its result only after the transaction confirms the current lease.
+  let prepared = await pending;
+  let guardedPage: FirebaseFirestore.QuerySnapshot | undefined;
+  const remove = async (
+    transaction: Transaction,
+    failed?: { snapshot: FirebaseFirestore.QuerySnapshot; error: unknown }
+  ): Promise<DeletionPage> => {
+    // A retried transaction must read a fresh page, including after an ambiguous commit.
+    const candidate = prepared;
+    prepared = undefined;
+    guardedPage = undefined;
     const state = await readDeletionState(transaction, stateRef);
     if (
       state === null ||
@@ -784,17 +830,43 @@ async function deleteCollectionPage(
       state.deletionToken !== lease.token ||
       state.generation !== lease.generation
     ) {
-      return { deleted: 0, empty: false, fenced: false };
+      return { deleted: 0, fenced: false };
     }
-    const snapshot = await transaction.get(collectionRef.limit(pageSize));
-    if (snapshot.empty) {
-      return { deleted: 0, empty: true, fenced: true };
-    }
+    const page = collectionRef.limit(pageSize).select();
+    if (candidate && 'error' in candidate) throw candidate.error;
+    // A short cursor page cannot prove the collection is exhausted. Check from
+    // the beginning under this lease to catch inserts behind the cursor.
+    const fullPage = candidate?.docs.length === pageSize ? candidate : undefined;
+    const snapshot = fullPage ?? await transaction.get(page);
+    // Unchanged versions mean the failure was unrelated to our preconditions.
+    if (failed && sameDeletionPage(snapshot, failed.snapshot)) throw failed.error;
     for (const doc of snapshot.docs) {
-      transaction.delete(doc.ref);
+      if (fullPage) transaction.delete(doc.ref, { lastUpdateTime: doc.updateTime });
+      else transaction.delete(doc.ref);
     }
-    return { deleted: snapshot.docs.length, empty: false, fenced: true };
-  });
+    guardedPage = fullPage;
+    // Enrollment and uploads cannot write under this lease. Overlap only the next
+    // reference read with commit. Its deletes still require a fresh lease check.
+    const last = snapshot.docs[pageSize - 1];
+    return {
+      deleted: snapshot.docs.length,
+      next: last ? readNextDeletionPage(page, last) : undefined,
+      fenced: true,
+    };
+  };
+  try {
+    return await db.runTransaction(remove);
+  } catch (error) {
+    const snapshot = guardedPage;
+    if (
+      snapshot && typeof error === 'object' && error !== null && 'code' in error &&
+      (error.code === GrpcStatus.FAILED_PRECONDITION || error.code === GrpcStatus.NOT_FOUND)
+    ) {
+      // The precondition rejected the whole page. Recheck the fence and query in-transaction.
+      return db.runTransaction((transaction) => remove(transaction, { snapshot, error }));
+    }
+    throw error;
+  }
 }
 
 async function finalizeDeletion(
@@ -845,16 +917,17 @@ export async function deleteHealthHistoryData(
       OVERNIGHT_VITALS_COLLECTION,
     ]) {
       const collectionRef = userDoc.collection(collection);
-      for (;;) {
-        const page = await deleteCollectionPage(collectionRef, stateRef, lease);
+      let pending: PageRead | undefined;
+      do {
+        const page = await deleteCollectionPage(collectionRef, stateRef, lease, pending);
         if (!page.fenced) {
           complete = false;
           info(`${TAG} deletion fence lost`, { deleted });
           break outer;
         }
         deleted += page.deleted;
-        if (page.empty) break;
-      }
+        pending = page.next;
+      } while (pending);
     }
   } catch {
     complete = false;
@@ -902,12 +975,14 @@ export async function getLegacyActivitiesForRange(
       .where('scheduled_date', '>=', startDate)
       .where('scheduled_date', '<=', endDate)
       .limit(500)
+      .select('status', 'scheduled_date', 'completed_at', 'plan_day_snapshot.name')
       .get(),
     userDoc
       .collection('cyclingActivities')
       .where('date', '>=', startDate)
       .where('date', '<=', `${endDate}\uffff`)
       .limit(500)
+      .select('date', 'durationMinutes', 'distanceMeters', 'sourceIdentities', 'name', 'type', 'stravaId')
       .get(),
   ]);
 

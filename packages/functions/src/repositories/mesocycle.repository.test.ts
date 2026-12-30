@@ -138,6 +138,29 @@ describe('MesocycleRepository', () => {
     });
   });
 
+  it('filters cancelled cycles in Firestore and keeps the original ordering and validation', async () => {
+    const repository = new MesocycleRepository(mockDb as Firestore);
+    const data = {
+      plan_id: 'plan-1',
+      status: 'cancelled',
+      start_date: '2026-01-15',
+      current_week: 1,
+      created_at: '2026-01-15T00:00:00Z',
+      updated_at: '2026-01-16T00:00:00Z',
+    };
+    const query = createMockQuery(createMockQuerySnapshot([
+      { id: 'cancelled', data },
+      { id: 'invalid', data: { ...data, start_date: null } },
+    ]));
+    (mockCollection.where as ReturnType<typeof vi.fn>).mockReturnValue(query);
+
+    expect(await repository.findByStatus('cancelled')).toEqual([
+      { ...data, id: 'cancelled', duration_weeks: 7 },
+    ]);
+    expect(mockCollection.where).toHaveBeenCalledWith('status', '==', 'cancelled');
+    expect(query.orderBy).toHaveBeenCalledWith('start_date', 'desc');
+  });
+
   describe('findActive', () => {
     it('should return active mesocycles ordered by start_date desc', async () => {
       const repository = new MesocycleRepository(mockDb as Firestore);

@@ -110,6 +110,49 @@ describe('PlanDayRepository', () => {
     });
   });
 
+  describe('findByIds', () => {
+    it('batches unique days and omits missing and invalid documents', async () => {
+      const day = { plan_id: 'plan-1', day_of_week: 2, name: 'Pull', sort_order: 1 };
+      const getAll = vi.fn().mockResolvedValue([
+        createMockDoc('valid', day),
+        createMockDoc('invalid', { ...day, day_of_week: 7 }),
+        createMockDoc('missing', null),
+      ]);
+      mockDb.getAll = getAll;
+      const repository = new PlanDayRepository(mockDb as Firestore);
+
+      const result = await repository.findByIds(['valid', 'invalid', 'valid', 'missing']);
+
+      expect(result).toEqual(new Map([['valid', { id: 'valid', ...day }]]));
+      expect(getAll).toHaveBeenCalledTimes(1);
+      expect(getAll).toHaveBeenCalledWith(mockDocRef, mockDocRef, mockDocRef);
+      expect(mockCollection.doc).toHaveBeenCalledTimes(3);
+    });
+
+    it('keeps relative paths distinct even when their document IDs match', async () => {
+      const day = { plan_id: 'plan-1', day_of_week: 2, name: 'Pull', sort_order: 1 };
+      mockDb.getAll = vi.fn().mockResolvedValue([
+        createMockDoc('day', day),
+        createMockDoc('day', { ...day, name: 'Nested' }),
+        createMockDoc('day', day),
+      ]);
+      const repository = new PlanDayRepository(mockDb as Firestore);
+
+      const result = await repository.findByIds(['day', 'a/child/day', '/day/']);
+
+      expect(result.get('day')?.name).toBe('Pull');
+      expect(result.get('a/child/day')).toEqual({ id: 'day', ...day, name: 'Nested' });
+      expect(result.get('/day/')).toEqual({ id: 'day', ...day });
+    });
+
+    it('skips empty batches', async () => {
+      mockDb.getAll = vi.fn();
+      const repository = new PlanDayRepository(mockDb as Firestore);
+      expect(await repository.findByIds([])).toEqual(new Map());
+      expect(mockDb.getAll).not.toHaveBeenCalled();
+    });
+  });
+
   describe('findByPlanId', () => {
     it('should return plan days for plan ordered by sort_order', async () => {
       const repository = new PlanDayRepository(mockDb as Firestore);

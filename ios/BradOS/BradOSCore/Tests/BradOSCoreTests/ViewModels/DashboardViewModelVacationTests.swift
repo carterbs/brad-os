@@ -45,6 +45,47 @@ struct DashboardViewModelVacationTests {
         )
     }
 
+    @Test("Today consumes the verified app policy and publishes one revision per settled section")
+    func dashboardPublishesSettledSections() async throws {
+        let today = try iso("2027-01-19T15:00:00Z")
+        let mock = MockAPIClient()
+        mock.mockVacationSnapshot = snapshot(windows: [])
+        let policy = VacationViewModel(apiClient: mock, now: { today })
+        await policy.load()
+        let cache = VacationRecordingMealPlanCacheService()
+        let vm = DashboardViewModel(
+            apiClient: mock, cacheService: cache, userDefaults: MockUserDefaults(),
+            calendar: try calendar("America/New_York"), todayDate: today
+        )
+        #expect(!vm.hasLoadedDashboard)
+        #expect(vm.scheduleGeneration == 0 && vm.mealsGeneration == 0)
+        await vm.loadDashboard(date: today, vacation: policy)
+        #expect(mock.capturedVacationSnapshotRequestCount == 1)
+        #expect(vm.vacationSnapshot == policy.snapshot)
+        #expect(vm.hasLoadedDashboard)
+        #expect(vm.scheduleGeneration == 1 && vm.mealsGeneration == 1)
+        let plan = MealPlanSession(
+            id: "fresh", plan: [MealPlanEntry(dayIndex: 1, mealType: .lunch, mealId: "lunch", mealName: "Lunch")],
+            mealsSnapshot: [], history: [], isFinalized: true, createdAt: today, updatedAt: today
+        )
+        cache.cache(plan, verifiedAt: today, weekStartDate: "2027-01-18")
+        vm.restoreCurrentMealsIfChanged(at: today)
+        vm.restoreCurrentMealsIfChanged(at: today)
+        #expect(vm.todayMeals.map(\.mealId) == ["lunch"])
+        #expect(vm.mealsGeneration == 2)
+        cache.invalidate()
+        vm.restoreCurrentMealsIfChanged(at: today)
+        vm.restoreCurrentMealsIfChanged(at: today)
+        #expect(vm.cachedMealPlanSnapshot == nil)
+        #expect(vm.todayMeals.isEmpty)
+        #expect(vm.mealsGeneration == 3)
+        await vm.refreshIntervalsPlan()
+        #expect(vm.scheduleGeneration == 2)
+        vm.resetForScopeChange()
+        #expect(!vm.hasLoadedDashboard)
+        #expect(vm.scheduleGeneration == 0 && vm.mealsGeneration == 0)
+    }
+
     @Test("paused pending lifts and rides are excluded from Next but retained for explicit review")
     func pausedPlansExcludedFromNext() async throws {
         let newYork = try calendar("America/New_York")

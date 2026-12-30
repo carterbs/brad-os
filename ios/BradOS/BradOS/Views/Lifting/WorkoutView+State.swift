@@ -402,54 +402,77 @@ extension WorkoutView {
 
 // MARK: - Workout History References
 
-extension WorkoutView {
-    func loadPreviousSessionReferences(
-        for exercises: [WorkoutExercise],
-        currentWorkoutID: String
-    ) async {
-        for exerciseID in Set(exercises.map(\.exerciseId)) {
-            guard !Task.isCancelled else { return }
-            await loadPreviousSessionReference(
-                for: exerciseID,
-                excludingWorkoutID: currentWorkoutID
-            )
-        }
+struct WorkoutHistoryRequest: Equatable {
+    let workoutID: String
+    let exerciseIDs: [String]
+
+    init(workoutID: String, exerciseIDs: [String]) {
+        self.workoutID = workoutID
+        self.exerciseIDs = Set(exerciseIDs).sorted()
+    }
+}
+
+@MainActor
+final class WorkoutHistoryReferences: ObservableObject {
+    @Published private var states: [String: PreviousSessionReferenceState] = [:]
+    private var workoutID: String?
+    private var readTokens: [String: UUID] = [:]
+
+    func state(for exerciseID: String, in workoutID: String) -> PreviousSessionReferenceState {
+        guard self.workoutID == workoutID else { return PreviousSessionReferenceState() }
+        return states[exerciseID] ?? PreviousSessionReferenceState()
     }
 
-    func loadPreviousSessionReference(
-        for exerciseID: String,
-        excludingWorkoutID: String
+    func load(
+        _ request: WorkoutHistoryRequest,
+        fetch: ([String], String) async throws -> [PreviousExerciseSessionResult]
     ) async {
-        var state = previousSessionStateByExerciseID[exerciseID] ?? PreviousSessionReferenceState()
-        state.beginLoading()
-        previousSessionStateByExerciseID[exerciseID] = state
-
-        do {
-            let session = try await apiClient.getPreviousExerciseSession(
-                id: exerciseID,
-                excludingWorkoutId: excludingWorkoutID
-            )
-            guard !Task.isCancelled else { return }
-            state.receive(session, for: exerciseID, excluding: excludingWorkoutID)
-        } catch {
-            guard !Task.isCancelled else { return }
-            state.markUnavailable()
+        guard !Task.isCancelled else { return }
+        if workoutID != request.workoutID {
+            workoutID = request.workoutID
+            if !states.isEmpty { states = [:] }
         }
+        // A newer batch replaces every read. An individual retry supersedes only its own row.
+        let token = UUID()
+        readTokens = Dictionary(uniqueKeysWithValues: request.exerciseIDs.map { ($0, token) })
+        guard !request.exerciseIDs.isEmpty else { return }
+        let results = (try? await fetch(request.exerciseIDs, request.workoutID)) ?? []
+        guard !Task.isCancelled, workoutID == request.workoutID else { return }
 
-        previousSessionStateByExerciseID[exerciseID] = state
-    }
-
-    func loadLastSetReferences(for exercises: [WorkoutExercise]) async {
-        for exerciseID in Set(exercises.map(\.exerciseId)) {
-            do {
-                let history = try await apiClient.getExerciseHistory(id: exerciseID)
-                guard !Task.isCancelled else { return }
-                if let lastSet = history.mostRecentSet {
-                    lastSetByExerciseID[exerciseID] = lastSet
-                }
-            } catch {
-                // History is a read-only reference; keep it absent when unavailable.
+        let grouped = Dictionary(grouping: results, by: \.exerciseId)
+        var next = states
+        for exerciseID in request.exerciseIDs where readTokens[exerciseID] == token {
+            var reference = next[exerciseID] ?? PreviousSessionReferenceState()
+            if let entries = grouped[exerciseID], entries.count == 1, let result = entries.first {
+                reference.receive(result.session, for: exerciseID, excluding: request.workoutID)
+            } else {
+                // Omitted results (including a partial failure on an older API) do not mean no history.
+                reference.markUnavailable()
             }
+            next[exerciseID] = reference
         }
+        if next != states { states = next }
+    }
+
+    func retry(
+        exerciseID: String,
+        workoutID: String,
+        fetch: (String, String) async throws -> PreviousExerciseSession?
+    ) async {
+        guard !Task.isCancelled, self.workoutID == workoutID, readTokens[exerciseID] != nil else { return }
+        let token = UUID()
+        readTokens[exerciseID] = token
+        let saved = states[exerciseID]
+        var reference = saved ?? PreviousSessionReferenceState()
+        reference.beginLoading()
+        states[exerciseID] = reference
+        do {
+            let session = try await fetch(exerciseID, workoutID)
+            reference.receive(session, for: exerciseID, excluding: workoutID)
+        } catch {
+            reference.markUnavailable()
+        }
+        guard readTokens[exerciseID] == token else { return }
+        states[exerciseID] = Task.isCancelled ? saved : reference
     }
 }
