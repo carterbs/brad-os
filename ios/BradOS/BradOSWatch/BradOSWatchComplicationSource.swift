@@ -2,40 +2,74 @@ import Foundation
 
 struct BradOSWatchComplicationSource: WatchComplicationTimelineSource {
     private let store: (any WatchPresentationStoring)?
+    private let stepsReader: WatchHealthKitStepsReader
 
-    init(store: (any WatchPresentationStoring)? = nil) {
+    init(
+        store: (any WatchPresentationStoring)? = nil,
+        stepsReader: WatchHealthKitStepsReader = WatchHealthKitStepsReader()
+    ) {
         if let store {
             self.store = store
         } else {
             self.store = WatchAppGroupPresentationStore()
         }
+        self.stepsReader = stepsReader
     }
 
-    func timeline(at now: Date, calendar: Calendar, locale: Locale) -> WatchComplicationTimeline {
+    func timeline(
+        at now: Date,
+        calendar: Calendar,
+        locale: Locale,
+        includeSteps: Bool = true
+    ) async -> WatchComplicationTimeline {
         let snapshot = store?.read().snapshot
         let initial = resolve(snapshot: snapshot, at: now, calendar: calendar, locale: locale)
-        var entries = [
-            WatchComplicationEntry(
-                date: now,
-                content: WatchComplicationContentMapper.make(from: initial, at: now)
+        // A live workout should never wait on a HealthKit query to show a rest deadline.
+        let showsSteps = includeSteps && !initial.isActiveState && !initial.isPrivacyRedacted
+        let reading = showsSteps ? await stepsReader.read(at: now, calendar: calendar) : .unavailable
+        var dates = Set(initial.timelineDates.filter { $0 > now })
+        if showsSteps {
+            dates.formUnion(stepBoundaryDates(now: now, calendar: calendar))
+        }
+        var refresh = dates.min()
+        if showsSteps {
+            let next = now.addingTimeInterval(WatchStepsComplicationPolicy.refreshInterval)
+            refresh = min(refresh ?? next, next)
+        }
+        dates.insert(now)
+        let entries = dates.sorted().map { date in
+            let presentation = date == now
+                ? initial
+                : resolve(snapshot: snapshot, at: date, calendar: calendar, locale: locale)
+            let idle = !presentation.isActiveState && !presentation.isPrivacyRedacted
+            return WatchComplicationEntry(
+                date: date,
+                content: WatchComplicationContentMapper.make(from: presentation, at: date),
+                stepsContent: includeSteps && idle ? WatchStepsComplicationContentFactory.make(
+                    reading: calendar.isDate(date, inSameDayAs: now) ? reading : .unavailable,
+                    glance: snapshot?.dailyGlance,
+                    date: date,
+                    calendar: calendar,
+                    locale: locale
+                ) : nil
             )
-        ]
-        var previous = initial
-        var refreshDate: Date?
-        for date in initial.timelineDates where date > now {
-            let presentation = resolve(snapshot: snapshot, at: date, calendar: calendar, locale: locale)
-            if refreshDate == nil { refreshDate = date }
-            if presentation != previous {
-                entries.append(
-                    WatchComplicationEntry(
-                        date: date,
-                        content: WatchComplicationContentMapper.make(from: presentation, at: date)
-                    )
-                )
-                previous = presentation
+        }
+        return WatchComplicationTimeline(entries: entries, refreshDate: refresh)
+    }
+
+    private func stepBoundaryDates(now: Date, calendar: Calendar) -> [Date] {
+        var dates: [Date] = []
+        for hour in [12, 18] {
+            if let boundary = calendar.date(bySettingHour: hour, minute: 0, second: 0, of: now),
+               boundary > now,
+               calendar.isDate(boundary, inSameDayAs: now) {
+                dates.append(boundary)
             }
         }
-        return WatchComplicationTimeline(entries: entries, refreshDate: refreshDate)
+        if let midnight = WatchLocalDate.nextMidnight(after: now, calendar: calendar) {
+            dates.append(midnight)
+        }
+        return dates
     }
 
     private func resolve(

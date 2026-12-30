@@ -51,6 +51,7 @@ Feature-level architecture docs describing data flow, file locations, and key ty
 | Profile | [profile.md](architecture/profile.md) |
 | Stretching | [stretching.md](architecture/stretching.md) |
 | Today | [today.md](architecture/today.md) |
+| Watch Complication | [watch-complication.md](architecture/watch-complication.md) |
 
 ## Other
 

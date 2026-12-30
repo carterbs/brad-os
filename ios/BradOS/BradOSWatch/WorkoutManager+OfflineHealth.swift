@@ -44,7 +44,7 @@ extension WorkoutManager: WatchHealthEffectExecuting {
         do {
             try await healthStore.requestAuthorization(
                 toShare: [HKObjectType.workoutType(), HKQuantityType(.activeEnergyBurned)],
-                read: [HKQuantityType(.heartRate), HKQuantityType(.activeEnergyBurned)]
+                read: [HKQuantityType(.heartRate), HKQuantityType(.activeEnergyBurned), HKQuantityType(.stepCount)]
             )
         } catch {
             return authorizationStatus()

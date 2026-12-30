@@ -98,6 +98,7 @@ public struct WorkoutApplicationContext: Codable, Equatable, Sendable {
     public private(set) var watchScheduleSnapshot: WatchScheduleSnapshot?
     public private(set) var watchActiveSnapshot: WatchActiveSnapshot?
     public private(set) var watchPresentationIsCleared: Bool
+    public private(set) var watchDailyGlanceSnapshot: WatchDailyGlanceSnapshot?
 
     private enum CodingKeys: String, CodingKey {
         case restTimerSnapshot
@@ -106,6 +107,7 @@ public struct WorkoutApplicationContext: Codable, Equatable, Sendable {
         case watchScheduleSnapshot
         case watchActiveSnapshot
         case watchPresentationIsCleared
+        case watchDailyGlanceSnapshot
     }
 
     public init(
@@ -114,7 +116,8 @@ public struct WorkoutApplicationContext: Codable, Equatable, Sendable {
         watchPresentationScopeToken: String? = nil,
         watchScheduleSnapshot: WatchScheduleSnapshot? = nil,
         watchActiveSnapshot: WatchActiveSnapshot? = nil,
-        watchPresentationIsCleared: Bool = false
+        watchPresentationIsCleared: Bool = false,
+        watchDailyGlanceSnapshot: WatchDailyGlanceSnapshot? = nil
     ) {
         self.restTimerSnapshot = restTimerSnapshot
         self.workoutElapsedState = workoutElapsedState
@@ -122,6 +125,7 @@ public struct WorkoutApplicationContext: Codable, Equatable, Sendable {
         self.watchScheduleSnapshot = watchScheduleSnapshot
         self.watchActiveSnapshot = watchActiveSnapshot
         self.watchPresentationIsCleared = watchPresentationIsCleared
+        self.watchDailyGlanceSnapshot = watchDailyGlanceSnapshot
     }
 
     public init(from decoder: Decoder) throws {
@@ -150,6 +154,10 @@ public struct WorkoutApplicationContext: Codable, Equatable, Sendable {
             Bool.self,
             forKey: .watchPresentationIsCleared
         )) ?? false
+        self.watchDailyGlanceSnapshot = try? values.decodeIfPresent(
+            WatchDailyGlanceSnapshot.self,
+            forKey: .watchDailyGlanceSnapshot
+        )
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -159,6 +167,7 @@ public struct WorkoutApplicationContext: Codable, Equatable, Sendable {
         try values.encodeIfPresent(watchPresentationScopeToken, forKey: .watchPresentationScopeToken)
         try values.encodeIfPresent(watchScheduleSnapshot, forKey: .watchScheduleSnapshot)
         try values.encodeIfPresent(watchActiveSnapshot, forKey: .watchActiveSnapshot)
+        try values.encodeIfPresent(watchDailyGlanceSnapshot, forKey: .watchDailyGlanceSnapshot)
         if watchPresentationIsCleared {
             try values.encode(true, forKey: .watchPresentationIsCleared)
         }
@@ -185,6 +194,7 @@ public struct WorkoutApplicationContext: Codable, Equatable, Sendable {
         updated.watchPresentationScopeToken = scopeToken
         updated.watchScheduleSnapshot = nil
         updated.watchActiveSnapshot = nil
+        updated.watchDailyGlanceSnapshot = nil
         if previous != nil || scopeToken == nil {
             updated.watchPresentationIsCleared = true
         }
@@ -197,6 +207,7 @@ public struct WorkoutApplicationContext: Codable, Equatable, Sendable {
            let currentScope = watchPresentationScopeToken,
            currentScope != incoming.scopeToken {
             updated.watchActiveSnapshot = nil
+            updated.watchDailyGlanceSnapshot = nil
         }
         updated.watchScheduleSnapshot = incoming.map {
             WatchScheduleReducer.apply($0, to: watchScheduleSnapshot)
@@ -214,6 +225,7 @@ public struct WorkoutApplicationContext: Codable, Equatable, Sendable {
            let currentScope = watchPresentationScopeToken,
            currentScope != incoming.scopeToken {
             updated.watchScheduleSnapshot = nil
+            updated.watchDailyGlanceSnapshot = nil
         }
         updated.watchActiveSnapshot = incoming.map {
             WatchActiveSnapshotReducer.apply($0, to: watchActiveSnapshot)
@@ -225,12 +237,19 @@ public struct WorkoutApplicationContext: Codable, Equatable, Sendable {
         return updated
     }
 
+    public func applying(watchDailyGlanceSnapshot incoming: WatchDailyGlanceSnapshot?) -> WorkoutApplicationContext {
+        var updated = self
+        updated.watchDailyGlanceSnapshot = incoming
+        return updated
+    }
+
     public func applyingWatchPresentationCleared(_ cleared: Bool = true) -> WorkoutApplicationContext {
         var updated = self
         updated.watchPresentationIsCleared = cleared
         if cleared {
             updated.watchScheduleSnapshot = nil
             updated.watchActiveSnapshot = nil
+            updated.watchDailyGlanceSnapshot = nil
         }
         return updated
     }
@@ -275,7 +294,10 @@ public extension WorkoutApplicationContext {
             rest: restTimerSnapshot.watchRestSnapshot,
             elapsed: workoutElapsedState?.watchElapsedSnapshot,
             schedule: watchScheduleSnapshot,
-            active: watchActiveSnapshot
+            active: watchActiveSnapshot,
+            dailyGlance: watchDailyGlanceSnapshot,
+            // A scoped phone context is authoritative. Partial Watch timer updates are independent.
+            clearsDailyGlance: watchPresentationScopeToken != nil && watchDailyGlanceSnapshot == nil
         )
     }
 }

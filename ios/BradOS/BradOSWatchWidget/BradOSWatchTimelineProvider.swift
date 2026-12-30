@@ -18,8 +18,16 @@ struct BradOSWatchTimelineProvider: TimelineProvider {
             completion(WatchComplicationEntry.placeholder(at: now))
             return
         }
-        let timeline = source.timeline(at: now, calendar: .autoupdatingCurrent, locale: .autoupdatingCurrent)
-        completion(timeline.entries.first ?? WatchComplicationEntry.placeholder(at: now))
+        let includeSteps = context.family == .accessoryRectangular
+        Task {
+            let timeline = await source.timeline(
+                at: now,
+                calendar: .autoupdatingCurrent,
+                locale: .autoupdatingCurrent,
+                includeSteps: includeSteps
+            )
+            completion(timeline.entries.first ?? WatchComplicationEntry.unavailable(at: now))
+        }
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<WatchComplicationEntry>) -> Void) {
@@ -28,12 +36,20 @@ struct BradOSWatchTimelineProvider: TimelineProvider {
             completion(Timeline(entries: [WatchComplicationEntry.placeholder(at: now)], policy: .never))
             return
         }
-        let timeline = source.timeline(at: now, calendar: .autoupdatingCurrent, locale: .autoupdatingCurrent)
-        let entries = timeline.entries.isEmpty
-            ? [WatchComplicationEntry.placeholder(at: now)]
-            : timeline.entries
-        let policy = reloadPolicy(after: now, refreshDate: timeline.refreshDate)
-        completion(Timeline(entries: entries, policy: policy))
+        let includeSteps = context.family == .accessoryRectangular
+        Task {
+            let timeline = await source.timeline(
+                at: now,
+                calendar: .autoupdatingCurrent,
+                locale: .autoupdatingCurrent,
+                includeSteps: includeSteps
+            )
+            let entries = timeline.entries.isEmpty
+                ? [WatchComplicationEntry.unavailable(at: now)]
+                : timeline.entries
+            let policy = reloadPolicy(after: now, refreshDate: timeline.refreshDate)
+            completion(Timeline(entries: entries, policy: policy))
+        }
     }
 
     private func reloadPolicy(after now: Date, refreshDate: Date?) -> TimelineReloadPolicy {

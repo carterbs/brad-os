@@ -11,8 +11,8 @@ struct BradOSWatchWidget: Widget {
                     Color.clear
                 }
         }
-        .configurationDisplayName("Next & Resume")
-        .description("Your next activity or active lifting session.")
+        .configurationDisplayName("Steps & Training")
+        .description("Daily steps and pace in the rectangle, upcoming training in the circle, and active workouts in both.")
         .supportedFamilies([.accessoryRectangular, .accessoryCircular])
     }
 }
