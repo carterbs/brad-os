@@ -17,6 +17,7 @@
     "typecheck": "tsc -b",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:ios:ux": "xcodegen generate --spec ios/BradOS/project.yml && xcodebuild test -project ios/BradOS/BradOS.xcodeproj -scheme BradOSUX -destination \"${BRAD_OS_UX_DESTINATION:-platform=iOS Simulator,name=iPhone 18 Pro,OS=27.3}\" -onlyUsePackageVersionsFromResolvedFile -parallel-testing-enabled NO BRAD_OS_SYNTHETIC_QA=YES CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=",
     "test:jev:live": "tsc --project packages/functions/tsconfig.jev-live.json && vitest run --config vitest.jev-live.config.ts",
     "test:coverage": "vitest run --coverage --config vitest.coverage.config.ts",
     "deploy:hosting": "firebase deploy --only hosting",

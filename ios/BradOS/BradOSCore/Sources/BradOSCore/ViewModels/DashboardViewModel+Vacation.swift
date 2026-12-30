@@ -259,6 +259,7 @@ extension DashboardViewModel {
         mealPlanRequestID += 1
         let requestID = mealPlanRequestID
         isLoadingMealPlan = true
+        mealPlanLoadFailed = false
         defer { if requestID == mealPlanRequestID { isLoadingMealPlan = false } }
         let scopeToken = cacheService.currentScopeToken()
         let context = VacationPlanningContext(instant: now, snapshot: vacationSnapshot, fallbackCalendar: calendar)
@@ -301,6 +302,7 @@ extension DashboardViewModel {
             }
         } catch {
             guard requestID == mealPlanRequestID, cacheService.isCurrentScope(token: scopeToken) else { return }
+            mealPlanLoadFailed = true
             isMealPlanOffline = (error as? APIError)?.isNetworkError == true
             if cachedMealPlanSnapshot == nil {
                 clearCurrentWeekMeals()

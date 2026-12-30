@@ -6,6 +6,8 @@ uses the OpenTelemetry Collector and is enabled in the release configuration.
 See the [deployment runbook](deploying-otel-collector.md) and the
 [feature instrumentation instructions](../../AGENTS.md#telemetry-for-new-features).
 
+See [iPhone UX performance](ios-ux-performance.md) for launch milestones and the local benchmark.
+
 ## Local and offline QA
 
 ```bash

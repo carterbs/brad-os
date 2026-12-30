@@ -319,6 +319,12 @@ enum TelemetryOTLP {
         )
     }
 
+    private static let uxDurationBounds: [Double] = [
+        25, 50, 75, 100, 125, 150, 175, 200, 225, 250, 275, 300, 325, 350, 375, 400,
+        450, 500, 550, 600, 650, 700, 750, 800, 900, 1_000, 1_250, 1_500, 1_750, 2_000,
+        2_500, 3_000, 4_000, 5_000, 7_500, 10_000, 15_000, 30_000, 60_000,
+    ]
+
     static func durationMetric(
         name: TelemetryMetricName,
         durationMs: Double,
@@ -328,6 +334,10 @@ enum TelemetryOTLP {
     ) -> TelemetryOTLPMetric {
         let safeDuration = durationMs.isFinite ? max(0, durationMs) : 0
         if TelemetryNameAllowlist.isDurationMetric(name) {
+            let bounds = name.rawValue.hasPrefix("brad.ios.ux.") ? uxDurationBounds : []
+            let bucket = bounds.firstIndex(where: { safeDuration <= $0 }) ?? bounds.count
+            var counts = Array(repeating: "0", count: bounds.count + 1)
+            counts[bucket] = "1"
             let point = TelemetryOTLPHistogramDataPoint(
                 attributes: attributes.otlpAttributes(),
                 startTimeUnixNano: startTimeUnixNano,
@@ -336,8 +346,8 @@ enum TelemetryOTLP {
                 sum: safeDuration,
                 min: safeDuration,
                 max: safeDuration,
-                bucketCounts: ["1"],
-                explicitBounds: []
+                bucketCounts: counts,
+                explicitBounds: bounds
             )
             return TelemetryOTLPMetric(
                 name: name.rawValue,

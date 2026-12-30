@@ -38,6 +38,7 @@ public class DashboardViewModel: ObservableObject {
     @Published public internal(set) var cachedMealPlanIsForCurrentWeek = true
     @Published public internal(set) var cachedMealPlanWeekIsVerified = false
     @Published public internal(set) var isMealPlanOffline = false
+    @Published public internal(set) var mealPlanLoadFailed = false
     @Published public internal(set) var isTodayMealPlanAway = false
     @Published public internal(set) var vacationSnapshot: VacationSnapshot?
     @Published public internal(set) var vacationSnapshotError: APIError?
@@ -408,6 +409,7 @@ public class DashboardViewModel: ObservableObject {
         cachedMealPlanIsForCurrentWeek = true
         cachedMealPlanWeekIsVerified = false
         isMealPlanOffline = false
+        mealPlanLoadFailed = false
         isTodayMealPlanAway = false
         clearCurrentWeekMeals()
         userDefaults.removeObject(forKey: Self.mealPlanSessionIdKey)

@@ -253,6 +253,40 @@ describe('OTLP allowlist contract', () => {
   });
 
   it.each([
+    'brad.ios.ux.launch.usable',
+    'brad.ios.ux.today.first_data',
+    'brad.ios.ux.today.last_data',
+    'brad.ios.ux.today.settled',
+  ])('accepts the iOS UX histogram %s', (name) => {
+    const resource = { attributes: [stringAttribute('service.name', 'brad-os-ios')] };
+    const metric = {
+      name,
+      unit: 'ms',
+      histogram: {
+        aggregationTemporality: 1,
+        dataPoints: [{
+          timeUnixNano: end,
+          attributes: [stringAttribute('brados.outcome', 'success')],
+          count: '1',
+          sum: 135,
+          bucketCounts: ['1'],
+          explicitBounds: [],
+        }],
+      },
+    };
+    const options = { mode: 'hosted', expectedService: 'brad-os-ios' } as const;
+    const result = sanitizeOtlpPayload('metrics', {
+      resourceMetrics: [{ resource, scopeMetrics: [{ metrics: [metric] }] }],
+    }, options);
+    expect(result.recordCount).toBe(1);
+    expect(result.payload).toMatchObject({
+      resourceMetrics: [{ scopeMetrics: [{ metrics: [metric] }] }],
+    });
+    expect(() => sanitizeOtlpPayload('metrics', metricPayload(name, 'ms', []), options))
+      .toThrow('Duration telemetry must be a histogram');
+  });
+
+  it.each([
     ['user.email', 'private@example.test', 'attribute_not_allowed'],
     ['health.hrv', '42', 'attribute_not_allowed'],
     ['http.route', '/api/prod/workouts/concrete-id-123', 'attribute_value_invalid'],
