@@ -46,6 +46,7 @@ struct ReadinessCard: View {
     @State private var recovery: RecoveryData?
     @State private var isLoading = false
     @State private var loadStatus: HealthDataLoadStatus = .idle
+    var reportLoadStatus: (HealthDataLoadStatus) -> Void = { _ in }
 
     private var recoverySetupNeeded: Bool {
         syncService.latestReport.recovery == .setupNeeded
@@ -85,6 +86,7 @@ struct ReadinessCard: View {
         .task {
             await loadRecovery()
         }
+        .onChange(of: loadStatus, initial: true) { _, status in reportLoadStatus(status) }
     }
 
     @ViewBuilder

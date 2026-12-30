@@ -19,9 +19,12 @@ struct BradOSApp: App {
     @StateObject private var liftingLiveActivityCoordinator: LiftingLiveActivityCoordinator
     @StateObject private var offlineWorkoutCoordinator: PhoneOfflineWorkoutCoordinator
 
+    @State private var launchUXRecorder: LaunchUXRecorder
+
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        _launchUXRecorder = State(initialValue: LaunchUXRecorder(start: .now))
         Theme.configureAppearance()
         ServiceFactory.activateMealPlanCacheScope {
             if !SyntheticQAConfiguration.isEnabled {
@@ -183,6 +186,7 @@ struct BradOSApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
+                .environment(\.launchUXRecorder, launchUXRecorder)
                 .environmentObject(appState)
                 .environmentObject(stravaAuthManager)
                 .environmentObject(healthKitManager)
@@ -298,7 +302,8 @@ struct BradOSApp: App {
 
     private var isSkippingSystemPrompts: Bool {
         #if DEBUG
-        ProcessInfo.processInfo.arguments.contains("-skipSystemPrompts")
+        SyntheticQAConfiguration.isEnabled
+            || ProcessInfo.processInfo.arguments.contains("-skipSystemPrompts")
             || ProcessInfo.processInfo.environment["BRAD_OS_SKIP_SYSTEM_PROMPTS"] == "1"
         #else
         false
@@ -333,6 +338,7 @@ struct BradOSApp: App {
                 }
             }
         case .background:
+            launchUXRecorder.didEnterBackground()
             restTimerManager.handleBackground()
             offlineWorkoutCoordinator.handleBackground()
             // Flush pending telemetry before backgrounding

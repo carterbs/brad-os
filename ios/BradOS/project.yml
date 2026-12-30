@@ -119,6 +119,18 @@ targets:
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Brad OS.app/Brad OS"
         BUNDLE_LOADER: "$(TEST_HOST)"
 
+  BradOSUXTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: BradOSUXTests
+    dependencies:
+      - target: BradOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.bradcarter.brad-os.ux-tests
+        GENERATE_INFOPLIST_FILE: true
+
   BradOSWidget:
     type: app-extension
     platform: iOS
@@ -255,6 +267,19 @@ targets:
         BUNDLE_LOADER: "$(TEST_HOST)"
 
 schemes:
+  BradOSUX:
+    build:
+      targets:
+        BradOS: [test]
+        BradOSTests: [test]
+        BradOSUXTests: [test]
+    test:
+      config: Debug
+      environmentVariables:
+        BRAD_OS_SKIP_SYSTEM_PROMPTS: "1"
+      targets:
+        - name: BradOSTests
+        - name: BradOSUXTests
   BradOS:
     build:
       targets:

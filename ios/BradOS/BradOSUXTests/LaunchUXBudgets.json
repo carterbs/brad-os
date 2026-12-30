@@ -1,0 +1,6 @@
+{
+  "brad.ios.ux.launch.usable": { "medianMs": 1350, "maxMs": 2200 },
+  "brad.ios.ux.today.first_data": { "medianMs": 1500, "maxMs": 2400 },
+  "brad.ios.ux.today.last_data": { "medianMs": 1650, "maxMs": 2600 },
+  "brad.ios.ux.today.settled": { "medianMs": 1750, "maxMs": 2800 }
+}

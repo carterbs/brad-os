@@ -1,0 +1,84 @@
+name: iOS UX performance
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-ux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  today-launch:
+    name: Today launch budgets
+    runs-on: macos-26
+    timeout-minutes: 35
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+      BUDGET_FILE: ios/BradOS/BradOSUXTests/LaunchUXBudgets.json
+      DESTINATION: platform=iOS Simulator,name=iPhone 17 Pro,OS=26.5
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Prevent budget increases
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if git cat-file -e "$BASE_SHA:$BUDGET_FILE"; then
+            git show "$BASE_SHA:$BUDGET_FILE" > "$RUNNER_TEMP/previous-ux-budgets.json"
+            jq -e --slurpfile previous "$RUNNER_TEMP/previous-ux-budgets.json" '
+              . as $candidate | all($previous[0] | to_entries[];
+                .key as $key |
+                ($candidate[$key] != null) and
+                ($candidate[$key].medianMs | type == "number") and
+                ($candidate[$key].maxMs | type == "number") and
+                ($candidate[$key].medianMs <= .value.medianMs) and
+                ($candidate[$key].maxMs <= .value.maxMs))
+            ' "$BUDGET_FILE"
+          fi
+
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate --spec ios/BradOS/project.yml
+
+      - name: Trust the pinned SwiftLint plugin
+        run: |
+          mkdir -p ~/Library/org.swift.swiftpm/security
+          cat > ~/Library/org.swift.swiftpm/security/plugins.json <<'JSON'
+          [{"fingerprint":"ef7d692fc6706e8f5628e26bcafaefa445c58a97","packageIdentity":"swiftlintplugins","targetName":"SwiftLintBuildToolPlugin"}]
+          JSON
+
+      - name: Build synthetic app and test bundles
+        run: |
+          xcodebuild -version
+          xcodebuild -project ios/BradOS/BradOS.xcodeproj -scheme BradOSUX \
+            -destination "$DESTINATION" -derivedDataPath "$RUNNER_TEMP/ux-build" \
+            -onlyUsePackageVersionsFromResolvedFile \
+            BRAD_OS_SYNTHETIC_QA=YES CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= build-for-testing
+
+      - name: Measure cold process launches
+        run: |
+          xcodebuild -project ios/BradOS/BradOS.xcodeproj -scheme BradOSUX \
+            -destination "$DESTINATION" -derivedDataPath "$RUNNER_TEMP/ux-build" \
+            -onlyUsePackageVersionsFromResolvedFile -parallel-testing-enabled NO \
+            -only-testing:BradOSTests/LaunchUXRecorderTests -only-testing:BradOSUXTests \
+            -resultBundlePath "$RUNNER_TEMP/ios-ux.xcresult" \
+            BRAD_OS_SYNTHETIC_QA=YES CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= test-without-building
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-ux-results
+          path: ${{ runner.temp }}/ios-ux.xcresult
+          retention-days: 14

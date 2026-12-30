@@ -253,6 +253,10 @@ const METRIC_NAMES: &[&str] = &[
     "brad.ios.health_sync",
     "brad.ios.workouts",
     "brad.ios.mealplans",
+    "brad.ios.ux.launch.usable",
+    "brad.ios.ux.today.first_data",
+    "brad.ios.ux.today.last_data",
+    "brad.ios.ux.today.settled",
     "brad.watch.workouts",
     "brad.watch.connectivity.failures",
     "brad.watch.rest_timer.sync",
@@ -969,7 +973,12 @@ fn sanitize_metrics(
                 }
                 let duration = matches!(
                     name,
-                    "brad.api.request.duration" | "brad.cli.command.duration"
+                    "brad.api.request.duration"
+                    | "brad.cli.command.duration"
+                    | "brad.ios.ux.launch.usable"
+                    | "brad.ios.ux.today.first_data"
+                    | "brad.ios.ux.today.last_data"
+                    | "brad.ios.ux.today.settled"
                 );
                 if duration && metric.get("histogram").is_none() {
                     return Err("metric_kind_invalid");
@@ -1321,6 +1330,32 @@ mod tests {
         assert!(sanitize_payload("traces", &bad, "qa").is_err());
         assert!(sanitize_payload("metrics", &json!({"resourceMetrics":[{"resource":{"attributes":resource("brad-os-cli")},"scopeMetrics":[{"metrics":[{"name":"brad.cli.commands","histogram":{"dataPoints":[]}}]}]}]}), "qa").is_err());
         assert!(sanitize_payload("metrics", &json!({"resourceMetrics":[{"resource":{"attributes":resource("brad-os-cli")},"scopeMetrics":[{"metrics":[{"name":"brad.cli.commands","sum":{"dataPoints":[]}}]}]}]}), "qa").is_ok());
+    }
+
+    #[test]
+    fn accepts_ios_ux_histograms_and_rejects_counters_or_other_services() {
+        for name in [
+            "brad.ios.ux.launch.usable",
+            "brad.ios.ux.today.first_data",
+            "brad.ios.ux.today.last_data",
+            "brad.ios.ux.today.settled",
+        ] {
+            let payload = |service, histogram| {
+                serde_json::from_str(&metric_payload(service, name, histogram)).unwrap()
+            };
+            assert!(matches!(
+                sanitize_payload("metrics", &payload("brad-os-ios", true), "qa"),
+                Ok((_, 1))
+            ));
+            assert_eq!(
+                sanitize_payload("metrics", &payload("brad-os-ios", false), "qa"),
+                Err("metric_kind_invalid")
+            );
+            assert_eq!(
+                sanitize_payload("metrics", &payload("brad-os-watch", true), "qa"),
+                Err("metric_name_not_allowed")
+            );
+        }
     }
 
     #[test]

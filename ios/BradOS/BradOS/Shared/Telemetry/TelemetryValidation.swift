@@ -156,7 +156,13 @@ enum TelemetryNameAllowlist {
     }
 
     static func isDurationMetric(_ name: TelemetryMetricName) -> Bool {
-        name == .bradApiRequestDuration || name == .bradCliCommandDuration
+        switch name {
+        case .bradApiRequestDuration, .bradCliCommandDuration, .bradIosLaunchUsable,
+             .bradIosTodayFirstData, .bradIosTodayLastData, .bradIosTodaySettled:
+            return true
+        default:
+            return false
+        }
     }
 }
 
