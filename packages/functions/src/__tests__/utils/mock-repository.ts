@@ -30,6 +30,7 @@ export interface MockBaseRepository {
 // ============ Exercise Repository Mock ============
 
 export interface MockExerciseRepository extends MockBaseRepository {
+  findByIds: MockFn;
   findByName: MockFn;
   findDefaultExercises: MockFn;
   findCustomExercises: MockFn;
@@ -42,6 +43,7 @@ export function createMockExerciseRepository(): MockExerciseRepository {
   return {
     create: vi.fn(),
     findById: vi.fn(),
+    findByIds: vi.fn(),
     findAll: vi.fn(),
     update: vi.fn(),
     delete: vi.fn(),

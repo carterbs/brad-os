@@ -88,6 +88,21 @@ export class ExerciseRepository extends BaseRepository<
     };
   }
 
+  async findByIds(ids: readonly string[]): Promise<Map<string, Exercise>> {
+    const exercises = new Map<string, Exercise>();
+    if (ids.length === 0) return exercises;
+
+    return this.withFirestoreSpan('read', async () => {
+      const collection = this.collection;
+      const refs = [...new Set(ids)].map((id) => collection.doc(id));
+      for (const doc of await this.db.getAll(...refs)) {
+        const exercise = this.docToEntity(doc);
+        if (exercise !== null) exercises.set(doc.id, exercise);
+      }
+      return exercises;
+    });
+  }
+
   async updateEquipmentSetup(
     id: string,
     data: UpdateEquipmentSetupDTO
