@@ -204,6 +204,7 @@
 		68A5803751A01073713211EE /* HealthStartSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA91B2A79091F1D7221344E6 /* HealthStartSheet.swift */; };
 		68B85C39AF13504547B4882F /* HealthMetricTile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 99534F77286F335E22727E5C /* HealthMetricTile.swift */; };
 		68DC7C0E5F08D6A2AD737CFC /* VacationEditorDraftTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D755A31E0D434D1F0B4F776B /* VacationEditorDraftTests.swift */; };
+		68ECF43DED088347EE4747E4 /* OfflineStartRecoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 77445EED55E2AB94E734699E /* OfflineStartRecoveryTests.swift */; };
 		6917905EE44BC729FE5F85E9 /* VacationDateFormattingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A1BF47B24300B482FC7E1C1 /* VacationDateFormattingTests.swift */; };
 		69784CD080850D613866A96E /* WatchOfflinePackageDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C26D11896ABEA9D08AFFA59 /* WatchOfflinePackageDetailView.swift */; };
 		69DA089237F193C57DD1257E /* WatchOfflineConflictReviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E1E5969F4A7EE552503FD93 /* WatchOfflineConflictReviewView.swift */; };
@@ -747,6 +748,7 @@
 		751394223E6316283294C7F2 /* WatchOfflineConnectivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchOfflineConnectivity.swift; sourceTree = "<group>"; };
 		7696F040E604EAB9EA8D018F /* WatchTelemetryBootstrap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchTelemetryBootstrap.swift; sourceTree = "<group>"; };
 		770A78F35528946779E4519D /* WatchRouteNoticeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchRouteNoticeView.swift; sourceTree = "<group>"; };
+		77445EED55E2AB94E734699E /* OfflineStartRecoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfflineStartRecoveryTests.swift; sourceTree = "<group>"; };
 		78B4D6A4A0FA137304D838D4 /* HealthView+History.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "HealthView+History.swift"; sourceTree = "<group>"; };
 		78DBC0B68FE169AF0F187E1C /* WeightGoalAPIClientProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeightGoalAPIClientProtocol.swift; sourceTree = "<group>"; };
 		790EDD2DC8055ECD51D01B37 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
@@ -1842,6 +1844,7 @@
 				FE880DFAA262CB92F5E0C912 /* HealthKitBackgroundDeliveryTests.swift */,
 				348DA5FB050D439181E9105D /* HealthKitRecoveryScoringTests.swift */,
 				508A19CC57FB7766D13A29BB /* MeditationAPIServiceTests.swift */,
+				77445EED55E2AB94E734699E /* OfflineStartRecoveryTests.swift */,
 				31BB136D46BEDC27DB94A33C /* OfflineWorkoutMirrorTests.swift */,
 				A5ADA2EB127E5645AC63B8CC /* OfflineWorkoutPhoneScopeTests.swift */,
 				F869628BD6A03C2CB7FA8E45 /* OfflineWorkoutWatchBridgeTests.swift */,
@@ -2427,6 +2430,7 @@
 				9E56013674F8B2286ADAC6DB /* MeditationAPIServiceTests.swift in Sources */,
 				C2C14698C2A43B35B2C178CF /* MockURLProtocol.swift in Sources */,
 				19EC482B6BF515412538AFE3 /* MorningRatingRelayTests.swift in Sources */,
+				68ECF43DED088347EE4747E4 /* OfflineStartRecoveryTests.swift in Sources */,
 				78788BA938E15D0FFC5990B1 /* OfflineWorkoutMirrorTests.swift in Sources */,
 				824F89CE512660CCE68C3294 /* OfflineWorkoutPhoneScopeTests.swift in Sources */,
 				652F6495229113DD551E7BAB /* OfflineWorkoutTestSupport.swift in Sources */,

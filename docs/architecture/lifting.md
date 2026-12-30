@@ -25,6 +25,21 @@ View -> AppState/WorkoutStateManager -> APIClient -> Firebase Hosting -> Cloud R
   - `ios/BradOS/BradOSCore/Sources/BradOSCore/Models/Exercise.swift` — Exercise type
   - `ios/BradOS/BradOSCore/Sources/BradOSCore/Services/WorkoutStateManager.swift` — pending edits & rest timer
 
+## Offline Watch starts
+
+The Watch can start an older plan while the phone refreshes upcoming workouts.
+The phone keeps the full server package for each unexpired plan, even after
+removing it from the schedule. A saved attempt keeps its package past expiry.
+For 24 hours, the phone reuses a valid package when the source revision and
+time zone are unchanged.
+
+If a start lost its server package before handoff, the phone checks for an
+accepted receipt in the same scope. Without a receipt, it prepares the workout
+again and compares the entire Watch plan before replaying the original start.
+The server checks the original package ID against the full contents. A plan
+mismatch leaves the logged sets on the device for review. A successful retry
+preserves the original operation IDs so the server can recognize duplicates.
+
 ## Lifting Live Activity
 
 The existing widget extension renders one local, read-only ActivityKit activity
