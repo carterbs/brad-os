@@ -97,7 +97,7 @@ extension WorkoutView {
             return .failed
         }
         let verifiedAt = Date()
-        workout = localWorkout
+        displayOfflineWorkout(localWorkout)
         isLoading = false
         error = nil
         if reconcileLiveActivity {
@@ -359,6 +359,21 @@ extension WorkoutView {
         }
     }
 
+    func displayOfflineWorkout(_ updated: Workout) {
+        guard updated.id == workoutId else { return }
+        workout = updated
+
+        // A Watch handoff can arrive without this screen ever calling startOfflineWorkout.
+        // Select the phone draft before set edits or the rest timer write to it.
+        guard updated.status == .inProgress, stateManager.currentState?.workoutId != workoutId else { return }
+        if let stored = stateManager.loadState(for: workoutId) {
+            restoreLocalState(from: stored)
+        } else {
+            stateManager.initializeForWorkout(workoutId: workoutId)
+        }
+        restTimer.reconcile(forWorkoutId: workoutId)
+    }
+
     func applyOfflineWorkout(
         _ workout: Workout?,
         coordinator: OfflineWorkoutService
@@ -373,7 +388,7 @@ extension WorkoutView {
                 in: displayed
             )
         }
-        self.workout = displayed
+        displayOfflineWorkout(displayed)
         isLoading = false
         error = nil
         syncStateWithServer()

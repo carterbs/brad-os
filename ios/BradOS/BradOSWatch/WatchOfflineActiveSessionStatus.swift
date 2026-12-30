@@ -8,6 +8,10 @@ struct WatchOfflineRestPresentation: Equatable, Sendable {
     let exerciseName: String?
     let setNumber: Int
     let sourceOperationId: String
+
+    func shouldNotify(after previous: Self) -> Bool {
+        sourceOperationId == previous.sourceOperationId && !previous.isExpired && isExpired
+    }
 }
 
 enum WatchOfflineActiveSessionPolicy {

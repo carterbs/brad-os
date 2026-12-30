@@ -187,7 +187,7 @@ struct WorkoutView: View {
                   let updated = offlineCoordinator.workoutForDisplay(workoutId: workoutId) else {
                 return
             }
-            workout = updated
+            displayOfflineWorkout(updated)
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
             restTimer.handleForeground()

@@ -11,105 +11,94 @@ protocol RestTimerNotificationScheduling: AnyObject {
     func canMakeSound(completion: @escaping @MainActor (Bool) -> Void)
 }
 
-@MainActor
-final class LocalRestTimerNotificationScheduler: RestTimerNotificationScheduling {
-    private let center: UNUserNotificationCenter
-    private let legacyIdentifier = "restTimer"
-    private let identifierPrefix = "restTimer."
-    private var scheduleRevision: UInt64 = 0
+protocol RestNotificationCenter: AnyObject {
+    func removePendingNotificationRequests(withIdentifiers identifiers: [String])
+    func removeDeliveredNotifications(withIdentifiers identifiers: [String])
+    func pendingNotificationRequests() async -> [UNNotificationRequest]
+    func add(_ request: UNNotificationRequest) async throws
+    func clearRestBadge()
+}
+
+extension UNUserNotificationCenter: RestNotificationCenter {
+    func clearRestBadge() { setBadgeCount(0) { _ in } }
+}
+
+// Synchronous notification removal can wait on the system service. Keep it off the UI thread.
+actor RestNotificationWorker {
+    private let center: RestNotificationCenter
+    private var latestRevision: UInt64 = 0
     private var scheduledIdentifier: String?
 
-    init(center: UNUserNotificationCenter = .current()) {
+    init(center: RestNotificationCenter) {
         self.center = center
     }
 
+    func replace(revision: UInt64, timerID: UUID?, deadline: Date?) async {
+        guard revision > latestRevision else { return }
+        latestRevision = revision
+        remove(["restTimer", scheduledIdentifier].compactMap { $0 })
+        scheduledIdentifier = nil
+        center.clearRestBadge()
+
+        let pending = await center.pendingNotificationRequests()
+        guard revision == latestRevision else { return }
+        remove(pending.map(\.identifier).filter { $0 == "restTimer" || $0.hasPrefix("restTimer.") })
+        guard let timerID, let deadline else { return }
+        let remaining = deadline.timeIntervalSinceNow
+        guard remaining > 0 else { return }
+
+        let identifier = "restTimer.\(timerID.uuidString).\(revision)"
+        scheduledIdentifier = identifier
+        let content = UNMutableNotificationContent()
+        content.title = "Rest Complete"
+        content.body = "Time for your next set!"
+        content.sound = .default
+        content.badge = 1
+        content.userInfo["restTimerID"] = timerID.uuidString
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, remaining), repeats: false)
+        do {
+            try await center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: trigger))
+            if revision != latestRevision { remove([identifier]) }
+        } catch {
+            #if DEBUG
+            DebugLogger.error("Failed to schedule notification: \(error)", attributes: ["source": "RestTimerManager"])
+            #endif
+        }
+    }
+
+    private func remove(_ identifiers: [String]) {
+        guard !identifiers.isEmpty else { return }
+        center.removePendingNotificationRequests(withIdentifiers: identifiers)
+        center.removeDeliveredNotifications(withIdentifiers: identifiers)
+    }
+}
+
+@MainActor
+final class LocalRestTimerNotificationScheduler: RestTimerNotificationScheduling {
+    private let worker = RestNotificationWorker(center: UNUserNotificationCenter.current())
+    private var scheduleRevision: UInt64 = 0
+
     func schedule(deadline: Date, now: Date, timerID: UUID) {
-        let remaining = deadline.timeIntervalSince(now)
-        guard remaining > 0 else {
+        guard deadline > now else {
             cancel()
             return
         }
-
-        scheduleRevision &+= 1
-        let revision = scheduleRevision
-        let identifier = "\(identifierPrefix)\(timerID.uuidString).\(revision)"
-        removeTrackedRequests()
-        scheduledIdentifier = identifier
-
-        center.getPendingNotificationRequests { [weak self] requests in
-            Task { @MainActor [weak self] in
-                guard let self,
-                      self.scheduleRevision == revision,
-                      self.scheduledIdentifier == identifier else { return }
-
-                let staleIdentifiers = requests
-                    .map(\.identifier)
-                    .filter { $0 == self.legacyIdentifier || $0.hasPrefix(self.identifierPrefix) }
-                self.center.removePendingNotificationRequests(withIdentifiers: staleIdentifiers)
-                self.center.removeDeliveredNotifications(withIdentifiers: staleIdentifiers)
-
-                let content = UNMutableNotificationContent()
-                content.title = "Rest Complete"
-                content.body = "Time for your next set!"
-                content.sound = .default
-                content.badge = 1
-                content.userInfo["restTimerID"] = timerID.uuidString
-
-                let trigger = UNTimeIntervalNotificationTrigger(
-                    timeInterval: max(1, remaining),
-                    repeats: false
-                )
-                let request = UNNotificationRequest(
-                    identifier: identifier,
-                    content: content,
-                    trigger: trigger
-                )
-                self.center.add(request) { [weak self] error in
-                    Task { @MainActor [weak self] in
-                        guard let self else { return }
-                        guard self.scheduleRevision == revision,
-                              self.scheduledIdentifier == identifier else {
-                            self.center.removePendingNotificationRequests(withIdentifiers: [identifier])
-                            self.center.removeDeliveredNotifications(withIdentifiers: [identifier])
-                            return
-                        }
-
-                        #if DEBUG
-                        if let error {
-                            DebugLogger.error(
-                                "Failed to schedule notification: \(error)",
-                                attributes: ["source": "RestTimerManager"]
-                            )
-                        }
-                        #endif
-                    }
-                }
-            }
-        }
+        replace(timerID: timerID, deadline: deadline)
     }
 
     func cancel() {
+        replace(timerID: nil, deadline: nil)
+    }
+
+    private func replace(timerID: UUID?, deadline: Date?) {
         scheduleRevision &+= 1
         let revision = scheduleRevision
-        removeTrackedRequests()
-        center.setBadgeCount(0) { _ in }
-
-        center.getPendingNotificationRequests { [weak self] requests in
-            Task { @MainActor [weak self] in
-                guard let self,
-                      self.scheduleRevision == revision,
-                      self.scheduledIdentifier == nil else { return }
-                let identifiers = requests
-                    .map(\.identifier)
-                    .filter { $0 == self.legacyIdentifier || $0.hasPrefix(self.identifierPrefix) }
-                self.center.removePendingNotificationRequests(withIdentifiers: identifiers)
-                self.center.removeDeliveredNotifications(withIdentifiers: identifiers)
-            }
-        }
+        Task { await worker.replace(revision: revision, timerID: timerID, deadline: deadline) }
     }
 
     func canMakeSound(completion: @escaping @MainActor (Bool) -> Void) {
-        center.getNotificationSettings { settings in
+        Task {
+            let settings = await UNUserNotificationCenter.current().notificationSettings()
             let isAuthorized: Bool
             switch settings.authorizationStatus {
             case .authorized, .provisional, .ephemeral:
@@ -119,21 +108,8 @@ final class LocalRestTimerNotificationScheduler: RestTimerNotificationScheduling
             @unknown default:
                 isAuthorized = false
             }
-            let canMakeSound = isAuthorized && settings.soundSetting == .enabled
-            Task { @MainActor in
-                completion(canMakeSound)
-            }
+            completion(isAuthorized && settings.soundSetting == .enabled)
         }
-    }
-
-    private func removeTrackedRequests() {
-        var identifiers = [legacyIdentifier]
-        if let scheduledIdentifier {
-            identifiers.append(scheduledIdentifier)
-        }
-        center.removePendingNotificationRequests(withIdentifiers: identifiers)
-        center.removeDeliveredNotifications(withIdentifiers: identifiers)
-        scheduledIdentifier = nil
     }
 }
 

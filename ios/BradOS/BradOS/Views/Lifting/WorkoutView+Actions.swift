@@ -37,7 +37,7 @@ extension WorkoutView {
         for setId in Array(localSetEdits.keys) where !pendingSetIds.contains(setId) {
             localSetEdits.removeValue(forKey: setId)
         }
-        if let storedState = stateManager.currentState {
+        if let storedState = stateManager.currentState, storedState.workoutId == workoutId {
             for setId in Array(storedState.pendingEdits.keys) where !pendingSetIds.contains(setId) {
                 stateManager.removePendingEdit(setId: setId)
             }
