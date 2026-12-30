@@ -28,6 +28,10 @@ const simulatorNamePattern = /^[A-Za-z0-9 ()._-]{1,64}$/;
 const durationMetricNames = new Set([
   'brad.api.request.duration',
   'brad.cli.command.duration',
+  'brad.ios.ux.launch.usable',
+  'brad.ios.ux.today.first_data',
+  'brad.ios.ux.today.last_data',
+  'brad.ios.ux.today.settled',
 ]);
 
 type SanitizerMode = 'hosted' | 'local';

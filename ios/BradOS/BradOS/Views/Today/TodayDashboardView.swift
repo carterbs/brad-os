@@ -10,6 +10,9 @@ struct TodayDashboardView: View {
 
     @StateObject private var training = TrainingViewModel()
     @State private var showingVacationSettings = false
+    @State private var recoveryLoadStatus = HealthDataLoadStatus.idle
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.launchUXRecorder) private var launchUXRecorder
     @AppStorage("vacationEndedAcknowledgedWindowId") private var acknowledgedVacationEndWindowId = ""
 
     /// Track last dashboard load to avoid redundant reloads on foreground
@@ -43,6 +46,13 @@ struct TodayDashboardView: View {
         }
         .task {
             await loadToday(forceRefreshIntervals: false)
+        }
+        .onChange(of: todayUXState, initial: true) { _, state in
+            guard let state else { return }
+            launchUXRecorder?.updateToday(content: state.content, outcome: state.outcome)
+        }
+        .onDisappear {
+            launchUXRecorder?.abandonToday()
         }
     }
 
@@ -108,10 +118,52 @@ struct TodayDashboardView: View {
         }
     }
 
+    private var todayUXState: TodayUXState? {
+        guard scenePhase == .active, let launchUXRecorder, launchUXRecorder.isMeasuringToday else { return nil }
+        var content: Set<TodayUXContent> = []
+        if recoveryLoadStatus == .loaded { content.insert(.recovery) }
+        if !displayedScheduleWorkouts.isEmpty { content.insert(.workout) }
+        if !viewModel.nextScheduleRides.isEmpty { content.insert(.plannedRide) }
+        if !viewModel.todayActivities.isEmpty { content.insert(.completedActivity) }
+        if training.summary != nil { content.insert(.training) }
+        if hasVisibleMealData { content.insert(.meals) }
+        if hasVisibleVacationBanner { content.insert(.vacation) }
+        return TodayUXState(content: content, outcome: todayUXOutcome)
+    }
+
+    private var hasVisibleVacationBanner: Bool {
+        let state = viewModel.vacationState
+        if state.activeWindow != nil || state.upcomingWindow != nil { return true }
+        return state.phase == .returned && state.returnedWindow.map { $0.id != acknowledgedVacationEndWindowId } == true
+    }
+
+    private var hasVisibleMealData: Bool {
+        guard !viewModel.isMealPlanningPausedToday else { return false }
+        return !MealPlanFeatureFlags.current.visibleEntries(in: viewModel.todayMeals).isEmpty
+            || (!viewModel.isLoadingMealPlan && !viewModel.prepAheadMeals.isEmpty)
+    }
+
+    private var todayUXOutcome: TelemetryOutcome? {
+        guard lastLoadTime != nil, !viewModel.isLoading, !viewModel.isLoadingMealPlan,
+              !training.loading, recoveryLoadStatus != .idle, recoveryLoadStatus != .loading else { return nil }
+
+        let failed = recoveryLoadStatus == .failed || training.failed || viewModel.mealPlanLoadFailed
+            || viewModel.activitiesError != nil || viewModel.workoutError != nil || viewModel.scheduleError != nil
+            || viewModel.intervalsPlanError != nil || viewModel.vacationSnapshotError != nil
+        if failed { return .error }
+        if viewModel.intervalsPlan?.status != .connected || viewModel.intervalsPlan?.isStale == true {
+            return .unavailable
+        }
+        return .success
+    }
+
     private var todayHeader: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space1) {
             Text("Today")
                 .font(Theme.Font.screenTitle)
+                #if DEBUG && targetEnvironment(simulator)
+                .modifier(LaunchUXDiagnosticView())
+                #endif
             Text(VacationDateText.format(
                 viewModel.planningDate,
                 template: "EEEE MMMM d",
@@ -146,7 +198,7 @@ struct TodayDashboardView: View {
     private func dashboardCard(_ kind: TodayDashboardCardKind) -> some View {
         switch kind {
         case .recovery:
-            ReadinessCard()
+            ReadinessCard { recoveryLoadStatus = $0 }
         case .workouts:
             workoutsCard
         case .trainingStreak:
@@ -341,6 +393,11 @@ struct TodayDashboardView: View {
             appState.navigateToWorkout(workoutId)
         }
     }
+}
+
+private struct TodayUXState: Equatable {
+    let content: Set<TodayUXContent>
+    let outcome: TelemetryOutcome?
 }
 
 enum TodayDashboardPrimaryCard: Equatable {

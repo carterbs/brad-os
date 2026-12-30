@@ -3,6 +3,8 @@ import SwiftUI
 /// Main content view that manages navigation between different contexts
 struct ContentView: View {
     @EnvironmentObject var appState: AppState
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.launchUXRecorder) private var launchUXRecorder
 
     var body: some View {
         ZStack {
@@ -19,6 +21,14 @@ struct ContentView: View {
                 LiftingTabView()
             case .mainTabs:
                 MainTabView()
+            }
+        }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            guard phase == .active else { return }
+            let hasMainTabs = appState.rootDestination == .mainTabs
+            launchUXRecorder?.markUsable(hasMainTabs: hasMainTabs)
+            if !hasMainTabs || appState.selectedTab != .today {
+                launchUXRecorder?.skipToday()
             }
         }
     }
