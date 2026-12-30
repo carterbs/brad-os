@@ -10,6 +10,7 @@ import { errorHandler } from '../middleware/error-handler.js';
 import { createBaseApp } from '../middleware/create-resource-router.js';
 import { asyncHandler } from '../middleware/async-handler.js';
 import * as recoveryService from '../services/firestore-recovery.service.js';
+import { morningRatingSchema } from '../schemas/recovery.schema.js';
 import { healthHistoryRouter } from './health-sync-history.js';
 import {
   syncHealthDataSchema,
@@ -63,6 +64,22 @@ function getUserId(req: Request): string {
   }
   return 'default-user';
 }
+
+// The server owns the single-user partition, just as for /history/v1.
+app.post('/recovery/ratings', asyncHandler(async (req: Request, res: Response) => {
+  const answer = morningRatingSchema.safeParse(req.body);
+  if (!answer.success) {
+    res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Invalid rating' } });
+    return;
+  }
+  await recoveryService.saveMorningRating('default-user', answer.data);
+  res.json({ success: true, data: { synced: true } });
+}));
+
+app.get('/recovery/ratings', asyncHandler(async (_req: Request, res: Response) => {
+  const data = await recoveryService.getMorningRatings('default-user');
+  res.json({ success: true, data });
+}));
 
 // POST /health/sync
 // Sync recovery, baseline, and weight data from iOS

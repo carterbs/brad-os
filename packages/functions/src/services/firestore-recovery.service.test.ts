@@ -25,6 +25,8 @@ vi.mock('firebase-functions/logger', () => ({
 // ---- Import service under test ----
 
 import {
+  saveMorningRating,
+  getMorningRatings,
   getRecoverySnapshot,
   getLatestRecoverySnapshot,
   getRecoveryHistory,
@@ -46,6 +48,20 @@ import {
 // ---- Test data ----
 
 const userId = 'user-123';
+
+describe('morning ratings', () => {
+  it('uses one document per local day independent of the recovery snapshot', async () => {
+    const rating = { date: '2026-12-31', rating: 5, answeredAt: '2026-12-31T12:00:00Z' };
+    await saveMorningRating(userId, rating);
+    expect(mockUserDoc.collection).toHaveBeenCalledWith('morningRatings');
+    expect(mockCollection.doc).toHaveBeenCalledWith(rating.date);
+    expect(mockSet).toHaveBeenCalledWith(rating);
+    mockGet.mockResolvedValueOnce({ docs: [{ data: () => rating }] });
+    expect(await getMorningRatings(userId)).toEqual([rating]);
+    expect(mockOrderBy).toHaveBeenCalledWith('date', 'desc');
+    expect(mockLimit).toHaveBeenCalledWith(90);
+  });
+});
 
 const sampleSnapshot = {
   date: '2026-02-09',

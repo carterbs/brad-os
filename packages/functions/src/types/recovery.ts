@@ -21,6 +21,7 @@ export interface RecoverySnapshot {
   date: string; // YYYY-MM-DD format
   hrvMs: number; // Heart Rate Variability in milliseconds
   hrvVsBaseline: number; // Percentage vs baseline (-100 to +100)
+  rhrSource?: 'baseline' | undefined; // Legacy clients require a numeric RHR even without a current reading
   rhrBpm: number; // Resting Heart Rate in BPM
   rhrVsBaseline: number; // BPM difference from baseline
   sleepHours: number;

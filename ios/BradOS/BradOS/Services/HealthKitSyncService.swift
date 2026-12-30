@@ -19,6 +19,7 @@ class HealthKitSyncService: ObservableObject {
 
     // MARK: - Private Properties
 
+    var onMorningPrompt: ((MorningPrompt) -> Void)?
     let healthKitManager: HealthKitManager
     let userDefaults: UserDefaults
     private let minimumSyncInterval: TimeInterval = 3600 // 1 hour
@@ -190,8 +191,12 @@ class HealthKitSyncService: ObservableObject {
 
     private func syncRecovery(for mode: SyncMode) async -> HealthSyncOutcome {
         let recoveryResult: (recovery: RecoveryData, baseline: RecoveryBaseline?)
+        healthKitManager.lastNightSleep = nil
         do {
+            var score: Int?
+            defer { publishMorningPrompt(score: score) }
             recoveryResult = try await recoveryData(for: mode)
+            score = recoveryResult.recovery.score
         } catch HealthKitError.noData {
             return .noVisibleSamples
         } catch HealthKitError.notAvailable {
@@ -214,6 +219,8 @@ class HealthKitSyncService: ObservableObject {
                 )
             }
             return .synced(count: 1)
+        } catch HealthKitError.noData {
+            return .noVisibleSamples
         } catch {
             DebugLogger.error(
                 "Recovery upload failed: \(error)",
@@ -221,6 +228,15 @@ class HealthKitSyncService: ObservableObject {
             )
             return .failed(.upload)
         }
+    }
+
+    private func publishMorningPrompt(score: Int?) {
+        guard let sleep = healthKitManager.lastNightSleep,
+              let prompt = MorningPrompt.make(
+                lastSleep: sleep.end, hours: sleep.hours, score: score,
+                now: healthKitManager.now(), calendar: healthKitManager.calendar
+              ) else { return }
+        onMorningPrompt?(prompt)
     }
 
     private func recoveryData(for mode: SyncMode) async throws -> (

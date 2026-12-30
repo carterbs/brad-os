@@ -78,13 +78,27 @@ struct BradOSApp: App {
         )
 
         if !isTestHost && !isSyntheticQA {
-            hkManager.registerBackgroundObservers {
-                await syncService.syncForBackground()
-                await historyController.handleBackgroundWake()
-            }
-            Task { @MainActor in
-                await hkManager.prepareBackgroundDelivery()
-            }
+            Self.configureRecovery(hkManager, syncService, watchController, historyController)
+        }
+    }
+
+    @MainActor
+    private static func configureRecovery(
+        _ hkManager: HealthKitManager,
+        _ syncService: HealthKitSyncService,
+        _ watchController: WatchWorkoutController,
+        _ historyController: HealthHistorySyncController
+    ) {
+        syncService.onMorningPrompt = { [weak watchController] prompt in
+            watchController?.morningRatings.send(prompt, via: watchController?.wcSession)
+        }
+        hkManager.registerBackgroundObservers {
+            await syncService.syncForBackground()
+            await watchController.morningRatings.flush()
+            await historyController.handleBackgroundWake()
+        }
+        Task { @MainActor in
+            await hkManager.prepareBackgroundDelivery()
         }
     }
 
@@ -311,6 +325,7 @@ struct BradOSApp: App {
                     await ServiceFactory.meditationAPIService.uploadPendingSessions()
                 }
                 Task {
+                    await watchWorkoutController.morningRatings.flush()
                     await healthKitSyncService.syncIfNeeded()
                 }
                 Task {

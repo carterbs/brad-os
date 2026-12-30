@@ -5,6 +5,8 @@ import { type ApiResponse } from '../__tests__/utils/index.js';
 
 // Mock the recovery service
 const mockRecoveryService = vi.hoisted(() => ({
+  saveMorningRating: vi.fn(),
+  getMorningRatings: vi.fn(),
   upsertRecoverySnapshot: vi.fn(),
   upsertRecoveryBaseline: vi.fn(),
   addWeightEntry: vi.fn(),
@@ -38,6 +40,29 @@ vi.mock('../services/firestore-recovery.service.js', () => mockRecoveryService);
 import { healthSyncApp } from './health-sync.js';
 
 describe('Health Sync Handler', () => {
+
+  describe('morning ratings', () => {
+    const rating = { date: '2026-12-30', rating: 4, answeredAt: '2026-12-30T12:00:00Z', morningScore: 78 };
+    it('uses the server owner, accepts a missing score and reads recent answers', async () => {
+      const post = await request(healthSyncApp).post('/recovery/ratings')
+        .set('x-user-id', 'other').send(rating);
+      expect(post.status).toBe(200);
+      expect(mockRecoveryService.saveMorningRating).toHaveBeenCalledWith('default-user', rating);
+      expect((await request(healthSyncApp).post('/recovery/ratings')
+        .send({ ...rating, morningScore: undefined })).status).toBe(200);
+      mockRecoveryService.getMorningRatings.mockResolvedValue([rating]);
+      const get = await request(healthSyncApp).get('/recovery/ratings').set('x-user-id', 'other');
+      expect(mockRecoveryService.getMorningRatings).toHaveBeenCalledWith('default-user');
+      expect(get.body).toEqual({ success: true, data: [rating] });
+    });
+
+    it.each([{ rating: 0 }, { rating: 6 }, { rating: 2.5 }, { date: '2026-02-30' },
+      { answeredAt: 'yesterday' }, { morningScore: 101 }, { userId: 'other' }])(
+      'rejects invalid ratings %j', async (override) => {
+        const response = await request(healthSyncApp).post('/recovery/ratings').send({ ...rating, ...override });
+        expect(response.status).toBe(400);
+      });
+  });
 
   // ============ POST /weight/bulk ============
 

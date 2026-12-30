@@ -13,7 +13,7 @@ enum TelemetryRoute {
         "disconnect", "ef", "enroll", "exercise-order", "finalize", "ftp", "generate",
         "history", "hrv", "latest", "legacy-activities", "log", "measurements",
         "overnight-vitals", "planned-rides", "previous-session", "profile", "recommend",
-        "recovery", "remove", "reschedule", "revise", "rhr", "schedule", "sets",
+        "ratings", "recovery", "remove", "reschedule", "revise", "rhr", "schedule", "sets",
         "shopping-list", "skip", "sleep", "start", "stats", "status", "strava-activity",
         "streams", "sync", "today", "tokens", "training-load", "training-reconcile",
         "unlog", "v1", "vo2max", "webhook", "weight", "weight-goal"

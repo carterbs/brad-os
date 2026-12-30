@@ -159,6 +159,7 @@ targets:
       - path: BradOSWatch
         excludes:
           - "*.entitlements"
+      - path: BradOSCore/Sources/BradOSCore/Services/MorningCheckIn.swift
       - path: BradOSCore/Sources/BradOSCore/Services/RestTimerState.swift
       - path: BradOSCore/Sources/BradOSCore/Services/WorkoutElapsedState.swift
       - path: BradOSCore/Sources/BradOSCore/Services/OfflineWorkout

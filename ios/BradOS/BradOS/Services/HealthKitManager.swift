@@ -44,12 +44,18 @@ class HealthKitManager: ObservableObject {
 
     // MARK: - Private Properties
 
+    var lastNightSleep: (end: Date?, hours: Double)?
+    var sleepMetricsLoader: ((Date) async throws -> SleepMetrics)?
     let healthStore: HKHealthStore
     private let observerExecutor: HealthKitObserverExecuting
+    let userDefaults: UserDefaults
+    let calendar: Calendar
+    let now: () -> Date
+    let syntheticQAEnabled: Bool
 
     private static let authorizationRequestedKey = "healthkit_authorization_requested"
-    private static let cachedBaselineKey = "healthkit_cached_recovery_baseline"
-    private static let baselineUpdatedKey = "healthkit_cached_recovery_baseline_updated"
+    static let cachedBaselineKey = "healthkit_cached_recovery_baseline"
+    static let baselineUpdatedKey = "healthkit_cached_recovery_baseline_updated"
 
     private let readTypes: Set<HKObjectType> = [
         HKQuantityType(.heartRateVariabilitySDNN),
@@ -77,25 +83,32 @@ class HealthKitManager: ObservableObject {
 
     init(
         healthStore: HKHealthStore = HKHealthStore(),
-        observerExecutor: HealthKitObserverExecuting? = nil
+        observerExecutor: HealthKitObserverExecuting? = nil,
+        userDefaults: UserDefaults = .standard,
+        calendar: Calendar = .autoupdatingCurrent,
+        now: @escaping () -> Date = Date.init,
+        syntheticQAEnabled: Bool = SyntheticQAConfiguration.isEnabled
     ) {
         self.healthStore = healthStore
         self.observerExecutor = observerExecutor ?? healthStore
+        self.userDefaults = userDefaults
+        self.calendar = calendar
+        self.now = now
+        self.syntheticQAEnabled = syntheticQAEnabled
 
-        if SyntheticQAConfiguration.isEnabled {
+        if syntheticQAEnabled {
             hasCompletedAuthorizationRequest = false
             setupStatus = .unavailable
             return
         }
 
-        let defaults = UserDefaults.standard
-        hasCompletedAuthorizationRequest = defaults.bool(forKey: Self.authorizationRequestedKey)
+        hasCompletedAuthorizationRequest = userDefaults.bool(forKey: Self.authorizationRequestedKey)
         if hasCompletedAuthorizationRequest {
             setupStatus = .requestCompleted
         }
-        baselineLastUpdated = defaults.object(forKey: Self.baselineUpdatedKey) as? Date
+        baselineLastUpdated = userDefaults.object(forKey: Self.baselineUpdatedKey) as? Date
 
-        if let data = defaults.data(forKey: Self.cachedBaselineKey) {
+        if let data = userDefaults.data(forKey: Self.cachedBaselineKey) {
             cachedBaseline = try? JSONDecoder().decode(RecoveryBaseline.self, from: data)
         }
     }
@@ -104,12 +117,10 @@ class HealthKitManager: ObservableObject {
 
     /// Get cached baseline for sync (returns nil if not yet calculated)
     func getCachedBaseline() async -> RecoveryBaseline? {
-        guard !SyntheticQAConfiguration.isEnabled else { return nil }
-        // If we have a recent cached baseline, return it
-        if let cached = cachedBaseline {
+        guard !syntheticQAEnabled else { return nil }
+        if let cached = cachedBaseline, cached.isCurrentCalculation {
             return cached
         }
-        // Otherwise try to calculate it
         return try? await getOrUpdateBaseline()
     }
 
@@ -117,7 +128,7 @@ class HealthKitManager: ObservableObject {
 
     /// Check if HealthKit is available on this device
     var isHealthDataAvailable: Bool {
-        guard !SyntheticQAConfiguration.isEnabled else { return false }
+        guard !syntheticQAEnabled else { return false }
         return HKHealthStore.isHealthDataAvailable()
     }
 
@@ -286,15 +297,14 @@ class HealthKitManager: ObservableObject {
 
     /// Stores a calculated baseline for short background wakes.
     func cacheBaseline(_ baseline: RecoveryBaseline) {
-        guard !SyntheticQAConfiguration.isEnabled else { return }
+        guard !syntheticQAEnabled else { return }
         cachedBaseline = baseline
-        baselineLastUpdated = Date()
+        baselineLastUpdated = now()
 
-        let defaults = UserDefaults.standard
         if let data = try? JSONEncoder().encode(baseline) {
-            defaults.set(data, forKey: Self.cachedBaselineKey)
+            userDefaults.set(data, forKey: Self.cachedBaselineKey)
         }
-        defaults.set(baselineLastUpdated, forKey: Self.baselineUpdatedKey)
+        userDefaults.set(baselineLastUpdated, forKey: Self.baselineUpdatedKey)
     }
 
     // MARK: - Background Delivery
@@ -314,7 +324,7 @@ class HealthKitManager: ObservableObject {
     private func markAuthorizationRequestCompleted() {
         hasCompletedAuthorizationRequest = true
         setupStatus = .requestCompleted
-        UserDefaults.standard.set(true, forKey: Self.authorizationRequestedKey)
+        userDefaults.set(true, forKey: Self.authorizationRequestedKey)
     }
 
     private func makeBackgroundObserver(
@@ -374,35 +384,28 @@ class HealthKitManager: ObservableObject {
 
     // MARK: - HRV Queries
 
-    /// Fetch today's average HRV (all samples from last 24 hours, averaged).
-    /// Falls back to the single most recent sample if no samples exist in the last 24 hours.
+    /// Fetch the mean HRV of samples from the last 24 hours.
+    /// Returns nil when there is no recent sample; stale readings are never reused.
     func fetchLatestHRV() async throws -> Double? {
-        guard !SyntheticQAConfiguration.isEnabled else { throw HealthKitError.notAvailable }
+        guard !syntheticQAEnabled else { throw HealthKitError.notAvailable }
         let hrvType = HKQuantityType(.heartRateVariabilitySDNN)
-        let oneDayAgo = Calendar.current.date(byAdding: .hour, value: -24, to: Date()) ?? Date()
+        let end = now()
+        let oneDayAgo = calendar.date(byAdding: .hour, value: -24, to: end)
+            ?? end.addingTimeInterval(-86_400)
 
-        // First try: get all samples from the last 24 hours and average them
-        let predicate = HKQuery.predicateForSamples(withStart: oneDayAgo, end: Date())
-        let recentDescriptor = HKSampleQueryDescriptor(
+        let predicate = HKQuery.predicateForSamples(withStart: oneDayAgo, end: end)
+        let descriptor = HKSampleQueryDescriptor(
             predicates: [.quantitySample(type: hrvType, predicate: predicate)],
             sortDescriptors: [SortDescriptor(\.endDate, order: .reverse)]
         )
 
         do {
-            let results = try await recentDescriptor.result(for: healthStore)
-            if !results.isEmpty {
-                let values = results.map { $0.quantity.doubleValue(for: .secondUnit(with: .milli)) }
-                return values.reduce(0, +) / Double(values.count)
-            }
-
-            // Fallback: get the single most recent sample (any date)
-            let latestDescriptor = HKSampleQueryDescriptor(
-                predicates: [.quantitySample(type: hrvType)],
-                sortDescriptors: [SortDescriptor(\.endDate, order: .reverse)],
-                limit: 1
-            )
-            let latest = try await latestDescriptor.result(for: healthStore)
-            return latest.first?.quantity.doubleValue(for: .secondUnit(with: .milli))
+            let results = try await descriptor.result(for: healthStore)
+            let values = results
+                .map { $0.quantity.doubleValue(for: .secondUnit(with: .milli)) }
+                .filter { $0.isFinite && $0 > 0 }
+            guard !values.isEmpty else { return nil }
+            return values.reduce(0, +) / Double(values.count)
         } catch {
             throw HealthKitError.queryFailed(error)
         }
@@ -410,11 +413,12 @@ class HealthKitManager: ObservableObject {
 
     /// Fetch HRV history for baseline calculation
     func fetchHRVHistory(days: Int) async throws -> [HRVReading] {
-        guard !SyntheticQAConfiguration.isEnabled else { throw HealthKitError.notAvailable }
+        guard !syntheticQAEnabled else { throw HealthKitError.notAvailable }
         let hrvType = HKQuantityType(.heartRateVariabilitySDNN)
-        let startDate = Calendar.current.date(byAdding: .day, value: -days, to: Date()) ?? Date()
+        let end = now()
+        let startDate = calendar.date(byAdding: .day, value: -days, to: end) ?? end
 
-        let predicate = HKQuery.predicateForSamples(withStart: startDate, end: Date())
+        let predicate = HKQuery.predicateForSamples(withStart: startDate, end: end)
         let descriptor = HKSampleQueryDescriptor(
             predicates: [.quantitySample(type: hrvType, predicate: predicate)],
             sortDescriptors: [SortDescriptor(\.endDate, order: .reverse)]
@@ -437,11 +441,12 @@ class HealthKitManager: ObservableObject {
 
     /// Fetch today's resting heart rate
     func fetchTodayRHR() async throws -> Double? {
-        guard !SyntheticQAConfiguration.isEnabled else { throw HealthKitError.notAvailable }
+        guard !syntheticQAEnabled else { throw HealthKitError.notAvailable }
         let rhrType = HKQuantityType(.restingHeartRate)
-        let startOfDay = Calendar.current.startOfDay(for: Date())
+        let end = now()
+        let startOfDay = calendar.startOfDay(for: end)
 
-        let predicate = HKQuery.predicateForSamples(withStart: startOfDay, end: Date())
+        let predicate = HKQuery.predicateForSamples(withStart: startOfDay, end: end)
         let descriptor = HKSampleQueryDescriptor(
             predicates: [.quantitySample(type: rhrType, predicate: predicate)],
             sortDescriptors: [SortDescriptor(\.endDate, order: .reverse)],
@@ -458,11 +463,12 @@ class HealthKitManager: ObservableObject {
 
     /// Fetch RHR history for baseline calculation
     func fetchRHRHistory(days: Int) async throws -> [RHRReading] {
-        guard !SyntheticQAConfiguration.isEnabled else { throw HealthKitError.notAvailable }
+        guard !syntheticQAEnabled else { throw HealthKitError.notAvailable }
         let rhrType = HKQuantityType(.restingHeartRate)
-        let startDate = Calendar.current.date(byAdding: .day, value: -days, to: Date()) ?? Date()
+        let end = now()
+        let startDate = calendar.date(byAdding: .day, value: -days, to: end) ?? end
 
-        let predicate = HKQuery.predicateForSamples(withStart: startDate, end: Date())
+        let predicate = HKQuery.predicateForSamples(withStart: startDate, end: end)
         let descriptor = HKSampleQueryDescriptor(
             predicates: [.quantitySample(type: rhrType, predicate: predicate)],
             sortDescriptors: [SortDescriptor(\.endDate, order: .reverse)]
@@ -489,7 +495,7 @@ class HealthKitManager: ObservableObject {
 
     /// Fetch weight history for a given number of days
     func fetchWeightHistory(days: Int) async throws -> [WeightReading] {
-        guard !SyntheticQAConfiguration.isEnabled else { throw HealthKitError.notAvailable }
+        guard !syntheticQAEnabled else { throw HealthKitError.notAvailable }
         let weightType = HKQuantityType(.bodyMass)
         let startDate = Calendar.current.date(byAdding: .day, value: -days, to: Date()) ?? Date()
 

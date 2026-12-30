@@ -275,24 +275,26 @@ struct ReadinessCard: View {
             metricRow(
                 icon: "waveform.path.ecg",
                 label: "HRV",
-                value: String(format: "%.0f ms", recovery.hrvMs),
-                trend: recovery.hrvVsBaseline,
+                value: recovery.hrvMs > 0 ? String(format: "%.0f ms", recovery.hrvMs) : "No recent HRV",
+                trend: recovery.hrvMs > 0 ? recovery.hrvVsBaseline : nil,
                 isPercentage: true
             )
 
             metricRow(
                 icon: "heart.fill",
                 label: "RHR",
-                value: String(format: "%.0f bpm", recovery.rhrBpm),
-                trend: -recovery.rhrVsBaseline,
+                value: recovery.rhrBpm > 0 ? String(format: "%.0f bpm", recovery.rhrBpm) : "No reading",
+                trend: recovery.rhrBpm > 0 ? -recovery.rhrVsBaseline : nil,
                 isPercentage: false
             )
 
             metricRow(
                 icon: "bed.double.fill",
                 label: "Sleep",
-                value: String(format: "%.1f hrs", recovery.sleepHours),
-                subtitle: String(format: "%.0f%% efficiency", recovery.sleepEfficiency)
+                value: recovery.sleepHours > 0 ? String(format: "%.1f hrs", recovery.sleepHours) : "No sleep data",
+                subtitle: recovery.sleepHours > 0
+                    ? String(format: "%.0f%% efficiency", recovery.sleepEfficiency)
+                    : nil
             )
         }
     }

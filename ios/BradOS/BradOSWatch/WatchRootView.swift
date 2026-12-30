@@ -3,6 +3,7 @@ import SwiftUI
 struct WatchRootView: View {
     @EnvironmentObject private var workoutManager: WorkoutManager
     @Environment(\.scenePhase) private var scenePhase
+    @ObservedObject private var checkIn = WatchMorningCheckIn.shared
     @StateObject private var navigation = WatchNavigationModel()
     @State private var showingPace = false
 
@@ -15,6 +16,12 @@ struct WatchRootView: View {
             } else {
                 WatchPlanLoadingView()
             }
+        }
+        .sheet(isPresented: $checkIn.presented) {
+            WatchMorningRatingView(checkIn: checkIn)
+        }
+        .task(id: scenePhase) {
+            if scenePhase == .active { await checkIn.activate() }
         }
         .onOpenURL { url in
             showingPace = url == WatchComplicationEntry.paceURL && !workoutManager.hasActiveWorkoutPresentation
@@ -69,9 +76,10 @@ private struct WatchPlanLoadingView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
+            WatchMorningRatingButton()
         }
         .padding()
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("watch-plan-loading")
     }
 }

@@ -43,6 +43,7 @@ struct WatchPlanOverviewView: View {
                     .buttonStyle(.bordered)
                     .accessibilityIdentifier("watch-plan-primary-action")
                 }
+                WatchMorningRatingButton()
                 NavigationLink {
                     WatchOfflineScheduleView()
                 } label: {

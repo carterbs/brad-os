@@ -32,6 +32,7 @@ HealthView/HealthMetricHistoryView -> HealthMetricHistoryViewModel -> APIClient 
 
 ## Firestore Collections
 - `users/{uid}/recoverySnapshots` — daily recovery data (HRV, RHR, sleep, score, state) keyed by date
+- `users/default-user/morningRatings/{YYYY-MM-DD}` — one Watch response per local day, stored separately from mutable recovery snapshots
 - `users/{uid}/settings/recoveryBaseline` — 60-day rolling median baselines (HRV, RHR)
 - `users/{uid}/weightHistory` — weight entries from HealthKit
 - `users/{uid}/hrvHistory` — HRV history
@@ -52,6 +53,8 @@ The on-device coordinator stores HealthKit anchors, checkpoints, pending batches
 - `POST /health-sync/sync` — sync recovery snapshot, baseline, and weight from iOS
 - `GET /health-sync/recovery` — get recovery snapshot (latest or by date)
 - `GET /health-sync/recovery/history` — recovery history
+- `POST /health-sync/recovery/ratings` — upsert the local date, 1–5 rating, UTC answer timestamp, and optional morning score
+- `GET /health-sync/recovery/ratings` — latest 90 answers, newest first, in the current environment's fixed owner partition
 - `GET /health-sync/baseline` — get recovery baseline
 - `POST /health-sync/weight/bulk` — bulk weight sync
 - `GET /health-sync/weight` — weight history
@@ -72,13 +75,15 @@ The on-device coordinator stores HealthKit anchors, checkpoints, pending batches
 ## Notes
 - CLI reads use the existing App Check configuration: `brados health-sync status`, `daily-movement`, `workouts`, `measurements` (optional `--record-type`), and `overnight-vitals`. Read commands support `--limit`, `--cursor`, and `--all`; see [Apple Health History Setup](../guides/apple-health-history.md#cli-access) for copyable examples and pagination behavior.
 - HealthKit is the source of truth for raw metrics; iOS calculates recovery scores and syncs to Firebase
-- Recovery scoring: HRV vs baseline (60-day median), RHR vs baseline, sleep hours/efficiency/deep%
+- Recovery starts at 75. Compare the trailing 24-hour HRV mean with the median of daily means over the previous 60 local days. The legacy `hrvStdDev` field now carries 1.4826 times the median absolute deviation. A deviation below baseline costs 15 points per unit (up to 45). Above baseline it adds 10 per unit (up to 16). RHR shifts the score by −2.5 per bpm above its personal median, bounded to −30 through +6. Sleep below seven hours costs eight points per missing hour. Longer nights add up to two points. Missing inputs contribute no adjustment. The legacy numeric RHR fallback is flagged with `rhrSource: "baseline"` and hidden as a missing reading.
+- The Watch asks “How do you feel?” after iPhone HealthKit reports at least three hours of overnight sleep ending between 04:00 and noon local time. The alert is scheduled for ten minutes after the last asleep sample or as soon as a later morning sync arrives. HealthKit and WatchConnectivity delivery are system-timed. Open the Watch app once to grant notification permission. The Watch also offers a manual Check in button if the sleep signal or alert is absent.
+- The Watch stores pending answers locally until WatchConnectivity transfers them. The phone buffers them until the API acknowledges receipt, retrying on foreground and background sync. The rating scale runs from 1 (Exhausted) to 5 (Excellent), with Tired, Okay and Good in between. The captured morning score may be absent, especially with a manual check-in. Ratings are for calibration and do not change the score. No rating values or scores are attached to survey telemetry.
 - Recovery states: ready (score >= 70), moderate (50-69), recover (< 50)
 - Bulk sync endpoints support batch upsert with date-keyed documents (idempotent)
 - Recovery and stored ride data feed the unified Today Coach
 - HealthKitSyncService handles both daily sync and historical backfill
 - During synchronous app initialization, iOS creates, executes, and retains `HKObserverQuery` observers for HRV SDNN, sleep analysis, resting heart rate, and body mass before any asynchronous authorization reconciliation. It then enables hourly delivery. Observer callbacks always use the light `HealthKitSyncService` path and the existing API endpoints.
-- Background wakes run a light sync only: today's recovery snapshot plus seven days of HRV, RHR, sleep, and weight deltas. The 60-day baseline rebuild, 90-day weight sync, and up-to-10-year history backfills remain foreground/manual work.
+- Background wakes sync today's recovery snapshot and seven days of HRV, RHR, sleep, and weight deltas. The phone refreshes a missing, stale or legacy baseline before scoring. The 90-day weight sync and up-to-10-year history backfills remain foreground/manual work.
 - Recent deltas still upload if the recovery snapshot cannot be calculated, and background observer delivery is not suppressed by the foreground one-hour throttle.
 - Registration, enablement, observer receipt/completion, and background sync outcome are recorded through unified logging under the `HealthKitBackground` category in both Debug and Release builds without logging health values.
 - HealthKit background delivery requires the background-delivery entitlement and Background App Refresh on a physical device. It does not run after the user force-quits the app. Watch samples trigger observers only after iOS transfers them into the iPhone HealthKit store, so morning recovery can lag.

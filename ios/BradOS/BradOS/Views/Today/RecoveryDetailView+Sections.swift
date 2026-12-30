@@ -145,14 +145,14 @@ extension RecoveryDetailView {
     var recommendationText: String {
         switch recovery.state {
         case .ready:
-            return "Your body is well recovered. Train as planned — " +
-                "this is a great day for high-intensity work or progressive overload."
+            return "Today's signals suggest you are well recovered. Train as planned if you feel good, " +
+                "and adjust based on how you feel."
         case .moderate:
-            return "Recovery is moderate. Consider reducing intensity " +
-                "or volume by 10-20%. Focus on technique and avoid maximal efforts."
+            return "Today's signals suggest moderate recovery. Consider reducing intensity " +
+                "or volume by 10-20% and focus on technique."
         case .recover:
-            return "Your body needs rest. Stick to light activity, mobility work, " +
-                "or take a full rest day. Prioritize sleep and hydration."
+            return "Today's signals suggest you need more recovery. Choose light activity, mobility work, " +
+                "or rest, and prioritize sleep and hydration."
         }
     }
 }

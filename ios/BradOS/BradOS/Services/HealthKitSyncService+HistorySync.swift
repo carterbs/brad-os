@@ -249,28 +249,14 @@ extension HealthKitSyncService {
         formatter.dateFormat = "yyyy-MM-dd"
         formatter.locale = Locale(identifier: "en_US_POSIX")
 
-        let syncData = RecoverySyncData(
+        guard let syncData = RecoverySyncData.make(
             date: formatter.string(from: recovery.date),
-            hrvMs: recovery.hrvMs,
-            hrvVsBaseline: recovery.hrvVsBaseline,
-            rhrBpm: recovery.rhrBpm,
-            rhrVsBaseline: recovery.rhrVsBaseline,
-            sleepHours: recovery.sleepHours,
-            sleepEfficiency: recovery.sleepEfficiency,
-            deepSleepPercent: recovery.deepSleepPercent,
-            score: recovery.score,
-            state: recovery.state.rawValue,
-            source: "healthkit"
-        )
-
-        let baselineData = baseline.map {
-            RecoveryBaselineSyncData(
-                hrvMedian: $0.hrvMedian,
-                hrvStdDev: $0.hrvStdDev,
-                rhrMedian: $0.rhrMedian,
-                sampleCount: 60
-            )
+            recovery: recovery,
+            baseline: baseline
+        ) else {
+            throw HealthKitError.noData
         }
+        let baselineData = RecoveryBaselineSyncData.make(baseline)
 
         let response = try await APIClient.shared.syncRecovery(
             recovery: syncData, baseline: baselineData
