@@ -15,9 +15,40 @@ private final class RecordingHealthKitObserverExecutor: HealthKitObserverExecuti
 @Suite @MainActor
 struct HealthKitBackgroundDeliveryTests {
     @Test
+    func wakePromptUsesThisSyncOnlyAndDoesNotWaitForTheNetwork() async throws {
+        let store = try #require(makeHealthSyncDefaults())
+        defer { store.defaults.removePersistentDomain(forName: store.name) }
+        let now = try #require(Calendar.current.date(bySettingHour: 8, minute: 15, second: 0, of: Date()))
+        let manager = ControlledHealthKitManager(now: { now })
+        let history = ControlledHistorySync()
+        var prompts: [MorningPrompt] = []
+        var hasSleep = true
+        let service = HealthKitSyncService(
+            healthKitManager: manager,
+            userDefaults: store.defaults,
+            syntheticQAEnabled: false,
+            recoveryDataLoader: { _ in
+                if hasSleep { manager.lastNightSleep = (now.addingTimeInterval(-900), 7) }
+                return (testRecovery(score: 79), nil)
+            },
+            historySyncRunner: { await history.run(isBackground: $0) },
+            recoveryUploader: { _, _ in
+                #expect(prompts.count == 1)
+                throw URLError(.notConnectedToInternet)
+            }
+        )
+        service.onMorningPrompt = { prompts.append($0) }
+        await service.syncForBackground()
+        #expect(prompts.first?.score == 79)
+        hasSleep = false
+        await service.sync()
+        #expect(prompts.count == 1)
+    }
+
+    @Test
     func registersAllObserversBeforeReturning() {
         let executor = RecordingHealthKitObserverExecutor()
-        let manager = HealthKitManager(observerExecutor: executor)
+        let manager = HealthKitManager(observerExecutor: executor, syntheticQAEnabled: false)
 
         manager.registerBackgroundObservers {}
 
@@ -28,7 +59,7 @@ struct HealthKitBackgroundDeliveryTests {
     @Test
     func observerRegistrationIsIdempotent() {
         let executor = RecordingHealthKitObserverExecutor()
-        let manager = HealthKitManager(observerExecutor: executor)
+        let manager = HealthKitManager(observerExecutor: executor, syntheticQAEnabled: false)
 
         manager.registerBackgroundObservers {}
         manager.registerBackgroundObservers {}

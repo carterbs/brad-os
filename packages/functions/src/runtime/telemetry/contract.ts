@@ -113,6 +113,7 @@ export const TELEMETRY_STATIC_ROUTE_SEGMENTS = new Set<string>([
   'preview',
   'profile',
   'recommend',
+  'ratings',
   'recovery',
   'remove',
   'reschedule',

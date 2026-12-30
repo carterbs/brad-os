@@ -224,7 +224,37 @@ private final class TestWatchWorkoutSession: WatchWorkoutSession {
         self.applicationContext = applicationContext
     }
 
-    func queueWorkoutCommand(_ message: [String: Any]) {}
+    var transfers: [[String: Any]] = []
+
+    func queueWorkoutCommand(_ message: [String: Any]) {
+        transfers.append(message)
+    }
+}
+
+@MainActor
+struct MorningPromptTransferTests {
+    @Test func queuedUntilActivationThenRetriesOnlyFailures() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let now = try #require(Calendar.current.date(bySettingHour: 7, minute: 30, second: 0, of: Date()))
+        let prompt = try #require(MorningPrompt.make(lastSleep: now, hours: 7, score: 78, now: now))
+        let relay = MorningRatingRelay(defaults: defaults)
+        let session = TestWatchWorkoutSession()
+        relay.send(prompt, via: session)
+        #expect(session.transfers.isEmpty)
+        session.activationState = .activated
+        relay.sendPending(via: session, now: now)
+        relay.sendPending(via: session, now: now)
+        #expect(session.transfers.count == 1)
+        let data = try #require(session.transfers.first?[MorningPrompt.key] as? Data)
+        #expect(try JSONDecoder().decode(MorningPrompt.self, from: data) == prompt)
+        relay.transferFinished(data, failed: true)
+        relay.sendPending(via: session, now: now)
+        relay.transferFinished(data, failed: false)
+        relay.sendPending(via: session, now: now)
+        #expect(session.transfers.count == 2)
+    }
 }
 
 // MARK: - Workout Read Ordering Tests

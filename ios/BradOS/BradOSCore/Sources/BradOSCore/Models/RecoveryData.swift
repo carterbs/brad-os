@@ -56,104 +56,298 @@ public struct RecoveryData: Codable, Equatable {
         self.state = state
     }
 
-    /// Create recovery data with calculated score and state
+    /// Compute readiness relative to the personal baseline.
+    ///
+    /// Missing heart signals or sleep contribute no adjustment. The score is
+    /// `75 + HRV + RHR + sleep`, rounded to the nearest integer (ties to even) and
+    /// clamped to 0...100.
     public static func calculate(
         date: Date,
-        hrvMs: Double,
-        hrvBaseline: RecoveryBaseline,
-        rhrBpm: Double,
-        sleepMetrics: SleepMetrics
+        hrvMs: Double?,
+        hrvBaseline: RecoveryBaseline?,
+        rhrBpm: Double?,
+        sleepMetrics: SleepMetrics?
     ) -> RecoveryData {
-        // HRV component (0-100, 70% weight)
-        let hrvDelta = hrvBaseline.hrvStdDev > 0
-            ? (hrvMs - hrvBaseline.hrvMedian) / hrvBaseline.hrvStdDev
-            : 0
-        let hrvScore = min(100, max(0, 50 + (hrvDelta * 25)))
-        let hrvVsBaseline = hrvBaseline.hrvMedian > 0
-            ? ((hrvMs - hrvBaseline.hrvMedian) / hrvBaseline.hrvMedian) * 100
-            : 0
-
-        // RHR component (0-100, 20% weight) - lower is better
-        let rhrDelta = (hrvBaseline.rhrMedian - rhrBpm) / 5.0  // 5 BPM = 1 std dev approx
-        let rhrScore = min(100, max(0, 50 + (rhrDelta * 25)))
-        let rhrVsBaseline = rhrBpm - hrvBaseline.rhrMedian
-
-        // Sleep component (0-100, 10% weight)
-        let sleepHours = sleepMetrics.totalSleep / 3600.0
-        var sleepScore = 0.0
-        sleepScore += sleepHours >= 7 ? 40 : (sleepHours / 7) * 40
-        sleepScore += sleepMetrics.efficiency >= 85 ? 30 : (sleepMetrics.efficiency / 85) * 30
-        sleepScore += sleepMetrics.deepPercent >= 15 ? 30 : (sleepMetrics.deepPercent / 15) * 30
-
-        // Weighted combination
-        let totalScore = Int(hrvScore * 0.7 + rhrScore * 0.2 + sleepScore * 0.1)
-
-        // State determination
-        let state: RecoveryState
-        if totalScore >= 70 {
-            state = .ready
-        } else if totalScore >= 50 {
-            state = .moderate
-        } else {
-            state = .recover
-        }
+        let validHRV = validReading(hrvMs)
+        let validRHR = validReading(rhrBpm)
+        let sleep = sleepResult(sleepMetrics)
+        let rawScore = 75.0
+            + hrvAdjustment(hrvMs: validHRV, baseline: hrvBaseline)
+            + rhrAdjustment(rhrBpm: validRHR, baseline: hrvBaseline)
+            + sleep.adjustment
+        let score = clampedScore(rawScore)
 
         return RecoveryData(
             date: date,
-            hrvMs: hrvMs,
-            hrvVsBaseline: hrvVsBaseline,
-            rhrBpm: rhrBpm,
-            rhrVsBaseline: rhrVsBaseline,
-            sleepHours: sleepHours,
-            sleepEfficiency: sleepMetrics.efficiency,
-            deepSleepPercent: sleepMetrics.deepPercent,
-            score: totalScore,
-            state: state
+            hrvMs: validHRV ?? 0,
+            hrvVsBaseline: hrvVsBaseline(hrvMs: validHRV, baseline: hrvBaseline),
+            rhrBpm: validRHR ?? 0,
+            rhrVsBaseline: rhrVsBaseline(rhrBpm: validRHR, baseline: hrvBaseline),
+            sleepHours: sleep.hours,
+            sleepEfficiency: sleep.efficiency,
+            deepSleepPercent: sleep.deepPercent,
+            score: score,
+            state: recoveryState(for: score)
         )
+    }
+
+    private static func validReading(_ value: Double?) -> Double? {
+        guard let value, value.isFinite, value > 0 else { return nil }
+        return value
+    }
+
+    private static func hrvAdjustment(hrvMs: Double?, baseline: RecoveryBaseline?) -> Double {
+        guard let hrvMs, let baseline, baseline.hasHRVBaseline else { return 0 }
+        let z = (hrvMs - baseline.hrvMedian) / baseline.hrvStdDev
+        guard z.isFinite else { return 0 }
+        let scaled = z * (z < 0 ? 15.0 : 10.0)
+        return clamp(scaled, min: -45, max: 16)
+    }
+
+    private static func rhrAdjustment(rhrBpm: Double?, baseline: RecoveryBaseline?) -> Double {
+        guard let rhrBpm, let baseline, baseline.hasRHRBaseline else { return 0 }
+        return clamp(-2.5 * (rhrBpm - baseline.rhrMedian), min: -30, max: 6)
+    }
+
+    private struct SleepResult {
+        let hours: Double
+        let efficiency: Double
+        let deepPercent: Double
+        let adjustment: Double
+    }
+
+    private static func sleepResult(_ metrics: SleepMetrics?) -> SleepResult {
+        guard let metrics, metrics.totalSleep.isFinite, metrics.totalSleep > 0 else {
+            return SleepResult(hours: 0, efficiency: 0, deepPercent: 0, adjustment: 0)
+        }
+        let hours = min(24, metrics.totalSleep / 3600.0)
+        let adjustment = hours >= 7
+            ? min(2, 2 * (hours - 7))
+            : 8 * (hours - 7)
+        return SleepResult(
+            hours: hours,
+            efficiency: sanitizedPercentage(metrics.efficiency),
+            deepPercent: sanitizedPercentage(metrics.deepPercent),
+            adjustment: adjustment
+        )
+    }
+
+    private static func sanitizedPercentage(_ value: Double) -> Double {
+        guard value.isFinite else { return 0 }
+        return clamp(value, min: 0, max: 100)
+    }
+
+    private static func clampedScore(_ rawScore: Double) -> Int {
+        let bounded = clamp(rawScore, min: 0, max: 100)
+        return Int(bounded.rounded(.toNearestOrEven))
+    }
+
+    private static func recoveryState(for score: Int) -> RecoveryState {
+        if score >= 70 { return .ready }
+        if score >= 50 { return .moderate }
+        return .recover
+    }
+
+    private static func hrvVsBaseline(hrvMs: Double?, baseline: RecoveryBaseline?) -> Double {
+        guard let hrvMs, let baseline,
+              baseline.hrvMedian.isFinite, baseline.hrvMedian > 0 else { return 0 }
+        return ((hrvMs - baseline.hrvMedian) / baseline.hrvMedian) * 100
+    }
+
+    private static func rhrVsBaseline(rhrBpm: Double?, baseline: RecoveryBaseline?) -> Double {
+        guard let rhrBpm, let baseline,
+              baseline.rhrMedian.isFinite, baseline.rhrMedian > 0 else { return 0 }
+        return rhrBpm - baseline.rhrMedian
+    }
+
+    private static func clamp(_ value: Double, min lower: Double, max upper: Double) -> Double {
+        Swift.min(upper, Swift.max(lower, value))
     }
 }
 
 // MARK: - Recovery Baseline
 
-/// Baseline values for recovery calculation (60-day rolling medians)
+/// Baseline values for recovery calculation from the prior 60 local calendar
+/// days, excluding today. `hrvStdDev` carries robust dispersion
+/// (`1.4826 * median absolute deviation`) for wire compatibility with the
+/// existing baseline schema.
 public struct RecoveryBaseline: Codable, Equatable {
-    public let hrvMedian: Double      // 60-day rolling median HRV
-    public let hrvStdDev: Double      // For smallest worthwhile change
-    public let rhrMedian: Double      // 60-day rolling median RHR
+    public static let windowDays = 60
+    public static let currentCalculationVersion = 2
+    public static let minimumHRVDayCount = 3
+    public static let minimumHRVDispersion = 1.0
 
-    public init(hrvMedian: Double, hrvStdDev: Double, rhrMedian: Double) {
+    public let hrvMedian: Double
+    public let hrvStdDev: Double
+    public let rhrMedian: Double
+    public let hrvDayCount: Int?
+    public let rhrDayCount: Int?
+    public let calculationVersion: Int?
+
+    public init(
+        hrvMedian: Double,
+        hrvStdDev: Double,
+        rhrMedian: Double,
+        hrvDayCount: Int? = nil,
+        rhrDayCount: Int? = nil,
+        calculationVersion: Int? = nil
+    ) {
         self.hrvMedian = hrvMedian
         self.hrvStdDev = hrvStdDev
         self.rhrMedian = rhrMedian
+        self.hrvDayCount = hrvDayCount
+        self.rhrDayCount = rhrDayCount
+        self.calculationVersion = calculationVersion
     }
 
-    /// Calculate baseline from historical readings
+    public static let empty = RecoveryBaseline(
+        hrvMedian: 0,
+        hrvStdDev: 0,
+        rhrMedian: 0,
+        hrvDayCount: 0,
+        rhrDayCount: 0,
+        calculationVersion: currentCalculationVersion
+    )
+
+    public var isCurrentCalculation: Bool {
+        calculationVersion == Self.currentCalculationVersion
+    }
+
+    public var hasHRVBaseline: Bool {
+        guard hrvMedian.isFinite, hrvMedian > 0,
+              hrvStdDev.isFinite, hrvStdDev >= Self.minimumHRVDispersion else {
+            return false
+        }
+        if let hrvDayCount, hrvDayCount < Self.minimumHRVDayCount {
+            return false
+        }
+        return true
+    }
+
+    public var hasRHRBaseline: Bool {
+        guard rhrMedian.isFinite, rhrMedian > 0 else { return false }
+        if let rhrDayCount, rhrDayCount < 1 {
+            return false
+        }
+        return true
+    }
+
+    public var isSyncable: Bool {
+        hrvMedian.isFinite && hrvMedian > 0 && hrvMedian <= 300
+            && hrvStdDev.isFinite && hrvStdDev >= 0
+            && rhrMedian.isFinite && rhrMedian >= 30 && rhrMedian <= 200
+    }
+
+    public var sampleCount: Int {
+        let counts = [hrvDayCount, rhrDayCount].compactMap { $0 }
+        guard let maxCount = counts.max() else { return 60 }
+        return Swift.min(1000, Swift.max(0, maxCount))
+    }
+
+    /// Calculate a baseline from pre-aggregated daily HRV and RHR readings.
     public static func calculate(hrvReadings: [Double], rhrReadings: [Double]) -> RecoveryBaseline {
-        // Use median (resistant to outliers)
-        let hrvSorted = hrvReadings.sorted()
-        let rhrSorted = rhrReadings.sorted()
-
-        let hrvMedian = hrvSorted.isEmpty ? 0 : hrvSorted[hrvSorted.count / 2]
-        let rhrMedian = rhrSorted.isEmpty ? 0 : rhrSorted[rhrSorted.count / 2]
-        let hrvStdDev = RecoveryBaseline.standardDeviation(hrvReadings)
-
-        return RecoveryBaseline(
-            hrvMedian: hrvMedian,
-            hrvStdDev: hrvStdDev,
-            rhrMedian: rhrMedian
+        makeBaseline(
+            hrvValues: validValues(hrvReadings),
+            rhrValues: validValues(rhrReadings)
         )
     }
 
-    private static func standardDeviation(_ values: [Double]) -> Double {
-        guard values.count > 1 else { return 0 }
-        let mean = values.reduce(0, +) / Double(values.count)
-        let sumOfSquaredDiffs = values.map { pow($0 - mean, 2) }.reduce(0, +)
-        return sqrt(sumOfSquaredDiffs / Double(values.count - 1))
+    /// Calculate a baseline from timestamped readings using the prior 60 local
+    /// calendar days, excluding today, with daily means for each metric.
+    public static func calculate(
+        hrvReadings: [HRVReading],
+        rhrReadings: [RHRReading],
+        referenceDate: Date = Date(),
+        calendar: Calendar = .current
+    ) -> RecoveryBaseline {
+        let window = baselineWindow(referenceDate: referenceDate, calendar: calendar)
+        let hrvValues = dailyMeans(
+            hrvReadings,
+            date: { $0.date },
+            value: { $0.valueMs },
+            window: window,
+            calendar: calendar
+        )
+        let rhrValues = dailyMeans(
+            rhrReadings,
+            date: { $0.date },
+            value: { $0.valueBpm },
+            window: window,
+            calendar: calendar
+        )
+        return makeBaseline(hrvValues: hrvValues, rhrValues: rhrValues)
     }
 
-    /// Default baseline for new users (average Apple Watch user values)
+    public static func baselineWindow(referenceDate: Date, calendar: Calendar) -> DateInterval {
+        let end = calendar.startOfDay(for: referenceDate)
+        let start = calendar.date(byAdding: .day, value: -windowDays, to: end) ?? end
+        return DateInterval(start: start, end: end)
+    }
+
+    /// Default baseline for previews only. Live scoring never falls back to it.
     public static var `default`: RecoveryBaseline {
-        RecoveryBaseline(hrvMedian: 36.0, hrvStdDev: 15.0, rhrMedian: 60.0)
+        RecoveryBaseline(
+            hrvMedian: 36.0,
+            hrvStdDev: 15.0,
+            rhrMedian: 60.0,
+            hrvDayCount: windowDays,
+            rhrDayCount: windowDays,
+            calculationVersion: currentCalculationVersion
+        )
+    }
+
+    private static func makeBaseline(hrvValues: [Double], rhrValues: [Double]) -> RecoveryBaseline {
+        let hrvMedian = median(hrvValues)
+        return RecoveryBaseline(
+            hrvMedian: hrvMedian,
+            hrvStdDev: robustDispersion(hrvValues, center: hrvMedian),
+            rhrMedian: median(rhrValues),
+            hrvDayCount: hrvValues.count,
+            rhrDayCount: rhrValues.count,
+            calculationVersion: currentCalculationVersion
+        )
+    }
+
+    private static func validValues(_ values: [Double]) -> [Double] {
+        values.filter { $0.isFinite && $0 > 0 }
+    }
+
+    private static func dailyMeans<T>(
+        _ readings: [T],
+        date: (T) -> Date,
+        value: (T) -> Double,
+        window: DateInterval,
+        calendar: Calendar
+    ) -> [Double] {
+        var grouped: [Date: [Double]] = [:]
+        for reading in readings {
+            let readingDate = date(reading)
+            let readingValue = value(reading)
+            guard readingDate >= window.start, readingDate < window.end,
+                  readingValue.isFinite, readingValue > 0 else { continue }
+            let day = calendar.startOfDay(for: readingDate)
+            grouped[day, default: []].append(readingValue)
+        }
+        return grouped.keys.sorted().compactMap { day in
+            guard let values = grouped[day], !values.isEmpty else { return nil }
+            return values.reduce(0, +) / Double(values.count)
+        }
+    }
+
+    private static func median(_ values: [Double]) -> Double {
+        let sorted = values.sorted()
+        guard !sorted.isEmpty else { return 0 }
+        let middle = sorted.count / 2
+        if sorted.count.isMultiple(of: 2) {
+            return (sorted[middle - 1] + sorted[middle]) / 2
+        }
+        return sorted[middle]
+    }
+
+    private static func robustDispersion(_ values: [Double], center: Double) -> Double {
+        guard values.count >= 2 else { return 0 }
+        let deviations = values.map { abs($0 - center) }
+        return 1.4826 * median(deviations)
     }
 }
 

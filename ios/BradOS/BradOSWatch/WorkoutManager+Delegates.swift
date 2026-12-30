@@ -21,6 +21,7 @@ extension WorkoutManager: WCSessionDelegate {
                 #if DEBUG
                 print("[WorkoutManager] WCSession activated: \(activationState.rawValue)")
                 #endif
+                WatchMorningCheckIn.shared.flush(session: session)
                 self.reconcilePresentation()
                 self.reconcileRestTimer()
                 self.reconcileWorkoutElapsedState()
@@ -87,12 +88,29 @@ extension WorkoutManager: WCSessionDelegate {
         }
     }
 
+    nonisolated func session(
+        _ session: WCSession, didFinish userInfoTransfer: WCSessionUserInfoTransfer, error: Error?
+    ) {
+        guard let data = userInfoTransfer.userInfo[MorningRating.key] as? Data else { return }
+        Task { @MainActor in
+            if error == nil {
+                WatchMorningCheckIn.shared.delivered(data)
+            } else {
+                self.recordConnectivityFailure(operation: .delivery)
+            }
+        }
+    }
+
     /// Handle queued user info from iPhone (background delivery)
     nonisolated func session(
         _ session: WCSession,
         didReceiveUserInfo userInfo: [String: Any]
     ) {
         Task { @MainActor in
+            if let data = userInfo[MorningPrompt.key] as? Data {
+                await WatchMorningCheckIn.shared.receive(data)
+                return
+            }
             if WCMessageKey.containsOfflinePayload(userInfo) {
                 _ = await self.handleOfflineMessage(userInfo)
                 return

@@ -12,6 +12,7 @@
  * - /users/{userId}/sleepHistory/{YYYY-MM-DD}   (date as doc ID for upsert)
  */
 
+import { morningRatingSchema, type MorningRating } from '../schemas/recovery.schema.js';
 import type { Firestore } from 'firebase-admin/firestore';
 import { info } from 'firebase-functions/logger';
 import { getFirestoreDb, getCollectionName } from '../firebase.js';
@@ -45,6 +46,16 @@ function getUserDoc(userId: string): FirebaseFirestore.DocumentReference {
   return db.collection(usersCollection).doc(userId);
 }
 
+// Keep answers separate so later HealthKit syncs cannot overwrite them.
+export async function saveMorningRating(userId: string, answer: MorningRating): Promise<void> {
+  await getUserDoc(userId).collection('morningRatings').doc(answer.date).set(answer);
+}
+
+export async function getMorningRatings(userId: string): Promise<MorningRating[]> {
+  const result = await getUserDoc(userId).collection('morningRatings').orderBy('date', 'desc').limit(90).get();
+  return result.docs.map((doc) => morningRatingSchema.parse(doc.data()));
+}
+
 // ============ Recovery Snapshots ============
 
 /**
@@ -70,10 +81,15 @@ export async function getRecoverySnapshot(
     return null;
   }
 
+  return readSnapshot(data);
+}
+
+function readSnapshot(data: Record<string, unknown>): StoredRecoverySnapshot {
   return {
     date: data['date'] as string,
     hrvMs: data['hrvMs'] as number,
     hrvVsBaseline: data['hrvVsBaseline'] as number,
+    ...(data['rhrSource'] === 'baseline' ? { rhrSource: 'baseline' as const } : {}),
     rhrBpm: data['rhrBpm'] as number,
     rhrVsBaseline: data['rhrVsBaseline'] as number,
     sleepHours: data['sleepHours'] as number,
@@ -111,21 +127,7 @@ export async function getLatestRecoverySnapshot(
     return null;
   }
 
-  const data = doc.data();
-  return {
-    date: data['date'] as string,
-    hrvMs: data['hrvMs'] as number,
-    hrvVsBaseline: data['hrvVsBaseline'] as number,
-    rhrBpm: data['rhrBpm'] as number,
-    rhrVsBaseline: data['rhrVsBaseline'] as number,
-    sleepHours: data['sleepHours'] as number,
-    sleepEfficiency: data['sleepEfficiency'] as number,
-    deepSleepPercent: data['deepSleepPercent'] as number,
-    score: data['score'] as number,
-    state: data['state'] as StoredRecoverySnapshot['state'],
-    source: data['source'] as StoredRecoverySnapshot['source'],
-    syncedAt: data['syncedAt'] as string,
-  };
+  return readSnapshot(doc.data());
 }
 
 /**
@@ -146,23 +148,7 @@ export async function getRecoveryHistory(
     .limit(days)
     .get();
 
-  return snapshot.docs.map((doc) => {
-    const data = doc.data();
-    return {
-      date: data['date'] as string,
-      hrvMs: data['hrvMs'] as number,
-      hrvVsBaseline: data['hrvVsBaseline'] as number,
-      rhrBpm: data['rhrBpm'] as number,
-      rhrVsBaseline: data['rhrVsBaseline'] as number,
-      sleepHours: data['sleepHours'] as number,
-      sleepEfficiency: data['sleepEfficiency'] as number,
-      deepSleepPercent: data['deepSleepPercent'] as number,
-      score: data['score'] as number,
-      state: data['state'] as StoredRecoverySnapshot['state'],
-      source: data['source'] as StoredRecoverySnapshot['source'],
-      syncedAt: data['syncedAt'] as string,
-    };
-  });
+  return snapshot.docs.map((doc) => readSnapshot(doc.data()));
 }
 
 /**
@@ -185,6 +171,7 @@ export async function upsertRecoverySnapshot(
     date: snapshot.date,
     hrvMs: snapshot.hrvMs,
     hrvVsBaseline: snapshot.hrvVsBaseline,
+    ...(snapshot.rhrSource ? { rhrSource: snapshot.rhrSource } : {}),
     rhrBpm: snapshot.rhrBpm,
     rhrVsBaseline: snapshot.rhrVsBaseline,
     sleepHours: snapshot.sleepHours,

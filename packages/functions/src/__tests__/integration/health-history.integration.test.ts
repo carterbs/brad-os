@@ -118,6 +118,32 @@ describe('Apple Health history API (Integration)', () => {
     }
   });
 
+  it('keeps the morning score on retry and subsequent recovery syncs', async () => {
+    const path = '/api/dev/health-sync/recovery/ratings';
+    const answer = { date: '2026-12-30', answeredAt: '2026-12-30T12:00:00Z', rating: 4, morningScore: 84 };
+    expect(process.env['FIRESTORE_EMULATOR_HOST']).toBeTruthy();
+    const { getFirestoreDb } = await import('../../firebase.js');
+    const owner = getFirestoreDb().collection('dev_users').doc('default-user');
+    try {
+      await request(app).post(path).set('x-user-id', 'other').send(answer).expect(200);
+      await request(app).post(path).send(answer).expect(200);
+      await request(app).post('/api/dev/health-sync/sync').send({
+        recovery: {
+          date: answer.date, hrvMs: 38, hrvVsBaseline: 1, rhrBpm: 60, rhrSource: 'baseline', rhrVsBaseline: 0,
+          sleepHours: 7, sleepEfficiency: 95, deepSleepPercent: 15, score: 75, state: 'ready', source: 'healthkit',
+        },
+      }).expect(200);
+      const snapshot = await request(app).get('/api/dev/health-sync/recovery').expect(200);
+      expect(snapshot.body).toMatchObject({ data: { rhrSource: 'baseline', score: 75 } });
+      const response = await request(app).get(path).expect(200);
+      const result = response.body as ApiResponse<typeof answer[]>;
+      expect(result.data?.filter((value) => value.date === answer.date)).toEqual([answer]);
+    } finally {
+      await owner.collection('recoverySnapshots').doc(answer.date).delete();
+      await owner.collection('morningRatings').doc(answer.date).delete();
+    }
+  });
+
   async function enroll(): Promise<number> {
     const response = await request(app)
       .post('/api/dev/health-sync/history/v1/enroll')

@@ -8,9 +8,9 @@ extension HealthKitManager {
 
     /// Fetch sleep data for a specific date (looks at previous night's sleep)
     func fetchSleepData(for date: Date) async throws -> SleepMetrics {
-        guard !SyntheticQAConfiguration.isEnabled else { throw HealthKitError.notAvailable }
+        if let sleepMetricsLoader { return try await sleepMetricsLoader(date) }
+        guard !syntheticQAEnabled else { throw HealthKitError.notAvailable }
         let sleepType = HKCategoryType(.sleepAnalysis)
-        let calendar = Calendar.current
         let wakeDate = calendar.startOfDay(for: date)
         let window = HealthKitSleepAggregator.nightWindow(
             for: wakeDate,
@@ -24,11 +24,15 @@ extension HealthKitManager {
 
         do {
             let samples = try await descriptor.result(for: healthStore)
-            return HealthKitSleepAggregator.aggregate(
-                samples: samples.compactMap { Self.sleepSample(from: $0) },
-                forWakeDate: wakeDate,
-                calendar: calendar
+            let stages = samples.compactMap { Self.sleepSample(from: $0) }
+            let metrics = HealthKitSleepAggregator.aggregate(
+                samples: stages, forWakeDate: wakeDate, calendar: calendar
             )
+            let end = stages.lazy.filter {
+                $0.kind != .inBed && $0.kind != .awake && $0.start >= window.start
+            }.map(\.end).max()
+            lastNightSleep = (end, metrics.totalSleep / 3600)
+            return metrics
         } catch {
             throw HealthKitError.queryFailed(error)
         }
@@ -36,14 +40,13 @@ extension HealthKitManager {
 
     /// Fetch sleep history for multiple nights, grouped by wake date.
     func fetchSleepHistory(days: Int) async throws -> [(date: String, metrics: SleepMetrics)] {
-        guard !SyntheticQAConfiguration.isEnabled else { throw HealthKitError.notAvailable }
+        guard !syntheticQAEnabled else { throw HealthKitError.notAvailable }
         guard days > 0 else { return [] }
         let sleepType = HKCategoryType(.sleepAnalysis)
-        let calendar = Calendar.current
-        let now = Date()
+        let end = now()
         guard let window = HealthKitSleepAggregator.queryWindow(
             days: days,
-            endingOn: now,
+            endingOn: end,
             calendar: calendar
         ) else {
             return []
@@ -65,7 +68,7 @@ extension HealthKitManager {
             let nights = HealthKitSleepAggregator.nights(
                 samples: samples.compactMap { Self.sleepSample(from: $0) },
                 days: days,
-                endingOn: now,
+                endingOn: end,
                 calendar: calendar
             )
             return nights.map { night in
@@ -127,99 +130,101 @@ extension HealthKitManager {
 
 extension HealthKitManager {
 
-    /// Calculate complete recovery data
     func calculateRecoveryScore() async throws -> RecoveryData {
-        guard !SyntheticQAConfiguration.isEnabled else { throw HealthKitError.notAvailable }
+        try await currentRecovery().recovery
+    }
+
+    func calculateRecoveryScoreForBackground() async throws -> (
+        recovery: RecoveryData, baseline: RecoveryBaseline?
+    ) {
+        try await currentRecovery()
+    }
+
+    /// Keep background and foreground scoring identical, including cache migration.
+    private func currentRecovery() async throws -> (recovery: RecoveryData, baseline: RecoveryBaseline?) {
+        guard !syntheticQAEnabled else { throw HealthKitError.notAvailable }
         isLoading = true
         defer { isLoading = false }
 
+        let date = now()
         async let hrvTask = fetchLatestHRV()
         async let rhrTask = fetchTodayRHR()
-        async let sleepTask = fetchSleepData(for: Date())
+        async let sleepTask = fetchSleepData(for: date)
 
-        let hrv = try await hrvTask
-        let rhr = try await rhrTask
-        let sleep = try await sleepTask
+        let hrv = try? await hrvTask
+        let rhr = try? await rhrTask
+        let sleep = try? await sleepTask
 
         guard hrv != nil || rhr != nil else {
             throw HealthKitError.noData
         }
 
         let baseline = try await getOrUpdateBaseline()
-
         let recovery = RecoveryData.calculate(
-            date: Date(),
-            hrvMs: hrv ?? baseline.hrvMedian,
+            date: date,
+            hrvMs: hrv,
             hrvBaseline: baseline,
-            rhrBpm: rhr ?? baseline.rhrMedian,
+            rhrBpm: rhr,
             sleepMetrics: sleep
         )
 
-        return recovery
+        return (recovery, baseline.isSyncable ? baseline : nil)
     }
 
-    /// Calculates today's recovery snapshot without rebuilding the 60-day baseline.
-    func calculateRecoveryScoreForBackground() async throws -> (
-        recovery: RecoveryData,
-        baseline: RecoveryBaseline?
-    ) {
-        guard !SyntheticQAConfiguration.isEnabled else { throw HealthKitError.notAvailable }
-        isLoading = true
-        defer { isLoading = false }
-
-        async let hrvTask = fetchLatestHRV()
-        async let rhrTask = fetchTodayRHR()
-        async let sleepTask = fetchSleepData(for: Date())
-
-        let hrv = try await hrvTask
-        let rhr = try await rhrTask
-        let sleep = try await sleepTask
-
-        guard hrv != nil || rhr != nil else {
-            throw HealthKitError.noData
-        }
-
-        let storedBaseline = cachedBaseline
-        let calculationBaseline = storedBaseline ?? .default
-        let recovery = RecoveryData.calculate(
-            date: Date(),
-            hrvMs: hrv ?? calculationBaseline.hrvMedian,
-            hrvBaseline: calculationBaseline,
-            rhrBpm: rhr ?? calculationBaseline.rhrMedian,
-            sleepMetrics: sleep
-        )
-
-        return (recovery, storedBaseline)
-    }
-
-    /// Get cached baseline or calculate new one
+    /// Get a fresh current-version baseline, migrating legacy caches and
+    /// rebuilding stale or partial data from the prior 60 local calendar days.
     func getOrUpdateBaseline() async throws -> RecoveryBaseline {
-        let needsUpdate = baselineLastUpdated.map {
-            Date().timeIntervalSince($0) > 86400
-        } ?? true
-
-        if let cached = cachedBaseline, !needsUpdate {
+        if let cached = cachedBaseline, cached.isCurrentCalculation, !baselineNeedsRefresh() {
             return cached
         }
 
-        async let hrvHistory = fetchHRVHistory(days: 60)
-        async let rhrHistory = fetchRHRHistory(days: 60)
+        async let hrvHistory = fetchBaselineHRVHistory()
+        async let rhrHistory = fetchBaselineRHRHistory()
+        let (hrvReadings, rhrReadings) = await (hrvHistory, rhrHistory)
 
-        let hrvReadings = (try? await hrvHistory) ?? []
-        let rhrReadings = (try? await rhrHistory) ?? []
-
-        let baseline: RecoveryBaseline
-        if hrvReadings.count >= 7 && rhrReadings.count >= 7 {
-            baseline = RecoveryBaseline.calculate(
-                hrvReadings: hrvReadings.map(\.valueMs),
-                rhrReadings: rhrReadings.map(\.valueBpm)
-            )
-        } else {
-            baseline = .default
+        guard hrvReadings != nil || rhrReadings != nil else {
+            if let cached = cachedBaseline, cached.isCurrentCalculation {
+                return cached
+            }
+            return .empty
         }
 
+        let baseline = RecoveryBaseline.calculate(
+            hrvReadings: hrvReadings ?? [],
+            rhrReadings: rhrReadings ?? [],
+            referenceDate: now(),
+            calendar: calendar
+        )
+
+        if baseline == .empty {
+            if let cached = cachedBaseline, cached.isCurrentCalculation {
+                return cached
+            }
+            return .empty
+        }
         cacheBaseline(baseline)
         return baseline
+    }
+
+    private func baselineNeedsRefresh() -> Bool {
+        guard let baselineLastUpdated else { return true }
+        return !calendar.isDate(baselineLastUpdated, inSameDayAs: now())
+    }
+
+    private func fetchBaselineHRVHistory() async -> [HRVReading]? {
+        do {
+            return try await fetchHRVHistory(days: RecoveryBaseline.windowDays + 1)
+        } catch {
+            return nil
+        }
+    }
+
+    private func fetchBaselineRHRHistory() async -> [RHRReading]? {
+        do {
+            return try await fetchRHRHistory(days: RecoveryBaseline.windowDays + 1)
+        } catch {
+            return nil
+        }
     }
 
     /// Refresh all recovery data

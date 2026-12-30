@@ -13,7 +13,7 @@ struct RecoveryDetailView: View {
                     heroSection
                     scoreBreakdown
                     metricsSection
-                    sleepSection
+                    if recovery.sleepHours > 0 { sleepSection }
                     recommendationSection
                 }
                 .padding(Theme.Spacing.space5)
@@ -76,50 +76,62 @@ struct RecoveryDetailView: View {
 
     private var scoreBreakdown: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space3) {
-            Text("Score Breakdown")
+            Text("How this score is calculated")
                 .font(Theme.Font.section)
                 .foregroundColor(Theme.textPrimary)
 
             scoreComponent(
+                label: "Starting point",
+                detail: "75 points before personal adjustments",
+                icon: "plus.circle.fill",
+                color: Theme.interactivePrimary
+            )
+
+            scoreComponent(
                 label: "HRV",
-                weight: "70%",
+                detail: "Your usual daily range sets the scale. Higher HRV adds up to 16 points. Lower HRV costs up to 45.",
                 icon: "waveform.path.ecg",
                 color: Theme.interactivePrimary
             )
 
             scoreComponent(
                 label: "Resting Heart Rate",
-                weight: "20%",
+                detail: "Each beat per minute above your median costs 2.5 points, up to 30. A lower rate adds up to 6.",
                 icon: "heart.fill",
                 color: Theme.destructive
             )
 
             scoreComponent(
-                label: "Sleep Quality",
-                weight: "10%",
+                label: "Sleep",
+                detail: "Each hour short of 7 costs 8 points. Longer sleep adds up to 2.",
                 icon: "bed.double.fill",
                 color: Theme.interactiveSecondary
             )
+
+            Text("Your baseline uses the previous 60 days. Missing readings leave the score unchanged.")
+                .font(Theme.Font.caption)
+                .foregroundColor(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .stereoSection(padding: Theme.Spacing.space4)
     }
 
-    private func scoreComponent(label: String, weight: String, icon: String, color: Color) -> some View {
-        HStack(spacing: Theme.Spacing.space3) {
+    private func scoreComponent(label: String, detail: String, icon: String, color: Color) -> some View {
+        HStack(alignment: .top, spacing: Theme.Spacing.space3) {
             Image(systemName: icon)
                 .font(.system(size: Theme.Typography.listRowIcon))
                 .foregroundColor(color)
                 .frame(width: Theme.Dimensions.iconFrameMD, height: Theme.Dimensions.iconFrameMD)
 
-            Text(label)
-                .font(Theme.Font.subheadline)
-                .foregroundColor(Theme.textPrimary)
-
-            Spacer()
-
-            Text(weight)
-                .font(Theme.Font.entry)
-                .foregroundColor(Theme.textSecondary)
+            VStack(alignment: .leading, spacing: Theme.Spacing.space1) {
+                Text(label)
+                    .font(Theme.Font.subheadline)
+                    .foregroundColor(Theme.textPrimary)
+                Text(detail)
+                    .font(Theme.Font.caption)
+                    .foregroundColor(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
@@ -136,9 +148,9 @@ struct RecoveryDetailView: View {
                 metricDetail(MetricDetailConfig(
                     icon: "waveform.path.ecg",
                     label: "Heart Rate Variability",
-                    value: String(format: "%.0f ms", recovery.hrvMs),
-                    trend: recovery.hrvVsBaseline,
-                    trendLabel: "vs 60-day baseline",
+                    value: recovery.hrvMs > 0 ? String(format: "%.0f ms", recovery.hrvMs) : "No recent reading",
+                    trend: recovery.hrvMs > 0 ? recovery.hrvVsBaseline : nil,
+                    trendLabel: "vs 60-day personal median",
                     isPercentage: true,
                     positiveIsGood: true,
                     showChevron: true
@@ -154,9 +166,9 @@ struct RecoveryDetailView: View {
                 metricDetail(MetricDetailConfig(
                     icon: "heart.fill",
                     label: "Resting Heart Rate",
-                    value: String(format: "%.0f bpm", recovery.rhrBpm),
-                    trend: recovery.rhrVsBaseline,
-                    trendLabel: "vs baseline",
+                    value: recovery.rhrBpm > 0 ? String(format: "%.0f bpm", recovery.rhrBpm) : "No reading",
+                    trend: recovery.rhrBpm > 0 ? recovery.rhrVsBaseline : nil,
+                    trendLabel: "vs personal median",
                     isPercentage: false,
                     positiveIsGood: false,
                     showChevron: true
@@ -179,10 +191,12 @@ struct RecoveryDetailView: View {
                         Text("Sleep")
                             .font(Theme.Font.subheadline)
                             .foregroundStyle(Theme.textPrimary)
-                        Text(String(
-                            format: "%.1f hrs · %.0f%% efficiency",
-                            recovery.sleepHours, recovery.sleepEfficiency
-                        ))
+                        Text(recovery.sleepHours > 0
+                            ? String(
+                                format: "%.1f hrs · %.0f%% efficiency",
+                                recovery.sleepHours, recovery.sleepEfficiency
+                            )
+                            : "No sleep data")
                             .font(Theme.Font.caption)
                             .monospacedDigit()
                             .foregroundStyle(Theme.textSecondary)
@@ -205,7 +219,7 @@ struct RecoveryDetailView: View {
         let icon: String
         let label: String
         let value: String
-        let trend: Double
+        let trend: Double?
         let trendLabel: String
         let isPercentage: Bool
         let positiveIsGood: Bool
@@ -239,12 +253,14 @@ struct RecoveryDetailView: View {
 
                 Spacer()
 
-                VStack(alignment: .trailing, spacing: 2) {
-                    trendBadge(config.trend, isPercentage: config.isPercentage, positiveIsGood: config.positiveIsGood)
+                if let trend = config.trend {
+                    VStack(alignment: .trailing, spacing: 2) {
+                        trendBadge(trend, isPercentage: config.isPercentage, positiveIsGood: config.positiveIsGood)
 
-                    Text(config.trendLabel)
-                        .font(Theme.Font.caption)
-                        .foregroundColor(Theme.textTertiary)
+                        Text(config.trendLabel)
+                            .font(Theme.Font.caption)
+                            .foregroundColor(Theme.textTertiary)
+                    }
                 }
             }
         }

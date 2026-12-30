@@ -60,6 +60,7 @@ class WatchWorkoutController: NSObject, ObservableObject {
     // MARK: - Private Properties
 
     var wcSession: (any WatchWorkoutSession)?
+    let morningRatings: MorningRatingRelay
     private let defaults: UserDefaults
     var activeWorkoutContext: WatchWorkoutContext?
     var finishingWorkoutIds: Set<String> = []
@@ -97,6 +98,7 @@ class WatchWorkoutController: NSObject, ObservableObject {
         onWorkoutCompleted: ((Workout) -> Void)? = nil,
         watchPresentation: WatchWorkoutPresentationBridge? = nil
     ) {
+        morningRatings = MorningRatingRelay(defaults: defaults)
         self.defaults = defaults
         wcSession = session
         self.onWorkoutCompleted = onWorkoutCompleted
@@ -389,6 +391,7 @@ class WatchWorkoutController: NSObject, ObservableObject {
 
     func watchConnectionDidChange() {
         guard let session = wcSession, session.activationState == .activated else { return }
+        morningRatings.sendPending(via: session)
         let wasReachable = isWatchReachable
         let isPaired = session.isPaired && session.isWatchAppInstalled
         let pairingState: WatchPairingState = isPaired ? .paired : .unpaired
@@ -524,6 +527,11 @@ extension WatchWorkoutController: WCSessionDelegate {
 
     nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any]) {
         Task { @MainActor in
+            if let data = userInfo[MorningRating.key] as? Data {
+                self.morningRatings.accept(data)
+                await self.morningRatings.flush()
+                return
+            }
             if await self.handleIncomingOfflineMessage(userInfo) != nil { return }
             _ = handleIncomingTelemetryMessage(userInfo)
         }

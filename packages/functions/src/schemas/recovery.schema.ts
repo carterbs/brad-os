@@ -18,6 +18,15 @@ export const weightSourceSchema = z.enum(['healthkit', 'manual']);
 
 const datePattern = /^\d{4}-\d{2}-\d{2}$/;
 
+export const morningRatingSchema = z.object({
+  date: z.string().date(),
+  rating: z.number().int().min(1).max(5),
+  answeredAt: z.string().datetime(),
+  morningScore: z.number().int().min(0).max(100).optional(),
+}).strict();
+
+export type MorningRating = z.infer<typeof morningRatingSchema>;
+
 // --- Recovery Snapshot Schema ---
 
 /**
@@ -27,6 +36,7 @@ export const recoverySnapshotSchema = z.object({
   date: z.string().regex(datePattern, 'Date must be in YYYY-MM-DD format'),
   hrvMs: z.number().min(0).max(300), // Reasonable HRV range in ms
   hrvVsBaseline: z.number().min(-200).max(200), // % difference
+  rhrSource: z.literal('baseline').optional(),
   rhrBpm: z.number().min(30).max(200), // Reasonable RHR range
   rhrVsBaseline: z.number().min(-50).max(50), // BPM difference
   sleepHours: z.number().min(0).max(24),
