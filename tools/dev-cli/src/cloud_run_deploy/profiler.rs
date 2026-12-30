@@ -1,11 +1,10 @@
 use super::{
     env_value, expect_json_string, parse_optional_secret_version, secret_ref, DeploymentConfig,
-    TelemetryDeployment, DEFAULT_TELEMETRY_DEPLOYMENT_ENVIRONMENT, SERVICE,
+    TelemetryDeployment, DEFAULT_TELEMETRY_DEPLOYMENT_ENVIRONMENT, SERVICE, STARTUP_PROBE_PORT,
 };
 use serde_json::Value;
 use std::{env, io::Write};
 
-pub(super) const API_CONTAINER: &str = "brad-os-api-1";
 pub(super) const SIDECAR_CONTAINER: &str = "datadog-profiler";
 const SECRET_VERSION_ENV: &str = "BRAD_DATADOG_PROFILER_SECRET_VERSION";
 const PROFILER_SECRET: &str = "DATADOG_PROFILER_API_KEY";
@@ -117,8 +116,36 @@ pub(super) fn validate_api_environment(
     }
 }
 
+pub(super) fn service_containers(service: &Value) -> &[Value] {
+    service
+        .pointer("/spec/template/spec/containers")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+}
+
+pub(super) fn ingress_container(containers: &[Value]) -> Option<(usize, &Value)> {
+    if let [api] = containers {
+        return Some((0, api));
+    }
+    let mut ingress = containers.iter().enumerate().filter(|(_, container)| {
+        container["ports"]
+            .as_array()
+            .is_some_and(|ports| !ports.is_empty())
+    });
+    let api = ingress.next()?;
+    ingress.next().is_none().then_some(api)
+}
+
+pub(super) fn ingress_container_name(service: &Value) -> Result<&str, String> {
+    let (_, ingress) = ingress_container(service_containers(service))
+        .ok_or_else(|| "Cloud Run service template must have one ingress container".to_string())?;
+    Ok(ingress["name"].as_str().unwrap_or_default())
+}
+
 pub(super) fn validate_containers(
     containers: &[Value],
+    ingress: Option<(usize, &Value)>,
     config: &DeploymentConfig,
     violations: &mut Vec<String>,
 ) {
@@ -129,11 +156,21 @@ pub(super) fn validate_containers(
             containers.len()
         ));
     }
-    let (Some(version), [api, sidecar]) = (config.profiler_secret_version.as_deref(), containers)
-    else {
+    let (Some(version), Some((api_index, api)), [first, second]) = (
+        config.profiler_secret_version.as_deref(),
+        ingress,
+        containers,
+    ) else {
         return;
     };
-    expect_json_string(api, "/name", API_CONTAINER, violations);
+    if !matches!(api["ports"].as_array().map(Vec::as_slice),
+        Some([port]) if port["containerPort"].as_u64() == Some(STARTUP_PROBE_PORT))
+    {
+        violations.push(format!(
+            "API ingress must expose only port {STARTUP_PROBE_PORT}"
+        ));
+    }
+    let sidecar = [second, first][api_index];
     expect_json_string(sidecar, "/name", SIDECAR_CONTAINER, violations);
     expect_json_string(sidecar, "/image", IMAGE, violations);
     expect_json_string(sidecar, "/resources/limits/cpu", SIDECAR_CPU, violations);

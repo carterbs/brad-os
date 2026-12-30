@@ -718,7 +718,17 @@ STRAVA_WEBHOOK_VERIFY_TOKEN=STRAVA_WEBHOOK_VERIFY_TOKEN:{}",
         args.push("--no-traffic".to_string());
     }
     if profiler_version.is_some() {
-        args.push(format!("--container={}", profiler::API_CONTAINER));
+        let description = run_checked(
+            runner,
+            describe_command(),
+            "Unable to discover the Cloud Run ingress container",
+        )?;
+        let current_service = parse_json_value(&description.stdout)?;
+        let api_name = profiler::ingress_container_name(&current_service)?;
+        // The service template can leave the ingress unnamed even though the
+        // concrete revision assigns it a generated name. gcloud uses an empty
+        // container selector for that existing unnamed template entry.
+        args.push(format!("--container={api_name}"));
         args.push(format!("--port={STARTUP_PROBE_PORT}"));
     } else {
         args.push(format!(
@@ -853,77 +863,57 @@ pub fn validate_service_description(
         "true",
         &mut violations,
     );
-    expect_json_string(
-        &payload,
-        "/spec/template/spec/containers/0/image",
-        image,
-        &mut violations,
-    );
-    expect_json_string(
-        &payload,
-        "/spec/template/spec/containers/0/resources/limits/cpu",
-        "1",
-        &mut violations,
-    );
-    expect_json_string(
-        &payload,
-        "/spec/template/spec/containers/0/resources/limits/memory",
-        "512Mi",
-        &mut violations,
-    );
-    expect_json_string(
-        &payload,
-        "/spec/template/spec/containers/0/startupProbe/httpGet/path",
-        STARTUP_PROBE_PATH,
-        &mut violations,
-    );
-    expect_json_number(
-        &payload,
-        "/spec/template/spec/containers/0/startupProbe/httpGet/port",
-        STARTUP_PROBE_PORT,
-        &mut violations,
-    );
-    expect_json_number_with_default(
-        &payload,
-        "/spec/template/spec/containers/0/startupProbe/initialDelaySeconds",
-        STARTUP_PROBE_INITIAL_DELAY_SECONDS,
-        0,
-        &mut violations,
-    );
-    expect_json_number_with_default(
-        &payload,
-        "/spec/template/spec/containers/0/startupProbe/timeoutSeconds",
-        STARTUP_PROBE_TIMEOUT_SECONDS,
-        1,
-        &mut violations,
-    );
-    expect_json_number(
-        &payload,
-        "/spec/template/spec/containers/0/startupProbe/periodSeconds",
-        STARTUP_PROBE_PERIOD_SECONDS,
-        &mut violations,
-    );
-    expect_json_number(
-        &payload,
-        "/spec/template/spec/containers/0/startupProbe/failureThreshold",
-        STARTUP_PROBE_FAILURE_THRESHOLD,
-        &mut violations,
-    );
     expect_json_string(&payload, "/status/url", service_url, &mut violations);
 
-    let env = payload
-        .pointer("/spec/template/spec/containers/0/env")
-        .and_then(Value::as_array);
-    validate_environment(env, config, service_url, &mut violations);
-    profiler::validate_containers(
-        payload
-            .pointer("/spec/template/spec/containers")
-            .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or_default(),
-        config,
-        &mut violations,
-    );
+    let containers = profiler::service_containers(&payload);
+    let ingress = profiler::ingress_container(containers);
+    if let Some((_, api)) = ingress {
+        expect_json_string(api, "/image", image, &mut violations);
+        expect_json_string(api, "/resources/limits/cpu", "1", &mut violations);
+        expect_json_string(api, "/resources/limits/memory", "512Mi", &mut violations);
+        expect_json_string(
+            api,
+            "/startupProbe/httpGet/path",
+            STARTUP_PROBE_PATH,
+            &mut violations,
+        );
+        expect_json_number(
+            api,
+            "/startupProbe/httpGet/port",
+            STARTUP_PROBE_PORT,
+            &mut violations,
+        );
+        expect_json_number_with_default(
+            api,
+            "/startupProbe/initialDelaySeconds",
+            STARTUP_PROBE_INITIAL_DELAY_SECONDS,
+            0,
+            &mut violations,
+        );
+        expect_json_number_with_default(
+            api,
+            "/startupProbe/timeoutSeconds",
+            STARTUP_PROBE_TIMEOUT_SECONDS,
+            1,
+            &mut violations,
+        );
+        expect_json_number(
+            api,
+            "/startupProbe/periodSeconds",
+            STARTUP_PROBE_PERIOD_SECONDS,
+            &mut violations,
+        );
+        expect_json_number(
+            api,
+            "/startupProbe/failureThreshold",
+            STARTUP_PROBE_FAILURE_THRESHOLD,
+            &mut violations,
+        );
+        validate_environment(api["env"].as_array(), config, service_url, &mut violations);
+    } else {
+        violations.push("Cloud Run revision must have one ingress container".to_string());
+    }
+    profiler::validate_containers(containers, ingress, config, &mut violations);
 
     if violations.is_empty() {
         Ok(())
