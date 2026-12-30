@@ -24,9 +24,11 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 COPY packages/functions/package.json packages/functions/package.json
 RUN npm ci --omit=dev --ignore-scripts \
+    && node -e 'require("@datadog/pprof")' \
     && npm cache clean --force
 
 COPY --from=build --chown=node:node /workspace/packages/functions/lib packages/functions/lib
+COPY packages/functions/profiling.cjs packages/functions/profiling.cjs
 
 USER node
 EXPOSE 8080

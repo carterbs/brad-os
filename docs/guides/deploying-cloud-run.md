@@ -292,6 +292,39 @@ API never receives `DATADOG_API_KEY`; only the Collector reads that secret. See
 [Deploying the BradOS OpenTelemetry Collector](deploying-otel-collector.md) for
 Collector deployment, IAM setup, smoke checks, and rollback.
 
+## Optional Datadog Continuous Profiler
+
+Datadog supports Node.js Continuous Profiler on Cloud Run in preview. The
+profiler records stack samples from the API process and uploads them through a
+pinned Datadog sidecar. Application traces, logs, and metrics continue through
+the OpenTelemetry Collector. The API preload disables Datadog's automatic
+instrumentation and trace export.
+
+1. Store a dedicated US5 Datadog API key as a numeric version of the Secret
+   Manager secret `DATADOG_PROFILER_API_KEY`. Give the API revision's service
+   account `roles/secretmanager.secretAccessor` on this secret only. Cloud Run
+   uses one identity for all containers in the revision. The deployment binds
+   the key as `DD_API_KEY` to the profiler sidecar only, and the Collector keeps
+   its own credential.
+2. Set `BRAD_DATADOG_PROFILER_SECRET_VERSION` to the enabled numeric version,
+   keep the existing OpenTelemetry settings, and run the usual `--plan` and
+   `--execute` candidate commands. The sidecar adds 1 vCPU and 512 MiB to each
+   profiled instance. The API's own limits, request-based billing, and
+   scale-to-zero settings stay the same.
+3. Send representative read-only traffic to the tagged candidate for at
+   least one full reporting window (65 seconds by default). Use sustained
+   activity so CPU is available while the sidecar uploads. Check
+   [Datadog Profiler](https://us5.datadoghq.com/profiling) for
+   `service:brad-os-api` and `version:<deployed Git SHA>`. Check the candidate
+   logs for startup or upload failures and confirm the existing OTel spans
+   still arrive before promotion. Tagged candidate traffic does not change
+   the active Firebase Hosting revision.
+
+Omit `BRAD_DATADOG_PROFILER_SECRET_VERSION` when deploying without profiling.
+The deploy tool removes the sidecar and its preload settings in that new
+revision. For an immediate production rollback, use the retained revision's
+normal [Cloud Run rollback procedure](../ops/cloud-run-rollback.md).
+
 ## Validate the Strava verification challenge
 
 The canonical Strava subscription callback is:

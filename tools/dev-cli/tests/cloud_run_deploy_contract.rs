@@ -92,6 +92,7 @@ fn clear_optional_env(command: &mut std::process::Command) {
         "MEALPLAN_CRITIQUE_PROVIDER",
         "BRAD_TYPESAFE_SECRET_VERSION",
         "BRAD_INTERVALS_SECRET_VERSION",
+        "BRAD_DATADOG_PROFILER_SECRET_VERSION",
         "DATADOG_API_KEY",
     ] {
         command.env_remove(name);
@@ -112,6 +113,7 @@ fn config(service_url: Option<&str>, plan_only: bool) -> DeploymentConfig {
         jev_model: "jev-1.13.0".to_string(),
         service_url: service_url.map(str::to_string),
         telemetry: TelemetryDeployment::Disabled,
+        profiler_secret_version: None,
         plan_only,
     }
 }
@@ -250,6 +252,246 @@ fn enabled_telemetry() -> TelemetryDeployment {
     })
 }
 
+const PROFILER_SIDECAR_IMAGE: &str = "gcr.io/datadoghq/serverless-init@sha256:6cf3c0a6118db8f1f1d930b951251ea1477af362c34d66c487ca6205cd19a2eb";
+
+fn profiled_description(service_url: &str, config: &DeploymentConfig) -> serde_json::Value {
+    let mut description: serde_json::Value = serde_json::from_str(
+        &service_description_with_telemetry(service_url, &config.telemetry),
+    )
+    .unwrap();
+    let containers = description["spec"]["template"]["spec"]["containers"]
+        .as_array_mut()
+        .unwrap();
+    containers[0]["ports"] = json!([{"containerPort": 8080}]);
+    containers[0]["env"].as_array_mut().unwrap().extend(
+        [
+            (
+                "NODE_OPTIONS",
+                "--require=./packages/functions/profiling.cjs",
+            ),
+            ("DD_PROFILING_ENABLED", "true"),
+            ("DD_APM_TRACING_ENABLED", "false"),
+            ("DD_REMOTE_CONFIGURATION_ENABLED", "false"),
+            ("DD_INSTRUMENTATION_TELEMETRY_ENABLED", "false"),
+            ("DD_LOGS_INJECTION", "false"),
+            ("DD_RUNTIME_METRICS_ENABLED", "false"),
+            ("DD_PROFILING_CODEHOTSPOTS_ENABLED", "false"),
+            ("DD_PROFILING_ENDPOINT_COLLECTION_ENABLED", "false"),
+            ("DD_SERVICE", "brad-os-api"),
+            ("DD_ENV", "production"),
+            ("DD_VERSION", &config.git_sha),
+        ]
+        .into_iter()
+        .map(|(name, value)| json!({"name": name, "value": value})),
+    );
+    containers.push(json!({
+        "name": "datadog-profiler",
+        "image": PROFILER_SIDECAR_IMAGE,
+        "resources": {"limits": {"cpu": "1", "memory": "512Mi"}},
+        "startupProbe": {"tcpSocket": {"port": 12345}},
+        "env": [
+            {"name": "DD_SITE", "value": "us5.datadoghq.com"},
+            {"name": "DD_SERVICE", "value": "brad-os-api"},
+            {"name": "DD_HEALTH_PORT", "value": "12345"},
+            {"name": "DD_LOGS_ENABLED", "value": "false"},
+            {"name": "DD_API_KEY", "valueFrom": {
+                "secretKeyRef": {"name": "DATADOG_PROFILER_API_KEY", "key": "7"}
+            }}
+        ]
+    }));
+    description
+}
+
+#[test]
+fn deploys_profiler_as_a_secret_isolated_sidecar_alongside_otel() {
+    let service_url = "https://brad-os-api.example.run.app";
+    let mut config = config(Some(service_url), false);
+    config.profiler_secret_version = Some("7".into());
+    config.telemetry = enabled_telemetry();
+    for container_name in [None, Some("existing-api")] {
+        let mut current: serde_json::Value =
+            serde_json::from_str(&service_description(service_url)).unwrap();
+        current["spec"]["template"]["spec"]["containers"][0]["ports"] =
+            json!([{"containerPort": 8080}]);
+        let mut candidate = profiled_description(service_url, &config);
+        if let Some(name) = container_name {
+            current["spec"]["template"]["spec"]["containers"][0]["name"] = json!(name);
+            candidate["spec"]["template"]["spec"]["containers"][0]["name"] = json!(name);
+        }
+        let runner = FakeRunner::with_results(vec![
+            ok("build complete"),
+            ok(format!("sha256:{}", "f".repeat(64))),
+            ok(current.to_string()),
+            ok("deployed"),
+            ok(candidate.to_string()),
+            ok("dev healthy"),
+            ok("prod healthy"),
+        ]);
+        execute(&runner, &mut Vec::new(), &config).unwrap();
+
+        let calls = runner.calls();
+        assert_eq!(calls[2].args[0..3], ["run", "services", "describe"]);
+        let deploy = &calls[3].args;
+        let target = format!("--container={}", container_name.unwrap_or_default());
+        let app = deploy.iter().position(|arg| arg == &target).unwrap();
+        let sidecar = deploy
+            .iter()
+            .position(|arg| arg == "--container=datadog-profiler")
+            .unwrap();
+        assert!(deploy[..app].iter().any(|arg| arg == "--no-traffic"));
+        assert!(deploy[app..sidecar].iter().any(|arg| arg == "--port=8080"));
+        assert!(deploy[app..sidecar].iter().any(|arg| {
+            arg.contains("BRAD_TELEMETRY_ENABLED=true")
+                && arg.contains("NODE_OPTIONS=--require=./packages/functions/profiling.cjs")
+                && arg.contains("DD_PROFILING_ENABLED=true")
+                && arg.contains("DD_APM_TRACING_ENABLED=false")
+        }));
+        assert!(!deploy[..sidecar]
+            .iter()
+            .any(|arg| arg.contains("DD_API_KEY")));
+        assert!(deploy[sidecar..]
+            .iter()
+            .any(|arg| arg == &format!("--image={PROFILER_SIDECAR_IMAGE}")));
+        assert!(deploy[sidecar..]
+            .iter()
+            .any(|arg| arg == "--set-secrets=DD_API_KEY=DATADOG_PROFILER_API_KEY:7"));
+    }
+}
+
+#[test]
+fn profiler_requires_an_unambiguous_ingress_before_deploying() {
+    let service_url = "https://brad-os-api.example.run.app";
+    let mut config = config(Some(service_url), false);
+    config.profiler_secret_version = Some("7".into());
+    let mut current = profiled_description(service_url, &config);
+    current["spec"]["template"]["spec"]["containers"][1]["ports"] =
+        json!([{"containerPort": 12345}]);
+    let runner = FakeRunner::with_results(vec![
+        ok("build complete"),
+        ok(format!("sha256:{}", "f".repeat(64))),
+        ok(current.to_string()),
+    ]);
+    let error = execute(&runner, &mut Vec::new(), &config).unwrap_err();
+    assert!(error.contains("one ingress container"), "{error}");
+    assert_eq!(runner.calls().len(), 3);
+}
+
+#[test]
+fn profiler_readback_does_not_depend_on_the_container_order() {
+    let service_url = "https://brad-os-api.example.run.app";
+    let mut config = config(Some(service_url), false);
+    config.profiler_secret_version = Some("7".into());
+    let mut description = profiled_description(service_url, &config);
+    let containers = description["spec"]["template"]["spec"]["containers"]
+        .as_array_mut()
+        .unwrap();
+    let image = containers[0]["image"].as_str().unwrap().to_string();
+    containers.swap(0, 1);
+    validate_service_description(&description.to_string(), &config, &image, service_url).unwrap();
+}
+
+#[test]
+fn profiler_readback_rejects_bad_layout_key_leaks_and_trace_duplication() {
+    let service_url = "https://brad-os-api.example.run.app";
+    let mut config = config(Some(service_url), false);
+    config.profiler_secret_version = Some("7".into());
+    let expected = profiled_description(service_url, &config);
+    let api = "/spec/template/spec/containers/0";
+    let sidecar = "/spec/template/spec/containers/1";
+    let image = expected
+        .pointer(&format!("{api}/image"))
+        .unwrap()
+        .as_str()
+        .unwrap();
+    let trace_flag = expected
+        .pointer(&format!("{api}/env"))
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|entry| entry["name"] == "DD_APM_TRACING_ENABLED")
+        .unwrap();
+
+    for (pointer, replacement, expected_error) in [
+        (
+            format!("{api}/env/{trace_flag}/value"),
+            json!("true"),
+            "DD_APM_TRACING_ENABLED",
+        ),
+        (
+            format!("{sidecar}/name"),
+            json!("other"),
+            "datadog-profiler",
+        ),
+        (
+            format!("{sidecar}/image"),
+            json!("unexpected:latest"),
+            "image",
+        ),
+        (
+            format!("{sidecar}/env/1/value"),
+            json!("other"),
+            "DD_SERVICE",
+        ),
+        (
+            format!("{sidecar}/env/4"),
+            json!({"name": "DD_API_KEY", "value": "visible"}),
+            "sidecar DD_API_KEY",
+        ),
+        (
+            format!("{sidecar}/env/4/valueFrom/secretKeyRef/key"),
+            json!("8"),
+            "sidecar DD_API_KEY",
+        ),
+        (
+            format!("{sidecar}/startupProbe/tcpSocket/port"),
+            json!(12346),
+            "startup probe",
+        ),
+    ] {
+        let mut invalid = expected.clone();
+        *invalid.pointer_mut(&pointer).unwrap() = replacement;
+        let error = validate_service_description(&invalid.to_string(), &config, image, service_url)
+            .unwrap_err();
+        assert!(error.contains(expected_error), "{error}");
+        assert!(!error.contains("visible"), "{error}");
+    }
+    for (index, extra_port, expected_error) in
+        [(0, 8080, "port 8080"), (1, 12345, "one ingress container")]
+    {
+        let mut invalid = expected.clone();
+        let containers = invalid["spec"]["template"]["spec"]["containers"]
+            .as_array_mut()
+            .unwrap();
+        if index == 0 {
+            containers[0]["ports"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"containerPort": extra_port}));
+        } else {
+            containers[1]["ports"] = json!([{"containerPort": extra_port}]);
+        }
+        let error = validate_service_description(&invalid.to_string(), &config, image, service_url)
+            .unwrap_err();
+        assert!(error.contains(expected_error), "{error}");
+    }
+    let mut leaking = expected.clone();
+    leaking.pointer_mut(&format!("{api}/env")).unwrap().as_array_mut().unwrap()
+        .push(json!({"name": "DD_API_KEY", "valueFrom": {"secretKeyRef": {"name": "DATADOG_PROFILER_API_KEY", "key": "7"}}}));
+    let error = validate_service_description(&leaking.to_string(), &config, image, service_url)
+        .unwrap_err();
+    assert!(
+        error.contains("API container cannot receive DD_API_KEY"),
+        "{error}"
+    );
+
+    config.profiler_secret_version = None;
+    let error = validate_service_description(&expected.to_string(), &config, image, service_url)
+        .unwrap_err();
+    assert!(error.contains("expected 1 container"), "{error}");
+    assert!(error.contains("DD_PROFILING_ENABLED"), "{error}");
+}
+
 #[test]
 fn explicit_service_url_deploys_one_no_traffic_candidate_and_smokes_it() {
     let service_url = "https://brad-os-api.example.run.app";
@@ -275,6 +517,10 @@ fn explicit_service_url_deploys_one_no_traffic_candidate_and_smokes_it() {
     assert!(deploy.args.iter().any(|arg| arg == "--min=0"));
     assert!(deploy.args.iter().any(|arg| arg == "--max=1"));
     assert!(deploy.args.iter().any(|arg| arg == "--max-instances=1"));
+    assert!(deploy
+        .args
+        .iter()
+        .any(|arg| arg == "--remove-containers=datadog-profiler"));
     assert!(deploy.args.iter().any(|arg| {
         arg == "--startup-probe=httpGet.path=/healthz,httpGet.port=8080,\
 initialDelaySeconds=0,timeoutSeconds=1,periodSeconds=1,failureThreshold=60"
