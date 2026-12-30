@@ -58,6 +58,7 @@ final class SyntheticFixtureStore: @unchecked Sendable {
     private var mealSession: MealPlanSession
     var vacationSnapshot: VacationSnapshot
     var cyclingSyncStatus: CyclingSyncStatus
+    private var hasServedFinalizedPlan = false
     private var previousSessionFailuresRemaining = 0
 
     private init() {
@@ -81,6 +82,11 @@ final class SyntheticFixtureStore: @unchecked Sendable {
                 return try Self.encodeEnvelope(fixture)
             }
             if path == "/mealplans/latest" || path == "/mealplans/\(Self.sessionID)" {
+                if path == "/mealplans/latest", hasServedFinalizedPlan,
+                   ProcessInfo.processInfo.arguments.contains("-newerMealDraft") {
+                    return try Self.encodeEnvelope(Self.makeMealSession(id: "synthetic-newer-draft"))
+                }
+                hasServedFinalizedPlan = true
                 return try Self.encodeEnvelope(Self.copy(mealSession, isFinalized: true))
             }
         }
@@ -202,6 +208,7 @@ final class SyntheticFixtureStore: @unchecked Sendable {
         mealSession = Self.makeMealSession()
         vacationSnapshot = Self.makeVacationSnapshot()
         cyclingSyncStatus = Self.makeCyclingSyncStatus()
+        hasServedFinalizedPlan = false
         previousSessionFailuresRemaining = 0
     }
 
@@ -426,7 +433,7 @@ extension SyntheticFixtureStore {
         )
     }
 
-    private static func makeMealSession() -> MealPlanSession {
+    private static func makeMealSession(id: String = sessionID) -> MealPlanSession {
         let now = Date()
         let meals = [
             makeMeal(id: "synthetic-breakfast", name: "Scrambled Eggs", type: .breakfast, effort: 2),
@@ -457,7 +464,7 @@ extension SyntheticFixtureStore {
             ]
         }
         return MealPlanSession(
-            id: sessionID,
+            id: id,
             plan: plan,
             mealsSnapshot: meals,
             history: [],

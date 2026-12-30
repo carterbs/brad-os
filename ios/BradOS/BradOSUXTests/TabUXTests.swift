@@ -36,10 +36,10 @@ final class TabUXTests: XCTestCase {
         let recoveryLayouts: [RecoveryLayout]
     }
 
-    private func launch(on tab: String) -> XCUIApplication {
+    private func launch(on tab: String, arguments: [String] = []) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-skipSystemPrompts", "-reportTabUX"]
+        app.launchArguments = ["-skipSystemPrompts", "-reportTabUX"] + arguments
         app.launchEnvironment["BRAD_OS_INITIAL_TAB"] = tab
         app.launch()
         return app
@@ -54,6 +54,24 @@ final class TabUXTests: XCTestCase {
         let report = try waitForReport(on: app.buttons["Meals"]) { $0.mealReads > 0 }
         XCTAssertTrue(report.didShowLoadingMeals)
         XCTAssertEqual(report.emptyMealsAppearances, 0, "The empty prompt appeared before a valid meal plan")
+    }
+
+    func testRefreshKeepsFinalizedMealPlanWhenNewerDraftExists() throws {
+        let app = launch(on: "meals", arguments: ["-newerMealDraft"])
+        defer { app.terminate() }
+        let badge = app.staticTexts["Finalized"]
+        XCTAssertTrue(badge.waitForExistence(timeout: 5))
+        let refresh = app.buttons["Refresh meal plan"]
+        refresh.tap()
+        // Wait for the post-refresh read of the active session, so the test
+        // cannot pass on the old badge while the latest lookup is in flight.
+        _ = try waitForReport(on: app.buttons["Meals"]) {
+            $0.reads["/mealplans/synthetic-meal-session", default: 0] > 0
+        }
+        XCTAssertTrue(refresh.isEnabled)
+        XCTAssertTrue(badge.exists)
+        XCTAssertTrue(app.descendants(matching: .any)["meal-plan-focused-day"].firstMatch.exists)
+        attachScreen(app, name: "Finalized meal plan after refresh")
     }
 
     func testHealthAndMealsSwitches() throws {

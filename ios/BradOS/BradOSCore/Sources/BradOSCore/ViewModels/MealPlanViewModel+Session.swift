@@ -69,8 +69,18 @@ extension MealPlanViewModel {
     func publishCachedIfAvailable() -> Bool {
         if let cached = cacheService.getCachedScreenSnapshot(),
            cacheService.isCurrentScope(token: cached.generationToken) {
-            publishCachedSnapshot(cached)
             let resolvedWeek = cached.resolvedWeekStart(calendar: planningCalendar)
+            // Older builds could save an unrelated draft on refresh while Today
+            // kept the active plan. Starting a new plan explicitly clears both.
+            if session == nil, !cached.session.isFinalized, let week = resolvedWeek, week == planningWeekStart,
+               let active = cacheService.getCachedSnapshot(), active.session.isFinalized,
+               cacheService.isCurrentScope(token: active.generationToken),
+               active.resolvedWeekStart(calendar: planningCalendar) == week {
+                publishCachedSnapshot(active)
+                cacheService.cacheForScreen(active.session, verifiedAt: active.verifiedAt, weekStartDate: week)
+                return true
+            }
+            publishCachedSnapshot(cached)
             if resolvedWeek == planningWeekStart { return true }
             if !cached.session.isFinalized, resolvedWeek == nil { return true }
         }
@@ -158,12 +168,10 @@ extension MealPlanViewModel {
         }
 
         do {
-            let dated = try await apiClient.getLatestMealPlanSession(weekStart: planningWeekStart)
+            let week = planningWeekStart
+            let dated = try await apiClient.getLatestMealPlanSession(weekStart: week)
             guard !Task.isCancelled, generation == loadGeneration, cacheService.isCurrentScope(token: scopeToken) else { return }
-            var reloaded = dated
-            if reloaded == nil {
-                reloaded = try await apiClient.getLatestMealPlanSession()
-            }
+            let reloaded = try await refreshCandidate(dated, week: week)
             guard !Task.isCancelled, generation == loadGeneration, cacheService.isCurrentScope(token: scopeToken) else { return }
             guard let latestSession = reloaded else {
                 lookup = .checked(week: planningWeekStart, at: nowProvider())
@@ -190,6 +198,25 @@ extension MealPlanViewModel {
             print("[MealPlanViewModel] Refresh error: \(error)")
             #endif
         }
+    }
+
+    // The latest session by creation date can be a separate, unfinished draft.
+    // Accept a new finalized plan, but keep this week's active plan when the
+    // weekly lookup returns a draft or would fall back to an unrelated week.
+    private func refreshCandidate(_ dated: MealPlanSession?, week: String?) async throws -> MealPlanSession? {
+        if let current = session, current.isFinalized, let week, verifiedSessionWeekStart == week {
+            if let dated, dated.isFinalized, dated.resolvedWeekStart(calendar: planningCalendar) == week {
+                return dated
+            }
+            let updated = try await apiClient.getMealPlanSession(id: current.id)
+            guard updated.id == current.id, updated.isFinalized,
+                  updated.resolvedWeekStart(cachedWeekStart: week, calendar: planningCalendar) == week else {
+                throw APIError.validation("Could not verify the finalized meal plan.")
+            }
+            return updated.weekStart == nil ? updated.withWeekMetadata(weekStart: week) : updated
+        }
+        if let dated { return dated }
+        return try await apiClient.getLatestMealPlanSession()
     }
 
     private func finishInitialLoad(source: String, startedAt: CFAbsoluteTime) {

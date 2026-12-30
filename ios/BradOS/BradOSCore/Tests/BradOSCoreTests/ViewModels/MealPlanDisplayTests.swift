@@ -115,6 +115,92 @@ struct MealPlanDisplayTests {
         #expect(api.capturedLatestMealPlanWeekStarts.count == 1)
     }
 
+    @Test("Manual and automatic refresh verify the finalized plan when the latest session is a draft",
+          arguments: [false, true])
+    func refreshWithNewerDraft(automatic: Bool) async {
+        let model = makeModel()
+        let original = session("active", age: 600)
+        let revised = session("active")
+        cache.saved = original
+        cache.finalized = original
+        api.mockLatestMealPlanSession = session("draft", finalized: false)
+        api.mockMealPlanSessionsById[original.id] = revised
+        model.prepareForDisplay(vacationSnapshot: nil)
+
+        if automatic {
+            await model.loadForDisplay()
+        } else {
+            await model.forceRefresh()
+        }
+
+        #expect(model.session == revised)
+        #expect(model.savedSessionId == nil)
+        #expect(model.error == nil)
+        #expect(!model.isShowingCachedData)
+        #expect(cache.saved == revised)
+        #expect(cache.finalized == revised)
+    }
+
+    @Test("A failed verification never replaces a finalized plan with an unrelated or unfinalized session")
+    func invalidFinalizedRefresh() async {
+        let model = makeModel()
+        let active = session("active")
+        cache.saved = active
+        cache.finalized = active
+        model.prepareForDisplay(vacationSnapshot: nil)
+        api.mockLatestMealPlanSession = session("draft", finalized: false)
+        for invalid in [session("active", finalized: false), session("different"), nil] {
+            api.mockMealPlanSessionsById[active.id] = invalid
+            await model.forceRefresh()
+            #expect(model.session == active)
+            #expect(model.savedSessionId == nil)
+            #expect(model.isShowingCachedData)
+            #expect(model.error != nil)
+            #expect(!model.isRefreshing)
+            #expect(cache.saved == active)
+            #expect(cache.finalized == active)
+        }
+    }
+
+    @Test("A missing week lookup checks the active plan by ID instead of a different week's draft")
+    func noDatedMatch() async {
+        let model = makeModel()
+        let active = session("active")
+        cache.saved = active
+        api.mockLatestMealPlanSession = session("draft", finalized: false).withWeekMetadata(weekStart: "2026-12-14")
+        api.mockMealPlanSessionsById[active.id] = active
+        model.prepareForDisplay(vacationSnapshot: nil)
+        await model.forceRefresh()
+        #expect(model.session == active)
+        #expect(!model.isShowingCachedData)
+        #expect(model.error == nil)
+    }
+
+    @Test("A new planning week can replace last week's finalized plan")
+    func weekRollover() async {
+        let model = makeModel()
+        cache.saved = session("old").withWeekMetadata(weekStart: "2026-12-14")
+        let draft = session("current", finalized: false)
+        api.mockLatestMealPlanSession = draft
+        model.prepareForDisplay(vacationSnapshot: nil)
+        await model.forceRefresh()
+        #expect(model.session == draft)
+        #expect(model.savedSessionId == draft.id)
+    }
+
+    @Test("Cold restore repairs a screen cache that a draft displaced while Today kept the finalized plan")
+    func recoverFinalizedCache() {
+        let model = makeModel()
+        let active = session("active", age: 60)
+        cache.saved = session("draft", finalized: false)
+        cache.finalized = active
+        model.savedSessionId = "draft"
+        model.prepareForDisplay(vacationSnapshot: nil)
+        #expect(model.session == active)
+        #expect(model.savedSessionId == nil)
+        #expect(cache.saved == active)
+    }
+
     @Test("A finalized plan saved by Today supersedes a retained empty result or older session")
     func sharedPlan() async {
         let model = makeModel()
@@ -191,7 +277,8 @@ private final class ScreenCache: MealPlanCacheServiceProtocol, @unchecked Sendab
         reads += 1
         return saved
     }
-    func cache(_ session: MealPlanSession) {}
+    func cache(_ session: MealPlanSession) { finalized = session }
+    func cacheForScreen(_ session: MealPlanSession) { saved = session }
     func invalidate() {}
     func isCached(sessionId: String) -> Bool { false }
 }
