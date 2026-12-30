@@ -75,7 +75,9 @@ export class ExerciseRepository extends BaseRepository<
       return null;
     }
 
-    const parsedSetup = equipmentSetupSchema.safeParse(data['equipment_setup']);
+    const parsedSetup = data['equipment_setup'] === undefined
+      ? undefined
+      : equipmentSetupSchema.safeParse(data['equipment_setup']);
 
     return {
       id,
@@ -84,23 +86,12 @@ export class ExerciseRepository extends BaseRepository<
       is_custom: isCustom,
       created_at: createdAt,
       updated_at: updatedAt,
-      ...(parsedSetup.success ? { equipment_setup: parsedSetup.data } : {}),
+      ...(parsedSetup?.success === true ? { equipment_setup: parsedSetup.data } : {}),
     };
   }
 
   async findByIds(ids: readonly string[]): Promise<Map<string, Exercise>> {
-    const exercises = new Map<string, Exercise>();
-    if (ids.length === 0) return exercises;
-
-    return this.withFirestoreSpan('read', async () => {
-      const collection = this.collection;
-      const refs = [...new Set(ids)].map((id) => collection.doc(id));
-      for (const doc of await this.db.getAll(...refs)) {
-        const exercise = this.docToEntity(doc);
-        if (exercise !== null) exercises.set(doc.id, exercise);
-      }
-      return exercises;
-    });
+    return this.readByIds(ids);
   }
 
   async updateEquipmentSetup(

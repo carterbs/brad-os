@@ -95,7 +95,7 @@ export class GuidedMeditationRepository extends BaseRepository<
   }
 
   async getCategories(): Promise<GuidedMeditationCategory[]> {
-    const snapshot = await this.collection.get();
+    const snapshot = await this.collection.select('category').get();
     const categoryMap = new Map<string, number>();
 
     for (const doc of snapshot.docs) {

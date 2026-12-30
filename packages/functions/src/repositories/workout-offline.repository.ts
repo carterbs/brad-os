@@ -11,7 +11,6 @@ import {
   type StoredWorkoutOfflineAttempt,
   type StoredWorkoutOfflineEffect,
   type StoredWorkoutOfflineOperation,
-  type Workout,
   type WorkoutOfflineTransaction,
   type WorkoutOfflineRepositoryPort,
   type WorkoutSet,
@@ -59,9 +58,16 @@ export class WorkoutOfflineRepository implements WorkoutOfflineRepositoryPort {
         if (!this.readPause) throw new Error('Training pause policy is unavailable');
         return this.readPause(transaction, date, startedAt);
       },
-      getOperation: async (operationId: string): Promise<StoredWorkoutOfflineOperation | null> => {
-        const snapshot = await transaction.get(this.operationsCollection().doc(operationId));
-        return snapshot.exists ? parseStoredOperation(snapshot.data()) : null;
+      getOperationAndWorkout: async (operationId, workoutId) => {
+        const [operationDoc, workoutDoc] = await transaction.getAll(
+          this.operationsCollection().doc(operationId),
+          this.workoutsCollection().doc(workoutId)
+        );
+        if (!operationDoc || !workoutDoc) throw new Error('Incomplete offline operation read');
+        const operation = operationDoc.exists ? parseStoredOperation(operationDoc.data()) : null;
+        const data = workoutDoc.data();
+        const workout = workoutDoc.exists && isRecord(data) ? parseWorkoutEntity(workoutDoc.id, data) : null;
+        return { operation, workout };
       },
       getAttempt: async (attemptId: string): Promise<StoredWorkoutOfflineAttempt | null> => {
         const snapshot = await transaction.get(this.attemptsCollection().doc(attemptId));
@@ -70,14 +76,6 @@ export class WorkoutOfflineRepository implements WorkoutOfflineRepositoryPort {
         }
         const parsed = storedWorkoutOfflineAttemptSchema.safeParse(snapshot.data());
         return parsed.success ? parsed.data : null;
-      },
-      getWorkout: async (workoutId: string): Promise<Workout | null> => {
-        const snapshot = await transaction.get(this.workoutsCollection().doc(workoutId));
-        const data = snapshot.data();
-        if (!snapshot.exists || !isRecord(data)) {
-          return null;
-        }
-        return parseWorkoutEntity(snapshot.id, data);
       },
       getSet: async (setId: string): Promise<WorkoutSet | null> => {
         const snapshot = await transaction.get(this.setsCollection().doc(setId));

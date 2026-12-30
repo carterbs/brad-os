@@ -439,6 +439,71 @@ describe('Strava Service', () => {
   });
 
   describe('calculatePeakPower', () => {
+    // Reference the original start-by-start scan, including the one-second tolerance.
+    function referencePeak(watts: number[], time: number[], seconds: number): number {
+      let best = 0;
+      for (let start = 0; start < watts.length; start++) {
+        const first = time[start];
+        if (first === undefined) continue;
+        let end = start;
+        while (end + 1 < time.length && (time[end + 1] ?? 0) - first < seconds) end++;
+        const last = time[end];
+        if (last === undefined || last - first < seconds - 1) continue;
+        const samples = watts.slice(start, end + 1).filter((w) => w !== undefined);
+        const avg = samples.reduce((sum, w) => sum + w, 0) / samples.length;
+        if (avg > best) best = avg;
+      }
+      return Math.round(best);
+    }
+
+    it('reads each integer power sample at most twice on a regular stream', () => {
+      let reads = 0;
+      const time = Array.from({ length: 128 }, (_, i) => i);
+      const watts = new Proxy(time.map(() => 200), {
+        get(target, key, receiver) {
+          if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+          return Reflect.get(target, key, receiver);
+        },
+      });
+      expect(calculatePeakPower(watts, time, 64)).toBe(200);
+      expect(reads).toBeLessThanOrEqual(2 * time.length);
+    });
+
+    it('matches the original scan across randomized gaps, lengths and window boundaries', () => {
+      let seed = 3781;
+      const pick = (max: number): number => {
+        seed = (seed * 48271) % 2147483647;
+        return seed % max;
+      };
+      for (let trial = 0; trial < 250; trial++) {
+        const length = trial < 2 ? 1500 : 1 + pick(100);
+        const seconds = trial === 0 ? 300 : trial === 1 ? 1200 : 1 + pick(60);
+        let second = pick(5);
+        const time = Array.from({ length }, () => {
+          second += pick(7) === 0 ? 1 + pick(8) : 1;
+          return second;
+        });
+        const watts = time.map(() => pick(999));
+        expect(calculatePeakPower(watts, time, seconds)).toBe(referencePeak(watts, time, seconds));
+      }
+    });
+
+    it('preserves the original scan for repeated, irregular and mismatched samples', () => {
+      const cases: [number[], number[], number][] = [
+        [[100, 500, 170, 250], [0, 0, 1, 2], 2],
+        [[0, 700, 10, 20], [0, 2, 1, 3], 3],
+        [[12.3, 999.1, 0.2, 23], [0, 1, 2, 3], 2],
+        [[100, 123], [0, 1, 2, 3], 3],
+        [[50, 100, 500], [0, 1], 2],
+        [[30, 10, -20], [0, 1, 2], 2],
+        [[0, 150, 400], [0, 1.5, 2], 2.5],
+        [[Number.MAX_SAFE_INTEGER, 99, 200], [0, 1, 2], 2],
+      ];
+      for (const [watts, time, seconds] of cases) {
+        expect(calculatePeakPower(watts, time, seconds)).toBe(referencePeak(watts, time, seconds));
+      }
+    });
+
     it('should find the best 5-minute power', () => {
       // Create a 10-minute ride: first 5 min at 200W, last 5 min at 250W
       const watts: number[] = [];

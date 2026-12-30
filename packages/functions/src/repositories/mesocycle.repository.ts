@@ -90,8 +90,12 @@ export class MesocycleRepository extends BaseRepository<
   }
 
   async findActive(): Promise<Mesocycle[]> {
+    return this.findByStatus('active');
+  }
+
+  async findByStatus(status: MesocycleStatus): Promise<Mesocycle[]> {
     const snapshot = await this.collection
-      .where('status', '==', 'active')
+      .where('status', '==', status)
       .orderBy('start_date', 'desc')
       .get();
     return snapshot.docs

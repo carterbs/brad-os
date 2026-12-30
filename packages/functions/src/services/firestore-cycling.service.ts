@@ -270,6 +270,14 @@ export async function getCyclingActivityById(
   return repository.findById(userId, activityId);
 }
 
+/** An absent ride and an absent stream produce different HTTP errors. */
+export async function getCyclingActivityWithStreams(
+  userId: string,
+  activityId: string
+): Promise<{ activity: CyclingActivity; streams: ActivityStreamData | null } | null> {
+  return getCyclingActivityRepository().findWithStreams(userId, activityId);
+}
+
 /**
  * Get a cycling activity by Strava ID.
  *
@@ -395,6 +403,10 @@ export async function getActivityStreams(
 ): Promise<ActivityStreamData | null> {
   const repository = getCyclingActivityRepository();
   return repository.getStreams(userId, activityId);
+}
+
+export async function countLeadingValidStreams(userId: string, activityIds: string[]): Promise<number> {
+  return getCyclingActivityRepository().countLeadingValidStreams(userId, activityIds);
 }
 
 // ============ FTP History ============

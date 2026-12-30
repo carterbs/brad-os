@@ -52,7 +52,7 @@ export async function reconcileMealLastPlanned(
     return;
   }
 
-  const finalizedSessions = (await sessionRepository.findAll()).filter(
+  const finalizedSessions = (await sessionRepository.findFinalizedForRecency(uniqueMealIds)).filter(
     (session) => session.is_finalized
   );
   const latestByMealId = findLatestFinalizedPlanDates(
@@ -60,14 +60,9 @@ export async function reconcileMealLastPlanned(
     uniqueMealIds
   );
 
-  await Promise.all(
-    uniqueMealIds.map((mealId) =>
-      mealRepository.updateLastPlanned(
-        mealId,
-        latestByMealId.get(mealId) ?? null
-      )
-    )
-  );
+  await mealRepository.updateLastPlannedForMeals(new Map(
+    uniqueMealIds.map((id) => [id, latestByMealId.get(id) ?? null])
+  ));
 }
 
 export async function reconcileMealLastPlannedForPlanChange({

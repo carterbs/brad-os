@@ -26,6 +26,7 @@ function createVacationDb() {
   const user = { collection: vi.fn(() => integrations) };
   const users = { doc: vi.fn(() => user) };
   const workoutQuery = createMockQuery(createMockQuerySnapshot([]));
+  workoutQuery.select = vi.fn().mockReturnThis();
   const workouts = workoutQuery;
   const db = {
     collection: vi.fn((name: string) => (name.endsWith('workouts') ? workouts : users)),
@@ -150,6 +151,7 @@ describe('VacationRepository', () => {
     expect(mocks.db.collection).toHaveBeenCalledWith('dev_workouts');
     expect(mocks.workoutQuery.where).toHaveBeenCalledWith('scheduled_date', '>=', '2027-01-16');
     expect(mocks.workoutQuery.where).toHaveBeenCalledWith('scheduled_date', '<=', '2027-01-24');
+    expect(mocks.workoutQuery.select).toHaveBeenCalledWith();
     expect(transaction.get).toHaveBeenCalledWith(mocks.workoutQuery);
   });
 

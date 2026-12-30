@@ -301,16 +301,10 @@ app.get(
     const metadata = mealPlanPolicyMetadata(session, snapshot);
     const awayDays = new Set(metadata.away_day_indices);
 
-    const [recipes, ingredients] = await Promise.all([
-      getRecipeRepo().findAll(),
-      getIngredientRepo().findAll(),
-    ]);
-
-    const shoppingList = buildShoppingList(
-      session.plan.filter((entry) => !awayDays.has(entry.day_index)),
-      recipes,
-      ingredients
-    );
+    const plan = session.plan.filter((entry) => !awayDays.has(entry.day_index));
+    const recipes = await getRecipeRepo().findByMealIds(getUniquePlannedMealIds(plan));
+    const ingredients = await getIngredientRepo().findForRecipes(recipes);
+    const shoppingList = buildShoppingList(plan, recipes, ingredients);
 
     res.json({
       success: true,

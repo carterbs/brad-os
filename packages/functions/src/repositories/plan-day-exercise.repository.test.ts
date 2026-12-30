@@ -170,6 +170,45 @@ describe('PlanDayExerciseRepository', () => {
     });
   });
 
+  describe('findByPlanDayIds', () => {
+    it('batches unique days and preserves ordered exercises within each day', async () => {
+      const repository = new PlanDayExerciseRepository(mockDb as Firestore);
+      const lift = {
+        plan_day_id: 'day-0', exercise_id: 'ex-1', sets: 3, reps: 10, weight: 135,
+        rest_seconds: 90, sort_order: 0, min_reps: 8, max_reps: 12,
+      };
+      const first = createMockQuery(createMockQuerySnapshot([
+        { id: 'a', data: lift },
+        { id: 'b', data: { ...lift, plan_day_id: 'day-1' } },
+        { id: 'bad', data: { ...lift, weight: 'invalid' } },
+        { id: 'c', data: { ...lift, sort_order: 1, exercise_id: 'ex-2' } },
+      ]));
+      const last = createMockQuery(createMockQuerySnapshot([
+        { id: 'd', data: { ...lift, plan_day_id: 'day-30' } },
+      ]));
+      (mockCollection.where as ReturnType<typeof vi.fn>)
+        .mockReturnValueOnce(first).mockReturnValueOnce(last);
+      const ids = Array.from({ length: 31 }, (_, i) => `day-${i}`);
+
+      const byDay = await repository.findByPlanDayIds([...ids, 'day-0']);
+
+      expect(mockCollection.where).toHaveBeenCalledTimes(2);
+      expect(mockCollection.where).toHaveBeenNthCalledWith(1, 'plan_day_id', 'in', ids.slice(0, 30));
+      expect(mockCollection.where).toHaveBeenNthCalledWith(2, 'plan_day_id', 'in', ['day-30']);
+      expect(first.orderBy).toHaveBeenCalledWith('sort_order');
+      expect(byDay.get('day-0')?.map((row) => row.id)).toEqual(['a', 'c']);
+      expect(byDay.get('day-1')?.map((row) => row.id)).toEqual(['b']);
+      expect(byDay.get('day-2')).toEqual([]);
+      expect(byDay.get('day-30')?.map((row) => row.id)).toEqual(['d']);
+    });
+
+    it('skips empty batches', async () => {
+      const repository = new PlanDayExerciseRepository(mockDb as Firestore);
+      expect(await repository.findByPlanDayIds([])).toEqual(new Map());
+      expect(mockCollection.where).not.toHaveBeenCalled();
+    });
+  });
+
   describe('findAll', () => {
     it('should return all exercises ordered by plan_day_id and sort_order', async () => {
       const repository = new PlanDayExerciseRepository(mockDb as Firestore);

@@ -1,4 +1,4 @@
-import type { Firestore } from 'firebase-admin/firestore';
+import type { Firestore, QueryDocumentSnapshot } from 'firebase-admin/firestore';
 import { isDeepStrictEqual } from 'node:util';
 import { getCollectionName } from '../firebase.js';
 import type {
@@ -328,6 +328,44 @@ export class MealPlanSessionRepository extends BaseRepository<
       .filter((session): session is MealPlanSession => session !== null);
   }
 
+  async findFinalizedForRecency(mealIds: readonly string[]): Promise<MealPlanSession[]> {
+    // Each session carries a full meal catalog and conversation. Only the newest
+    // session containing each requested meal can determine its last_planned date.
+    const query = this.collection.where('is_finalized', '==', true);
+    const projected = await query.select('plan', 'updated_at').get();
+    const requested = new Set(mealIds);
+    const latest = new Map<string, { doc: QueryDocumentSnapshot; updatedAt: string }>();
+    for (const doc of projected.docs) {
+      const data = doc.data();
+      const plan: unknown = data['plan'];
+      const updatedAt = readString(data, 'updated_at');
+      if (!Array.isArray(plan) || updatedAt === null) continue;
+      for (const entry of plan) {
+        const id = isRecord(entry) ? readString(entry, 'meal_id') : null;
+        if (id === null || !requested.has(id)) continue;
+        const current = latest.get(id);
+        if (!current || updatedAt > current.updatedAt) latest.set(id, { doc, updatedAt });
+      }
+    }
+    const candidates = [...new Set(Array.from(latest.values(), ({ doc }) => doc))];
+    if (candidates.length === 0) return [];
+
+    const docs = await this.db.getAll(...candidates.map((doc) => doc.ref));
+    const sessions: MealPlanSession[] = [];
+    for (const [index, doc] of docs.entries()) {
+      const session = this.docToEntity(doc);
+      // Use the original fully validated scan if a winner changed or was invalid.
+      // In either case an older session might now be authoritative.
+      if (session === null || !doc.updateTime?.isEqual(candidates[index]!.updateTime)) {
+        return (await query.get()).docs
+          .map((current) => this.docToEntity(current))
+          .filter((current): current is MealPlanSession => current !== null);
+      }
+      sessions.push(session);
+    }
+    return sessions;
+  }
+
   async findLatest(): Promise<MealPlanSession | null> {
     const snapshot = await this.collection
       .orderBy('created_at', 'desc')
@@ -460,7 +498,7 @@ export class MealPlanSessionRepository extends BaseRepository<
       const mealRefs = mealIds.map((id) => meals.doc(id));
       // Firestore requires every read before the first write. Including the meal
       // documents also makes concurrent recency changes retry this whole commit.
-      const mealSnapshots = await Promise.all(mealRefs.map((ref) => transaction.get(ref)));
+      const mealSnapshots = mealRefs.length === 0 ? [] : await transaction.getAll(...mealRefs);
       const updatedAt = this.updateTimestamp();
       transaction.update(docRef, { is_finalized: true, updated_at: updatedAt });
       mealSnapshots.forEach((meal, index) => {

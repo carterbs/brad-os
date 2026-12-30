@@ -51,13 +51,9 @@ export class RecipeRepository extends BaseRepository<
     }
 
     const ingredientRepo = new IngredientRepository(this.db);
-    const missingIds: string[] = [];
-    for (const ing of data.ingredients) {
-      const found = await ingredientRepo.findById(ing.ingredient_id);
-      if (!found) {
-        missingIds.push(ing.ingredient_id);
-      }
-    }
+    const ingredientIds = data.ingredients.map((item) => item.ingredient_id);
+    const found = await ingredientRepo.findByIds(ingredientIds);
+    const missingIds = ingredientIds.filter((id) => !found.has(id));
     if (missingIds.length > 0) {
       throw new AppError(400, 'VALIDATION_ERROR', `Missing ingredient IDs: ${missingIds.join(', ')}`);
     }
@@ -97,20 +93,23 @@ export class RecipeRepository extends BaseRepository<
     return super.update(id, rest as UpdateRecipeDTO);
   }
 
-  async findByMealIds(mealIds: string[]): Promise<Recipe[]> {
-    if (mealIds.length === 0) {
-      return [];
+  async findByMealIds(mealIds: readonly string[]): Promise<Recipe[]> {
+    const uniqueIds = [...new Set(mealIds)];
+    const recipes: Recipe[] = [];
+    const chunkSize = 30; // Firestore's maximum number of values in an 'in' query.
+    for (let i = 0; i < uniqueIds.length; i += chunkSize) {
+      const snapshot = await this.collection.where('meal_id', 'in', uniqueIds.slice(i, i + chunkSize)).get();
+      for (const doc of snapshot.docs) {
+        const recipe = this.docToEntity(doc);
+        if (recipe !== null) recipes.push(recipe);
+      }
     }
-    const snapshot = await this.collection.where('meal_id', 'in', mealIds).get();
-    return snapshot.docs
-      .map((doc) => {
-        const data = doc.data();
-        if (!isRecord(data)) {
-          return null;
-        }
-        return this.parseEntity(doc.id, data);
-      })
-      .filter((recipe): recipe is Recipe => recipe !== null);
+    // Shopping lists use the last valid recipe for a meal. Match findAll's
+    // created_at and document name ordering without a composite index.
+    return recipes.sort((a, b) =>
+      Buffer.compare(Buffer.from(a.created_at), Buffer.from(b.created_at)) ||
+      Buffer.compare(Buffer.from(a.id), Buffer.from(b.id))
+    );
   }
 
   protected parseRecipeIngredient(

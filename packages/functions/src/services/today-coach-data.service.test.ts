@@ -188,6 +188,11 @@ describe('Today Coach Data Service', () => {
 
       expect(result).toBeDefined();
       expect(result.recovery).toEqual(testRecovery);
+      expect(mockWorkoutRepo.findByDate).toHaveBeenCalledTimes(1);
+      expect(mockLiftingContextService.buildLiftingSchedule).toHaveBeenCalledWith({
+        vacation: mockVacation.snapshot,
+        scheduledToday: [],
+      });
       expect(result.currentDate).toBeDefined();
       expect(result.timeContext).toBeDefined();
       expect(result.timeContext.timeOfDay).toBeDefined();

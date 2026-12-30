@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { Firestore, CollectionReference } from 'firebase-admin/firestore';
 import {
+  createMockDoc,
   createMockQuerySnapshot,
   createMockQuery,
   createFirestoreMocks,
@@ -20,6 +21,35 @@ describe('IngredientRepository', () => {
     mockDb = mocks.mockDb;
     mockCollection = mocks.mockCollection;
 
+  });
+
+  describe('findForRecipes', () => {
+    it('only reads the referenced top-level documents, excluding missing or malformed ingredients', async () => {
+      const repository = new IngredientRepository(mockDb as Firestore);
+      (mockCollection.doc as ReturnType<typeof vi.fn>).mockImplementation((id: string) => ({ id }));
+      mockDb.getAll = vi.fn().mockResolvedValue([
+        createMockDoc('found', {
+          name: 'Rice', store_section: 'Pasta & Grains', created_at: '2026-01-01', updated_at: '2026-01-01',
+        }),
+        createMockDoc('missing', null),
+        createMockDoc('bad', { name: 'Bad data' }),
+      ]);
+      const ingredients = ['found', 'missing', 'found', 'bad', '', 'other/nested/doc', '..'].map(
+        (ingredient_id) => ({ ingredient_id, quantity: null, unit: null })
+      );
+      const result = await repository.findForRecipes([{ ingredients }]);
+
+      expect(mockDb.getAll).toHaveBeenCalledTimes(1);
+      expect(mockDb.getAll).toHaveBeenCalledWith({ id: 'found' }, { id: 'missing' }, { id: 'bad' });
+      expect(result.map(({ id }) => id)).toEqual(['found']);
+    });
+
+    it('does not issue an empty getAll', async () => {
+      const repository = new IngredientRepository(mockDb as Firestore);
+      mockDb.getAll = vi.fn();
+      expect(await repository.findForRecipes([])).toEqual([]);
+      expect(mockDb.getAll).not.toHaveBeenCalled();
+    });
   });
 
   describe('findAll', () => {
@@ -58,6 +88,19 @@ describe('IngredientRepository', () => {
   });
 
   describe('findById', () => {
+    it('keeps nested recipe references distinct from top-level documents with the same ID', async () => {
+      const repository = new IngredientRepository(mockDb as Firestore);
+      const doc = createMockDoc('rice', {
+        name: 'Rice', store_section: 'Pasta & Grains', created_at: '2026-01-01', updated_at: '2026-01-01',
+      });
+      mockDb.getAll = vi.fn().mockResolvedValue([doc, createMockDoc('rice', null)]);
+      (mockCollection.doc as ReturnType<typeof vi.fn>).mockImplementation((path: string) => ({ path }));
+
+      const found = await repository.findByIds(['a/b/rice', 'rice']);
+      expect([...found.keys()]).toEqual(['a/b/rice']);
+      expect(mockDb.getAll).toHaveBeenCalledWith({ path: 'a/b/rice' }, { path: 'rice' });
+    });
+
     it('should return ingredient when found', async () => {
       const repository = new IngredientRepository(mockDb as Firestore);
       const ingredientData = {

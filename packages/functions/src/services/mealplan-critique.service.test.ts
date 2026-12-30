@@ -99,6 +99,43 @@ describe('direct JEV critique decisions', () => {
     expect(result.explanation).toContain('from Pasta'); expect(original).toEqual(before);
     expect(evaluate).toHaveBeenCalledTimes(6); expect(evaluate.mock.calls[0]?.[3]).toBe(evaluate.mock.calls[1]?.[3]);
   });
+  it('sizes each Jev phase once and still fills every batch in catalog order up to 85,000 characters', async () => {
+    const original = session();
+    const extra = Array.from({ length: 90 }, (_, index) => createMeal({
+      id: 'extra-' + index,
+      name: 'Chef "special"\n🍲 ' + index,
+      meal_type: 'dinner',
+      prep_ahead: false,
+      has_red_meat: false,
+    }));
+    original.meals_snapshot.push(...extra);
+    const calendar = 'Busy Monday\n'.repeat(100);
+    const toJSON = vi.fn(() => ({ calendar_context: calendar }));
+    const context = { calendar_context: calendar, toJSON };
+    decisions({ slot_0: 'meal_2' });
+    const result = await processCritique(original, 'Change Monday dinner to Soup', 'key', context);
+    expect(result.outcome).toBe('applied');
+    const stateSerializations = toJSON.mock.calls.length;
+    for (const prefix of ['rejection_', 'fit_0_']) {
+      const batches = evaluate.mock.calls.filter(([, questions]) =>
+        Object.keys(questions)[0]?.startsWith(prefix)
+      );
+      expect(batches.length).toBeGreaterThan(1);
+      const indices = [1, 2, 3, ...extra.map((_, index) => index + 5)];
+      expect(batches.flatMap(([, questions]) => Object.keys(questions))).toEqual(
+        indices.map((index) => prefix + index)
+      );
+      for (const [index, [state, questions]] of batches.entries()) {
+        expect(JSON.stringify({ state, questions }).length).toBeLessThanOrEqual(85000);
+        const next = batches[index + 1];
+        if (next === undefined) continue;
+        const [id, question] = Object.entries(next[1])[0]!;
+        expect(JSON.stringify({ state, questions: { ...questions, [id]: question } }).length)
+          .toBeGreaterThan(85000);
+      }
+    }
+    expect(stateSerializations).toBeLessThanOrEqual(4);
+  });
   it('provides catalog, applied history, and separately attributed context', async () => {
     const original = session(); original.history = [{ role: 'user', content: 'No tuna' }];
     decisions({ slot_0: 'meal_2' });
@@ -166,6 +203,30 @@ describe('direct JEV critique decisions', () => {
     expect(evaluate.mock.calls[0]?.[0]['latest_request']).toBe(critique);
     expect(evaluate.mock.calls[0]?.[1]['request']?.instructions).toContain(JSON.stringify(critique));
     expect(original).toEqual(before);
+  });
+  it('keeps prior changes in chronological order with the closest preceding user and matching slot', async () => {
+    const original = session();
+    const previous = createMealPlanEntry({ day_index: 1, meal_track: 'family', meal_type: 'dinner', meal_id: 'steak', meal_name: 'Steak' });
+    const replace = { day_index: 1, meal_track: 'family', meal_type: 'dinner', new_meal_id: 'chicken' } as const;
+    original.history = [
+      { role: 'assistant', content: 'Cleared', previous_assignments: [previous] },
+      { role: 'user', content: 'An unrelated comment' },
+      { role: 'user', content: 'Change Tuesday', context: { calendar_context: 'Away' } },
+      { role: 'assistant', content: 'Changed', previous_assignments: [previous], operations: [
+        { ...replace, day_index: 0, new_meal_id: 'soup' }, replace,
+      ] },
+      { role: 'assistant', content: 'Removed', previous_assignments: [previous], operations: [{ ...replace, new_meal_id: null }] },
+    ];
+    decisions({ slot_0: 'meal_2' });
+    await processCritique(original, 'Change Monday dinner to Soup', 'key');
+    const rejection = evaluate.mock.calls.find(([, questions]) => questions['rejection_3'])?.[1]['rejection_3'];
+    const slot = { original_slot: 'Tuesday family dinner', food_before_that_feedback: 'Steak' };
+    const words = { earlier_user_words: 'Change Tuesday', context: { calendar_context: 'Away' } };
+    expect(rejection?.instructions).toContain(JSON.stringify([
+      { ...slot, replaced_by: 'empty' },
+      { ...words, ...slot, replaced_by: 'Chicken' },
+      { ...words, ...slot, replaced_by: 'empty' },
+    ]));
   });
   it('lets JEV select an exact meal despite historical effort and recency preferences', async () => {
     const original = session(); original.meals_snapshot[3]!.last_planned = new Date().toISOString();

@@ -29,6 +29,8 @@ import type {
   TodayCoachRequest,
   TodayCoachCyclingContext,
   TodayWorkoutContext,
+  VacationSnapshot,
+  Workout,
   StretchingContext,
   MeditationContext,
   TodayCoachCyclingActivitySummary,
@@ -138,17 +140,16 @@ function computeWeightMetrics(
  * - Completed today or yesterday (for recovery context)
  * - Scheduled for today (pending/in-progress)
  */
-async function buildTodayWorkoutContext(): Promise<TodayWorkoutContext | null> {
+async function buildTodayWorkoutContext(
+  vacation: VacationSnapshot,
+  scheduledToday: Workout[]
+): Promise<TodayWorkoutContext | null> {
   const workoutRepo = getWorkoutRepository();
   const planDayRepo = getPlanDayRepository();
   const workoutSetRepo = getWorkoutSetRepository();
-  const vacation = await readVacationSnapshot();
 
   const todayStr = vacation.planningDate;
   const yesterdayStr = offsetCalendarDay(todayStr, -1);
-
-  // Query for workouts scheduled today
-  const scheduledToday = await workoutRepo.findByDate(todayStr);
 
   // Check for pending/in-progress workout scheduled for today
   let todayWorkout = scheduledToday.find(
@@ -179,20 +180,14 @@ async function buildTodayWorkoutContext(): Promise<TodayWorkoutContext | null> {
     return null;
   }
 
-  let planDayName = 'Workout';
-  if (todayWorkout.plan_day_id) {
-    const planDay = await planDayRepo.findById(todayWorkout.plan_day_id);
-    if (planDay) {
-      planDayName = planDay.name;
-    }
-  }
-
-  // Count exercises via workout sets
-  const sets = await workoutSetRepo.findByWorkoutId(todayWorkout.id);
+  const [planDay, sets] = await Promise.all([
+    todayWorkout.plan_day_id ? planDayRepo.findById(todayWorkout.plan_day_id) : null,
+    workoutSetRepo.findByWorkoutId(todayWorkout.id),
+  ]);
   const uniqueExercises = new Set(sets.map((s) => s.exercise_id));
 
   return {
-    planDayName,
+    planDayName: planDay?.name ?? 'Workout',
     weekNumber: todayWorkout.week_number,
     isDeload: todayWorkout.week_number === (todayWorkout.duration_weeks ?? 7),
     exerciseCount: uniqueExercises.size,
@@ -544,6 +539,12 @@ export async function buildTodayCoachContext(
   // Compute time context
   const timeContext = computeTimeContext(timezoneOffset);
 
+  // The workout summary and lifting schedule use the same planning day and workouts.
+  const today = readVacationSnapshot().then(async (vacation) => ({
+    vacation,
+    scheduledToday: await getWorkoutRepository().findByDate(vacation.planningDate),
+  }));
+
   // Fetch everything in parallel
   const [
     recoveryHistory,
@@ -560,9 +561,9 @@ export async function buildTodayCoachContext(
     rhrHistory,
   ] = await Promise.all([
     recoveryService.getRecoveryHistory(userId, 7),
-    buildTodayWorkoutContext(),
+    today.then(({ vacation, scheduledToday }) => buildTodayWorkoutContext(vacation, scheduledToday)),
     buildLiftingContext(timezoneOffset),
-    buildLiftingSchedule(),
+    today.then(buildLiftingSchedule),
     buildMesocycleContext(),
     buildCyclingContext(userId),
     buildStretchingContext(timezoneOffset),
