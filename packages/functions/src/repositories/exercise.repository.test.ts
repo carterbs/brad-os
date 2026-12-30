@@ -89,6 +89,44 @@ describe('ExerciseRepository', () => {
 
   });
 
+  describe('findByIds', () => {
+    it('deduplicates its batch and omits missing or invalid exercise documents', async () => {
+      const getAll = vi.fn().mockResolvedValue([
+        createMockDoc('invalid', { name: 123 }),
+        createMockDoc('missing', null),
+        createMockDoc('exercise-1', {
+          id: 'stored-id',
+          name: 'Bench Press',
+          weight_increment: 5,
+          is_custom: false,
+          created_at: '2024-01-01T00:00:00.000Z',
+          updated_at: '2024-01-01T00:00:00.000Z',
+        }),
+      ]);
+      mockDb.getAll = getAll;
+      const repository = new ExerciseRepository(mockDb as Firestore);
+
+      const result = await runWithEnvironment('dev', () =>
+        repository.findByIds(['exercise-1', 'missing', 'invalid', 'exercise-1'])
+      );
+
+      expect([...result.keys()]).toEqual(['exercise-1']);
+      expect(result.get('exercise-1')).toMatchObject({ id: 'exercise-1', name: 'Bench Press' });
+      expect(getAll).toHaveBeenCalledTimes(1);
+      expect(getAll).toHaveBeenCalledWith(mockDocRef, mockDocRef, mockDocRef);
+      expect(mockCollection.doc).toHaveBeenCalledTimes(3);
+    });
+
+    it('avoids a Firestore request for an empty batch', async () => {
+      const getAll = vi.fn();
+      mockDb.getAll = getAll;
+      const repository = new ExerciseRepository(mockDb as Firestore);
+
+      expect(await repository.findByIds([])).toEqual(new Map());
+      expect(getAll).not.toHaveBeenCalled();
+    });
+  });
+
   describe('BaseRepository filtering', () => {
     it('should return null when a malformed document is loaded by findById', async () => {
       const repository = new BaseProbeRepository(mockDb as Firestore);

@@ -113,6 +113,7 @@ describe('WorkoutService', () => {
     mockPlanDayRepo = createMockPlanDayRepository();
     mockPlanDayExerciseRepo = createMockPlanDayExerciseRepository();
     mockExerciseRepo = createMockExerciseRepository();
+    mockExerciseRepo.findByIds.mockResolvedValue(new Map());
 
     // Configure mock constructors
     vi.mocked(WorkoutRepository).mockImplementation(() => mockWorkoutRepo as unknown as WorkoutRepository);
@@ -148,7 +149,7 @@ describe('WorkoutService', () => {
       mockPlanDayRepo.findById.mockResolvedValue(mockPlanDay);
       mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([mockPlanDayExercise]);
       mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue(sets);
-      mockExerciseRepo.findById.mockResolvedValue(mockExercise);
+      mockExerciseRepo.findByIds.mockResolvedValue(new Map([[mockExercise.id, mockExercise]]));
 
       const result = await service.getById('workout-1');
 
@@ -158,6 +159,55 @@ describe('WorkoutService', () => {
       expect(result?.exercises).toHaveLength(1);
       expect(result?.exercises[0]?.exercise_name).toBe('Bench Press');
       expect(result?.exercises[0]?.sets).toHaveLength(2);
+      expect(mockPlanDayExerciseRepo.findByPlanDayId).toHaveBeenCalledTimes(1);
+      expect(mockExerciseRepo.findByIds).toHaveBeenCalledTimes(1);
+      expect(mockExerciseRepo.findByIds).toHaveBeenCalledWith(['exercise-1']);
+    });
+
+    it('uses recent performance first for pending targets and keeps recorded sets for removed exercises', async () => {
+      const workout = createWorkout({ ...workoutDefaults, week_number: 5 });
+      mockWorkoutRepo.findById.mockResolvedValue(workout);
+      mockPlanDayRepo.findById.mockResolvedValue(mockPlanDay);
+      mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([mockPlanDayExercise]);
+      mockExerciseRepo.findByIds.mockResolvedValue(new Map([[mockExercise.id, mockExercise]]));
+      mockWorkoutRepo.findPreviousWeekWorkout
+        .mockResolvedValueOnce(createWorkout({ id: 'week-4', week_number: 4, status: 'completed' }))
+        .mockResolvedValueOnce(createWorkout({ id: 'week-3', week_number: 3, status: 'completed' }))
+        .mockResolvedValueOnce(createWorkout({ id: 'week-2', week_number: 2, status: 'completed' }))
+        .mockResolvedValueOnce(createWorkout({ id: 'week-1', week_number: 1, status: 'skipped' }));
+      const priorSet = createWorkoutSet({
+        ...workoutSetDefaults,
+        status: 'completed',
+        actual_weight: 110,
+        actual_reps: 7,
+      });
+      mockWorkoutSetRepo.findByWorkoutId.mockImplementation(async (id: string) => {
+        switch (id) {
+          case 'workout-1':
+            return [
+              createWorkoutSet(workoutSetDefaults),
+              createWorkoutSet({ ...workoutSetDefaults, id: 'removed-set', exercise_id: 'removed-exercise' }),
+            ];
+          case 'week-3':
+            return [{ ...priorSet, workout_id: id, actual_reps: 8 }];
+          default:
+            return [{ ...priorSet, workout_id: id }];
+        }
+      });
+
+      const result = await service.getById('workout-1');
+
+      expect(result?.exercises[0]?.sets[0]?.target_weight).toBe(110);
+      expect(result?.exercises[1]).toMatchObject({
+        exercise_name: 'removed-exercise',
+        rest_seconds: 60,
+        sets: [{ id: 'removed-set' }],
+      });
+      expect(mockPlanDayExerciseRepo.findByPlanDayId).toHaveBeenCalledTimes(1);
+      expect(mockPlanDayExerciseRepo.findByPlanDayId).toHaveBeenCalledWith('plan-day-1');
+      expect(mockExerciseRepo.findByIds).toHaveBeenCalledTimes(1);
+      expect(mockExerciseRepo.findByIds).toHaveBeenCalledWith(['exercise-1', 'removed-exercise']);
+      expect(mockWorkoutSetRepo.findByWorkoutId).not.toHaveBeenCalledWith('week-1');
     });
 
     it('should sort sets by set_number within each exercise', async () => {
@@ -172,7 +222,7 @@ describe('WorkoutService', () => {
       mockPlanDayRepo.findById.mockResolvedValue(mockPlanDay);
       mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([mockPlanDayExercise]);
       mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue(sets);
-      mockExerciseRepo.findById.mockResolvedValue(mockExercise);
+      mockExerciseRepo.findByIds.mockResolvedValue(new Map([[mockExercise.id, mockExercise]]));
 
       const result = await service.getById('workout-1');
 
@@ -193,7 +243,7 @@ describe('WorkoutService', () => {
       mockPlanDayRepo.findById.mockResolvedValue(mockPlanDay);
       mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([mockPlanDayExercise]);
       mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue(sets);
-      mockExerciseRepo.findById.mockResolvedValue(mockExercise);
+      mockExerciseRepo.findByIds.mockResolvedValue(new Map([[mockExercise.id, mockExercise]]));
 
       const result = await service.getById('workout-1');
 
@@ -222,7 +272,7 @@ describe('WorkoutService', () => {
       mockPlanDayRepo.findById.mockResolvedValue(mockPlanDay);
       mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([mockPlanDayExercise]);
       mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue(sets);
-      mockExerciseRepo.findById.mockResolvedValue(mockExercise);
+      mockExerciseRepo.findByIds.mockResolvedValue(new Map([[mockExercise.id, mockExercise]]));
 
       const result = await service.getTodaysWorkout('2026-12-24');
 
@@ -260,7 +310,7 @@ describe('WorkoutService', () => {
       mockPlanDayRepo.findById.mockResolvedValue(mockPlanDay);
       mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([mockPlanDayExercise]);
       mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue(sets);
-      mockExerciseRepo.findById.mockResolvedValue(mockExercise);
+      mockExerciseRepo.findByIds.mockResolvedValue(new Map([[mockExercise.id, mockExercise]]));
 
       const result = await service.getTodaysWorkout('2026-12-24');
 
@@ -482,7 +532,7 @@ describe('WorkoutService', () => {
         .mockResolvedValueOnce(previousSets)
         .mockResolvedValueOnce(currentSets);
       mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([mockPlanDayExercise]);
-      mockExerciseRepo.findById.mockResolvedValue(mockExercise);
+      mockExerciseRepo.findByIds.mockResolvedValue(new Map([[mockExercise.id, mockExercise]]));
       mockWorkoutRepo.startAtomically.mockResolvedValue(updatedWorkout);
       mockWorkoutSetRepo.update.mockResolvedValue(currentSets[0]);
 
@@ -846,7 +896,7 @@ describe('WorkoutService', () => {
       mockPlanDayRepo.findById.mockResolvedValue(mockPlanDay);
       mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([mockPlanDayExercise]);
       mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue(sets);
-      mockExerciseRepo.findById.mockResolvedValue(mockExercise);
+      mockExerciseRepo.findByIds.mockResolvedValue(new Map([[mockExercise.id, mockExercise]]));
 
       const result = await service.getById('workout-1');
 
@@ -866,7 +916,7 @@ describe('WorkoutService', () => {
       mockPlanDayRepo.findById.mockResolvedValue(mockPlanDay);
       mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([mockPlanDayExercise]);
       mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue(sets);
-      mockExerciseRepo.findById.mockResolvedValue(mockExercise);
+      mockExerciseRepo.findByIds.mockResolvedValue(new Map([[mockExercise.id, mockExercise]]));
 
       const result = await service.getById('workout-1');
 
@@ -885,7 +935,7 @@ describe('WorkoutService', () => {
       mockPlanDayRepo.findById.mockResolvedValue(mockPlanDay);
       mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([mockPlanDayExercise]);
       mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue(sets);
-      mockExerciseRepo.findById.mockResolvedValue(mockExercise);
+      mockExerciseRepo.findByIds.mockResolvedValue(new Map([[mockExercise.id, mockExercise]]));
 
       const result = await service.getById('workout-1');
 
@@ -954,9 +1004,10 @@ describe('WorkoutService', () => {
         secondPlanDayExercise,
       ]);
       mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue(sets);
-      mockExerciseRepo.findById.mockImplementation(async (exerciseId: string) =>
-        exerciseId === 'exercise-2' ? secondExercise : mockExercise
-      );
+      mockExerciseRepo.findByIds.mockResolvedValue(new Map([
+        [mockExercise.id, mockExercise],
+        [secondExercise.id, secondExercise],
+      ]));
 
       const result = await service.getById('workout-1');
 
