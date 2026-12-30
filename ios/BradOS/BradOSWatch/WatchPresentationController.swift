@@ -456,7 +456,8 @@ private extension WatchPresentationController {
             active: snapshot.active,
             elapsed: snapshot.elapsed,
             rest: snapshot.rest,
-            localAuthority: snapshot.localAuthority
+            localAuthority: snapshot.localAuthority,
+            dailyGlance: snapshot.dailyGlance
         )
         return WatchPresentationMergeResult(snapshot: updated, didChange: true)
     }

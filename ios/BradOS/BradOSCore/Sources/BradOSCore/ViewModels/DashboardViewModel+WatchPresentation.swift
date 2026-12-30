@@ -4,6 +4,7 @@ import Foundation
 @MainActor
 public final class DashboardWatchPresentation {
     public typealias EventPublisher = @MainActor (WatchSchedulePublicationEvent) -> Void
+    public typealias GlancePublisher = @MainActor (WatchDailyGlanceSnapshot?) -> Void
 
     private struct SourceCoverage {
         let window: WatchScheduleWindow
@@ -13,7 +14,10 @@ public final class DashboardWatchPresentation {
     private let scopeTokenProvider: () -> String?
     private let clock: () -> Date
     private let publishEvent: EventPublisher
+    private let publishGlanceEvent: GlancePublisher
     private var lastPublished: WatchScheduleSnapshot?
+    private var lastPublishedGlance: WatchDailyGlanceSnapshot?
+    private var lastPublishedGlanceScope: String?
     private var revision: UInt64 = 0
     private var liftLastSuccessfulSyncAt: Date?
     private var liftCoverage: SourceCoverage?
@@ -23,11 +27,13 @@ public final class DashboardWatchPresentation {
     public init(
         scopeTokenProvider: @escaping () -> String?,
         clock: @escaping () -> Date = Date.init,
-        publishEvent: @escaping EventPublisher = { WatchSchedulePublicationHub.shared.publish($0) }
+        publishEvent: @escaping EventPublisher = { WatchSchedulePublicationHub.shared.publish($0) },
+        publishGlance: @escaping GlancePublisher = { WatchDailyGlancePublicationHub.shared.publish($0) }
     ) {
         self.scopeTokenProvider = scopeTokenProvider
         self.clock = clock
         self.publishEvent = publishEvent
+        self.publishGlanceEvent = publishGlance
     }
 
     func recordLiftSuccess(
@@ -85,7 +91,87 @@ public final class DashboardWatchPresentation {
         publishEvent(.snapshot(stamped))
     }
 
+    public func publishGlance(from viewModel: DashboardViewModel) {
+        guard let scope = normalizedScope(scopeTokenProvider()) else {
+            lastPublishedGlanceScope = nil
+            publishGlanceIfChanged(nil)
+            return
+        }
+        if lastPublishedGlanceScope != scope {
+            lastPublishedGlance = nil
+            lastPublishedGlanceScope = scope
+        }
+        publishGlanceIfChanged(makeDailyGlance(viewModel: viewModel))
+    }
+
+    private func publishGlanceIfChanged(_ glance: WatchDailyGlanceSnapshot?) {
+        guard glance != lastPublishedGlance else { return }
+        lastPublishedGlance = glance
+        publishGlanceEvent(glance)
+    }
+
+    private func makeDailyGlance(viewModel: DashboardViewModel) -> WatchDailyGlanceSnapshot? {
+        let localDate = viewModel.planningDate
+        guard WatchLocalDate.isValid(localDate) else { return nil }
+        let recovery = recoveryMetrics(viewModel: viewModel, localDate: localDate)
+        let lift = liftCompletion(viewModel: viewModel, localDate: localDate)
+        let stretch = stretchCompletion(viewModel: viewModel, localDate: localDate)
+        let glance = WatchDailyGlanceSnapshot(
+            localDate: localDate,
+            recoveryPercent: recovery.percent,
+            sleepMinutes: recovery.sleepMinutes,
+            liftCompletion: lift,
+            stretchCompletion: stretch
+        )
+        return glance.hasAnyData ? glance : nil
+    }
+
+    private func recoveryMetrics(
+        viewModel: DashboardViewModel,
+        localDate: String
+    ) -> (percent: Int?, sleepMinutes: Int?) {
+        guard let recovery = viewModel.latestRecovery,
+              WatchLocalDate.string(from: recovery.date, calendar: viewModel.planningCalendar) == localDate else {
+            return (nil, nil)
+        }
+        let percent = (0...100).contains(recovery.score) ? recovery.score : nil
+        let minutes = (0...24).contains(recovery.sleepHours)
+            ? Int((recovery.sleepHours * 60).rounded())
+            : 0
+        return (percent, minutes > 0 ? minutes : nil)
+    }
+
+    private func liftCompletion(
+        viewModel: DashboardViewModel,
+        localDate: String
+    ) -> WatchCompletionState {
+        // The upcoming schedule drops completed workouts. The calendar records the day actually lifted.
+        if viewModel.todayActivities.contains(where: { $0.type == .workout }) { return .completed }
+        if let workout = viewModel.workout, workout.status == .completed,
+           let completedAt = workout.completedAt,
+           WatchLocalDate.string(from: completedAt, calendar: viewModel.planningCalendar) == localDate {
+            return .completed
+        }
+        guard viewModel.activitiesError == nil, !viewModel.isLoadingActivities else { return .unavailable }
+        return .notCompleted
+    }
+
+    private func stretchCompletion(
+        viewModel: DashboardViewModel,
+        localDate: String
+    ) -> WatchCompletionState {
+        if viewModel.todayActivities.contains(where: { $0.type == .stretch }) { return .completed }
+        guard !viewModel.isLoadingStretch, viewModel.stretchError == nil else { return .unavailable }
+        guard let completedAt = viewModel.latestStretchSession?.completedAt,
+              WatchLocalDate.string(from: completedAt, calendar: viewModel.planningCalendar) == localDate else {
+            return .notCompleted
+        }
+        return .completed
+    }
+
     private func clearIfNeeded() {
+        lastPublishedGlanceScope = nil
+        publishGlanceIfChanged(nil)
         guard lastPublished != nil || !clearPublished else { return }
         lastPublished = nil
         clearPublished = true

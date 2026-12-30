@@ -2,12 +2,12 @@ import XCTest
 @testable import Brad_OS_Watch
 
 final class WatchComplicationSourceTests: XCTestCase {
-    func testTimelineShowsRestAndReplacesAtDeadline() throws {
+    func testTimelineShowsRestAndReplacesAtDeadline() async throws {
         let fixture = makeFixture(active: true, restDeadline: fixtureNow().addingTimeInterval(60))
         let store = WidgetPresentationStoreSpy(result: .loaded(fixture.snapshot))
-        let source = BradOSWatchComplicationSource(store: store)
+        let source = makeSource(store: store)
 
-        let timeline = source.timeline(
+        let timeline = await source.timeline(
             at: fixture.now,
             calendar: fixture.calendar,
             locale: Locale(identifier: "en_US_POSIX")
@@ -31,14 +31,15 @@ final class WatchComplicationSourceTests: XCTestCase {
         XCTAssertEqual(afterRest.content.symbolName, "dumbbell.fill")
         XCTAssertEqual(afterRest.content.statusLine, "Resume · 1 min")
         XCTAssertNil(afterRest.content.restDeadline)
+        XCTAssertNil(afterRest.stepsContent)
     }
 
-    func testTimelineMovesNextActivityToEmptyAtMidnight() throws {
+    func testTimelineMovesNextActivityToEmptyAtMidnight() async throws {
         let fixture = makeFixture(items: [liftItem()], hour: 20)
         let store = WidgetPresentationStoreSpy(result: .loaded(fixture.snapshot))
-        let source = BradOSWatchComplicationSource(store: store)
+        let source = makeSource(store: store)
 
-        let timeline = source.timeline(
+        let timeline = await source.timeline(
             at: fixture.now,
             calendar: fixture.calendar,
             locale: Locale(identifier: "en_US_POSIX")
@@ -53,16 +54,18 @@ final class WatchComplicationSourceTests: XCTestCase {
         let nextDay = try XCTUnwrap(timeline.entries.first(where: { $0.date == midnight }))
         XCTAssertEqual(nextDay.content.statusLine, "Nothing scheduled")
         XCTAssertEqual(nextDay.content.title, "Next 14 days")
+        XCTAssertNil(nextDay.stepsContent?.steps)
         let scheduleExpiry = fixture.now.addingTimeInterval(WatchPresentationPolicy.scheduleFreshnessTTL)
-        XCTAssertEqual(timeline.refreshDate, min(midnight, scheduleExpiry))
+        let cadence = fixture.now.addingTimeInterval(WatchStepsComplicationPolicy.refreshInterval)
+        XCTAssertEqual(timeline.refreshDate, min(cadence, min(midnight, scheduleExpiry)))
     }
 
-    func testMissingSnapshotShowsOpenToSyncWithoutClaimingNext() throws {
+    func testMissingSnapshotShowsOpenToSyncWithoutClaimingNext() async throws {
         let store = WidgetPresentationStoreSpy(result: .empty)
-        let source = BradOSWatchComplicationSource(store: store)
+        let source = makeSource(store: store)
         let now = fixtureNow()
 
-        let timeline = source.timeline(
+        let timeline = await source.timeline(
             at: now,
             calendar: fixtureCalendar(),
             locale: Locale(identifier: "en_US_POSIX")
@@ -96,6 +99,15 @@ final class WatchComplicationSourceTests: XCTestCase {
         XCTAssertNil(content.circularLabel)
         XCTAssertNil(content.destinationURL)
         XCTAssertNil(content.restDeadline)
+    }
+
+    private func makeSource(store: WidgetPresentationStoreSpy) -> BradOSWatchComplicationSource {
+        BradOSWatchComplicationSource(
+            store: store,
+            stepsReader: WatchHealthKitStepsReader(
+                querying: UnavailableStepCountQuerying()
+            )
+        )
     }
 
     private struct Fixture {
@@ -249,4 +261,10 @@ private final class WidgetPresentationStoreSpy: WatchPresentationStoring, @unche
         clearCount += 1
         return true
     }
+}
+
+private final class UnavailableStepCountQuerying: WatchStepCountQuerying, @unchecked Sendable {
+    let isAvailable = false
+
+    func cumulativeSteps(from start: Date, to end: Date) async -> Int? { nil }
 }

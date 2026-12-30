@@ -6,24 +6,41 @@ import BradOSCore
 final class WatchWorkoutPresentationBridge {
     private let scopeTokenProvider: () -> String?
     private let clock: () -> Date
+    private let calendar: Calendar
 
     init(
         scopeTokenProvider: @escaping () -> String? = { MealPlanCacheService.shared.currentScopeToken() },
-        clock: @escaping () -> Date = Date.init
+        clock: @escaping () -> Date = Date.init,
+        calendar: Calendar = .current
     ) {
         self.scopeTokenProvider = scopeTokenProvider
         self.clock = clock
+        self.calendar = calendar
     }
 
     func syncScope(on context: WorkoutApplicationContext) -> WorkoutApplicationContext {
         guard let scope = currentScopeToken() else {
-            if context.watchScheduleSnapshot == nil && context.watchActiveSnapshot == nil { return context }
+            if context.watchScheduleSnapshot == nil
+                && context.watchActiveSnapshot == nil
+                && context.watchDailyGlanceSnapshot == nil {
+                return context
+            }
             return context
                 .applying(watchPresentationScopeToken: nil)
                 .applyingWatchPresentationCleared(true)
         }
         guard context.watchPresentationScopeToken != scope else { return context }
         return context.applying(watchPresentationScopeToken: scope)
+    }
+
+    func applyingDailyGlance(
+        _ glance: WatchDailyGlanceSnapshot?,
+        to context: WorkoutApplicationContext
+    ) -> WorkoutApplicationContext {
+        guard currentScopeToken() != nil else {
+            return context.applying(watchDailyGlanceSnapshot: nil)
+        }
+        return syncScope(on: context).applying(watchDailyGlanceSnapshot: glance)
     }
 
     func applyingScheduleEvent(
@@ -111,7 +128,32 @@ final class WatchWorkoutPresentationBridge {
                 updated = updated.applying(watchScheduleSnapshot: pruned)
             }
         }
+        if workout.status == .completed {
+            updated = recordingLiftCompletion(workout, in: updated)
+        }
         return updated
+    }
+
+    private func recordingLiftCompletion(
+        _ workout: Workout,
+        in context: WorkoutApplicationContext
+    ) -> WorkoutApplicationContext {
+        let now = clock()
+        let completedAt = workout.completedAt ?? now
+        guard calendar.isDate(completedAt, inSameDayAs: now),
+              let localDate = WatchLocalDate.string(from: completedAt, calendar: calendar) else {
+            return context
+        }
+        let existing = context.watchDailyGlanceSnapshot
+        let sameDay = existing?.matches(localDate: localDate) == true
+        let glance = WatchDailyGlanceSnapshot(
+            localDate: localDate,
+            recoveryPercent: sameDay ? existing?.recoveryPercent : nil,
+            sleepMinutes: sameDay ? existing?.sleepMinutes : nil,
+            liftCompletion: .completed,
+            stretchCompletion: sameDay ? existing?.stretchCompletion ?? .unavailable : .unavailable
+        )
+        return context.applying(watchDailyGlanceSnapshot: glance)
     }
 
     private func currentScopeToken() -> String? {
@@ -171,6 +213,15 @@ final class WatchWorkoutPresentationBridge {
 extension WatchWorkoutController: WatchSchedulePublicationReceiving {
     func receiveWatchSchedulePublication(_ event: WatchSchedulePublicationEvent) {
         let updated = watchPresentation.applyingScheduleEvent(event, to: applicationContextState)
+        guard updated != applicationContextState else { return }
+        applicationContextState = updated
+        publishApplicationContext()
+    }
+}
+
+extension WatchWorkoutController: WatchDailyGlancePublicationReceiving {
+    func receiveWatchDailyGlancePublication(_ glance: WatchDailyGlanceSnapshot?) {
+        let updated = watchPresentation.applyingDailyGlance(glance, to: applicationContextState)
         guard updated != applicationContextState else { return }
         applicationContextState = updated
         publishApplicationContext()

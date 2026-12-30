@@ -8,6 +8,8 @@ public struct WatchApplicationContextPayload: Equatable, Sendable {
     public let elapsed: WatchElapsedSnapshot?
     public let schedule: WatchScheduleSnapshot?
     public let active: WatchActiveSnapshot?
+    public let dailyGlance: WatchDailyGlanceSnapshot?
+    public let clearsDailyGlance: Bool
 
     public init(
         scopeToken: String? = nil,
@@ -15,7 +17,9 @@ public struct WatchApplicationContextPayload: Equatable, Sendable {
         rest: WatchRestSnapshot = .empty,
         elapsed: WatchElapsedSnapshot? = nil,
         schedule: WatchScheduleSnapshot? = nil,
-        active: WatchActiveSnapshot? = nil
+        active: WatchActiveSnapshot? = nil,
+        dailyGlance: WatchDailyGlanceSnapshot? = nil,
+        clearsDailyGlance: Bool = false
     ) {
         self.scopeToken = scopeToken
         self.isCleared = isCleared
@@ -23,6 +27,8 @@ public struct WatchApplicationContextPayload: Equatable, Sendable {
         self.elapsed = elapsed
         self.schedule = schedule
         self.active = active
+        self.dailyGlance = dailyGlance
+        self.clearsDailyGlance = clearsDailyGlance
     }
 }
 
@@ -205,8 +211,7 @@ public enum WatchPresentationMerger {
                 after: scheduleSnapshot.revision
             )
             schedule = scheduleSnapshot.removingLiftActivity(
-                id: active.workoutId,
-                revision: nextRevision,
+                id: active.workoutId, revision: nextRevision,
                 generatedAt: receivedAt
             )
         }
@@ -217,7 +222,8 @@ public enum WatchPresentationMerger {
             active: active,
             elapsed: elapsed,
             rest: rest,
-            localAuthority: existing?.localAuthority
+            localAuthority: existing?.localAuthority,
+            dailyGlance: payload.clearsDailyGlance ? nil : payload.dailyGlance ?? existing?.dailyGlance
         )
         if let existing, existing.hasSamePresentationContent(as: candidate) {
             return WatchPresentationMergeResult(snapshot: existing, didChange: false)
@@ -351,6 +357,23 @@ public enum WatchPresentationMerger {
 public enum WatchSchedulePublicationEvent: Equatable, Sendable {
     case snapshot(WatchScheduleSnapshot)
     case clear
+}
+
+@MainActor
+public protocol WatchDailyGlancePublicationReceiving: AnyObject {
+    func receiveWatchDailyGlancePublication(_ glance: WatchDailyGlanceSnapshot?)
+}
+
+@MainActor
+public final class WatchDailyGlancePublicationHub {
+    public static let shared = WatchDailyGlancePublicationHub()
+    public weak var receiver: (any WatchDailyGlancePublicationReceiving)?
+
+    public init() {}
+
+    public func publish(_ glance: WatchDailyGlanceSnapshot?) {
+        receiver?.receiveWatchDailyGlancePublication(glance)
+    }
 }
 
 @MainActor

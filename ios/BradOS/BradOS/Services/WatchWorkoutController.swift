@@ -110,6 +110,7 @@ class WatchWorkoutController: NSObject, ObservableObject {
         }
         applicationContextState = self.watchPresentation.syncScope(on: applicationContextState)
         WatchSchedulePublicationHub.shared.receiver = self
+        WatchDailyGlancePublicationHub.shared.receiver = self
     }
 
     // MARK: - WatchConnectivity Setup

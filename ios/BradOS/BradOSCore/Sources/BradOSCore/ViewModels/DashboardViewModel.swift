@@ -27,6 +27,7 @@ public class DashboardViewModel: ObservableObject {
     @Published public private(set) var intervalsPlanError: APIError?
     @Published public private(set) var rideConfirmationError: APIError?
     @Published public var latestStretchSession: StretchSession?
+    @Published public internal(set) var latestRecovery: RecoveryData?
     @Published public var latestMeditationSession: MeditationSession?
     @Published public var todayMeals: [MealPlanEntry] = []
     @Published public var prepAheadMealIds: Set<String> = []
@@ -77,6 +78,7 @@ public class DashboardViewModel: ObservableObject {
     public let calendar: Calendar
     public let locale: Locale
     private let watchPresentation: DashboardWatchPresentation
+    private let recoveryLoader: (@MainActor () async throws -> RecoveryData?)?
 
     // MARK: - Initialization
 
@@ -89,7 +91,8 @@ public class DashboardViewModel: ObservableObject {
         locale: Locale = .current,
         todayDate: Date = Date(),
         vacationCacheService: VacationCacheServiceProtocol? = nil,
-        watchPresentation: DashboardWatchPresentation? = nil
+        watchPresentation: DashboardWatchPresentation? = nil,
+        recoveryLoader: (@MainActor () async throws -> RecoveryData?)? = nil
     ) {
         self.featureFlags = featureFlags
         self.apiClient = apiClient
@@ -100,6 +103,7 @@ public class DashboardViewModel: ObservableObject {
         self.locale = locale
         self.todayDate = todayDate
         self.watchPresentation = watchPresentation ?? DashboardWatchPresentation(scopeTokenProvider: { cacheService.currentScopeToken() })
+        self.recoveryLoader = recoveryLoader
         let initialContext = VacationPlanningContext(instant: todayDate, snapshot: nil, fallbackCalendar: calendar)
         self.planningDate = initialContext.planningDate
         self.planningTimeZone = initialContext.planningTimeZone
@@ -143,6 +147,7 @@ public class DashboardViewModel: ObservableObject {
             forceRefresh: forceRefreshIntervals
         )
         async let loadStretch: Void = loadLatestStretch()
+        async let loadRecovery: Void = loadLatestRecovery()
         async let loadMeditation: Void = loadLatestMeditation()
         async let loadMeals: Void = loadMealPlan(at: date)
 
@@ -152,6 +157,8 @@ public class DashboardViewModel: ObservableObject {
         await loadIntervals
         watchPresentation.publish(from: self)
         await loadStretch
+        await loadRecovery
+        watchPresentation.publishGlance(from: self)
         await loadMeditation
         await loadMeals
 
@@ -200,11 +207,13 @@ public class DashboardViewModel: ObservableObject {
     public func refreshWorkout() async {
         await loadTodaysWorkout(localDate: planningDate)
         watchPresentation.publish(from: self)
+        watchPresentation.publishGlance(from: self)
     }
 
     /// Refresh just the stretch data
     public func refreshStretch() async {
         await loadLatestStretch()
+        watchPresentation.publishGlance(from: self)
     }
 
     /// Refresh just the meditation data
@@ -368,6 +377,15 @@ public class DashboardViewModel: ObservableObject {
         }
     }
 
+    private func loadLatestRecovery() async {
+        guard let recoveryLoader else { return }
+        do {
+            latestRecovery = try await recoveryLoader()
+        } catch {
+            return
+        }
+    }
+
     private func loadLatestMeditation() async {
         isLoadingMeditation = true
         defer { isLoadingMeditation = false }
@@ -418,6 +436,7 @@ public class DashboardViewModel: ObservableObject {
             scheduleRequestID += 1
             workout = started
             watchPresentation.publish(from: self)
+            watchPresentation.publishGlance(from: self)
         } catch let apiError as APIError {
             error = apiError
             throw apiError
@@ -441,6 +460,7 @@ public class DashboardViewModel: ObservableObject {
             terminalWorkoutStatuses[skipped.id] = .skipped
             workout = skipped
             watchPresentation.publish(from: self)
+            watchPresentation.publishGlance(from: self)
         } catch let apiError as APIError {
             error = apiError
             throw apiError

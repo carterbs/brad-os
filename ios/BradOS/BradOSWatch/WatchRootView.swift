@@ -5,6 +5,7 @@ struct WatchRootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject private var checkIn = WatchMorningCheckIn.shared
     @StateObject private var navigation = WatchNavigationModel()
+    @State private var showingPace = false
 
     var body: some View {
         Group {
@@ -23,7 +24,11 @@ struct WatchRootView: View {
             if scenePhase == .active { await checkIn.activate() }
         }
         .onOpenURL { url in
-            navigation.open(url)
+            showingPace = url == WatchComplicationEntry.paceURL && !workoutManager.hasActiveWorkoutPresentation
+            if !showingPace { navigation.open(url) }
+        }
+        .sheet(isPresented: $showingPace) {
+            WatchPaceDetailView()
         }
         .task {
             configureNavigation()
@@ -40,6 +45,7 @@ struct WatchRootView: View {
             workoutManager.requestRestTimerSnapshot()
         }
         .onChange(of: workoutManager.hasActiveWorkoutPresentation) { _, _ in
+            showingPace = false
             navigation.showOverview()
         }
     }
