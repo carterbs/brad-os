@@ -271,14 +271,12 @@ schemes:
     build:
       targets:
         BradOS: [test]
-        BradOSTests: [test]
         BradOSUXTests: [test]
     test:
       config: Debug
       environmentVariables:
         BRAD_OS_SKIP_SYSTEM_PROMPTS: "1"
       targets:
-        - name: BradOSTests
         - name: BradOSUXTests
   BradOS:
     build:

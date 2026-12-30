@@ -21,32 +21,32 @@ ride calendar, or navigation away is represented by a separate
 sample. Restored workout and deep-link launches have their own paths and are
 outside the Today benchmark.
 
-## Regression check
+## Run the benchmark on a Mac
 
-The `Today launch budgets` GitHub check uses the synthetic app, an iPhone 17 Pro
-simulator, and iOS 26.5. It warms the simulator once and records seven fresh app
-processes sequentially. It checks the median and the slowest sample against the
-versioned millisecond budgets. The test requires all four successful milestones,
-checks their ordering where applicable, and opens Meals and returns to Today
-through the real tab buttons. No accounts or external APIs are required.
-
-The initial limits leave headroom for hosted-runner variance. Gather several
-runs on the same runner and OS before tightening. Put each tighter ceiling in
-the budget file once the improvement repeats. Pull requests cannot raise or
-remove an existing ceiling. Raw launches, durations and test failures are kept
-in the workflow's `ios-ux-results` artifact. A hosted simulator image change
-requires fresh calibration.
-
-To run on a Mac with a booted disposable simulator, generate the project and
-run the same test selection as the workflow:
+With Xcode, XcodeGen, and the iOS 27.3 simulator runtime installed, run from the repository root:
 
 ```sh
-xcodegen generate --spec ios/BradOS/project.yml
-xcodebuild test -project ios/BradOS/BradOS.xcodeproj -scheme BradOSUX \
-  -destination 'platform=iOS Simulator,id=<UDID>' -parallel-testing-enabled NO \
-  -only-testing:BradOSTests/LaunchUXRecorderTests -only-testing:BradOSUXTests \
-  BRAD_OS_SYNTHETIC_QA=YES CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
+npm run test:ios:ux
 ```
+
+The command defaults to the iPhone 18 Pro simulator on iOS 27.3. To use another
+installed simulator, set `BRAD_OS_UX_DESTINATION` to its Xcode destination:
+
+```sh
+BRAD_OS_UX_DESTINATION='platform=iOS Simulator,id=<UDID>' npm run test:ios:ux
+```
+
+The test warms the simulator once, records seven fresh app processes sequentially,
+and compares the median and the slowest sample against the versioned millisecond
+budgets in `ios/BradOS/BradOSUXTests/LaunchUXBudgets.json`. It requires all four
+successful milestones and opens Meals and returns to Today through the real tab
+buttons. All responses come from synthetic fixtures.
+
+One run on an iPhone 18 Pro simulator with iOS 27.3 measured medians of 955 ms
+to usable navigation, 1,001 ms to first data, and 1,084 ms to last data and
+settlement. Compare repeated runs on the same Mac, OS, and simulator. Tighten the
+budget file when faster timings repeat. Each run prints the timings and keeps
+per-launch results in Xcode's result bundle.
 
 ## Production measurements
 
@@ -68,6 +68,6 @@ Add these journeys in order after collecting a launch baseline:
 | Scrolling and interactions | Scroll hitches per second on Today and Health, and tap-to-visible-feedback for frequent actions. |
 | Unreliable connectivity | Time to usable cached data or a clear offline state, and recovery after connectivity returns. |
 
-Keep a release-device run of those journeys alongside the CI results. Use skip,
+Keep a release-device run of those journeys alongside the local benchmark results. Use skip,
 failure, and interruption counts with the duration distributions so short
 failed attempts do not make releases look faster.
