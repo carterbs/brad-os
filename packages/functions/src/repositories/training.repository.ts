@@ -2,9 +2,10 @@ import type { Firestore } from 'firebase-admin/firestore';
 import { getCollectionName } from '../firebase.js';
 import type {
   IntervalsCalendarCache,
+  IntervalsCalendarState,
   IntervalsPlannedRide,
 } from '../types/intervals-calendar.js';
-import { parseRide } from './intervals-calendar.repository.js';
+import { IntervalsCalendarRepository, parseRide } from './intervals-calendar.repository.js';
 
 export class TrainingRepository {
   constructor(private readonly db: Firestore) {}
@@ -29,9 +30,12 @@ export class TrainingRepository {
           .where('date', '<=', cache.endDate)
       );
       const known = new Map(range.docs.map((doc) => [doc.id, doc.data()]));
-      for (const id of events.keys()) {
-        if (!known.has(id))
-          known.set(id, (await tx.get(collection.doc(id))).data() ?? {});
+      // New events may have moved from outside the range. Check them together
+      // in the same transaction before deciding which revisions to write.
+      const missing = [...events.keys()].filter((id) => !known.has(id));
+      if (missing.length > 0) {
+        const docs = await tx.getAll(...missing.map((id) => collection.doc(id)));
+        for (const doc of docs) known.set(doc.id, doc.data() ?? {});
       }
       for (const [id, previous] of known) {
         const stamp = previous['observedAt'];
@@ -67,15 +71,32 @@ export class TrainingRepository {
     });
   }
 
-  private status(): FirebaseFirestore.DocumentReference {
-    return this.owner('default-user')
+  private status(user = 'default-user'): FirebaseFirestore.DocumentReference {
+    return this.owner(user)
       .collection('integrations')
       .doc('training');
   }
 
-  async verifiedThrough(): Promise<string> {
-    const value: unknown = (await this.status().get()).get('verifiedThrough');
+  private readVerification(snapshot: FirebaseFirestore.DocumentSnapshot): string {
+    const value: unknown = snapshot.get('verifiedThrough');
     return typeof value === 'string' ? value : '';
+  }
+
+  async verifiedThrough(): Promise<string> {
+    return this.readVerification(await this.status().get());
+  }
+
+  async historyIntegrations(user: string): Promise<{
+    calendar: IntervalsCalendarState;
+    verifiedThrough: string;
+  }> {
+    const intervals = new IntervalsCalendarRepository(this.db);
+    const [calendar, status] = await this.db.getAll(intervals.reference(user), this.status(user));
+    if (!calendar || !status) throw new Error('Incomplete training integrations read');
+    return {
+      calendar: intervals.parseState(calendar.data()),
+      verifiedThrough: this.readVerification(status),
+    };
   }
 
   async markVerified(day: string): Promise<void> {

@@ -11,9 +11,11 @@ type OfflineWorkoutOperationResult =
 
 export interface WorkoutOfflineTransaction {
   getTrainingPause(date: string, startedAt: Date): Promise<{ revision: number; planningDate: string } | null>;
-  getOperation(operationId: string): Promise<StoredWorkoutOfflineOperation | null>;
+  getOperationAndWorkout(operationId: string, workoutId: string): Promise<{
+    operation: StoredWorkoutOfflineOperation | null;
+    workout: Workout | null;
+  }>;
   getAttempt(attemptId: string): Promise<StoredWorkoutOfflineAttempt | null>;
-  getWorkout(workoutId: string): Promise<Workout | null>;
   getSet(setId: string): Promise<WorkoutSet | null>;
   getSetsForWorkout(workoutId: string): Promise<WorkoutSet[]>;
   getEffect(effectId: string): Promise<StoredWorkoutOfflineEffect | null>;

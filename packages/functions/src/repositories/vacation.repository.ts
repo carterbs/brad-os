@@ -245,10 +245,12 @@ export class VacationRepository {
     toDate: string
   ): Promise<void> {
     if (fromDate > toDate) return;
+    // The transaction locks matching documents without reading their contents.
     const query = this.db
       .collection(getCollectionName('workouts'))
       .where('scheduled_date', '>=', fromDate)
-      .where('scheduled_date', '<=', toDate);
+      .where('scheduled_date', '<=', toDate)
+      .select();
     await transaction.get(query);
   }
 

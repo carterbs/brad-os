@@ -5,6 +5,7 @@ import {
   planDayExerciseOrderSchema,
 } from '../schemas/plan.schema.js';
 import {
+  readPlanRows,
   reorderPlanDayExercises,
   savePlanDay,
 } from '../services/plan-day-definition.service.js';
@@ -125,16 +126,11 @@ app.put('/:id', validate(updatePlanSchema), asyncHandler(async (req: Request, re
     return;
   }
 
-  // Get the existing plan
-  const existingPlan = await getPlanRepo().findById(id);
-  if (existingPlan === null) {
-    next(new NotFoundError('Plan', id));
-    return;
-  }
-
-  // Check for active mesocycle
-  const mesocycles = await getMesocycleRepo().findByPlanId(id);
-  const activeMesocycle = mesocycles.find((m) => m.status === 'active');
+  // The active index keeps newest-first order without reading the plan's history.
+  const [, activeMesocycles] = await readPlanRows(
+    'Plan', id, getPlanRepo().findById(id), () => getMesocycleRepo().findActive()
+  );
+  const activeMesocycle = activeMesocycles.find((m) => m.plan_id === id);
 
   // Update the plan
   const plan = await getPlanRepo().update(id, req.body as UpdatePlanDTO);
@@ -145,8 +141,13 @@ app.put('/:id', validate(updatePlanSchema), asyncHandler(async (req: Request, re
 
   // If there's an active mesocycle, sync plan state to future workouts
   if (activeMesocycle !== undefined) {
-    const planDays = await getPlanDayRepo().findByPlanId(id);
-    const allExercises = await getExerciseRepo().findAll();
+    const days = getPlanDayRepo().findByPlanId(id);
+    const [planDays, allExercises] = await Promise.all([days, getExerciseRepo().findAll()])
+      .catch(async (error: unknown): Promise<never> => {
+        // Preserve day lookup errors even if the exercise read fails first.
+        await days;
+        throw error;
+      });
     const exerciseMap = new Map(allExercises.map((e) => [e.id, e]));
 
     for (const day of planDays) {
@@ -196,13 +197,10 @@ app.get('/:planId/days', asyncHandler(async (req: Request, res: Response, next: 
     return;
   }
 
-  const plan = await getPlanRepo().findById(planId);
-  if (plan === null) {
-    next(new NotFoundError('Plan', planId));
-    return;
-  }
-
-  const days = await getPlanDayRepo().findByPlanId(planId);
+  const [, days] = await readPlanRows(
+    'Plan', planId, getPlanRepo().findById(planId),
+    () => getPlanDayRepo().findByPlanId(planId)
+  );
   const response: ApiResponse<PlanDay[]> = { success: true, data: days };
   res.json(response);
 }));
@@ -283,13 +281,10 @@ app.get('/:planId/days/:dayId/exercises', asyncHandler(async (req: Request, res:
     return;
   }
 
-  const day = await getPlanDayRepo().findById(dayId);
-  if (day === null) {
-    next(new NotFoundError('PlanDay', dayId));
-    return;
-  }
-
-  const exercises = await getPlanDayExerciseRepo().findByPlanDayId(dayId);
+  const [, exercises] = await readPlanRows(
+    'PlanDay', dayId, getPlanDayRepo().findById(dayId),
+    () => getPlanDayExerciseRepo().findByPlanDayId(dayId)
+  );
   const response: ApiResponse<PlanDayExercise[]> = { success: true, data: exercises };
   res.json(response);
 }));
@@ -365,10 +360,12 @@ app.delete(
 
 // A definition is the entire ordered day. Replacements and schedule updates commit together.
 app.get('/:planId/days/:dayId/definition', asyncHandler(async (req, res) => {
-  const { planId, dayId } = req.params;
-  const day = await getPlanDayRepo().findById(dayId ?? '');
-  if (!day || day.plan_id !== planId) throw new NotFoundError('PlanDay', dayId ?? '');
-  const exercises = await getPlanDayExerciseRepo().findByPlanDayId(day.id);
+  const { planId, dayId = '' } = req.params;
+  const [day, exercises] = await readPlanRows(
+    'PlanDay', dayId, getPlanDayRepo().findById(dayId),
+    (id) => getPlanDayExerciseRepo().findByPlanDayId(id),
+    (value) => value.plan_id === planId
+  );
   res.json({ success: true, data: { name: day.name, day_of_week: day.day_of_week,
     sort_order: day.sort_order, exercises: exercises.map((lift) => ({
       exercise_id: lift.exercise_id, sets: lift.sets, reps: lift.reps, weight: lift.weight,

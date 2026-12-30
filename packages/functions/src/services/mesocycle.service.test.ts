@@ -251,12 +251,60 @@ describe('MesocycleService', () => {
       mockMesocycleRepo.findById.mockResolvedValue(pendingMesocycle);
       mockMesocycleRepo.findActive.mockResolvedValue([]);
       mockPlanDayRepo.findByPlanId.mockResolvedValue([mockPlanDay]);
-      mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([mockPlanDayExercise]);
-      mockExerciseRepo.findById.mockResolvedValue(null);
+      mockPlanDayExerciseRepo.findByPlanDayIds.mockResolvedValue(new Map([[mockPlanDay.id, [mockPlanDayExercise]]]));
+      mockExerciseRepo.findByIds.mockResolvedValue(new Map());
 
       await expect(service.start('meso-1')).rejects.toThrow(
         'Exercise with id exercise-1 not found'
       );
+      expect(mockWorkoutRepo.create).not.toHaveBeenCalled();
+    });
+
+    it('resolves legacy paths in plan order, stopping at the first missing exercise', async () => {
+      mockMesocycleRepo.findById.mockResolvedValue(createMesocycle(mesocycleDefaults));
+      mockMesocycleRepo.findActive.mockResolvedValue([]);
+      mockPlanDayRepo.findByPlanId.mockResolvedValue([mockPlanDay]);
+      const lifts = ['a/child/exercise-1', 'missing', 'bad/path'].map((exercise_id) =>
+        createPlanDayExercise({ ...mockPlanDayExercise, exercise_id })
+      );
+      mockPlanDayExerciseRepo.findByPlanDayIds.mockResolvedValue(new Map([[mockPlanDay.id, lifts]]));
+      mockExerciseRepo.findById.mockResolvedValueOnce(mockExercise).mockResolvedValueOnce(null);
+
+      await expect(service.start('meso-1')).rejects.toThrow('Exercise with id missing not found');
+
+      expect(mockExerciseRepo.findByIds).not.toHaveBeenCalled();
+      expect(mockExerciseRepo.findById.mock.calls).toEqual([['a/child/exercise-1'], ['missing']]);
+      expect(mockWorkoutRepo.create).not.toHaveBeenCalled();
+    });
+
+    it('batches days and exercises without reordering workouts or losing repeated lifts', async () => {
+      const second = createPlanDay({ ...mockPlanDay, id: 'day-2', day_of_week: 3 });
+      const empty = createPlanDay({ ...mockPlanDay, id: 'day-3', day_of_week: 5 });
+      const pending = createMesocycle({ ...mesocycleDefaults, duration_weeks: 1 });
+      mockMesocycleRepo.findById.mockResolvedValue(pending);
+      mockMesocycleRepo.findActive.mockResolvedValue([]);
+      mockPlanDayRepo.findByPlanId.mockResolvedValue([mockPlanDay, second, empty]);
+      mockPlanDayExerciseRepo.findByPlanDayIds.mockResolvedValue(new Map([
+        [second.id, [{ ...mockPlanDayExercise, plan_day_id: second.id, weight: 125 }]],
+        [mockPlanDay.id, [mockPlanDayExercise]],
+      ]));
+      mockExerciseRepo.findByIds.mockResolvedValue(new Map([[mockExercise.id, mockExercise]]));
+      mockWorkoutRepo.create.mockImplementation((data: CreateWorkoutDTO) =>
+        Promise.resolve({ ...data, id: `w-${data.plan_day_id}` })
+      );
+      mockMesocycleRepo.update.mockResolvedValue({ ...pending, status: 'active' });
+
+      await service.start(pending.id);
+
+      expect(mockPlanDayExerciseRepo.findByPlanDayIds).toHaveBeenCalledTimes(1);
+      expect(mockPlanDayExerciseRepo.findByPlanDayIds).toHaveBeenCalledWith([mockPlanDay.id, second.id, empty.id]);
+      expect(mockExerciseRepo.findByIds).toHaveBeenCalledTimes(1);
+      expect(mockExerciseRepo.findById).not.toHaveBeenCalled();
+      expect(mockWorkoutRepo.create.mock.calls.map(([data]) => data.plan_day_id))
+        .toEqual([mockPlanDay.id, second.id, empty.id]);
+      expect(mockBatch.set.mock.calls.map(([, data]) => [data.workout_id, data.target_weight])).toEqual([
+        ['w-plan-day-1', 100], ['w-plan-day-1', 100], ['w-day-2', 125], ['w-day-2', 125],
+      ]);
     });
 
     it.each([1, 4, 7, 12])('should generate workouts for %i weeks', async (weeks) => {
@@ -266,8 +314,8 @@ describe('MesocycleService', () => {
       mockMesocycleRepo.findById.mockResolvedValue(pendingMesocycle);
       mockMesocycleRepo.findActive.mockResolvedValue([]);
       mockPlanDayRepo.findByPlanId.mockResolvedValue([mockPlanDay]);
-      mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([mockPlanDayExercise]);
-      mockExerciseRepo.findById.mockResolvedValue(mockExercise);
+      mockPlanDayExerciseRepo.findByPlanDayIds.mockResolvedValue(new Map([[mockPlanDay.id, [mockPlanDayExercise]]]));
+      mockExerciseRepo.findByIds.mockResolvedValue(new Map([[mockExercise.id, mockExercise]]));
       mockWorkoutRepo.create.mockImplementation((data) =>
         Promise.resolve({ id: `workout-${Date.now()}-${Math.random()}`, ...data, status: 'pending', started_at: null, completed_at: null })
       );
@@ -286,8 +334,8 @@ describe('MesocycleService', () => {
       mockMesocycleRepo.findById.mockResolvedValue(pendingMesocycle);
       mockMesocycleRepo.findActive.mockResolvedValue([]);
       mockPlanDayRepo.findByPlanId.mockResolvedValue([mockPlanDay]);
-      mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([mockPlanDayExercise]);
-      mockExerciseRepo.findById.mockResolvedValue(mockExercise);
+      mockPlanDayExerciseRepo.findByPlanDayIds.mockResolvedValue(new Map([[mockPlanDay.id, [mockPlanDayExercise]]]));
+      mockExerciseRepo.findByIds.mockResolvedValue(new Map([[mockExercise.id, mockExercise]]));
       mockWorkoutRepo.create.mockImplementation((data) =>
         Promise.resolve({ id: `workout-${Date.now()}-${Math.random()}`, ...data, status: 'pending', started_at: null, completed_at: null })
       );
@@ -308,8 +356,8 @@ describe('MesocycleService', () => {
       mockMesocycleRepo.findById.mockResolvedValue(pendingMesocycle);
       mockMesocycleRepo.findActive.mockResolvedValue([]);
       mockPlanDayRepo.findByPlanId.mockResolvedValue([mockPlanDay]);
-      mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([mockPlanDayExercise]);
-      mockExerciseRepo.findById.mockResolvedValue(mockExercise);
+      mockPlanDayExerciseRepo.findByPlanDayIds.mockResolvedValue(new Map([[mockPlanDay.id, [mockPlanDayExercise]]]));
+      mockExerciseRepo.findByIds.mockResolvedValue(new Map([[mockExercise.id, mockExercise]]));
       mockWorkoutRepo.create.mockImplementation((data: CreateWorkoutDTO) => {
         const workout: Workout = {
           id: `workout-${createdWorkouts.length + 1}`,
@@ -342,8 +390,8 @@ describe('MesocycleService', () => {
       mockMesocycleRepo.findById.mockResolvedValue(pendingMesocycle);
       mockMesocycleRepo.findActive.mockResolvedValue([]);
       mockPlanDayRepo.findByPlanId.mockResolvedValue([mockPlanDay]);
-      mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([mockPlanDayExercise]);
-      mockExerciseRepo.findById.mockResolvedValue(mockExercise);
+      mockPlanDayExerciseRepo.findByPlanDayIds.mockResolvedValue(new Map([[mockPlanDay.id, [mockPlanDayExercise]]]));
+      mockExerciseRepo.findByIds.mockResolvedValue(new Map([[mockExercise.id, mockExercise]]));
       mockWorkoutRepo.create.mockImplementation((data) =>
         Promise.resolve({ id: `workout-${Date.now()}-${Math.random()}`, ...data, status: 'pending', started_at: null, completed_at: null })
       );
@@ -361,8 +409,8 @@ describe('MesocycleService', () => {
       mockMesocycleRepo.findById.mockResolvedValue(pendingMesocycle);
       mockMesocycleRepo.findActive.mockResolvedValue([]);
       mockPlanDayRepo.findByPlanId.mockResolvedValue([mockPlanDay]);
-      mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([mockPlanDayExercise]);
-      mockExerciseRepo.findById.mockResolvedValue(mockExercise);
+      mockPlanDayExerciseRepo.findByPlanDayIds.mockResolvedValue(new Map([[mockPlanDay.id, [mockPlanDayExercise]]]));
+      mockExerciseRepo.findByIds.mockResolvedValue(new Map([[mockExercise.id, mockExercise]]));
       mockWorkoutRepo.create.mockImplementation((data) =>
         Promise.resolve({ id: `workout-${Date.now()}-${Math.random()}`, ...data, status: 'pending', started_at: null, completed_at: null })
       );
@@ -389,17 +437,18 @@ describe('MesocycleService', () => {
       const sets = [createWorkoutSet(workoutSetDefaults)];
 
       mockMesocycleRepo.findActive.mockResolvedValue([activeMesocycle]);
-      mockMesocycleRepo.findById.mockResolvedValue(activeMesocycle);
       mockPlanRepo.findById.mockResolvedValue(mockPlan);
       mockWorkoutRepo.findByMesocycleId.mockResolvedValue(workouts);
       mockPlanDayRepo.findByPlanId.mockResolvedValue([mockPlanDay]);
-      mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue(sets);
+      mockWorkoutSetRepo.findByWorkoutIds.mockResolvedValue(new Map([[workoutDefaults.id, sets]]));
 
       const result = await service.getActive();
 
       expect(result).not.toBeNull();
       expect(result?.id).toBe('meso-1');
       expect(result?.plan_name).toBe('Push/Pull/Legs');
+      expect(mockMesocycleRepo.findById).not.toHaveBeenCalled();
+      expect(mockWorkoutSetRepo.findByWorkoutIds).toHaveBeenCalledWith(['workout-1']);
     });
   });
 
@@ -410,6 +459,42 @@ describe('MesocycleService', () => {
       const result = await service.getById('non-existent');
 
       expect(result).toBeNull();
+    });
+
+    it('preserves the requested path when looking up workouts', async () => {
+      mockMesocycleRepo.findById.mockResolvedValue(createMesocycle(mesocycleDefaults));
+      mockPlanRepo.findById.mockResolvedValue(mockPlan);
+      mockWorkoutRepo.findByMesocycleId.mockResolvedValue([]);
+      mockPlanDayRepo.findByPlanId.mockResolvedValue([]);
+      mockWorkoutSetRepo.findByWorkoutIds.mockResolvedValue(new Map());
+
+      await service.getById('/meso-1/');
+
+      expect(mockWorkoutRepo.findByMesocycleId).toHaveBeenCalledWith('/meso-1/');
+    });
+
+    it('keeps snapshots and total counts but only requests sets for displayed weeks', async () => {
+      const mesocycle = createMesocycle({ ...mesocycleDefaults, duration_weeks: 1 });
+      mockMesocycleRepo.findById.mockResolvedValue(mesocycle);
+      mockPlanRepo.findById.mockResolvedValue(null);
+      mockWorkoutRepo.findByMesocycleId.mockResolvedValue([
+        createWorkout({ ...workoutDefaults, id: 'old', week_number: 2, status: 'completed' }),
+        createWorkout({ ...workoutDefaults, id: 'snap', plan_day_snapshot: { name: 'Frozen', exercises: [] } }),
+        createWorkout({ ...workoutDefaults, id: 'missing', plan_day_id: 'removed' }),
+      ]);
+      mockPlanDayRepo.findByPlanId.mockResolvedValue([mockPlanDay]);
+      mockWorkoutSetRepo.findByWorkoutIds.mockResolvedValue(new Map());
+
+      const result = await service.getById(mesocycle.id);
+
+      expect(result?.plan_name).toBe('Unknown');
+      expect(result?.total_workouts).toBe(3);
+      expect(result?.completed_workouts).toBe(1);
+      expect(mockWorkoutSetRepo.findByWorkoutIds).toHaveBeenCalledWith(['snap', 'missing']);
+      expect(result?.weeks[0]?.workouts).toMatchObject([
+        { id: 'snap', plan_day_name: 'Frozen' },
+        { id: 'missing', plan_day_name: 'Unknown' },
+      ]);
     });
 
     it('should return mesocycle with week summaries', async () => {
@@ -424,7 +509,7 @@ describe('MesocycleService', () => {
       mockPlanRepo.findById.mockResolvedValue(mockPlan);
       mockWorkoutRepo.findByMesocycleId.mockResolvedValue(workouts);
       mockPlanDayRepo.findByPlanId.mockResolvedValue([mockPlanDay]);
-      mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue(sets);
+      mockWorkoutSetRepo.findByWorkoutIds.mockResolvedValue(new Map([['w1', sets]]));
 
       const result = await service.getById('meso-1');
 
@@ -450,12 +535,19 @@ describe('MesocycleService', () => {
       mockPlanRepo.findById.mockResolvedValue(mockPlan);
       mockWorkoutRepo.findByMesocycleId.mockResolvedValue(workouts);
       mockPlanDayRepo.findByPlanId.mockResolvedValue([mockPlanDay]);
-      mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue(sets);
+      mockWorkoutSetRepo.findByWorkoutIds.mockResolvedValue(new Map([['w1', sets]]));
 
       const result = await service.getById('meso-1');
 
       expect(result?.weeks[0]?.workouts).toHaveLength(2);
       expect(result?.weeks[0]?.completed_workouts).toBe(1);
+      expect(mockWorkoutSetRepo.findByWorkoutIds).toHaveBeenCalledTimes(1);
+      expect(mockWorkoutSetRepo.findByWorkoutIds).toHaveBeenCalledWith(['w1', 'w2']);
+      expect(mockWorkoutSetRepo.findByWorkoutId).not.toHaveBeenCalled();
+      expect(result?.weeks[0]?.workouts).toMatchObject([
+        { id: 'w1', plan_day_name: 'Push Day', exercise_count: 1, set_count: 3, completed_set_count: 2 },
+        { id: 'w2', plan_day_name: 'Push Day', exercise_count: 0, set_count: 0, completed_set_count: 0 },
+      ]);
     });
 
     it('should calculate total and completed workouts', async () => {
@@ -471,7 +563,7 @@ describe('MesocycleService', () => {
       mockPlanRepo.findById.mockResolvedValue(mockPlan);
       mockWorkoutRepo.findByMesocycleId.mockResolvedValue(workouts);
       mockPlanDayRepo.findByPlanId.mockResolvedValue([mockPlanDay]);
-      mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue(sets);
+      mockWorkoutSetRepo.findByWorkoutIds.mockResolvedValue(new Map([['w1', sets]]));
 
       const result = await service.getById('meso-1');
 

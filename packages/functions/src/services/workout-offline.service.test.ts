@@ -40,6 +40,7 @@ class FakeOfflineStore implements WorkoutOfflineRepositoryPort {
   sets = new Map<string, WorkoutSet>();
   effects = new Map<string, StoredWorkoutOfflineEffect>();
   setCounter = 0;
+  attemptReads = 0;
   pause: { revision: number; planningDate: string } | null = null;
 
   seedWorkout(workout: Workout): void {
@@ -96,17 +97,18 @@ class FakeOfflineStore implements WorkoutOfflineRepositoryPort {
   private createTransaction(): WorkoutOfflineTransaction {
     return {
       getTrainingPause: async () => this.pause,
-      getOperation: async (operationId: string): Promise<StoredWorkoutOfflineOperation | null> => {
+      getOperationAndWorkout: async (operationId, workoutId) => {
         const operation = this.operations.get(operationId);
-        return operation === undefined ? null : structuredClone(operation);
+        const workout = this.workouts.get(workoutId);
+        return {
+          operation: operation === undefined ? null : structuredClone(operation),
+          workout: workout === undefined ? null : structuredClone(workout),
+        };
       },
       getAttempt: async (attemptId: string): Promise<StoredWorkoutOfflineAttempt | null> => {
+        this.attemptReads++;
         const attempt = this.attempts.get(attemptId);
         return attempt === undefined ? null : structuredClone(attempt);
-      },
-      getWorkout: async (workoutId: string): Promise<Workout | null> => {
-        const workout = this.workouts.get(workoutId);
-        return workout === undefined ? null : structuredClone(workout);
       },
       getSet: async (setId: string): Promise<WorkoutSet | null> => {
         const set = this.sets.get(setId);
@@ -518,6 +520,34 @@ describe('WorkoutOfflineService', () => {
         'payload_mismatch'
       );
       expect(store.sets.get(SET_ID)?.actual_reps).toBe(10);
+    });
+  });
+
+  it('rejects a missing workout before locking an attempt for a new operation', async () => {
+    await runWithEnvironment('dev', async () => {
+      const { store, service } = createHarness();
+      store.workouts.clear();
+      await expect(service.executeOperations(WORKOUT_ID, [logOperation()])).rejects.toBeInstanceOf(NotFoundError);
+      expect(store.attemptReads).toBe(0);
+      expect(store.operations.size).toBe(0);
+    });
+  });
+
+  it('checks replay and conflict before rejecting a missing workout', async () => {
+    await runWithEnvironment('dev', async () => {
+      const { store, service } = createHarness();
+      const start = startOperation(await prepare(service));
+      const first = await service.executeOperations(WORKOUT_ID, [start, logOperation()]);
+      store.workouts.clear();
+
+      const replay = await service.executeOperations(WORKOUT_ID, [start]);
+      expect(replay.results[0]).toMatchObject({ status: 'replayed', receipt: first.results[0]?.receipt });
+      expect(replay.serverRevision).toBe(2);
+      await expectConflict(
+        service.executeOperations(WORKOUT_ID, [logOperation({ actualReps: 11 })]),
+        'payload_mismatch'
+      );
+      expect(store.operations.size).toBe(2);
     });
   });
 

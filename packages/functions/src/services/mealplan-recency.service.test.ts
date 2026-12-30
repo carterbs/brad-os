@@ -121,8 +121,7 @@ describe('MealPlan Recency Service', () => {
       updated_at: '2026-06-14T12:00:00.000Z',
     });
 
-    sessionRepository.findAll.mockResolvedValue([newerSession, olderSession]);
-    mealRepository.updateLastPlanned.mockResolvedValue(null);
+    sessionRepository.findFinalizedForRecency.mockResolvedValue([olderSession, newerSession]);
 
     const result = await reconcileMealLastPlannedForPlanChange({
       previousPlan: [planEntry('meal-old')],
@@ -132,14 +131,15 @@ describe('MealPlan Recency Service', () => {
     });
 
     expect(result.affectedMealIds).toEqual(['meal-new', 'meal-old']);
-    expect(mealRepository.updateLastPlanned).toHaveBeenCalledWith(
-      'meal-new',
-      '2026-06-14T12:00:00.000Z'
-    );
-    expect(mealRepository.updateLastPlanned).toHaveBeenCalledWith(
-      'meal-old',
-      '2026-06-01T12:00:00.000Z'
-    );
+    expect(sessionRepository.findFinalizedForRecency).toHaveBeenCalledTimes(1);
+    expect(sessionRepository.findFinalizedForRecency).toHaveBeenCalledWith(['meal-new', 'meal-old']);
+    expect(sessionRepository.findAll).not.toHaveBeenCalled();
+    expect(mealRepository.updateLastPlannedForMeals).toHaveBeenCalledTimes(1);
+    expect(mealRepository.updateLastPlannedForMeals).toHaveBeenCalledWith(new Map([
+      ['meal-new', '2026-06-14T12:00:00.000Z'],
+      ['meal-old', '2026-06-01T12:00:00.000Z'],
+    ]));
+    expect(mealRepository.updateLastPlanned).not.toHaveBeenCalled();
   });
 
   it('clears last_planned when no finalized session still contains a removed meal', async () => {
@@ -151,8 +151,7 @@ describe('MealPlan Recency Service', () => {
       updated_at: '2026-06-14T12:00:00.000Z',
     });
 
-    sessionRepository.findAll.mockResolvedValue([draftSession]);
-    mealRepository.updateLastPlanned.mockResolvedValue(null);
+    sessionRepository.findFinalizedForRecency.mockResolvedValue([draftSession]);
 
     await reconcileMealLastPlannedForPlanChange({
       previousPlan: [planEntry('meal-removed')],
@@ -161,16 +160,15 @@ describe('MealPlan Recency Service', () => {
       mealRepository,
     });
 
-    expect(mealRepository.updateLastPlanned).toHaveBeenCalledWith(
-      'meal-removed',
-      null
-    );
+    expect(mealRepository.updateLastPlannedForMeals).toHaveBeenCalledWith(new Map([
+      ['meal-removed', null],
+    ]));
   });
 
   it('reconciles deleted finalized session meals against remaining finalized sessions', async () => {
     const mealRepository = createMockMealRepository();
     const sessionRepository = createMockMealPlanSessionRepository();
-    sessionRepository.findAll.mockResolvedValue([
+    sessionRepository.findFinalizedForRecency.mockResolvedValue([
       finalizedSession({
         id: 'older',
         updated_at: '2026-06-01T00:00:00.000Z',
@@ -188,21 +186,16 @@ describe('MealPlan Recency Service', () => {
         plan: [planEntry('meal-2')],
       }),
     ]);
-    mealRepository.updateLastPlanned.mockResolvedValue(null);
-
     await reconcileMealLastPlanned(mealRepository, sessionRepository, [
       'meal-1',
       'meal-2',
+      'meal-1',
     ]);
 
-    expect(mealRepository.updateLastPlanned).toHaveBeenCalledWith(
-      'meal-1',
-      '2026-06-10T00:00:00.000Z'
-    );
-    expect(mealRepository.updateLastPlanned).toHaveBeenCalledWith(
-      'meal-2',
-      null
-    );
+    expect(mealRepository.updateLastPlannedForMeals).toHaveBeenCalledWith(new Map([
+      ['meal-1', '2026-06-10T00:00:00.000Z'],
+      ['meal-2', null],
+    ]));
   });
 
   it('does not query sessions when no meal IDs are affected', async () => {
@@ -218,8 +211,10 @@ describe('MealPlan Recency Service', () => {
     await reconcileMealLastPlanned(mealRepository, sessionRepository, []);
 
     expect(result.affectedMealIds).toEqual([]);
+    expect(sessionRepository.findFinalizedForRecency).not.toHaveBeenCalled();
     expect(sessionRepository.findAll).not.toHaveBeenCalled();
     expect(mealRepository.updateLastPlanned).not.toHaveBeenCalled();
+    expect(mealRepository.updateLastPlannedForMeals).not.toHaveBeenCalled();
   });
 });
 
@@ -234,10 +229,13 @@ it.each(['revise', 'delete'])('preserves disabled adult recency during legacy fi
   const nextPlan = action === 'delete' ? [] : [planEntry('new-kid', { meal_type: 'breakfast' }), adult];
   const mealRepository = createMockMealRepository();
   const sessionRepository = createMockMealPlanSessionRepository();
-  sessionRepository.findAll.mockResolvedValue([finalizedSession({ plan: nextPlan })]);
+  const session = finalizedSession({ plan: nextPlan });
+  sessionRepository.findFinalizedForRecency.mockResolvedValue([session]);
   const result = await reconcileMealLastPlannedForPlanChange({ previousPlan, nextPlan, mealRepository, sessionRepository });
   expect(result.affectedMealIds).toEqual(action === 'delete' ? ['old-kid'] : ['new-kid', 'old-kid']);
-  expect(mealRepository.updateLastPlanned).toHaveBeenCalledTimes(action === 'delete' ? 1 : 2);
-  expect(mealRepository.updateLastPlanned).not.toHaveBeenCalledWith('adult', expect.anything());
-  expect(mealRepository.updateLastPlanned).not.toHaveBeenCalledWith('adult', null);
+  const expected = new Map<string, string | null>([['old-kid', null]]);
+  if (action === 'revise') expected.set('new-kid', session.updated_at);
+  expect(mealRepository.updateLastPlannedForMeals).toHaveBeenCalledTimes(1);
+  expect(mealRepository.updateLastPlannedForMeals).toHaveBeenCalledWith(expected);
+  expect(mealRepository.updateLastPlanned).not.toHaveBeenCalled();
 });

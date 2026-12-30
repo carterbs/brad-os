@@ -286,9 +286,10 @@ describe('Workouts Handler', () => {
         packageId: OFFLINE_HASH,
         startedAt: '2026-12-29T12:05:00.000Z',
       };
-      mockWorkoutRepo.findById.mockResolvedValueOnce(
-        createWorkout({ id: 'workout-1', status: 'in_progress', offline })
-      );
+      mockWorkoutRepo.findVersionedById.mockResolvedValueOnce({
+        workout: createWorkout({ id: 'workout-1', status: 'in_progress', offline }),
+        snapshot: 'checked',
+      });
       const workoutUpdate = await request(workoutsApp)
         .put('/workout-1')
         .send({ status: 'completed' });
@@ -480,6 +481,7 @@ describe('Workouts Handler', () => {
         status: 'in_progress',
         started_at: '2024-01-15T10:00:00.000Z',
       });
+      mockWorkoutRepo.findVersionedById.mockResolvedValueOnce({ workout: createWorkout(), snapshot: 'checked' });
       mockWorkoutRepo.update.mockResolvedValue(updatedWorkout);
 
       const response = await request(workoutsApp)
@@ -494,6 +496,9 @@ describe('Workouts Handler', () => {
         success: true,
         data: updatedWorkout,
       });
+      expect(mockWorkoutRepo.update).toHaveBeenCalledWith('workout-123', expect.objectContaining({
+        status: 'in_progress',
+      }), expect.objectContaining({ snapshot: 'checked' }));
     });
 
     it('should return 404 when workout not found', async () => {

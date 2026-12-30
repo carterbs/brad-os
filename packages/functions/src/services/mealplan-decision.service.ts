@@ -31,16 +31,28 @@ function answerChoice(answers: Record<string, JevAnswer>, id: string): string {
 }
 async function evaluateBatches(state: Record<string, unknown>, questions: Record<string, JevQuestion>, key: string, signal: AbortSignal): Promise<Record<string, JevAnswer>> {
   const answers: Record<string, JevAnswer> = {};
+  const entries = Object.entries(questions);
+  if (entries.length === 0) return answers;
+  if (entries.length === 1) return evaluateJev(state, questions, key, signal);
+
+  // Keep the exact JSON character limit and insertion order without serializing
+  // the entire catalog, history and preceding questions for each candidate.
+  const baseLength = JSON.stringify({ state, questions: {} }).length;
   let batch: Record<string, JevQuestion> = {};
-  for (const [id, question] of Object.entries(questions)) {
-    const next = { ...batch, [id]: question };
-    if (Object.keys(batch).length > 0 && JSON.stringify({ state, questions: next }).length > 85000) {
+  let length = baseLength;
+  for (const [id, question] of entries) {
+    // The empty envelope already includes the two braces around questions.
+    const entryLength = JSON.stringify({ [id]: question }).length - 2;
+    if (length > baseLength && length + 1 + entryLength > 85000) {
       Object.assign(answers, await evaluateJev(state, batch, key, signal));
       batch = {};
+      length = baseLength;
     }
+    if (length > baseLength) length++; // comma between entries
+    length += entryLength;
     batch[id] = question;
   }
-  if (Object.keys(batch).length > 0) Object.assign(answers, await evaluateJev(state, batch, key, signal));
+  Object.assign(answers, await evaluateJev(state, batch, key, signal));
   return answers;
 }
 function evidence(meal: Meal, index: number): string {
@@ -111,15 +123,38 @@ function planOperations(session: MealPlanSession, plan: MealPlanEntry[]): Critiq
 }
 function rejectionQuestions(session: MealPlanSession, candidates: Map<number, Meal[]>, critique: string): Record<string, JevQuestion> {
   const questions: Record<string, JevQuestion> = {};
+  if (candidates.size === 0) return questions;
   const unique = new Map([...candidates.values()].flat().map((meal) => [meal.id, meal]));
+  // Associate each displaced meal with the most recent preceding user turn
+  // once, preserving the history and assignment order used in the prompt.
+  const changes = new Map<string, Record<string, unknown>[]>();
+  let user: MealPlanSession['history'][number] | undefined;
+  for (const message of session.history) {
+    if (message.role === 'user') {
+      user = message;
+      continue;
+    }
+    for (const entry of message.previous_assignments ?? []) {
+      if (entry.meal_id === null) continue;
+      const meal = unique.get(entry.meal_id);
+      if (meal === undefined) continue;
+      const replacement = message.operations?.find((op) =>
+        op.day_index === entry.day_index && op.meal_type === entry.meal_type &&
+        op.meal_track === (entry.meal_track ?? 'family')
+      );
+      const history = changes.get(meal.id) ?? [];
+      history.push({
+        earlier_user_words: user?.content,
+        context: user?.context,
+        original_slot: label(entry),
+        food_before_that_feedback: meal.name,
+        replaced_by: session.meals_snapshot.find((item) => item.id === replacement?.new_meal_id)?.name ?? 'empty',
+      });
+      changes.set(meal.id, history);
+    }
+  }
   for (const meal of unique.values()) {
-    const knownDisplacements = session.history.flatMap((message, index) => {
-      if (message.role !== 'assistant') return [];
-      const before = message.previous_assignments?.filter((entry) => entry.meal_id === meal.id) ?? [];
-      const user = [...session.history.slice(0, index)].reverse().find((entry) => entry.role === 'user');
-      return before.map((entry) => ({ earlier_user_words: user?.content, context: user?.context, original_slot: label(entry), food_before_that_feedback: meal.name,
-        replaced_by: session.meals_snapshot.find((item) => item.id === message.operations?.find((op) => op.day_index === entry.day_index && op.meal_type === entry.meal_type && op.meal_track === (entry.meal_track ?? 'family'))?.new_meal_id)?.name ?? 'empty' }));
-    });
+    const knownDisplacements = changes.get(meal.id) ?? [];
     questions['rejection_' + session.meals_snapshot.indexOf(meal)] = { type: 'choice', instructions: 'Food under consideration: ' + meal.name + ' (ID ' + meal.id + '). Latest user message: ' + JSON.stringify(critique) + '. Known earlier changes AWAY FROM THIS EXACT FOOD: ' + JSON.stringify(knownDisplacements) + '. Using these records and the conversation, is this food currently rejected for this planning conversation? Earlier recently-had, unwanted, too-familiar, or different-food feedback applies to the original food BEFORE that earlier edit, even after multiple replacement turns. Transfers and calendar removals alone are not rejections. Check all later user messages: an explicit later request to restore this exact food can reverse a rejection.', criteria: {
       available: 'No active rejection of this food. A move, exact assignment, or calendar removal alone is not a rejection. Sharing ingredients with a rejected dish is not rejection unless a category was explicitly excluded.',
       rejected: 'This food was rejected as recently eaten, unwanted, too familiar, or to be replaced with something different in an earlier or current turn, and no later explicit request restores it.',

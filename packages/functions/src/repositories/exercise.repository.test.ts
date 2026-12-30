@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { equipmentSetupSchema } from '../schemas/exercise.schema.js';
 import type {
   Firestore,
   CollectionReference,
@@ -652,6 +653,23 @@ describe('ExerciseRepository', () => {
         update,
       };
     }
+
+    it('validates stored setups only when present and drops invalid setups', async () => {
+      const repository = new ExerciseRepository(mockDb as Firestore);
+      (mockDocRef.get as ReturnType<typeof vi.fn>)
+        .mockResolvedValueOnce(createMockDoc('e', baseExerciseData))
+        .mockResolvedValueOnce(createMockDoc('e', { ...baseExerciseData, equipment_setup: {} }));
+      const setup = vi.spyOn(equipmentSetupSchema, 'safeParse');
+      try {
+        const legacy = await repository.findById('e');
+        expect(legacy).not.toBeNull();
+        expect(setup).not.toHaveBeenCalled();
+        expect(await repository.findById('e')).toStrictEqual(legacy);
+        expect(setup).toHaveBeenCalledTimes(1);
+      } finally {
+        setup.mockRestore();
+      }
+    });
 
     it('parses an exercise with a stored setup', async () => {
       const repository = new ExerciseRepository(mockDb as Firestore);

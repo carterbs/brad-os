@@ -56,6 +56,10 @@ function getStravaSyncErrorCode(error: unknown): StravaSyncErrorCode {
 
 const app = createBaseApp('cycling');
 const BACKFILL_DELAY_MS = process.env['NODE_ENV'] === 'test' ? 0 : 1000;
+// Version metadata is small. The repository separately limits full stream payloads.
+const STREAM_BATCH_SIZE = 192;
+const STREAM_RETRY_BATCH_SIZE = 12;
+const VALID_STREAMS_BEFORE_REBATCH = 6;
 
 // For now, we'll use a header to identify the user
 // In production, this would come from Firebase Auth
@@ -132,26 +136,47 @@ app.post(
 
     // Fetch all activities
     const activities = await cyclingService.getCyclingActivities(userId);
+    const candidates = activities.filter(
+      (a): a is CyclingActivity & { stravaId: number } =>
+        a.source === 'strava' && a.stravaId !== undefined
+    );
 
     let backfilled = 0;
-    let skipped = 0;
+    let skipped = activities.length - candidates.length;
     let failed = 0;
+    let singleReadsUntil = 0;
+    let batchSize = STREAM_BATCH_SIZE;
 
-    for (const activity of activities) {
-      if (activity.source !== 'strava' || activity.stravaId === undefined) {
+    for (let index = 0; index < candidates.length;) {
+      const batchEnd = Math.min(index + batchSize, candidates.length);
+      const batch = index >= singleReadsUntil && batchEnd - index > 1;
+      if (batch) {
+        const ids = candidates.slice(index, batchEnd).map((a) => a.id);
+        let existing: number;
+        try {
+          existing = await cyclingService.countLeadingValidStreams(userId, ids);
+        } catch {
+          // Replay in order so a later error cannot prevent earlier repairs.
+          // Keep subsequent lookahead small if one ride keeps failing.
+          batchSize = STREAM_RETRY_BATCH_SIZE;
+          singleReadsUntil = Math.min(index + batchSize, batchEnd);
+          continue;
+        }
+        skipped += existing;
+        index += existing;
+        if (index === batchEnd) continue;
+      }
+
+      const activity = candidates[index++];
+      if (!activity) break;
+      if (!batch && (await cyclingService.getActivityStreams(userId, activity.id)) !== null) {
         skipped++;
         continue;
       }
 
-      // Check if streams already exist
-      const existing = await cyclingService.getActivityStreams(
-        userId,
-        activity.id
-      );
-      if (existing !== null) {
-        skipped++;
-        continue;
-      }
+      // Discard lookahead across slow provider calls. Wait for a run of valid
+      // streams before batching again so alternating gaps stay sequential.
+      singleReadsUntil = Math.max(singleReadsUntil, index + VALID_STREAMS_BEFORE_REBATCH);
 
       try {
         const streams = await stravaService.fetchActivityStreams(
@@ -273,13 +298,13 @@ app.get(
     const userId = getUserId(req);
     const id = req.params['id'] ?? '';
 
-    const activity = await cyclingService.getCyclingActivityById(userId, id);
-    if (activity === null) {
+    const result = await cyclingService.getCyclingActivityWithStreams(userId, id);
+    if (result === null) {
       next(new NotFoundError('CyclingActivity', id));
       return;
     }
 
-    const streams = await cyclingService.getActivityStreams(userId, id);
+    const { streams } = result;
     if (streams === null) {
       res.status(404).json({
         success: false,
@@ -716,8 +741,8 @@ app.get(
   asyncHandler(async (req: Request, res: Response, _next: NextFunction) => {
     const userId = getUserId(req);
 
-    const latest = await cyclingService.getLatestVO2Max(userId);
     const history = await cyclingService.getVO2MaxHistory(userId);
+    const latest = history[0];
 
     res.json({
       success: true,

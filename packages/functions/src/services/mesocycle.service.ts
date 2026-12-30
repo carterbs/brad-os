@@ -1,4 +1,5 @@
 import { calculateScheduledDate, calculateProgression } from './lifting-schedule.js';
+import { canBatchExerciseId } from './plan-day-definition.service.js';
 import type { Firestore, WriteBatch } from 'firebase-admin/firestore';
 import { getCollectionName } from '../firebase.js';
 import {
@@ -125,28 +126,28 @@ export class MesocycleService {
 
     // Get plan days with exercises
     const planDays = await this.planDayRepo.findByPlanId(mesocycle.plan_id);
+    const liftsByDay = await this.planDayExerciseRepo.findByPlanDayIds(
+      planDays.map((day) => day.id)
+    );
+    const exerciseIds = planDays.flatMap((day) =>
+      (liftsByDay.get(day.id) ?? []).map((lift) => lift.exercise_id)
+    );
+    const exercisesById = exerciseIds.every(canBatchExerciseId)
+      ? await this.exerciseRepo.findByIds(exerciseIds)
+      : null;
     const planDaysWithExercises: PlanDayWithExercises[] = [];
 
     for (const day of planDays) {
-      const planDayExercises = await this.planDayExerciseRepo.findByPlanDayId(
-        day.id
-      );
-      const exercises: Array<{
-        planDayExercise: PlanDayExercise;
-        exercise: Exercise;
-      }> = [];
-
-      for (const pde of planDayExercises) {
-        const exercise = await this.exerciseRepo.findById(pde.exercise_id);
+      const exercises: PlanDayWithExercises['exercises'] = [];
+      for (const pde of liftsByDay.get(day.id) ?? []) {
+        const exercise = exercisesById === null
+          ? await this.exerciseRepo.findById(pde.exercise_id)
+          : exercisesById.get(pde.exercise_id);
         if (!exercise) {
           throw new NotFoundError('Exercise', pde.exercise_id);
         }
-        exercises.push({
-          planDayExercise: pde,
-          exercise,
-        });
+        exercises.push({ planDayExercise: pde, exercise });
       }
-
       planDaysWithExercises.push({ day, exercises });
     }
 
@@ -177,7 +178,7 @@ export class MesocycleService {
       return null;
     }
 
-    return this.getById(firstActive.id);
+    return this.getDetails(firstActive);
   }
 
   /**
@@ -189,20 +190,32 @@ export class MesocycleService {
       return null;
     }
 
-    const plan = await this.planRepo.findById(mesocycle.plan_id);
-    const workouts = await this.workoutRepo.findByMesocycleId(id);
-    const planDays = await this.planDayRepo.findByPlanId(mesocycle.plan_id);
+    return this.getDetails(mesocycle, id);
+  }
+
+  private async getDetails(mesocycle: Mesocycle, id = mesocycle.id): Promise<MesocycleWithDetails> {
+    const [plan, workouts, planDays] = await Promise.all([
+      this.planRepo.findById(mesocycle.plan_id),
+      this.workoutRepo.findByMesocycleId(id),
+      this.planDayRepo.findByPlanId(mesocycle.plan_id),
+    ]);
+    const daysById = new Map(planDays.map((day) => [day.id, day]));
 
     // Build week summaries
     const weeks: WeekSummary[] = [];
     const durationWeeks = mesocycle.duration_weeks ?? 7;
+    // Keep out-of-range workouts in the overall totals, as before.
+    const displayedIds = workouts
+      .filter(({ week_number: week }) => Number.isInteger(week) && week >= 1 && week <= durationWeeks)
+      .map((workout) => workout.id);
+    const setsByWorkout = await this.workoutSetRepo.findByWorkoutIds(displayedIds);
     for (let weekNum = 1; weekNum <= durationWeeks; weekNum++) {
       const weekWorkouts = workouts.filter((w) => w.week_number === weekNum);
       const workoutSummaries: WorkoutSummary[] = [];
 
       for (const workout of weekWorkouts) {
-        const planDay = planDays.find((d) => d.id === workout.plan_day_id);
-        const sets = await this.workoutSetRepo.findByWorkoutId(workout.id);
+        const planDay = daysById.get(workout.plan_day_id);
+        const sets = setsByWorkout.get(workout.id) ?? [];
         const uniqueExercises = new Set(sets.map((s) => s.exercise_id));
         const completedSets = sets.filter(
           (s) => s.status === 'completed'

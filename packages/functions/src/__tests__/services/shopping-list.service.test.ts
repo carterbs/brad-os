@@ -57,6 +57,20 @@ describe('buildShoppingList', () => {
     expect(result.sections).toEqual([]);
   });
 
+  it('uses the last matching recipe for every repeated meal and skips unknown ingredients', () => {
+    const result = buildShoppingList([entry('meal'), entry('meal')], [
+      recipe('meal', [{ ingredient_id: 'old', quantity: 1, unit: 'cup' }]),
+      recipe('meal', [
+        { ingredient_id: 'new', quantity: 2, unit: 'cups' },
+        { ingredient_id: 'missing', quantity: 1, unit: 'cup' },
+      ]),
+    ], [ingredient('old', 'Oats', 'produce'), ingredient('new', 'Apples', 'produce')]);
+
+    expect(result.sections.flatMap((section) => section.items)).toEqual([
+      expect.objectContaining({ ingredient_id: 'new', total_quantity: 4, meal_count: 2 }),
+    ]);
+  });
+
   it('aggregates quantities for the same ingredient across meals', () => {
     const plan = [entry('meal-1'), entry('meal-2')];
 

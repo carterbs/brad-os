@@ -74,6 +74,10 @@ describe('WorkoutSetService', () => {
     status: 'pending' as const,
   };
 
+  function versioned(set: ReturnType<typeof createWorkoutSet>) {
+    return { set, path: set.id, updateTime: 'v1' };
+  }
+
   // Fixtures
   const mockExercise = createExercise({
     id: 'exercise-1',
@@ -95,7 +99,7 @@ describe('WorkoutSetService', () => {
 
   describe('log', () => {
     it('should throw error if workout set not found', async () => {
-      mockWorkoutSetRepo.findById.mockResolvedValue(null);
+      mockWorkoutSetRepo.findVersionedById.mockResolvedValue(null);
 
       await expect(
         service.log('non-existent', { actual_reps: 8, actual_weight: 100 })
@@ -106,7 +110,7 @@ describe('WorkoutSetService', () => {
       const set = createWorkoutSet(workoutSetDefaults);
       const workout = createWorkout(workoutDefaults);
 
-      mockWorkoutSetRepo.findById.mockResolvedValue(set);
+      mockWorkoutSetRepo.findVersionedById.mockResolvedValue(versioned(set));
       mockWorkoutRepo.findById.mockResolvedValue(workout);
 
       await expect(
@@ -118,7 +122,7 @@ describe('WorkoutSetService', () => {
       const set = createWorkoutSet(workoutSetDefaults);
       const workout = createWorkout(workoutDefaults);
 
-      mockWorkoutSetRepo.findById.mockResolvedValue(set);
+      mockWorkoutSetRepo.findVersionedById.mockResolvedValue(versioned(set));
       mockWorkoutRepo.findById.mockResolvedValue(workout);
 
       await expect(
@@ -129,7 +133,7 @@ describe('WorkoutSetService', () => {
     it('should throw error if workout not found', async () => {
       const set = createWorkoutSet(workoutSetDefaults);
 
-      mockWorkoutSetRepo.findById.mockResolvedValue(set);
+      mockWorkoutSetRepo.findVersionedById.mockResolvedValue(versioned(set));
       mockWorkoutRepo.findById.mockResolvedValue(null);
 
       await expect(
@@ -141,7 +145,7 @@ describe('WorkoutSetService', () => {
       const set = createWorkoutSet(workoutSetDefaults);
       const workout = createWorkout({ ...workoutDefaults, status: 'completed' });
 
-      mockWorkoutSetRepo.findById.mockResolvedValue(set);
+      mockWorkoutSetRepo.findVersionedById.mockResolvedValue(versioned(set));
       mockWorkoutRepo.findById.mockResolvedValue(workout);
 
       await expect(
@@ -153,7 +157,7 @@ describe('WorkoutSetService', () => {
       const set = createWorkoutSet(workoutSetDefaults);
       const workout = createWorkout({ ...workoutDefaults, status: 'skipped' });
 
-      mockWorkoutSetRepo.findById.mockResolvedValue(set);
+      mockWorkoutSetRepo.findVersionedById.mockResolvedValue(versioned(set));
       mockWorkoutRepo.findById.mockResolvedValue(workout);
 
       await expect(
@@ -171,13 +175,15 @@ describe('WorkoutSetService', () => {
         actual_weight: 100,
       });
 
-      mockWorkoutSetRepo.findById.mockResolvedValue(set);
+      mockWorkoutSetRepo.findVersionedById.mockResolvedValue(versioned(set));
       mockWorkoutRepo.findById.mockResolvedValue(pendingWorkout);
       mockWorkoutRepo.update.mockResolvedValue({ ...pendingWorkout, status: 'in_progress' });
-      mockWorkoutSetRepo.update.mockResolvedValue(loggedSet);
+      mockWorkoutSetRepo.updateKnownSetAndRead.mockResolvedValue(loggedSet);
 
       await service.log('set-1', { actual_reps: 8, actual_weight: 100 });
 
+      expect(mockWorkoutRepo.update.mock.invocationCallOrder[0])
+        .toBeLessThan(mockWorkoutSetRepo.updateKnownSetAndRead.mock.invocationCallOrder[0]);
       expect(mockWorkoutRepo.update).toHaveBeenCalledWith('workout-1', expect.objectContaining({
         status: 'in_progress',
         started_at: expect.any(String) as unknown as string,
@@ -194,16 +200,16 @@ describe('WorkoutSetService', () => {
         actual_weight: 105,
       });
 
-      mockWorkoutSetRepo.findById.mockResolvedValue(set);
+      mockWorkoutSetRepo.findVersionedById.mockResolvedValue(versioned(set));
       mockWorkoutRepo.findById.mockResolvedValue(workout);
-      mockWorkoutSetRepo.update.mockResolvedValue(loggedSet);
+      mockWorkoutSetRepo.updateKnownSetAndRead.mockResolvedValue(loggedSet);
 
       const result = await service.log('set-1', { actual_reps: 10, actual_weight: 105 });
 
       expect(result.status).toBe('completed');
       expect(result.actual_reps).toBe(10);
       expect(result.actual_weight).toBe(105);
-      expect(mockWorkoutSetRepo.update).toHaveBeenCalledWith('set-1', {
+      expect(mockWorkoutSetRepo.updateKnownSetAndRead).toHaveBeenCalledWith(versioned(set), {
         actual_reps: 10,
         actual_weight: 105,
         status: 'completed',
@@ -220,9 +226,9 @@ describe('WorkoutSetService', () => {
         actual_weight: 100,
       });
 
-      mockWorkoutSetRepo.findById.mockResolvedValue(set);
+      mockWorkoutSetRepo.findVersionedById.mockResolvedValue(versioned(set));
       mockWorkoutRepo.findById.mockResolvedValue(workout);
-      mockWorkoutSetRepo.update.mockResolvedValue(loggedSet);
+      mockWorkoutSetRepo.updateKnownSetAndRead.mockResolvedValue(loggedSet);
 
       const result = await service.log('set-1', { actual_reps: 0, actual_weight: 100 });
 
@@ -239,9 +245,9 @@ describe('WorkoutSetService', () => {
         actual_weight: 0,
       });
 
-      mockWorkoutSetRepo.findById.mockResolvedValue(set);
+      mockWorkoutSetRepo.findVersionedById.mockResolvedValue(versioned(set));
       mockWorkoutRepo.findById.mockResolvedValue(workout);
-      mockWorkoutSetRepo.update.mockResolvedValue(loggedSet);
+      mockWorkoutSetRepo.updateKnownSetAndRead.mockResolvedValue(loggedSet);
 
       const result = await service.log('set-1', { actual_reps: 15, actual_weight: 0 });
 
@@ -252,9 +258,9 @@ describe('WorkoutSetService', () => {
       const set = createWorkoutSet(workoutSetDefaults);
       const workout = createWorkout(workoutDefaults);
 
-      mockWorkoutSetRepo.findById.mockResolvedValue(set);
+      mockWorkoutSetRepo.findVersionedById.mockResolvedValue(versioned(set));
       mockWorkoutRepo.findById.mockResolvedValue(workout);
-      mockWorkoutSetRepo.update.mockResolvedValue(null);
+      mockWorkoutSetRepo.updateKnownSetAndRead.mockResolvedValue(null);
 
       await expect(
         service.log('set-1', { actual_reps: 8, actual_weight: 100 })
@@ -294,6 +300,7 @@ describe('WorkoutSetService', () => {
         50.5
       );
       expect(mockWorkoutSetRepo.update).not.toHaveBeenCalled();
+      expect(mockWorkoutSetRepo.updateKnownSetAndRead).not.toHaveBeenCalled();
     });
 
     it('rejects invalid values before writing', async () => {
@@ -334,7 +341,7 @@ describe('WorkoutSetService', () => {
 
   describe('skip', () => {
     it('should throw error if workout set not found', async () => {
-      mockWorkoutSetRepo.findById.mockResolvedValue(null);
+      mockWorkoutSetRepo.findVersionedById.mockResolvedValue(null);
 
       await expect(service.skip('non-existent')).rejects.toThrow(
         'WorkoutSet with id non-existent not found'
@@ -344,7 +351,7 @@ describe('WorkoutSetService', () => {
     it('should throw error if workout not found', async () => {
       const set = createWorkoutSet(workoutSetDefaults);
 
-      mockWorkoutSetRepo.findById.mockResolvedValue(set);
+      mockWorkoutSetRepo.findVersionedById.mockResolvedValue(versioned(set));
       mockWorkoutRepo.findById.mockResolvedValue(null);
 
       await expect(service.skip('set-1')).rejects.toThrow(
@@ -356,7 +363,7 @@ describe('WorkoutSetService', () => {
       const set = createWorkoutSet(workoutSetDefaults);
       const workout = createWorkout({ ...workoutDefaults, status: 'completed' });
 
-      mockWorkoutSetRepo.findById.mockResolvedValue(set);
+      mockWorkoutSetRepo.findVersionedById.mockResolvedValue(versioned(set));
       mockWorkoutRepo.findById.mockResolvedValue(workout);
 
       await expect(service.skip('set-1')).rejects.toThrow(
@@ -368,7 +375,7 @@ describe('WorkoutSetService', () => {
       const set = createWorkoutSet(workoutSetDefaults);
       const workout = createWorkout({ ...workoutDefaults, status: 'skipped' });
 
-      mockWorkoutSetRepo.findById.mockResolvedValue(set);
+      mockWorkoutSetRepo.findVersionedById.mockResolvedValue(versioned(set));
       mockWorkoutRepo.findById.mockResolvedValue(workout);
 
       await expect(service.skip('set-1')).rejects.toThrow(
@@ -381,13 +388,15 @@ describe('WorkoutSetService', () => {
       const pendingWorkout = createWorkout({ ...workoutDefaults, status: 'pending', started_at: null });
       const skippedSet = createWorkoutSet({ ...workoutSetDefaults, status: 'skipped' });
 
-      mockWorkoutSetRepo.findById.mockResolvedValue(set);
+      mockWorkoutSetRepo.findVersionedById.mockResolvedValue(versioned(set));
       mockWorkoutRepo.findById.mockResolvedValue(pendingWorkout);
       mockWorkoutRepo.update.mockResolvedValue({ ...pendingWorkout, status: 'in_progress' });
-      mockWorkoutSetRepo.update.mockResolvedValue(skippedSet);
+      mockWorkoutSetRepo.updateKnownSetAndRead.mockResolvedValue(skippedSet);
 
       await service.skip('set-1');
 
+      expect(mockWorkoutRepo.update.mock.invocationCallOrder[0])
+        .toBeLessThan(mockWorkoutSetRepo.updateKnownSetAndRead.mock.invocationCallOrder[0]);
       expect(mockWorkoutRepo.update).toHaveBeenCalledWith('workout-1', expect.objectContaining({
         status: 'in_progress',
         started_at: expect.any(String) as unknown as string,
@@ -404,14 +413,14 @@ describe('WorkoutSetService', () => {
         actual_weight: null,
       });
 
-      mockWorkoutSetRepo.findById.mockResolvedValue(set);
+      mockWorkoutSetRepo.findVersionedById.mockResolvedValue(versioned(set));
       mockWorkoutRepo.findById.mockResolvedValue(workout);
-      mockWorkoutSetRepo.update.mockResolvedValue(skippedSet);
+      mockWorkoutSetRepo.updateKnownSetAndRead.mockResolvedValue(skippedSet);
 
       const result = await service.skip('set-1');
 
       expect(result.status).toBe('skipped');
-      expect(mockWorkoutSetRepo.update).toHaveBeenCalledWith('set-1', {
+      expect(mockWorkoutSetRepo.updateKnownSetAndRead).toHaveBeenCalledWith(versioned(set), {
         actual_reps: null,
         actual_weight: null,
         status: 'skipped',
@@ -422,9 +431,9 @@ describe('WorkoutSetService', () => {
       const set = createWorkoutSet(workoutSetDefaults);
       const workout = createWorkout(workoutDefaults);
 
-      mockWorkoutSetRepo.findById.mockResolvedValue(set);
+      mockWorkoutSetRepo.findVersionedById.mockResolvedValue(versioned(set));
       mockWorkoutRepo.findById.mockResolvedValue(workout);
-      mockWorkoutSetRepo.update.mockResolvedValue(null);
+      mockWorkoutSetRepo.updateKnownSetAndRead.mockResolvedValue(null);
 
       await expect(service.skip('set-1')).rejects.toThrow(
         'Failed to update WorkoutSet with id set-1'
@@ -434,7 +443,7 @@ describe('WorkoutSetService', () => {
 
   describe('unlog', () => {
     it('should throw error if workout set not found', async () => {
-      mockWorkoutSetRepo.findById.mockResolvedValue(null);
+      mockWorkoutSetRepo.findVersionedById.mockResolvedValue(null);
 
       await expect(service.unlog('non-existent')).rejects.toThrow(
         'WorkoutSet with id non-existent not found'
@@ -444,7 +453,7 @@ describe('WorkoutSetService', () => {
     it('should throw error if workout not found', async () => {
       const set = createWorkoutSet(workoutSetDefaults);
 
-      mockWorkoutSetRepo.findById.mockResolvedValue(set);
+      mockWorkoutSetRepo.findVersionedById.mockResolvedValue(versioned(set));
       mockWorkoutRepo.findById.mockResolvedValue(null);
 
       await expect(service.unlog('set-1')).rejects.toThrow(
@@ -456,7 +465,7 @@ describe('WorkoutSetService', () => {
       const set = createWorkoutSet({ ...workoutSetDefaults, status: 'completed', actual_reps: 8, actual_weight: 100 });
       const workout = createWorkout({ ...workoutDefaults, status: 'completed' });
 
-      mockWorkoutSetRepo.findById.mockResolvedValue(set);
+      mockWorkoutSetRepo.findVersionedById.mockResolvedValue(versioned(set));
       mockWorkoutRepo.findById.mockResolvedValue(workout);
 
       await expect(service.unlog('set-1')).rejects.toThrow(
@@ -468,7 +477,7 @@ describe('WorkoutSetService', () => {
       const set = createWorkoutSet({ ...workoutSetDefaults, status: 'skipped' });
       const workout = createWorkout({ ...workoutDefaults, status: 'skipped' });
 
-      mockWorkoutSetRepo.findById.mockResolvedValue(set);
+      mockWorkoutSetRepo.findVersionedById.mockResolvedValue(versioned(set));
       mockWorkoutRepo.findById.mockResolvedValue(workout);
 
       await expect(service.unlog('set-1')).rejects.toThrow(
@@ -491,16 +500,16 @@ describe('WorkoutSetService', () => {
         actual_weight: null,
       });
 
-      mockWorkoutSetRepo.findById.mockResolvedValue(set);
+      mockWorkoutSetRepo.findVersionedById.mockResolvedValue(versioned(set));
       mockWorkoutRepo.findById.mockResolvedValue(workout);
-      mockWorkoutSetRepo.update.mockResolvedValue(revertedSet);
+      mockWorkoutSetRepo.updateKnownSetAndRead.mockResolvedValue(revertedSet);
 
       const result = await service.unlog('set-1');
 
       expect(result.status).toBe('pending');
       expect(result.actual_reps).toBeNull();
       expect(result.actual_weight).toBeNull();
-      expect(mockWorkoutSetRepo.update).toHaveBeenCalledWith('set-1', {
+      expect(mockWorkoutSetRepo.updateKnownSetAndRead).toHaveBeenCalledWith(versioned(set), {
         actual_reps: null,
         actual_weight: null,
         status: 'pending',
@@ -511,9 +520,9 @@ describe('WorkoutSetService', () => {
       const set = createWorkoutSet({ ...workoutSetDefaults, status: 'completed', actual_reps: 8, actual_weight: 100 });
       const workout = createWorkout(workoutDefaults);
 
-      mockWorkoutSetRepo.findById.mockResolvedValue(set);
+      mockWorkoutSetRepo.findVersionedById.mockResolvedValue(versioned(set));
       mockWorkoutRepo.findById.mockResolvedValue(workout);
-      mockWorkoutSetRepo.update.mockResolvedValue(null);
+      mockWorkoutSetRepo.updateKnownSetAndRead.mockResolvedValue(null);
 
       await expect(service.unlog('set-1')).rejects.toThrow(
         'Failed to update WorkoutSet with id set-1'
@@ -742,7 +751,7 @@ describe('WorkoutSetService', () => {
     it('rejects legacy set log, skip, unlog, add, and remove mutations', async () => {
       const workout = createWorkout({ ...workoutDefaults, offline });
       const set = createWorkoutSet(workoutSetDefaults);
-      mockWorkoutSetRepo.findById.mockResolvedValue(set);
+      mockWorkoutSetRepo.findVersionedById.mockResolvedValue(versioned(set));
       mockWorkoutRepo.findById.mockResolvedValue(workout);
       mockWorkoutSetRepo.findByWorkoutAndExercise.mockResolvedValue([
         set,
@@ -765,6 +774,7 @@ describe('WorkoutSetService', () => {
         service.removeSetFromExercise('workout-1', 'exercise-1')
       ).rejects.toThrow('Workout is managed by an offline session');
       expect(mockWorkoutSetRepo.update).not.toHaveBeenCalled();
+      expect(mockWorkoutSetRepo.updateKnownSetAndRead).not.toHaveBeenCalled();
       expect(mockWorkoutSetRepo.create).not.toHaveBeenCalled();
       expect(mockWorkoutSetRepo.delete).not.toHaveBeenCalled();
     });

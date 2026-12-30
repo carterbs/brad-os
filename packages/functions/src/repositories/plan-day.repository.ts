@@ -71,6 +71,10 @@ export class PlanDayRepository extends BaseRepository<
     };
   }
 
+  async findByIds(ids: readonly string[]): Promise<Map<string, PlanDay>> {
+    return this.readByIds(ids, 'path');
+  }
+
   async findByPlanId(planId: string): Promise<PlanDay[]> {
     const snapshot = await this.collection
       .where('plan_id', '==', planId)

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import type { Firestore, Transaction } from 'firebase-admin/firestore';
+import { Timestamp, type Firestore, type Transaction } from 'firebase-admin/firestore';
 import {
   CyclingActivityRepository,
   cyclingActivityIdentityFingerprint,
@@ -27,6 +27,7 @@ describe('CyclingActivityRepository', () => {
   let mockUsersCollection: UserScopedMocks['mockUsersCollection'];
   let mockQueryChain: UserScopedMocks['mockQueryChain'];
   let mockTransactionGet: ReturnType<typeof vi.fn>;
+  let mockTransactionGetAll: ReturnType<typeof vi.fn>;
   let mockTransactionSet: ReturnType<typeof vi.fn>;
   let mockTransactionDelete: ReturnType<typeof vi.fn>;
 
@@ -44,9 +45,11 @@ describe('CyclingActivityRepository', () => {
       data: (): undefined => undefined,
     });
     mockTransactionSet = vi.fn();
+    mockTransactionGetAll = vi.fn();
     mockTransactionDelete = vi.fn();
     const transaction = {
       get: mockTransactionGet,
+      getAll: mockTransactionGetAll,
       set: mockTransactionSet,
       delete: mockTransactionDelete,
     } as unknown as Transaction;
@@ -157,6 +160,28 @@ describe('CyclingActivityRepository', () => {
   });
 
   describe('findById', () => {
+    it('reads confirmed ride IDs in one batch and preserves missing or malformed positions', async () => {
+      const repository = new CyclingActivityRepository(mockDb as Firestore);
+      const ride = {
+        userId: 'user-1', date: '2026-02-19', durationMinutes: 45,
+        avgPower: 180, normalizedPower: 190, maxPower: 320,
+        avgHeartRate: 140, maxHeartRate: 165, tss: 70, intensityFactor: 0.8,
+        type: 'threshold', source: 'strava', createdAt: '2026-02-19T12:00:00.000Z',
+      };
+      const getAll = vi.fn().mockResolvedValueOnce([
+        { exists: false }, { exists: true, id: 'ride', data: () => ride },
+        { exists: true, id: 'bad', data: () => ({ ...ride, date: null }) },
+      ]);
+      Object.assign(mockDb, { getAll });
+
+      expect(await repository.findByIds('user-1', [])).toEqual([]);
+      const rows = await repository.findByIds('user-1', ['missing', 'ride', 'bad']);
+      expect(rows).toEqual([null, expect.objectContaining({ id: 'ride' }), null]);
+      expect(getAll).toHaveBeenCalledTimes(1);
+      expect(mockUsersCollection.doc).toHaveBeenCalledWith('user-1');
+      expect(mockDocRef.get).not.toHaveBeenCalled();
+    });
+
     it('should return mapped CyclingActivity when doc exists', async (): Promise<void> => {
       const repository = new CyclingActivityRepository(mockDb as Firestore);
 
@@ -428,14 +453,11 @@ describe('CyclingActivityRepository', () => {
   describe('replaceFromStrava', () => {
     it('persists import identity and refreshed streams atomically on the existing activity ID', async () => {
       const transaction = {
-        get: vi.fn()
-          .mockResolvedValueOnce({ exists: false })
-          .mockResolvedValueOnce({ exists: false, empty: true, docs: [] })
-          .mockResolvedValueOnce({
-            empty: false,
-            docs: [{ id: 'activity-1' }],
-          })
-          .mockResolvedValueOnce({
+        getAll: vi.fn().mockResolvedValueOnce([{ exists: false }, { exists: false }]),
+        get: vi.fn().mockResolvedValueOnce({
+          empty: false,
+          docs: [{
+            id: 'activity-1',
             exists: true,
             data: (): Record<string, unknown> => ({
               stravaId: 987,
@@ -456,7 +478,8 @@ describe('CyclingActivityRepository', () => {
               type: 'fun',
               createdAt: '2026-12-19T11:00:00.000Z',
             }),
-          }),
+          }],
+        }),
         set: vi.fn(),
       };
       Object.assign(mockDb, {
@@ -508,6 +531,9 @@ describe('CyclingActivityRepository', () => {
       );
 
       expect(replaced).toBe(true);
+      expect(transaction.getAll).toHaveBeenCalledWith(mockDocRef, mockDocRef);
+      expect(transaction.get).toHaveBeenCalledTimes(1);
+      expect(transaction.get).toHaveBeenCalledWith(mockQueryChain);
       expect(transaction.set).toHaveBeenCalledTimes(4);
       expect(transaction.set.mock.calls[0]?.[1]).toMatchObject({
         stravaId: 987,
@@ -609,25 +635,27 @@ describe('CyclingActivityRepository', () => {
     it('should return false when activity not found', async (): Promise<void> => {
       const repository = new CyclingActivityRepository(mockDb as Firestore);
 
-      mockTransactionGet.mockResolvedValueOnce({ exists: false });
+      mockTransactionGetAll.mockResolvedValueOnce([{ exists: false }, { exists: true }]);
 
       const result = await repository.delete('user-1', 'missing-id');
 
       expect(result).toEqual({ deleted: false, hadStreams: false });
+      expect(mockTransactionGet).not.toHaveBeenCalled();
+      expect(mockTransactionDelete).not.toHaveBeenCalled();
     });
 
     it('should delete activity and streams', async (): Promise<void> => {
       const repository = new CyclingActivityRepository(mockDb as Firestore);
 
-      mockTransactionGet
-        .mockResolvedValueOnce({ exists: true })
-        .mockResolvedValueOnce({ exists: true })
-        .mockResolvedValueOnce({
-          docs: [{ id: 'source-index', ref: { id: 'source-index' } }],
-        });
+      mockTransactionGetAll.mockResolvedValueOnce([{ exists: true }, { exists: true }]);
+      mockTransactionGet.mockResolvedValueOnce({
+        docs: [{ id: 'source-index', ref: { id: 'source-index' } }],
+      });
 
       const result = await repository.delete('user-1', 'activity-6');
 
+      expect(mockTransactionGetAll).toHaveBeenCalledWith(mockDocRef, mockDocRef, { fieldMask: [] });
+      expect(mockTransactionGet).toHaveBeenCalledTimes(1);
       expect(mockTransactionDelete).toHaveBeenCalledTimes(3);
       expect(result).toEqual({ deleted: true, hadStreams: true });
     });
@@ -635,10 +663,8 @@ describe('CyclingActivityRepository', () => {
     it('should delete activity even when streams not found', async (): Promise<void> => {
       const repository = new CyclingActivityRepository(mockDb as Firestore);
 
-      mockTransactionGet
-        .mockResolvedValueOnce({ exists: true })
-        .mockResolvedValueOnce({ exists: false })
-        .mockResolvedValueOnce({ docs: [] });
+      mockTransactionGetAll.mockResolvedValueOnce([{ exists: true }, { exists: false }]);
+      mockTransactionGet.mockResolvedValueOnce({ docs: [] });
 
       const result = await repository.delete('user-1', 'activity-7');
 
@@ -673,7 +699,205 @@ describe('CyclingActivityRepository', () => {
     });
   });
 
+  describe('countLeadingValidStreams version checks', () => {
+    const v1 = new Timestamp(100, 1_000);
+    const v2 = new Timestamp(100, 2_000);
+    const stream = {
+      activityId: 'ride', stravaActivityId: 1, sampleCount: 2,
+      watts: [100, 120], createdAt: '2026-02-14T12:00:00.000Z',
+    };
+    const valid = { exists: true, updateTime: v1, data: () => stream };
+    const mask = { fieldMask: [] };
+    const ids = ['a', 'b'];
+    let repository: CyclingActivityRepository;
+    let getAll: ReturnType<typeof vi.fn>;
+
+    beforeEach(() => {
+      interface Ref {
+        path: string;
+        doc: (id: string) => Ref;
+        collection: (name: string) => Ref;
+      }
+      function reference(path: string): Ref {
+        const child = (id: string): Ref => reference(`${path}/${id}`);
+        return { path, doc: child, collection: child };
+      }
+      getAll = vi.fn().mockResolvedValue([valid, valid]);
+      Object.assign(mockDb, { collection: reference, getAll });
+      repository = new CyclingActivityRepository(mockDb as Firestore);
+    });
+
+    it('always reads fresh versions and only skips decoding unchanged, previously valid streams', async () => {
+      expect(await repository.countLeadingValidStreams('u', ids)).toBe(2);
+      const metadata = { exists: true, updateTime: new Timestamp(100, 1_000), data: vi.fn() };
+      getAll.mockResolvedValueOnce([metadata, metadata]);
+      expect(await repository.countLeadingValidStreams('u', ids)).toBe(2);
+      expect(getAll.mock.calls[0]).toHaveLength(2);
+      expect(getAll.mock.calls[1]).toMatchObject([
+        { path: 'users/u/cyclingActivities/a/streams/data' },
+        { path: 'users/u/cyclingActivities/b/streams/data' },
+        mask,
+      ]);
+      expect(metadata.data).not.toHaveBeenCalled();
+      getAll.mockRejectedValueOnce(new Error('metadata unavailable'));
+      await expect(repository.countLeadingValidStreams('u', ids)).rejects.toThrow('metadata unavailable');
+    });
+
+    it('fully validates changed versions at sub-millisecond precision in original ride order', async () => {
+      const group = ['a', 'b', 'c', 'd'];
+      const changed = { exists: true, updateTime: v2 };
+      const malformed = { ...changed, data: () => ({ ...stream, watts: ['invalid'] }) };
+      getAll.mockResolvedValueOnce(group.map(() => valid))
+        .mockResolvedValueOnce([valid, changed, valid, changed])
+        .mockResolvedValueOnce([{ ...valid, updateTime: v2 }, malformed]);
+      expect(await repository.countLeadingValidStreams('u', group)).toBe(4);
+      expect(await repository.countLeadingValidStreams('u', group)).toBe(3);
+      expect(getAll.mock.calls[2]).toMatchObject([
+        { path: 'users/u/cyclingActivities/b/streams/data' },
+        { path: 'users/u/cyclingActivities/d/streams/data' },
+      ]);
+      await repository.countLeadingValidStreams('u', ['b', 'd']);
+      expect(getAll.mock.calls[3]).toHaveLength(2);
+    });
+
+    it('checks a large history in one metadata read while bounding full stream payloads', async () => {
+      const history = Array.from({ length: 151 }, (_, i) => String(i));
+      getAll.mockImplementation(async (...refs: unknown[]) => refs.map(() => valid));
+      expect(await repository.countLeadingValidStreams('u', history)).toBe(history.length);
+      expect(Math.max(...getAll.mock.calls.map((args) => args.length))).toBeLessThanOrEqual(12);
+
+      getAll.mockClear();
+      const changed = history.filter((id) => Number(id) % 8 === 0);
+      getAll.mockResolvedValueOnce(history.map((id) => ({
+        exists: true, updateTime: changed.includes(id) ? v2 : v1,
+      })));
+      expect(await repository.countLeadingValidStreams('u', history)).toBe(history.length);
+      expect(getAll.mock.calls[0]).toHaveLength(history.length + 1);
+      expect(getAll.mock.calls[0]?.at(-1)).toEqual(mask);
+      const rechecks = getAll.mock.calls.slice(1);
+      expect(Math.max(...rechecks.map((args) => args.length))).toBeLessThanOrEqual(12);
+      expect(rechecks.flat().map((ref) => ref.path))
+        .toEqual(changed.map((id) => `users/u/cyclingActivities/${id}/streams/data`));
+    });
+
+    it('checks known versions around new rides and repairs an earlier gap before a deletion', async () => {
+      await repository.countLeadingValidStreams('u', ids);
+      getAll.mockResolvedValueOnce([valid, { exists: false }])
+        .mockResolvedValueOnce([{ ...valid, data: () => ({ ...stream, time: [true] }) }]);
+      expect(await repository.countLeadingValidStreams('u', ['a', 'new', 'b', 'later'])).toBe(1);
+      expect(getAll.mock.calls[1]).toMatchObject([
+        { path: 'users/u/cyclingActivities/a/streams/data' },
+        { path: 'users/u/cyclingActivities/b/streams/data' },
+        mask,
+      ]);
+      expect(getAll.mock.calls[2]).toMatchObject([{ path: 'users/u/cyclingActivities/new/streams/data' }]);
+    });
+
+    it('stops bounded full reads at the first malformed stream in a long history', async () => {
+      const history = Array.from({ length: 151 }, (_, i) => String(i));
+      let reads = 0;
+      getAll.mockImplementation(async (...refs: unknown[]) => refs.map(() =>
+        reads++ === 14 ? { ...valid, data: () => ({ ...stream, time: [false] }) } : valid
+      ));
+      expect(await repository.countLeadingValidStreams('u', history)).toBe(14);
+      expect(reads).toBeLessThanOrEqual(24);
+    });
+
+    it('holds the twelve-stream memory bound across a long cold scan', async () => {
+      const history = Array.from({ length: 50 }, (_, i) => String(i));
+      let inFlight = 0;
+      let documents = 0;
+      let peakReads = 0;
+      let peakDocuments = 0;
+      getAll.mockImplementation(async (...refs: unknown[]) => {
+        inFlight++;
+        documents += refs.length;
+        peakReads = Math.max(peakReads, inFlight);
+        peakDocuments = Math.max(peakDocuments, documents);
+        await Promise.resolve();
+        inFlight--;
+        documents -= refs.length;
+        return refs.map(() => valid);
+      });
+      expect(await repository.countLeadingValidStreams('u', history)).toBe(50);
+      expect(peakReads).toBe(1);
+      expect(peakDocuments).toBeLessThanOrEqual(12);
+    });
+
+    it('recognizes deletions and never checks a later changed stream past a missing one', async () => {
+      await repository.countLeadingValidStreams('u', ids);
+      getAll.mockResolvedValueOnce([{ exists: false }, { exists: true, updateTime: v2 }]);
+      expect(await repository.countLeadingValidStreams('u', ids)).toBe(0);
+      expect(getAll).toHaveBeenCalledTimes(2);
+      await repository.countLeadingValidStreams('u', ids);
+      expect(getAll.mock.calls[2]).toHaveLength(2);
+    });
+
+    it('never uses an earlier valid result when revalidating a changed version fails', async () => {
+      await repository.countLeadingValidStreams('u', ids);
+      getAll.mockResolvedValueOnce([valid, { exists: true, updateTime: v2 }])
+        .mockRejectedValueOnce(new Error('changed stream unavailable'));
+      await expect(repository.countLeadingValidStreams('u', ids)).rejects.toThrow('changed stream unavailable');
+      getAll.mockResolvedValueOnce([valid, { exists: false }]);
+      expect(await repository.countLeadingValidStreams('u', ids)).toBe(1);
+      expect(getAll.mock.lastCall).toHaveLength(2);
+    });
+
+    it('uses full reads on missing update times and never trusts unversioned snapshots', async () => {
+      await repository.countLeadingValidStreams('u', ids);
+      const unversioned = { ...valid, updateTime: undefined };
+      getAll.mockResolvedValueOnce([valid, unversioned]).mockResolvedValueOnce([unversioned]);
+      expect(await repository.countLeadingValidStreams('u', ids)).toBe(2);
+      expect(getAll.mock.calls[2]).toMatchObject([{ path: 'users/u/cyclingActivities/b/streams/data' }]);
+      await repository.countLeadingValidStreams('u', ids);
+      expect(getAll.mock.calls[3]).toHaveLength(2);
+    });
+
+    it('isolates users, environments and repositories and does not mask mixed batches or single reads', async () => {
+      await repository.countLeadingValidStreams('u', ids);
+      await repository.countLeadingValidStreams('other', ids);
+      vi.mocked(getCollectionName).mockReturnValueOnce('dev_users');
+      await repository.countLeadingValidStreams('u', ids);
+      await new CyclingActivityRepository(mockDb as Firestore).countLeadingValidStreams('u', ids);
+      await repository.countLeadingValidStreams('u', ['a', 'new']);
+      getAll.mockResolvedValueOnce([valid]);
+      expect(await repository.countLeadingValidStreams('u', ['a'])).toBe(1);
+      expect(getAll.mock.calls.map((args) => args.length)).toEqual([2, 2, 2, 2, 2, 1]);
+    });
+
+    it('evicts old validated versions when the per-repository limit is reached', async () => {
+      for (let i = 0; i < 257; i++) {
+        await repository.countLeadingValidStreams(String(i), ids);
+      }
+      await repository.countLeadingValidStreams('256', ids);
+      expect(getAll.mock.lastCall?.[2]).toEqual(mask);
+      await repository.countLeadingValidStreams('0', ids);
+      expect(getAll.mock.lastCall).toHaveLength(2);
+    });
+  });
+
   describe('getStreams', () => {
+    it('stops at the first missing or malformed stream without ignoring invalid arrays', async () => {
+      const repository = new CyclingActivityRepository(mockDb as Firestore);
+      const data = {
+        activityId: 'ride', stravaActivityId: 123, sampleCount: 2,
+        watts: [100, 120], createdAt: '2026-02-14T12:00:00.000Z',
+      };
+      const valid = { exists: true, data: () => data };
+      const malformed = { exists: true, data: () => ({ ...data, watts: [100, '120'] }) };
+      const unused = { exists: true, data: vi.fn() };
+      const getAll = vi.fn()
+        .mockResolvedValueOnce([valid, malformed, unused])
+        .mockResolvedValueOnce([{ exists: false }, unused])
+        .mockResolvedValueOnce([valid, valid]);
+      Object.assign(mockDb, { getAll });
+      expect(await repository.countLeadingValidStreams('user-1', ['a', 'b', 'c'])).toBe(1);
+      expect(await repository.countLeadingValidStreams('user-1', ['a', 'b'])).toBe(0);
+      expect(await repository.countLeadingValidStreams('user-1', ['a', 'b'])).toBe(2);
+      expect(unused.data).not.toHaveBeenCalled();
+      expect(getAll).toHaveBeenCalledTimes(3);
+    });
+
     it('should return stream data when exists', async (): Promise<void> => {
       const repository = new CyclingActivityRepository(mockDb as Firestore);
 
