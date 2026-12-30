@@ -1,14 +1,16 @@
-# Stereo iPhone visual system
+# Stereo visual system
 
-Stereo 1.0 is the canonical light appearance for the BradOS iPhone app. It is a presentation-only system: preserve the current screens, data, bindings, routes, gestures, states, accessibility identifiers, and feature decisions when applying it.
+Stereo 1.0 is the canonical light appearance for the BradOS iPhone app and its Meal Plan widget. It is a presentation-only system: preserve the current screens, data, bindings, routes, gestures, states, accessibility identifiers, and feature decisions when applying it.
 
-The source of truth is [stereo.tokens.json](stereo.tokens.json). The personal B mark is defined by [stereo-b.svg](stereo-b.svg) and is rendered for the iPhone and Watch app icons. Widget, Live Activity, and non-icon Watch appearance remain outside this iPhone reskin.
+The source of truth is [stereo.tokens.json](stereo.tokens.json). The personal B mark is defined by [stereo-b.svg](stereo-b.svg) and is rendered for the iPhone and Watch app icons. Watch screens and complications follow the watchOS appearance.
 
 ## Implementation map
 
 - `ThemeColors` in `ios/BradOS/BradOSCore/Sources/BradOSCore/Extensions/ThemeColors.swift` contains the canonical Stereo sRGB values and compatibility aliases.
-- `ExtensionThemeColors` in the same file freezes the existing Daymark values used by the meal widget and lifting Live Activity. Do not redirect extension views to `ThemeColors`; that would leak iPhone changes into separate surfaces.
-- `Theme` in `ios/BradOS/BradOS/Theme/Theme.swift` exposes semantic colors, scalable Avenir Next text roles, spacing, radii, control metrics, the rest-tuner geometry, surface modifiers, field styles, and button styles. `Theme.configureAppearance()` applies the same typography and canvas to UIKit navigation bars.
+- `StereoFont` in BradOSCore defines the scalable Avenir Next text roles used by the meal widget and exposed as `Theme.Font` in the app.
+- `Theme` in `ios/BradOS/BradOS/Theme/Theme.swift` exposes semantic colors, spacing, radii, control metrics, the rest-tuner geometry, surface modifiers, field styles, and button styles. `Theme.configureAppearance()` applies the same typography and canvas to UIKit navigation bars.
+- The Meal Plan widget uses the Stereo canvas, ink, meal accent, and divider. Its SF Symbols opt into system tinting, following the same WidgetKit pattern as the Watch complications.
+- `ExtensionThemeColors` preserves the Daymark palette for the lifting Live Activity.
 - `AppBackground` is the cool canvas. `stereoPanel` is reserved for an existing focus such as recovery score, the expanded rest timer, or a selected day. `stereoSection` and `stereoListGroup` render Stereo editorial hairlines.
 - `StereoTextTabButton` is the shared text-only tab control: active weight, ink text, and a centered 6 pt orange marker with its dark edge. It is used by the main, lifting, and meal-plan tab bars.
 - `RestTimerOverlay.swift` owns the compact bar, expanded overlay, elapsed-position tuner, and `RestTimerPresentation` calculations.
@@ -16,7 +18,7 @@ The source of truth is [stereo.tokens.json](stereo.tokens.json). The personal B 
 
 ## Typography
 
-Use `Theme.Font` roles so text scales with Dynamic Type. Do not cap Dynamic Type sizes. SF Symbols keep system fonts; Avenir Next is for text.
+Use `StereoFont` roles (`Theme.Font` in the app) so text scales with Dynamic Type. Do not cap Dynamic Type sizes. SF Symbols keep system fonts; Avenir Next is for text.
 
 | Role | Avenir Next face | Base size | Relative style |
 | --- | --- | ---: | --- |
@@ -49,9 +51,9 @@ Use `Theme.Font` roles so text scales with Dynamic Type. Do not cap Dynamic Type
 
 ## Maintenance and checks
 
-1. Update `stereo.tokens.json`, `ThemeColors`, and `Theme` together when values change.
+1. Update `stereo.tokens.json` and the corresponding shared tokens in `ThemeColors` or `StereoFont` together when values change.
 2. Run `ThemeColorsContrastTests` in `BradOSCoreTests`; it verifies every declared Stereo text and shape contrast pair plus the frozen extension palette.
-3. Keep extension views on `ExtensionThemeColors` unless widget or Live Activity artwork is intentionally changed.
+3. Keep the lifting Live Activity on `ExtensionThemeColors`.
 4. Regenerate the shared `AppIcon.png` locally from `stereo-b.svg`. The iPhone and Watch entries in `AppIcon.appiconset/Contents.json` both reference it.
 5. Verify native simulator and device behavior separately. Token checks do not replace visual QA.
 

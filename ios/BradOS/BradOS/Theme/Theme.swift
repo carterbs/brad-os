@@ -71,38 +71,7 @@ struct Theme {
         static let listRowIcon: CGFloat = 16
     }
 
-    struct Font {
-        private static func avenir(
-            _ name: String,
-            size: CGFloat,
-            relativeTo style: SwiftUI.Font.TextStyle
-        ) -> SwiftUI.Font {
-            SwiftUI.Font.custom(name, size: size, relativeTo: style)
-        }
-
-        static let timer = avenir("AvenirNext-Medium", size: 68, relativeTo: .largeTitle).monospacedDigit()
-        static let score = avenir("AvenirNext-Medium", size: 60, relativeTo: .largeTitle).monospacedDigit()
-        static let screenTitle = avenir("AvenirNext-Bold", size: 34, relativeTo: .largeTitle)
-        static let timerCompact = avenir("AvenirNext-DemiBold", size: 24, relativeTo: .title2).monospacedDigit()
-        static let section = avenir("AvenirNext-DemiBold", size: 20, relativeTo: .title3)
-        static let body = avenir("AvenirNext-Regular", size: 17, relativeTo: .body)
-        static let button = avenir("AvenirNext-DemiBold", size: 17, relativeTo: .headline)
-        static let entry = avenir("AvenirNext-Medium", size: 17, relativeTo: .body).monospacedDigit()
-        static let detail = avenir("AvenirNext-Medium", size: 15, relativeTo: .subheadline)
-        static let tab = avenir("AvenirNext-Medium", size: 14, relativeTo: .footnote)
-        static let tabActive = avenir("AvenirNext-Bold", size: 14, relativeTo: .footnote)
-        static let caption = avenir("AvenirNext-Medium", size: 13, relativeTo: .caption)
-        static let badge = avenir("AvenirNext-DemiBold", size: 12, relativeTo: .caption2)
-
-        // Semantic aliases for system text styles used throughout the app.
-        static let largeTitle = screenTitle
-        static let title = screenTitle
-        static let title2 = timerCompact
-        static let headline = button
-        static let callout = detail
-        static let subheadline = detail
-        static let footnote = tab
-    }
+    typealias Font = StereoFont
 
     // MARK: - Dimensions
     struct Dimensions {

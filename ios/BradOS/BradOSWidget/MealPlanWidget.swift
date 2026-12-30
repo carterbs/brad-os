@@ -10,7 +10,7 @@ struct MealPlanWidget: Widget {
             MealPlanWidgetEntryView(entry: entry)
                 .environment(\.colorScheme, .light)
                 .containerBackground(for: .widget) {
-                    ExtensionThemeColors.bgSurface
+                    ThemeColors.bgBase
                 }
         }
         .configurationDisplayName("Meal Plan")
