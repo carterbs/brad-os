@@ -213,6 +213,68 @@ extension APIClient: CompletedWorkoutSetCorrectionClient {
         )
     }
 
+    func getPreviousExerciseSessions(
+        ids: [String],
+        excludingWorkoutId: String
+    ) async throws -> [PreviousExerciseSessionResult] {
+        struct RequestBody: Encodable {
+            let exerciseIds: [String]
+            let excludeWorkoutId: String
+        }
+        var seen = Set<String>()
+        let distinctIds = ids.filter { seen.insert($0).inserted }
+        var results: [PreviousExerciseSessionResult] = []
+        let batchSize = 100
+        for start in stride(from: 0, to: distinctIds.count, by: batchSize) {
+            try Task.checkCancellation()
+            let remaining = distinctIds[start...]
+            let batch = Array(remaining.prefix(batchSize))
+            do {
+                let rows: [PreviousExerciseSessionResult] = try await post(
+                    "/exercises/previous-sessions",
+                    body: RequestBody(exerciseIds: batch, excludeWorkoutId: excludingWorkoutId),
+                    encoder: snakeCaseEncoder
+                )
+                results.append(contentsOf: rows)
+            } catch let error as APIError where error.statusCode == 404 {
+                // Older deployments only expose the single-exercise route. A server
+                // error or transport failure must never multiply into many requests.
+                results += try await legacyPreviousSessions(ids: Array(remaining), excludingWorkoutId: excludingWorkoutId)
+                break
+            }
+        }
+        return results
+    }
+
+    private func legacyPreviousSessions(
+        ids: [String],
+        excludingWorkoutId: String
+    ) async throws -> [PreviousExerciseSessionResult] {
+        let limit = 4
+        var results: [String: PreviousExerciseSessionResult] = [:]
+        for start in stride(from: 0, to: ids.count, by: limit) {
+            try Task.checkCancellation()
+            await withTaskGroup(of: PreviousExerciseSessionResult?.self) { group in
+                for id in ids[start...].prefix(limit) {
+                    group.addTask {
+                        do {
+                            let session = try await self.getPreviousExerciseSession(id: id, excludingWorkoutId: excludingWorkoutId)
+                            return PreviousExerciseSessionResult(exerciseId: id, session: session)
+                        } catch {
+                            // Only a successful null response means there is no history.
+                            return nil
+                        }
+                    }
+                }
+                for await row in group {
+                    if let row { results[row.exerciseId] = row }
+                }
+            }
+        }
+        try Task.checkCancellation()
+        return ids.compactMap { results[$0] }
+    }
+
     // MARK: - Plans
 
     func getPlans() async throws -> [Plan] {

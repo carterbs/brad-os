@@ -188,6 +188,7 @@ extension DashboardViewModel {
     }
 
     public func resetForScopeChange() {
+        cancelDashboardForScopeChange()
         vacationRequestID += 1
         vacationSnapshot = nil
         vacationSnapshotError = nil
@@ -255,12 +256,45 @@ extension DashboardViewModel {
         )
     }
 
+    /// A newly finalized plan can appear while Today is offscreen. Only adopt a
+    /// current, scoped snapshot here. Reopening a tab doesn't require a network read.
+    public func restoreCurrentMealsIfChanged(at now: Date = Date()) {
+        guard !isLoadingMealPlan else { return }
+        guard let cached = cacheService.getCachedSnapshot(), cached.session.isFinalized,
+              cacheService.isCurrentScope(token: cached.generationToken) else {
+            // Start Fresh can clear the shared plan while Today is offscreen.
+            guard cachedMealPlanSnapshot != nil else { return }
+            cachedMealPlanSnapshot = nil
+            clearCurrentWeekMeals()
+            isShowingCachedMealPlan = false
+            cachedMealPlanWeekIsVerified = false
+            cachedMealPlanIsForCurrentWeek = false
+            isMealPlanOffline = false
+            mealPlanLoadFailed = false
+            mealsGeneration += 1
+            return
+        }
+        guard cached != cachedMealPlanSnapshot else { return }
+        let context = VacationPlanningContext(instant: now, snapshot: vacationSnapshot, fallbackCalendar: calendar)
+        guard context.planningDate == planningDate,
+              cached.resolvedWeekStart(calendar: context.planningCalendar) == context.weekStart else { return }
+        populateMealPlan(from: cached, at: now, isCached: true)
+        isMealPlanOffline = false
+        mealPlanLoadFailed = false
+        mealsGeneration += 1
+    }
+
     func loadMealPlan(at now: Date, forceRefresh: Bool = false) async {
         mealPlanRequestID += 1
         let requestID = mealPlanRequestID
         isLoadingMealPlan = true
         mealPlanLoadFailed = false
-        defer { if requestID == mealPlanRequestID { isLoadingMealPlan = false } }
+        defer {
+            if requestID == mealPlanRequestID {
+                isLoadingMealPlan = false
+                if !Task.isCancelled { mealsGeneration += 1 }
+            }
+        }
         let scopeToken = cacheService.currentScopeToken()
         let context = VacationPlanningContext(instant: now, snapshot: vacationSnapshot, fallbackCalendar: calendar)
         let cached = cacheService.getCachedSnapshot().flatMap {

@@ -12,7 +12,7 @@ enum TelemetryRoute {
         "critique", "custom", "daily-movement", "data", "days", "default", "definition",
         "disconnect", "ef", "enroll", "exercise-order", "finalize", "ftp", "generate",
         "history", "hrv", "latest", "legacy-activities", "log", "measurements",
-        "overnight-vitals", "planned-rides", "previous-session", "profile", "recommend",
+        "overnight-vitals", "planned-rides", "previous-session", "previous-sessions", "profile", "recommend",
         "ratings", "recovery", "remove", "reschedule", "revise", "rhr", "schedule", "sets",
         "shopping-list", "skip", "sleep", "start", "stats", "status", "strava-activity",
         "streams", "sync", "today", "tokens", "training-load", "training-reconcile",

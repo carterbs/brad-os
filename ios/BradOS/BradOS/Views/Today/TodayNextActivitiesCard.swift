@@ -194,14 +194,11 @@ struct TodayNextActivitiesCard: View {
     var activities: [CalendarActivity] = []
     var isLoadingActivities = false
     var hasActivitiesError = false
+    var savedWorkouts: [Workout] = []
 
-    private var isCalendarReady: Bool {
-        calendarStatus == .connected && !isCalendarStale
-    }
+    private var isCalendarReady: Bool { calendarStatus == .connected && !isCalendarStale }
 
-    private var usesAccessibilityLayout: Bool {
-        dynamicTypeSize.isAccessibilitySize
-    }
+    private var usesAccessibilityLayout: Bool { dynamicTypeSize.isAccessibilitySize }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.space3) {
@@ -221,6 +218,7 @@ struct TodayNextActivitiesCard: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .stereoSection()
+        .modifier(TodayCardReveal(loading: isLoading))
     }
 
     private var nextSection: some View {
@@ -241,14 +239,18 @@ struct TodayNextActivitiesCard: View {
     @ViewBuilder
     private var nextScheduleContent: some View {
         if isLoading && dateLabel == nil {
-            ProgressView()
-                .accessibilityIdentifier("today.nextLoading")
+            TodaySchedulePlaceholder()
         } else if let dateLabel {
             Text(dateLabel)
                 .font(Theme.Font.headline)
                 .foregroundStyle(Theme.textSecondary)
                 .accessibilityIdentifier("today.nextDate")
 
+            ForEach(savedWorkouts) { workout in
+                Text("Last known workout · \(workout.planDayName ?? "Lifting")")
+                    .font(Theme.Font.entry)
+                    .foregroundStyle(Theme.textSecondary)
+            }
             ForEach(workouts) { workout in
                 workoutRow(workout)
             }
@@ -322,7 +324,9 @@ struct TodayNextActivitiesCard: View {
     @ViewBuilder
     private var activitiesContent: some View {
         if isLoadingActivities && activities.isEmpty {
-            ProgressView()
+            Text("Completed activity today").font(Theme.Font.entry)
+                .redacted(reason: .placeholder)
+                .accessibilityLabel("Loading completed activities")
                 .accessibilityIdentifier("today.activitiesLoading")
         } else if hasActivitiesError && activities.isEmpty {
             Text("Activities unavailable")
@@ -335,6 +339,10 @@ struct TodayNextActivitiesCard: View {
                 .foregroundStyle(Theme.textSecondary)
                 .accessibilityIdentifier("today.activitiesEmpty")
         } else {
+            if hasActivitiesError {
+                Text("Showing saved activities. Pull to refresh.")
+                    .font(Theme.Font.caption).foregroundStyle(Theme.textSecondary)
+            }
             ForEach(activities) { activity in
                 activityRow(activity)
             }

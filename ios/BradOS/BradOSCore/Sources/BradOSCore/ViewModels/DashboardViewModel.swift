@@ -4,11 +4,15 @@ import Foundation
 /// Manages independent loading states for each card and parallel data fetching
 @MainActor
 public class DashboardViewModel: ObservableObject {
+    private var scopeGeneration = 0
+    private var dashboardRequestID = 0
     private var activitiesDate: Date?
     private var activitiesRequestID = 0
     private var workoutRequestID = 0
     private var scheduleRequestID = 0
     private var intervalsRequestID = 0
+    private var stretchRequestID = 0
+    private var meditationRequestID = 0
     var vacationRequestID = 0
     var mealPlanRequestID = 0
     var scheduleWindowStart: String?
@@ -17,6 +21,10 @@ public class DashboardViewModel: ObservableObject {
 
     // MARK: - Published State
 
+    /// The card presenter snapshots only complete groups, independent of other cards.
+    @Published public private(set) var scheduleGeneration = 0
+    @Published public internal(set) var mealsGeneration = 0
+    @Published public private(set) var hasLoadedDashboard = false
     @Published public private(set) var todayActivities: [CalendarActivity] = []
     @Published public private(set) var activitiesError: APIError?
     @Published public private(set) var isLoadingActivities = false
@@ -119,25 +127,44 @@ public class DashboardViewModel: ObservableObject {
 
     /// Load dashboard data for one captured device-local date.
     /// Each source keeps an independent loading and failure state.
-    public func loadDashboard(date: Date = Date(), forceRefreshIntervals: Bool = false) async {
+    public func loadDashboard(
+        date: Date = Date(),
+        forceRefreshIntervals: Bool = false,
+        vacation: VacationViewModel? = nil
+    ) async {
+        guard !Task.isCancelled else { return }
+        dashboardRequestID += 1
+        let requestID = dashboardRequestID
         todayDate = date
-        await loadVacationSnapshot()
-        updatePlanningContext(for: date)
+        isLoading = true
+        defer { if requestID == dashboardRequestID { isLoading = false } }
+        if let vacation {
+            if forceRefreshIntervals {
+                await vacation.refresh()
+            } else {
+                await vacation.loadIfNeeded()
+            }
+            guard requestID == dashboardRequestID, !Task.isCancelled else { return }
+            applyVacationSnapshot(vacation.snapshot)
+            if vacation.showsStaleWarning {
+                isShowingCachedVacationSnapshot = true
+                isVacationSnapshotStale = true
+                vacationSnapshotError = vacation.error
+            }
+        } else {
+            await loadVacationSnapshot()
+            guard requestID == dashboardRequestID, !Task.isCancelled else { return }
+            updatePlanningContext(for: date)
+        }
         let startDate = planningDate
         let endDate = scheduleWindowEndForPlanning(startDate: startDate)
         if scheduleWindowStart != startDate {
+            resetCardGenerations()
             scheduledWorkouts = []
             intervalsPlan = nil
             scheduleWindowStart = startDate
         }
-        isLoading = true
-        error = nil
-        workoutError = nil
-        scheduleError = nil
-        intervalsPlanError = nil
-        rideConfirmationError = nil
-        stretchError = nil
-        meditationError = nil
+        clearErrors()
 
         async let loadActivities: Void = loadTodayActivities(date: date)
         async let loadWorkout: Void = loadTodaysWorkout(localDate: startDate)
@@ -148,7 +175,7 @@ public class DashboardViewModel: ObservableObject {
             forceRefresh: forceRefreshIntervals
         )
         async let loadStretch: Void = loadLatestStretch()
-        async let loadRecovery: Void = loadLatestRecovery()
+        async let loadRecovery: Void = loadLatestRecovery(requestID: requestID)
         async let loadMeditation: Void = loadLatestMeditation()
         async let loadMeals: Void = loadMealPlan(at: date)
 
@@ -156,14 +183,59 @@ public class DashboardViewModel: ObservableObject {
         await loadWorkout
         await loadSchedule
         await loadIntervals
+        guard requestID == dashboardRequestID, !Task.isCancelled else { return }
+        scheduleGeneration += 1
         watchPresentation.publish(from: self)
         await loadStretch
         await loadRecovery
+        guard requestID == dashboardRequestID, !Task.isCancelled else { return }
         watchPresentation.publishGlance(from: self)
         await loadMeditation
         await loadMeals
+        guard requestID == dashboardRequestID, !Task.isCancelled else { return }
+        hasLoadedDashboard = true
+    }
 
+    private func resetCardGenerations() {
+        hasLoadedDashboard = false
+        scheduleGeneration = 0
+        mealsGeneration = 0
+    }
+
+    private func clearErrors() {
+        error = nil
+        activitiesError = nil
+        workoutError = nil
+        scheduleError = nil
+        intervalsPlanError = nil
+        rideConfirmationError = nil
+        stretchError = nil
+        meditationError = nil
+    }
+
+    func cancelDashboardForScopeChange() {
+        scopeGeneration += 1
+        dashboardRequestID += 1
+        scheduleRequestID += 1
+        workoutRequestID += 1
+        intervalsRequestID += 1
+        activitiesRequestID += 1
+        stretchRequestID += 1
+        meditationRequestID += 1
         isLoading = false
+        isLoadingSchedule = false
+        isLoadingWorkout = false
+        isLoadingIntervalsPlan = false
+        isLoadingActivities = false
+        isLoadingStretch = false
+        isLoadingMeditation = false
+        workout = nil
+        todayActivities = []
+        activitiesDate = nil
+        latestStretchSession = nil
+        latestMeditationSession = nil
+        clearErrors()
+        resetCardGenerations()
     }
 
     public func refreshIntervalsPlan() async {
@@ -171,12 +243,13 @@ public class DashboardViewModel: ObservableObject {
         await loadIntervalsPlannedRides(
             startDate: startDate,
             endDate: scheduleWindowEndForPlanning(startDate: startDate),
-            forceRefresh: true
+            forceRefresh: true,
+            publish: true
         )
-        watchPresentation.publish(from: self)
     }
 
     public func confirmPlannedRide(providerId: String, activityId: String) async throws {
+        let scope = scopeGeneration
         let startDate = planningDate
         let endDate = scheduleWindowEndForPlanning(startDate: startDate)
         do {
@@ -186,6 +259,7 @@ public class DashboardViewModel: ObservableObject {
                 startDate: startDate,
                 endDate: endDate
             )
+            guard scope == scopeGeneration else { throw CancellationError() }
             if var response = intervalsPlan {
                 if let index = response.events.firstIndex(where: { $0.providerId == providerId }) {
                     response.events[index] = confirmed
@@ -193,12 +267,11 @@ public class DashboardViewModel: ObservableObject {
                 }
             }
             rideConfirmationError = nil
+            scheduleGeneration += 1
             watchPresentation.publish(from: self)
-        } catch let apiError as APIError {
-            rideConfirmationError = apiError
-            throw apiError
         } catch {
-            let apiError = APIError.network(error)
+            guard scope == scopeGeneration else { throw CancellationError() }
+            let apiError = error as? APIError ?? .network(error)
             rideConfirmationError = apiError
             throw apiError
         }
@@ -206,15 +279,12 @@ public class DashboardViewModel: ObservableObject {
 
     /// Refresh just the workout data
     public func refreshWorkout() async {
-        await loadTodaysWorkout(localDate: planningDate)
-        watchPresentation.publish(from: self)
-        watchPresentation.publishGlance(from: self)
+        await loadTodaysWorkout(localDate: planningDate, publish: true)
     }
 
     /// Refresh just the stretch data
     public func refreshStretch() async {
-        await loadLatestStretch()
-        watchPresentation.publishGlance(from: self)
+        await loadLatestStretch(publish: true)
     }
 
     /// Refresh just the meditation data
@@ -248,23 +318,19 @@ public class DashboardViewModel: ObservableObject {
                 month: planningCalendar.component(.month, from: now),
                 timezoneOffset: planningTimeZone.secondsFromGMT(for: now) / 60
             )
-            guard requestID == activitiesRequestID else { return }
+            guard requestID == activitiesRequestID, !Task.isCancelled else { return }
             todayActivities = (data.days[planningDate]?.activities ?? [])
                 .sorted { ($0.date, $0.id) < ($1.date, $1.id) }
             activitiesDate = now
             activitiesError = nil
-        } catch let apiError as APIError {
-            guard requestID == activitiesRequestID else { return }
-            todayActivities = []
-            activitiesError = apiError
         } catch {
-            guard requestID == activitiesRequestID else { return }
+            guard requestID == activitiesRequestID, !Task.isCancelled else { return }
             todayActivities = []
-            activitiesError = APIError.network(error)
+            activitiesError = error as? APIError ?? .network(error)
         }
     }
 
-    private func loadTodaysWorkout(localDate: String) async {
+    private func loadTodaysWorkout(localDate: String, publish: Bool = false) async {
         workoutRequestID += 1
         let requestID = workoutRequestID
         isLoadingWorkout = true
@@ -274,7 +340,7 @@ public class DashboardViewModel: ObservableObject {
 
         do {
             let loadedWorkout = try await apiClient.getTodaysWorkout(localDate: localDate)
-            guard requestID == workoutRequestID else { return }
+            guard requestID == workoutRequestID, !Task.isCancelled else { return }
             if let loadedWorkout, isTerminalWorkoutStatus(loadedWorkout.status) {
                 terminalWorkoutStatuses[loadedWorkout.id] = loadedWorkout.status
             }
@@ -284,15 +350,16 @@ public class DashboardViewModel: ObservableObject {
             }
             workout = loadedWorkout
             workoutError = nil
-        } catch let apiError as APIError {
-            guard requestID == workoutRequestID else { return }
-            workoutError = apiError
-            error = apiError
         } catch {
-            guard requestID == workoutRequestID else { return }
-            let apiError = APIError.network(error)
+            guard requestID == workoutRequestID, !Task.isCancelled else { return }
+            let apiError = error as? APIError ?? .network(error)
             workoutError = apiError
             self.error = apiError
+        }
+        if publish {
+            scheduleGeneration += 1
+            watchPresentation.publish(from: self)
+            watchPresentation.publishGlance(from: self)
         }
     }
 
@@ -305,7 +372,7 @@ public class DashboardViewModel: ObservableObject {
         }
         do {
             let loaded = try await apiClient.getWorkoutSchedule(startDate: startDate, endDate: endDate)
-            guard requestID == scheduleRequestID else { return }
+            guard requestID == scheduleRequestID, !Task.isCancelled else { return }
             scheduledWorkouts = loaded
                 .filter { $0.status == .pending || $0.status == .inProgress }
                 .filter { !isTerminalWorkoutStatus($0.status) || $0.status == .inProgress }
@@ -318,18 +385,19 @@ public class DashboardViewModel: ObservableObject {
             }
             scheduleError = nil
             watchPresentation.recordLiftSuccess(windowStart: startDate, windowEnd: endDate, timeZoneIdentifier: planningTimeZone.identifier)
-        } catch let apiError as APIError {
-            guard requestID == scheduleRequestID else { return }
-            scheduledWorkouts = []
-            scheduleError = apiError
         } catch {
-            guard requestID == scheduleRequestID else { return }
+            guard requestID == scheduleRequestID, !Task.isCancelled else { return }
             scheduledWorkouts = []
-            scheduleError = APIError.network(error)
+            scheduleError = error as? APIError ?? .network(error)
         }
     }
 
-    private func loadIntervalsPlannedRides(startDate: String, endDate: String, forceRefresh: Bool) async {
+    private func loadIntervalsPlannedRides(
+        startDate: String,
+        endDate: String,
+        forceRefresh: Bool,
+        publish: Bool = false
+    ) async {
         intervalsRequestID += 1
         let requestID = intervalsRequestID
         isLoadingIntervalsPlan = true
@@ -342,7 +410,7 @@ public class DashboardViewModel: ObservableObject {
                 endDate: endDate,
                 forceRefresh: forceRefresh
             )
-            guard requestID == intervalsRequestID else { return }
+            guard requestID == intervalsRequestID, !Task.isCancelled else { return }
             intervalsPlan = loaded
             intervalsPlanError = nil
             rideConfirmationError = nil
@@ -362,48 +430,60 @@ public class DashboardViewModel: ObservableObject {
                 )
             }
         }
-    }
-
-    private func loadLatestStretch() async {
-        isLoadingStretch = true
-        defer { isLoadingStretch = false }
-
-        do {
-            latestStretchSession = try await apiClient.getLatestStretchSession()
-            stretchError = nil
-        } catch let apiError as APIError {
-            stretchError = apiError
-        } catch {
-            stretchError = APIError.network(error)
+        if publish {
+            scheduleGeneration += 1
+            watchPresentation.publish(from: self)
         }
     }
 
-    private func loadLatestRecovery() async {
+    private func loadLatestStretch(publish: Bool = false) async {
+        stretchRequestID += 1
+        let requestID = stretchRequestID
+        isLoadingStretch = true
+        defer { if requestID == stretchRequestID { isLoadingStretch = false } }
+        do {
+            let session = try await apiClient.getLatestStretchSession()
+            guard requestID == stretchRequestID, !Task.isCancelled else { return }
+            latestStretchSession = session
+            stretchError = nil
+        } catch {
+            guard requestID == stretchRequestID, !Task.isCancelled else { return }
+            stretchError = error as? APIError ?? .network(error)
+        }
+        if publish { watchPresentation.publishGlance(from: self) }
+    }
+
+    private func loadLatestRecovery(requestID: Int) async {
         guard let recoveryLoader else { return }
         do {
-            latestRecovery = try await recoveryLoader()
+            let reading = try await recoveryLoader()
+            guard requestID == dashboardRequestID, !Task.isCancelled else { return }
+            latestRecovery = reading
         } catch {
             return
         }
     }
 
     private func loadLatestMeditation() async {
+        meditationRequestID += 1
+        let requestID = meditationRequestID
         isLoadingMeditation = true
-        defer { isLoadingMeditation = false }
-
+        defer { if requestID == meditationRequestID { isLoadingMeditation = false } }
         do {
-            latestMeditationSession = try await apiClient.getLatestMeditationSession()
+            let session = try await apiClient.getLatestMeditationSession()
+            guard requestID == meditationRequestID, !Task.isCancelled else { return }
+            latestMeditationSession = session
             meditationError = nil
-        } catch let apiError as APIError {
-            meditationError = apiError
         } catch {
-            meditationError = APIError.network(error)
+            guard requestID == meditationRequestID, !Task.isCancelled else { return }
+            meditationError = error as? APIError ?? .network(error)
         }
     }
 
     /// Clears in-memory Today data after an installation or API-environment reset.
     public func resetMealPlanForScopeChange() {
         mealPlanRequestID += 1
+        mealsGeneration = 0
         cachedMealPlanSnapshot = nil
         isShowingCachedMealPlan = false
         cachedMealPlanIsForCurrentWeek = true
@@ -420,7 +500,9 @@ public class DashboardViewModel: ObservableObject {
     static func calendarWeekdayToDayIndex(date: Date, calendar: Calendar = .current) -> Int {
         MealPlanDateContext(instant: date, calendar: calendar).dayIndex
     }
+}
 
+extension DashboardViewModel {
     // MARK: - Workout Actions
 
     /// Start today's workout
@@ -432,18 +514,19 @@ public class DashboardViewModel: ObservableObject {
             throw APIError(code: .conflict, message: "Workout is paused for vacation; confirm Train anyway to start.", statusCode: 409)
         }
 
+        let scope = scopeGeneration
         do {
             let started = try await apiClient.startWorkout(id: workoutId)
+            guard scope == scopeGeneration else { throw CancellationError() }
             workoutRequestID += 1
             scheduleRequestID += 1
             workout = started
+            scheduleGeneration += 1
             watchPresentation.publish(from: self)
             watchPresentation.publishGlance(from: self)
-        } catch let apiError as APIError {
-            error = apiError
-            throw apiError
         } catch {
-            let apiError = APIError.network(error)
+            guard scope == scopeGeneration else { throw CancellationError() }
+            let apiError = error as? APIError ?? .network(error)
             self.error = apiError
             throw apiError
         }
@@ -455,24 +538,27 @@ public class DashboardViewModel: ObservableObject {
             throw APIError.validation("No workout to skip")
         }
 
+        let scope = scopeGeneration
         do {
             let skipped = try await apiClient.skipWorkout(id: workoutId)
+            guard scope == scopeGeneration else { throw CancellationError() }
             workoutRequestID += 1
             scheduleRequestID += 1
             terminalWorkoutStatuses[skipped.id] = .skipped
             workout = skipped
+            scheduleGeneration += 1
             watchPresentation.publish(from: self)
             watchPresentation.publishGlance(from: self)
-        } catch let apiError as APIError {
-            error = apiError
-            throw apiError
         } catch {
-            let apiError = APIError.network(error)
+            guard scope == scopeGeneration else { throw CancellationError() }
+            let apiError = error as? APIError ?? .network(error)
             self.error = apiError
             throw apiError
         }
     }
+}
 
+extension DashboardViewModel {
     // MARK: - Computed Properties
 
     public var hasWorkoutScheduled: Bool {

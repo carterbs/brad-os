@@ -31,7 +31,7 @@ struct HealthOverviewView: View {
     }
 
     private func content(_ overview: HealthOverviewData) -> some View {
-        VStack(spacing: Theme.Spacing.space4) {
+        LazyVStack(spacing: Theme.Spacing.space4) {
             if case .failed(let message) = overview.state {
                 overviewFailureCard(message)
             }

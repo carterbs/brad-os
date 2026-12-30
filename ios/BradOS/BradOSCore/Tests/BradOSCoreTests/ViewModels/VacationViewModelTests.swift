@@ -45,6 +45,38 @@ struct VacationViewModelTests {
         return (cache, scope)
     }
 
+    @Test("Warm tab visits share one policy fetch and revalidate after five minutes or a forced refresh")
+    func warmVisitsSharePolicy() async throws {
+        let now = try date("2027-01-20T15:00:00Z")
+        let clock = VacationTestClock(now)
+        let (cache, _) = try makeScopedCache()
+        cache.cache(snapshot(revision: 2))
+        let server = VacationTestServer(snapshot: snapshot())
+        server.snapshotDelayNanoseconds = 20_000_000
+        let mock = MockAPIClient()
+        mock.vacationSnapshotHandler = { try await server.read() }
+        let vm = VacationViewModel(apiClient: mock, cacheService: cache, now: { clock.now() })
+        #expect(vm.snapshot?.revision == 2)
+        #expect(vm.isStale)
+        async let first: Void = vm.loadIfNeeded()
+        async let second: Void = vm.loadIfNeeded()
+        for _ in 0..<100 where !vm.isRefreshing { await Task.yield() }
+        try #require(vm.isRefreshing)
+        await vm.refreshForForeground()
+        _ = await (first, second)
+        #expect(vm.snapshot?.revision == 3)
+        clock.set(now.addingTimeInterval(299))
+        await vm.loadIfNeeded()
+        #expect(mock.capturedVacationSnapshotRequestCount == 1)
+        clock.set(now.addingTimeInterval(300))
+        await vm.loadIfNeeded()
+        await vm.refresh()
+        #expect(mock.capturedVacationSnapshotRequestCount == 3)
+        vm.resetForScopeChange()
+        await vm.loadIfNeeded()
+        #expect(mock.capturedVacationSnapshotRequestCount == 4)
+    }
+
     @Test("loads verified policy, derives eligibility, and caches it")
     func loadsVerifiedPolicyAndDerivesEligibility() async throws {
         let now = try date("2027-01-20T15:00:00Z")

@@ -33,6 +33,7 @@ struct TrainingStreakRow: View {
             }
         }
         .buttonStyle(.plain)
+        .modifier(TodayCardReveal(loading: isLoading))
         .accessibilityIdentifier("today.trainingConsistency")
     }
 
@@ -68,20 +69,26 @@ struct TrainingStreakRow: View {
 
     private var title: some View {
         Text(summary?.label ?? "Training streak")
+            .redacted(reason: isLoading ? .placeholder : [])
+            .accessibilityLabel(isLoading ? "Loading training streak" : summary?.label ?? "Training streak")
             .font(Theme.Font.headline)
             .foregroundStyle(Theme.textPrimary)
             .fixedSize(horizontal: false, vertical: true)
     }
 
     private var note: some View {
-        Text(noteText)
+        Text(isLoading ? "0 sessions" : noteText)
+            .redacted(reason: isLoading ? .placeholder : [])
+            .accessibilityHidden(isLoading)
             .font(Theme.Font.tab)
             .foregroundStyle(Theme.textSecondary)
             .fixedSize(horizontal: false, vertical: true)
     }
 
+    private var isLoading: Bool { summary == nil && !failed }
+
     private var noteText: String {
-        if failed { return "Unavailable" }
+        if failed { return summary == nil ? "Unavailable" : "Saved streak" }
         guard let summary else { return "…" }
         if !summary.note.isEmpty { return summary.note }
         if let paused = summary.paused, paused > 0 { return "\(paused) paused" }

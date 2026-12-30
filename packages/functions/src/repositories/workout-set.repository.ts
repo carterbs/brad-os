@@ -424,35 +424,59 @@ export class WorkoutSetRepository extends BaseRepository<
     exerciseId: string,
     excludedWorkoutId: string
   ): Promise<PreviousExerciseSession | null> {
-    const snapshot = await this.collection
-      .where('exercise_id', '==', exerciseId)
-      .get();
-    const setsByWorkout = new Map<string, WorkoutSet[]>();
+    const sessions = await this.findPreviousLoggedSessionsByExerciseIds([exerciseId], excludedWorkoutId);
+    return sessions.get(exerciseId) ?? null;
+  }
 
-    for (const doc of snapshot.docs) {
-      const data = doc.data();
-      if (!isRecord(data)) {
-        continue;
-      }
-      const set = this.parseEntity(doc.id, data);
-      if (set === null || set.workout_id === excludedWorkoutId) {
-        continue;
-      }
-      const workoutSets = setsByWorkout.get(set.workout_id) ?? [];
-      workoutSets.push(set);
-      setsByWorkout.set(set.workout_id, workoutSets);
+  async findPreviousLoggedSessionsByExerciseIds(
+    exerciseIds: readonly string[],
+    excludedWorkoutId: string
+  ): Promise<Map<string, PreviousExerciseSession | null>> {
+    const ids = [...new Set(exerciseIds)];
+    const byExercise = new Map(ids.map((id) => [id, new Map<string, WorkoutSet[]>()]));
+    const workoutIds = new Set<string>();
+    const queries: Promise<void>[] = [];
+    for (let i = 0; i < ids.length; i += FIRESTORE_IN_LIMIT) {
+      const chunk = ids.slice(i, i + FIRESTORE_IN_LIMIT);
+      queries.push(this.withFirestoreSpan('read', async () => {
+        const query = chunk.length === 1
+          ? this.collection.where('exercise_id', '==', chunk[0])
+          : this.collection.where('exercise_id', 'in', chunk);
+        const snapshot = await query.get();
+        for (const doc of snapshot.docs) {
+          const set = this.docToEntity(doc);
+          if (set === null || set.workout_id === excludedWorkoutId) continue;
+          const byWorkout = byExercise.get(set.exercise_id);
+          if (byWorkout === undefined) continue;
+          const sets = byWorkout.get(set.workout_id) ?? [];
+          sets.push(set);
+          byWorkout.set(set.workout_id, sets);
+          if (this.hasLoggedWorkingSet(set)) workoutIds.add(set.workout_id);
+        }
+      }));
     }
-
-    const qualifyingWorkouts = [...setsByWorkout].filter(([, sets]) =>
-      sets.some((set) => this.hasLoggedWorkingSet(set))
-    );
-
+    await Promise.all(queries);
     const workouts = await this.readWorkoutFields(
-      qualifyingWorkouts.map(([id]) => id),
+      [...workoutIds],
       ['scheduled_date', 'completed_at', 'started_at']
     );
+    const sessions = new Map<string, PreviousExerciseSession | null>();
+    for (const [id, byWorkout] of byExercise) {
+      sessions.set(id, this.latestLoggedSession(id, byWorkout, workouts));
+    }
+    return sessions;
+  }
+
+  private latestLoggedSession(
+    exerciseId: string,
+    setsByWorkout: Map<string, WorkoutSet[]>,
+    workouts: Map<string, Record<string, unknown>>
+  ): PreviousExerciseSession | null {
     let latest: Omit<PreviousExerciseSession, 'sets'> | null = null;
-    for (const [workoutId, data] of workouts) {
+    for (const [workoutId, sets] of setsByWorkout) {
+      // Another lift in the same workout may have qualified it for the shared read.
+      const data = workouts.get(workoutId);
+      if (data === undefined || !sets.some((set) => this.hasLoggedWorkingSet(set))) continue;
       const scheduledDate = readString(data, 'scheduled_date');
       if (scheduledDate === null) continue;
       const completedAt = readString(data, 'completed_at');

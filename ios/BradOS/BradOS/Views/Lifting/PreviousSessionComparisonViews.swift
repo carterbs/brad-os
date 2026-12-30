@@ -16,11 +16,11 @@ struct PreviousSessionReferenceState: Equatable {
         for exerciseId: String,
         excluding workoutId: String
     ) {
-        if let session, session.exerciseId == exerciseId, session.workoutId != workoutId {
-            self.session = session
-        } else {
-            self.session = nil
+        if let session, session.exerciseId != exerciseId || session.workoutId == workoutId {
+            markUnavailable()
+            return
         }
+        self.session = session
         isUnavailable = false
         isLoading = false
     }
@@ -352,15 +352,10 @@ extension ExerciseCard {
             return "Last logged: \(formatWeight(weight)) lbs × \(reps) reps"
         }
         if previousSessionState.isUnavailable {
-            if let lastSet {
-                return "Last logged: comparison unavailable; last recorded \(formatWeight(lastSet.weight)) lbs × \(lastSet.reps) reps"
-            }
             return "Last logged: comparison unavailable"
         }
         if previousSessionState.isLoading {
-            return lastSet.map {
-                "Last logged: loading; last recorded \(formatWeight($0.weight)) lbs × \($0.reps) reps"
-            } ?? "Last logged: loading"
+            return "Last logged: loading"
         }
         return "Last logged: no prior logged sets"
     }

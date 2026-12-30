@@ -3,11 +3,12 @@ import Foundation
 enum HealthExplorerRecoveryReducer {
     static func reduce(_ snapshot: HealthExplorerSnapshot) -> HealthRecoveryData {
         let window = snapshot.window
-        let nights = sleepNights(snapshot)
+        let days = RecoveryDays(timeZone: window.timeZone)
+        let nights = sleepNights(snapshot, days: days)
         let currentNights = nights.filter { window.current.contains($0.date) }
         let sleep = sleepDetail(snapshot: snapshot, nights: nights)
-        let trends = trendDetails(snapshot)
-        let overnight = overnightDetails(snapshot)
+        let trends = trendDetails(snapshot, days: days)
+        let overnight = overnightDetails(snapshot, days: days)
         let sources = [sleep.source] + trends.coverages + [overnight.coverage]
         let coverage = HealthExplorerCoverageReducer.combined(
             window: window,
@@ -38,34 +39,37 @@ enum HealthExplorerRecoveryReducer {
     }
 
     private static func trendDetails(
-        _ snapshot: HealthExplorerSnapshot
+        _ snapshot: HealthExplorerSnapshot,
+        days: RecoveryDays
     ) -> TrendDetails {
         let window = snapshot.window
+        let hrvDates = snapshot.hrv.map(\.date)
+        let rhrDates = snapshot.rhr.map(\.date)
         let hrvCoverage = legacyCoverage(
             source: .hrv,
             snapshot: snapshot,
-            dates: snapshot.hrv.map(\.date),
-            sampleCount: currentCount(dates: snapshot.hrv.map(\.date), window: window)
+            dates: hrvDates,
+            sampleCount: currentCount(dates: hrvDates, window: window)
         )
         let rhrCoverage = legacyCoverage(
             source: .restingHeartRate,
             snapshot: snapshot,
-            dates: snapshot.rhr.map(\.date),
-            sampleCount: currentCount(dates: snapshot.rhr.map(\.date), window: window)
+            dates: rhrDates,
+            sampleCount: currentCount(dates: rhrDates, window: window)
         )
         let hrvSamples = dailySamples(
             metricID: .hrv,
             entries: snapshot.hrv,
             dateString: \.date,
             value: \.avgMs,
-            timeZone: window.timeZone
+            days: days
         )
         let rhrSamples = dailySamples(
             metricID: .restingHeartRate,
             entries: snapshot.rhr,
             dateString: \.date,
             value: \.avgBpm,
-            timeZone: window.timeZone
+            days: days
         )
         let hrv = trendDetail(
             metricID: .hrv,
@@ -96,18 +100,19 @@ enum HealthExplorerRecoveryReducer {
     }
 
     private static func overnightDetails(
-        _ snapshot: HealthExplorerSnapshot
+        _ snapshot: HealthExplorerSnapshot,
+        days: RecoveryDays
     ) -> OvernightDetails {
-        let overnightCoverage = overnightSourceCoverage(snapshot: snapshot)
+        let overnightCoverage = overnightSourceCoverage(snapshot: snapshot, days: days)
         let respiratorySamples = overnightSamples(
             metricID: .respiratoryRate,
             records: snapshot.overnightVitals,
-            timeZone: snapshot.window.timeZone
+            days: days
         )
         let wristSamples = overnightSamples(
             metricID: .wristTemperature,
             records: snapshot.overnightVitals,
-            timeZone: snapshot.window.timeZone
+            days: days
         )
         let wristContext = HealthExplorerWristBaselineReducer.context(
             snapshot: snapshot,
@@ -171,7 +176,7 @@ enum HealthExplorerRecoveryReducer {
             granularity: granularity,
             sampleNoun: "night"
         )
-        let detailPoints = HealthExplorerChartReducer.movementPoints(
+        let detailPoints = granularity == .day ? compact : HealthExplorerChartReducer.movementPoints(
             metricID: .sleep,
             samples: samples,
             bounds: window.current,
@@ -196,10 +201,12 @@ enum HealthExplorerRecoveryReducer {
         return (detail, source)
     }
 
-    private static func sleepNights(_ snapshot: HealthExplorerSnapshot) -> [HealthSleepNight] {
-        let timeZone = snapshot.window.timeZone
-        return snapshot.sleep.compactMap { entry in
-            guard let date = HealthHistoryDates.parseDay(entry.date, timeZone: timeZone) else {
+    private static func sleepNights(
+        _ snapshot: HealthExplorerSnapshot,
+        days: RecoveryDays
+    ) -> [HealthSleepNight] {
+        snapshot.sleep.compactMap { entry in
+            guard let date = days.date(for: entry.date) else {
                 return nil
             }
             return HealthSleepNight(
@@ -221,11 +228,11 @@ enum HealthExplorerRecoveryReducer {
         entries: [T],
         dateString: KeyPath<T, String>,
         value: KeyPath<T, Double>,
-        timeZone: TimeZone
+        days: RecoveryDays
     ) -> [HealthMetricSample] {
         entries.compactMap { entry in
             let day = entry[keyPath: dateString]
-            guard let date = HealthHistoryDates.parseDay(day, timeZone: timeZone) else {
+            guard let date = days.date(for: day) else {
                 return nil
             }
             return HealthMetricSample(
@@ -365,7 +372,7 @@ enum HealthExplorerRecoveryReducer {
     private static func overnightSamples(
         metricID: HealthMetricID,
         records: [OvernightVitalsRecord],
-        timeZone: TimeZone
+        days: RecoveryDays
     ) -> [HealthMetricSample] {
         records.compactMap { record in
             let value: Double?
@@ -378,7 +385,7 @@ enum HealthExplorerRecoveryReducer {
                 value = nil
             }
             guard let value,
-                  let date = HealthHistoryDates.parseDay(record.wakeDate, timeZone: timeZone) else {
+                  let date = days.date(for: record.wakeDate) else {
                 return nil
             }
             return HealthMetricSample(
@@ -452,11 +459,12 @@ enum HealthExplorerRecoveryReducer {
     }
 
     private static func overnightSourceCoverage(
-        snapshot: HealthExplorerSnapshot
+        snapshot: HealthExplorerSnapshot,
+        days: RecoveryDays
     ) -> HealthSourceCoverage {
         let window = snapshot.window
         let count = snapshot.overnightVitals.filter { record in
-            guard let date = HealthHistoryDates.parseDay(record.wakeDate, timeZone: window.timeZone) else {
+            guard let date = days.date(for: record.wakeDate) else {
                 return false
             }
             return window.current.contains(date)
@@ -503,5 +511,24 @@ enum HealthExplorerRecoveryReducer {
         let count = nights.filter { !$0.isComplete }.count
         guard count > 0 else { return [] }
         return ["\(count) sleep \(count == 1 ? "night was" : "nights were") incomplete and excluded from the nightly average."]
+    }
+}
+
+// A single snapshot often has the same day in sleep, HRV, resting heart rate and
+// overnight vitals. This lookup lives only for one synchronous reduction.
+private final class RecoveryDays {
+    private let timeZone: TimeZone
+    private var dates: [String: Date] = [:]
+
+    init(timeZone: TimeZone) {
+        self.timeZone = timeZone
+    }
+
+    func date(for day: String) -> Date? {
+        guard !Task.isCancelled else { return nil }
+        if let date = dates[day] { return date }
+        let date = HealthHistoryDates.parseDay(day, timeZone: timeZone)
+        dates[day] = date
+        return date
     }
 }

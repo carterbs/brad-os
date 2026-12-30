@@ -67,7 +67,13 @@ public protocol APIClientProtocol: ExerciseEquipmentSetupAPI, Sendable {
     /// Get exercise history
     func getExerciseHistory(id: String) async throws -> ExerciseHistory
 
-    /// Get the most recent completed exercise session, excluding the current workout.
+    /// Fetch the last logged session for each exercise together, excluding the current workout.
+    func getPreviousExerciseSessions(
+        ids: [String],
+        excludingWorkoutId: String
+    ) async throws -> [PreviousExerciseSessionResult]
+
+    /// Get the most recent logged exercise session, excluding the current workout.
     func getPreviousExerciseSession(
         id: String,
         excludingWorkoutId: String
@@ -306,6 +312,38 @@ public extension APIClientProtocol {
 
 /// In-memory workout behavior for previews and tests.
 public extension MockAPIClient {
+    // MARK: - Exercise comparisons
+
+    func getPreviousExerciseSessions(
+        ids: [String],
+        excludingWorkoutId: String
+    ) async throws -> [PreviousExerciseSessionResult] {
+        capturedPreviousExerciseSessionRequests.append((ids, excludingWorkoutId))
+        await simulateDelay()
+        try checkForError()
+        var seen = Set<String>()
+        return ids.filter { seen.insert($0).inserted }.map { id in
+            let previous = mockPreviousExerciseSessions[id]
+            return PreviousExerciseSessionResult(
+                exerciseId: id,
+                session: previous?.workoutId == excludingWorkoutId ? nil : previous
+            )
+        }
+    }
+
+    func getPreviousExerciseSession(
+        id: String,
+        excludingWorkoutId: String
+    ) async throws -> PreviousExerciseSession? {
+        await simulateDelay()
+        try checkForError()
+        guard let session = mockPreviousExerciseSessions[id],
+              session.workoutId != excludingWorkoutId else {
+            return nil
+        }
+        return session
+    }
+
     // MARK: - Workouts
 
     func getTodaysWorkout(localDate: String) async throws -> Workout? {

@@ -1,5 +1,10 @@
 import Foundation
 
+/// Clear older transport-level responses when the user refreshes or a reporting day expires.
+public protocol HealthExplorerResponseCacheInvalidating {
+    func invalidateHealthExplorerResponses()
+}
+
 enum HealthExplorerCacheSlot: String, Hashable, Sendable {
     case status
     case dailyMovement
@@ -49,8 +54,11 @@ final class HealthExplorerDataLoader {
         self.explorerAPI = apiClient as? any HealthExplorerAPIProviding
     }
 
-    func clearCache() {
+    func clearCache(includingResponses: Bool = false) {
         cache.removeAll()
+        if includingResponses {
+            (apiClient as? any HealthExplorerResponseCacheInvalidating)?.invalidateHealthExplorerResponses()
+        }
     }
 
     func fetchStatus(
@@ -83,7 +91,7 @@ final class HealthExplorerDataLoader {
                 limit: Self.pageLimit
             )
         }
-        let records = fetched.filter { bounds.contains(day: $0.date) }
+        let records = try await Self.filtered(fetched) { bounds.contains(day: $0.date) }
         store(records, key: key)
         return records
     }
@@ -105,7 +113,7 @@ final class HealthExplorerDataLoader {
                 limit: Self.pageLimit
             )
         }
-        let records = fetched.filter { record in
+        let records = try await Self.filtered(fetched) { record in
             guard let date = HealthHistoryDates.parseInstant(record.startAt) else { return false }
             return bounds.contains(date)
         }
@@ -130,7 +138,7 @@ final class HealthExplorerDataLoader {
                 limit: Self.pageLimit
             )
         }
-        let records = fetched.filter { record in
+        let records = try await Self.filtered(fetched) { record in
             guard let date = HealthHistoryDates.parseInstant(record.startAt) else { return false }
             return bounds.contains(date)
         }
@@ -155,7 +163,7 @@ final class HealthExplorerDataLoader {
                 limit: Self.pageLimit
             )
         }
-        let records = fetched.filter { record in
+        let records = try await Self.filtered(fetched) { record in
             guard let date = HealthHistoryDates.parseDay(record.wakeDate, timeZone: timeZone) else {
                 return false
             }
@@ -178,7 +186,7 @@ final class HealthExplorerDataLoader {
             start: bounds.startDay,
             end: bounds.endDay
         )
-        let filtered = response.activities.filter { activity in
+        let filtered = try await Self.filtered(response.activities) { activity in
             guard let date = HealthHistoryDates.parseInstant(activity.startAt) else { return false }
             let day = HealthHistoryDates.dayString(from: date, timeZone: timeZone)
             return bounds.contains(day: day)
@@ -296,8 +304,8 @@ final class HealthExplorerDataLoader {
                 )
             )
         }
-        let entries = HealthExplorerTrainingReducer.combineCalendarChunks(calendars)
-            .filter { window.current.contains(day: $0.date) }
+        // The training reducer deduplicates and sorts these entries once, off the main actor.
+        let entries = try await Self.filtered(calendars.flatMap(\.entries)) { window.current.contains(day: $0.date) }
         guard let summary = calendars.last?.summary else {
             throw APIError.unknown("Training calendar returned no summary")
         }
@@ -366,6 +374,20 @@ final class HealthExplorerDataLoader {
         throw APIError.unknown("Health history pagination exceeded the bounded page limit")
     }
 
+    #if compiler(>=6.2)
+    @concurrent
+    #endif
+    nonisolated private static func filtered<Element: Sendable>(
+        _ records: [Element],
+        by include: @Sendable (Element) -> Bool
+    ) async throws -> [Element] {
+        try Task.checkCancellation()
+        return try records.filter { record in
+            try Task.checkCancellation()
+            return include(record)
+        }
+    }
+
     private func cachedValue<Value>(
         key: HealthExplorerCacheKey
     ) -> Value? {
@@ -376,6 +398,7 @@ final class HealthExplorerDataLoader {
         _ value: Value,
         key: HealthExplorerCacheKey
     ) {
+        guard !Task.isCancelled else { return }
         cache[key] = HealthExplorerCacheBox(value: value)
     }
 

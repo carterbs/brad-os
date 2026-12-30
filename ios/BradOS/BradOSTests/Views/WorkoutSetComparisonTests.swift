@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Testing
 import UIKit
@@ -98,6 +99,105 @@ struct WorkoutSetComparisonTests {
         #expect(state.session == nil)
         state.receive(currentWorkout, for: "bench", excluding: "current-workout")
         #expect(state.session == nil)
+    }
+
+    @MainActor
+    @Test("one batch publishes all distinct lifts together with explicit no-history results")
+    func batchPublishesOnce() async {
+        let request = WorkoutHistoryRequest(workoutID: "active", exerciseIDs: ["row", "bench", "row"])
+        let client = MockAPIClient()
+        let bench = makeSession(exerciseId: "bench", workoutId: "prior")
+        client.mockPreviousExerciseSessions = ["bench": bench]
+        let history = WorkoutHistoryReferences()
+        var updates = 0
+        let subscription = history.objectWillChange.sink { updates += 1 }
+        defer { subscription.cancel() }
+
+        await history.load(request, fetch: client.getPreviousExerciseSessions)
+
+        #expect(client.capturedPreviousExerciseSessionRequests.count == 1)
+        #expect(client.capturedPreviousExerciseSessionRequests.first?.ids == ["bench", "row"])
+        #expect(client.capturedPreviousExerciseSessionRequests.first?.excludingWorkoutId == "active")
+        #expect(updates == 1)
+        #expect(history.state(for: "bench", in: "active").session == bench)
+        let row = history.state(for: "row", in: "active")
+        #expect(row.session == nil && !row.isLoading && !row.isUnavailable)
+        #expect(history.state(for: "bench", in: "different").session == nil)
+    }
+
+    @MainActor
+    @Test("missing, duplicated and mismatched results fail per exercise without losing saved history")
+    func partialBatchKeepsPriorComparisons() async {
+        let request = WorkoutHistoryRequest(workoutID: "active", exerciseIDs: ["row", "bench", "curl", "press", "dip"])
+        let bench = makeSession(exerciseId: "bench", workoutId: "prior")
+        let history = WorkoutHistoryReferences()
+        await history.load(request) { _, _ in
+            [PreviousExerciseSessionResult(exerciseId: "bench", session: bench)]
+        }
+
+        await history.load(request) { _, _ in
+            #expect(history.state(for: "bench", in: "active").session == bench)
+            return [
+                PreviousExerciseSessionResult(exerciseId: "row", session: bench),
+                PreviousExerciseSessionResult(exerciseId: "curl", session: makeSession(exerciseId: "curl", workoutId: "active")),
+                PreviousExerciseSessionResult(exerciseId: "press", session: nil),
+                PreviousExerciseSessionResult(exerciseId: "press", session: nil),
+                PreviousExerciseSessionResult(exerciseId: "dip", session: nil)
+            ]
+        }
+
+        for exerciseID in ["bench", "row", "curl", "press"] {
+            #expect(history.state(for: exerciseID, in: "active").isUnavailable)
+        }
+        #expect(history.state(for: "bench", in: "active").session == bench)
+        #expect(!history.state(for: "dip", in: "active").isUnavailable)
+    }
+
+    @MainActor
+    @Test("a retry takes priority for one exercise while the rest of an older batch still loads")
+    func retrySupersedesOneExercise() async {
+        let request = WorkoutHistoryRequest(workoutID: "active", exerciseIDs: ["row", "bench"])
+        let bench = makeSession(exerciseId: "bench", workoutId: "prior")
+        let history = WorkoutHistoryReferences()
+        await history.load(request) { _, _ in
+            await history.retry(exerciseID: "bench", workoutID: "active") { exerciseID, workoutID in
+                #expect(exerciseID == "bench")
+                #expect(workoutID == "active")
+                return bench
+            }
+            return [
+                PreviousExerciseSessionResult(exerciseId: "bench", session: nil),
+                PreviousExerciseSessionResult(exerciseId: "row", session: nil)
+            ]
+        }
+        #expect(history.state(for: "bench", in: "active").session == bench)
+        #expect(!history.state(for: "row", in: "active").isLoading)
+    }
+
+    @MainActor
+    @Test("superseded or cancelled batches cannot erase fresh results, and failure retains the snapshot")
+    func staleBatchCannotReplaceLatest() async {
+        let request = WorkoutHistoryRequest(workoutID: "active", exerciseIDs: ["bench"])
+        let bench = makeSession(exerciseId: "bench", workoutId: "prior")
+        let history = WorkoutHistoryReferences()
+        await history.load(request) { _, _ in
+            await history.load(request) { _, _ in
+                [PreviousExerciseSessionResult(exerciseId: "bench", session: bench)]
+            }
+            return [PreviousExerciseSessionResult(exerciseId: "bench", session: nil)]
+        }
+        await Task { @MainActor in
+            await history.load(request) { _, _ in
+                withUnsafeCurrentTask { $0?.cancel() }
+                return [PreviousExerciseSessionResult(exerciseId: "bench", session: nil)]
+            }
+        }.value
+        #expect(history.state(for: "bench", in: "active").session == bench)
+        #expect(!history.state(for: "bench", in: "active").isUnavailable)
+
+        await history.load(request) { _, _ in throw URLError(.notConnectedToInternet) }
+        #expect(history.state(for: "bench", in: "active").session == bench)
+        #expect(history.state(for: "bench", in: "active").isUnavailable)
     }
 
     private func makeSession(exerciseId: String, workoutId: String) -> PreviousExerciseSession {
