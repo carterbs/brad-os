@@ -74,6 +74,22 @@ final class TabUXTests: XCTestCase {
         attachScreen(app, name: "Finalized meal plan after refresh")
     }
 
+    func testMissingRecipeShowsGroceryWarningAfterSuccessfulRefresh() throws {
+        let app = launch(on: "meals", arguments: ["-newerMealDraft", "-missingMealRecipe"])
+        defer { app.terminate() }
+        XCTAssertTrue(app.staticTexts["Finalized"].waitForExistence(timeout: 5))
+        app.buttons["Refresh meal plan"].tap()
+        _ = try waitForReport(on: app.buttons["Meals"]) {
+            $0.reads["/mealplans/synthetic-meal-session", default: 0] > 0
+        }
+        let warning = app.descendants(matching: .any)["meal-plan-grocery-warning"].firstMatch
+        XCTAssertTrue(warning.waitForExistence(timeout: 5))
+        XCTAssertTrue(warning.label.contains("Scrambled Eggs"))
+        XCTAssertFalse(app.descendants(matching: .any)["meal-plan-cache-status"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["Save to Grocery List"].isEnabled)
+        attachScreen(app, name: "Grocery list warning after successful refresh")
+    }
+
     func testWorkoutShowsLastLoggedSetsAfterBatchLoad() {
         let app = launch(on: "today")
         defer { app.terminate() }

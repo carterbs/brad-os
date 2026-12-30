@@ -153,6 +153,13 @@ extension MealPlanViewModel {
 
     // MARK: - Force Refresh
 
+    private static let noPlanFound = "No meal plan found"
+
+    public var refreshError: String? {
+        if case .failed = lookup { return error }
+        return error == Self.noPlanFound ? error : nil
+    }
+
     public func forceRefresh(forDisplay: Bool = false) async {
         guard !isRefreshing else { return }
         let refreshStart = CFAbsoluteTimeGetCurrent()
@@ -175,7 +182,7 @@ extension MealPlanViewModel {
             guard !Task.isCancelled, generation == loadGeneration, cacheService.isCurrentScope(token: scopeToken) else { return }
             guard let latestSession = reloaded else {
                 lookup = .checked(week: planningWeekStart, at: nowProvider())
-                error = session == nil ? nil : "No meal plan found"
+                error = session == nil ? nil : Self.noPlanFound
                 isOffline = false
                 if session == nil {
                     hasNoSavedData = true

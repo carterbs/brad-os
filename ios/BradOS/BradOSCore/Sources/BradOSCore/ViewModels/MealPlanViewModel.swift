@@ -22,6 +22,7 @@ public class MealPlanViewModel: ObservableObject {
     @Published public var lastExplanation: String?
     @Published public var changedSlots: Set<String> = []
     @Published public var shoppingList: [ShoppingListSection] = []
+    @Published public private(set) var shoppingListWarning: String?
     @Published public var isExportingToReminders = false
     @Published public var remindersExportResult: RemindersExportResult?
     @Published public var remindersError: String?
@@ -380,6 +381,7 @@ public class MealPlanViewModel: ObservableObject {
         critiqueText = ""
         changedSlots = []
         shoppingList = []
+        shoppingListWarning = nil
         isLoading = false
         isRefreshing = false
         isSending = false
@@ -417,6 +419,7 @@ public class MealPlanViewModel: ObservableObject {
         isOfflineWithoutSavedData = false
         isOffline = false
         shoppingList = []
+        shoppingListWarning = nil
         queuedActions.clear()
         savedSessionId = nil
         userDefaults.removeObject(forKey: Self.sessionIdKey)
@@ -464,23 +467,7 @@ public class MealPlanViewModel: ObservableObject {
         await recipeCache.loadIfNeeded()
         guard !Task.isCancelled else { return }
 
-        // Check which meals have recipes and which don't
-        var missingRecipeMeals: [String] = []
-        for entry in plan {
-            guard let mealId = entry.mealId else { continue }
-            let hasRecipe = recipeCache.recipe(forMealId: mealId) != nil
-            let symbol = hasRecipe ? "+" : "MISSING"
-            shoppingLog.info("[meal→recipe] \(symbol, privacy: .public) \(entry.slotKey, privacy: .public): \(entry.mealName ?? "?", privacy: .public) (id=\(mealId, privacy: .public))")
-            if !hasRecipe {
-                missingRecipeMeals.append(entry.mealName ?? mealId)
-            }
-        }
-
-        if !missingRecipeMeals.isEmpty {
-            let names = missingRecipeMeals.joined(separator: ", ")
-            self.error = "Shopping list incomplete — \(missingRecipeMeals.count) meals missing recipes: \(names)"
-            shoppingLog.error("[updateShoppingList] \(missingRecipeMeals.count) meals have no recipe: \(names, privacy: .public)")
-        }
+        shoppingListWarning = groceryWarning(for: plan)
 
         shoppingList = ShoppingListBuilder.build(fromMealIds: mealIds, using: recipeCache)
 
@@ -496,11 +483,36 @@ public class MealPlanViewModel: ObservableObject {
         }
     }
 
+    private func groceryWarning(for plan: [MealPlanEntry]) -> String? {
+        guard plan.contains(where: { $0.mealId != nil }) else { return nil }
+        guard recipeCache.isLoaded else {
+            return "Couldn’t load recipes or ingredients. Refresh the meal plan to try again."
+        }
+        var seen = Set<String>()
+        let missing = plan.compactMap { entry -> String? in
+            guard let id = entry.mealId, seen.insert(id).inserted,
+                  recipeCache.recipe(forMealId: id) == nil else { return nil }
+            return entry.mealName.map { "“\($0)”" } ?? "an unnamed meal"
+        }
+        guard let first = missing.first else { return nil }
+        if missing.count == 1 {
+            return "No recipe for \(first). Add its ingredients separately."
+        }
+        return "Missing recipes for \(missing.formatted(.list(type: .and))). Add their ingredients separately."
+    }
+
+    public var canExportShoppingList: Bool {
+        shoppingListWarning == nil || !shoppingList.isEmpty
+    }
+
     public func exportToReminders() async {
         isExportingToReminders = true
+        defer { isExportingToReminders = false }
         remindersError = nil
         remindersExportResult = nil
         await prepareShoppingList()
+        // Export replaces existing reminders. Never replace them with an empty list after a recipe failure.
+        guard canExportShoppingList else { return }
 
         let itemCount = shoppingList.reduce(0) { $0 + $1.items.count }
         shoppingLog.info("[exportToReminders] starting — \(self.shoppingList.count) sections, \(itemCount) items")
@@ -532,8 +544,6 @@ public class MealPlanViewModel: ObservableObject {
             shoppingLog.error("[exportToReminders] unexpected error: \(error)")
             remindersError = "Export failed: \(error.localizedDescription)"
         }
-
-        isExportingToReminders = false
     }
 }
 
