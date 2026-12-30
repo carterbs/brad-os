@@ -193,7 +193,7 @@ targets:
         WKRunsIndependentlyOfCompanionApp: false
         WKBackgroundModes:
           - workout-processing
-        NSHealthShareUsageDescription: Brad OS reads your heart rate during workouts to display real-time metrics.
+        NSHealthShareUsageDescription: Brad OS reads your heart rate during workouts and your daily step count to show workout metrics and your Watch complication.
         NSHealthUpdateUsageDescription: Brad OS records workout sessions and calories burned to Apple Health.
         CFBundleURLTypes:
           - CFBundleURLName: com.bradcarter.brad-os.watchkitapp
@@ -211,6 +211,8 @@ targets:
       - path: BradOSWatch/WatchComplicationContent.swift
       - path: BradOSWatch/WatchComplicationContentMapper.swift
       - path: BradOSWatch/BradOSWatchComplicationSource.swift
+      - path: BradOSWatch/WatchStepsComplicationContent.swift
+      - path: BradOSWatch/WatchStepsHealthKitReader.swift
       - path: BradOSCore/Sources/BradOSCore/Services/WatchPresentation
     buildToolPlugins:
       - plugin: SwiftLintBuildToolPlugin
@@ -230,9 +232,10 @@ targets:
     info:
       path: BradOSWatchWidget/Info.plist
       properties:
-        CFBundleDisplayName: Brad OS Next & Resume
+        CFBundleDisplayName: Brad OS Steps & Training
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSHealthShareUsageDescription: Brad OS reads your daily step count to show your steps and daily pace on the Watch face.
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
 

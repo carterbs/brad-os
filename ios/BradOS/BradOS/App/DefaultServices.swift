@@ -30,7 +30,10 @@ enum ViewModelFactory {
             apiClient: APIClient.shared,
             cacheService: MealPlanCacheProvider.current,
             userDefaults: SyntheticQAConfiguration.isEnabled ? syntheticUserDefaults : UserDefaults.standard,
-            vacationCacheService: VacationCacheService.shared
+            vacationCacheService: VacationCacheService.shared,
+            recoveryLoader: {
+                try await DefaultAPIClient.concrete.getLatestRecovery()?.toRecoveryData()
+            }
         )
     }
 

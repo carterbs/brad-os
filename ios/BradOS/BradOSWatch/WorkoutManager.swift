@@ -167,7 +167,8 @@ class WorkoutManager: NSObject, ObservableObject {
     private func requestHealthKitAuthorization() {
         let typesToRead: Set<HKObjectType> = [
             HKQuantityType(.heartRate),
-            HKQuantityType(.activeEnergyBurned)
+            HKQuantityType(.activeEnergyBurned),
+            HKQuantityType(.stepCount)
         ]
 
         let typesToWrite: Set<HKSampleType> = [
@@ -175,7 +176,7 @@ class WorkoutManager: NSObject, ObservableObject {
             HKQuantityType.workoutType()
         ]
 
-        healthStore.requestAuthorization(toShare: typesToWrite, read: typesToRead) { success, error in
+        healthStore.requestAuthorization(toShare: typesToWrite, read: typesToRead) { [weak self] success, error in
             if let error = error {
                 #if DEBUG
                 print("[WorkoutManager] HealthKit authorization failed: \(error)")
@@ -184,6 +185,11 @@ class WorkoutManager: NSObject, ObservableObject {
                 #if DEBUG
                 print("[WorkoutManager] HealthKit authorized: \(success)")
                 #endif
+                if success {
+                    Task { @MainActor in
+                        self?.timelineReloader.reloadNextResumeTimeline()
+                    }
+                }
             }
         }
     }

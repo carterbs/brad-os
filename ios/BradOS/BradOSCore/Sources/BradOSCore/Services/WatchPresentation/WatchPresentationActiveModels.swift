@@ -232,6 +232,7 @@ public struct WatchPresentationSnapshot: Codable, Equatable, Sendable {
     public let elapsed: WatchElapsedSnapshot?
     public let rest: WatchRestSnapshot
     public let localAuthority: WatchLocalWorkoutAuthority?
+    public let dailyGlance: WatchDailyGlanceSnapshot?
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion
@@ -242,6 +243,7 @@ public struct WatchPresentationSnapshot: Codable, Equatable, Sendable {
         case elapsed
         case rest
         case localAuthority
+        case dailyGlance
     }
 
     public init(
@@ -252,7 +254,8 @@ public struct WatchPresentationSnapshot: Codable, Equatable, Sendable {
         active: WatchActiveSnapshot? = nil,
         elapsed: WatchElapsedSnapshot? = nil,
         rest: WatchRestSnapshot = .empty,
-        localAuthority: WatchLocalWorkoutAuthority? = nil
+        localAuthority: WatchLocalWorkoutAuthority? = nil,
+        dailyGlance: WatchDailyGlanceSnapshot? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.scopeToken = scopeToken
@@ -262,6 +265,7 @@ public struct WatchPresentationSnapshot: Codable, Equatable, Sendable {
         self.elapsed = elapsed
         self.rest = rest
         self.localAuthority = localAuthority
+        self.dailyGlance = dailyGlance
     }
 
     public init(from decoder: Decoder) throws {
@@ -293,6 +297,11 @@ public struct WatchPresentationSnapshot: Codable, Equatable, Sendable {
             WatchLocalWorkoutAuthority.self,
             forKey: .localAuthority
         )
+        // Optional daily metrics must never invalidate a resumable workout.
+        self.dailyGlance = try? values.decodeIfPresent(
+            WatchDailyGlanceSnapshot.self,
+            forKey: .dailyGlance
+        )
     }
 
     public func withGeneratedAt(_ date: Date) -> WatchPresentationSnapshot {
@@ -304,7 +313,8 @@ public struct WatchPresentationSnapshot: Codable, Equatable, Sendable {
             active: active,
             elapsed: elapsed,
             rest: rest,
-            localAuthority: localAuthority
+            localAuthority: localAuthority,
+            dailyGlance: dailyGlance
         )
     }
 
@@ -317,7 +327,8 @@ public struct WatchPresentationSnapshot: Codable, Equatable, Sendable {
             active: active,
             elapsed: elapsed,
             rest: rest,
-            localAuthority: authority
+            localAuthority: authority,
+            dailyGlance: dailyGlance
         )
     }
 
@@ -328,5 +339,6 @@ public struct WatchPresentationSnapshot: Codable, Equatable, Sendable {
             && elapsed == other.elapsed
             && rest == other.rest
             && localAuthority == other.localAuthority
+            && dailyGlance == other.dailyGlance
     }
 }

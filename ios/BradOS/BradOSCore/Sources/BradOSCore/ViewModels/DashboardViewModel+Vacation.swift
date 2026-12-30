@@ -194,6 +194,7 @@ extension DashboardViewModel {
         isShowingCachedVacationSnapshot = false
         isVacationSnapshotStale = false
         terminalWorkoutStatuses = [:]
+        latestRecovery = nil
         scheduledWorkouts = []
         intervalsPlan = nil
         scheduleWindowStart = nil
