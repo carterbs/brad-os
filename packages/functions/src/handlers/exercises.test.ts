@@ -480,6 +480,44 @@ describe('Exercises Handler', () => {
     });
   });
 
+  describe('POST /exercises/previous-sessions', () => {
+    it('reads the batch once and returns ordered comparisons including absent history', async () => {
+      const session = {
+        exercise_id: 'row', workout_id: 'prior', scheduled_date: '2024-07-01', completed_at: null,
+        sets: [{ set_number: 1, status: 'completed', actual_weight: 0, actual_reps: 10 }],
+      };
+      mockWorkoutSetRepo.findPreviousLoggedSessionsByExerciseIds.mockResolvedValue(
+        new Map([['row', session], ['press', null]])
+      );
+      const response = await request(exercisesApp).post('/previous-sessions').send({
+        exercise_ids: ['row', 'press'], exclude_workout_id: 'current',
+      });
+
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({
+        success: true,
+        data: [{ exercise_id: 'row', session }, { exercise_id: 'press', session: null }],
+      });
+      expect(mockWorkoutSetRepo.findPreviousLoggedSessionsByExerciseIds).toHaveBeenCalledTimes(1);
+      expect(mockWorkoutSetRepo.findPreviousLoggedSessionsByExerciseIds)
+        .toHaveBeenCalledWith(['row', 'press'], 'current');
+    });
+
+    it.each([
+      { exercise_ids: ['row'] },
+      { exercise_ids: ['row'], exclude_workout_id: ' ' },
+      { exercise_ids: [], exclude_workout_id: 'current' },
+      { exercise_ids: ['bad/id'], exclude_workout_id: 'current' },
+      { exercise_ids: ['ü'.repeat(751)], exclude_workout_id: 'current' },
+      { exercise_ids: Array.from({ length: 101 }, (_, i) => String(i)), exclude_workout_id: 'current' },
+    ])('rejects invalid requests before querying history (case %#)', async (body) => {
+      mockWorkoutSetRepo.findPreviousLoggedSessionsByExerciseIds.mockClear();
+      const response = await request(exercisesApp).post('/previous-sessions').send(body);
+      expect(response.status).toBe(400);
+      expect(mockWorkoutSetRepo.findPreviousLoggedSessionsByExerciseIds).not.toHaveBeenCalled();
+    });
+  });
+
   describe('GET /exercises/:id/previous-session', () => {
     it('returns the latest logged session while excluding the current workout', async () => {
       const exercise = createExercise({ id: 'exercise-123' });

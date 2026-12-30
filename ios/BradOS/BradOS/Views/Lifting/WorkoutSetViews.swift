@@ -16,7 +16,6 @@ enum EditedField {
 /// Card displaying an exercise with its sets
 struct ExerciseCard: View {
     let exercise: WorkoutExercise
-    let lastSet: HistorySet?
     let currentWorkoutID: String
     let previousSessionState: PreviousSessionReferenceState
     let equipmentSetup: EquipmentSetupPresentation?

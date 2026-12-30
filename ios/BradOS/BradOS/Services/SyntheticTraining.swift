@@ -2,6 +2,36 @@ import Foundation
 import BradOSCore
 
 extension SyntheticFixtureStore {
+    static func previousExerciseSessions(for request: URLRequest) throws -> [PreviousExerciseSessionResult] {
+        guard let data = Self.requestBody(for: request),
+              let body = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let ids = body["exercise_ids"] as? [String],
+              let excluded = body["exclude_workout_id"] as? String else {
+            throw URLError(.cannotDecodeContentData)
+        }
+        return ids.map { id in
+            let previous = Self.previousExerciseSession(exerciseId: id)
+            return PreviousExerciseSessionResult(exerciseId: id, session: previous.workoutId == excluded ? nil : previous)
+        }
+    }
+
+    static func previousExerciseSession(exerciseId: String) -> PreviousExerciseSession {
+        let now = Date()
+        let previousDate = Calendar.current.date(byAdding: .day, value: -1, to: now) ?? now
+        return PreviousExerciseSession(
+            exerciseId: exerciseId,
+            workoutId: "synthetic-previous-workout",
+            completedAt: nil,
+            startedAt: previousDate,
+            scheduledDate: Calendar.current.startOfDay(for: previousDate),
+            sets: [
+                PreviousExerciseSet(setNumber: 1, status: .completed, actualWeight: 130.5, actualReps: 10),
+                PreviousExerciseSet(setNumber: 2, status: .skipped, actualWeight: nil, actualReps: nil),
+                PreviousExerciseSet(setNumber: 3, status: .completed, actualWeight: 132.5, actualReps: 8),
+            ]
+        )
+    }
+
     static func trainingResponse(_ path: String) -> (any Encodable)? {
         switch path {
         case "/workouts/schedule": return [Workout]()

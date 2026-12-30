@@ -74,6 +74,22 @@ final class TabUXTests: XCTestCase {
         attachScreen(app, name: "Finalized meal plan after refresh")
     }
 
+    func testWorkoutShowsLastLoggedSetsAfterBatchLoad() {
+        let app = launch(on: "today")
+        defer { app.terminate() }
+        let workout = app.buttons["today.nextWorkout.synthetic-workout-1"]
+        XCTAssertTrue(workout.waitForExistence(timeout: 5))
+        workout.tap()
+        let bench = app.buttons["previous-session-disclosure-synthetic-bench"]
+        let ready = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label CONTAINS '132.5'"), object: bench
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 8), .completed)
+        bench.tap()
+        XCTAssertTrue(app.staticTexts["previous-session-date"].waitForExistence(timeout: 5))
+        attachScreen(app, name: "Workout comparison loaded")
+    }
+
     func testHealthAndMealsSwitches() throws {
         let app = launch(on: "today")
         defer { app.terminate() }

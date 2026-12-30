@@ -791,12 +791,13 @@ describe('WorkoutSetRepository', () => {
     });
   });
 
-  describe('findPreviousLoggedSessionByExerciseId', () => {
+  describe('previous logged exercise sessions', () => {
     const makeSet = (
       id: string,
       workoutId: string,
       setNumber: number,
       overrides: Partial<{
+        exercise_id: string;
         status: 'pending' | 'completed' | 'skipped';
         actual_weight: number | null;
         actual_reps: number | null;
@@ -805,7 +806,7 @@ describe('WorkoutSetRepository', () => {
       id,
       data: {
         workout_id: workoutId,
-        exercise_id: 'ex-1',
+        exercise_id: overrides.exercise_id ?? 'ex-1',
         set_number: setNumber,
         target_reps: 10,
         target_weight: 135,
@@ -820,6 +821,72 @@ describe('WorkoutSetRepository', () => {
         createMockQuery(createMockQuerySnapshot(sets))
       );
     };
+
+    it('reads one set query and one parent batch, qualifying each lift independently', async () => {
+      const repository = new WorkoutSetRepository(mockDb as Firestore);
+      const logged = { status: 'completed', actual_weight: 0, actual_reps: 4 } as const;
+      const query = createMockQuery(createMockQuerySnapshot([
+        makeSet('a', 'current', 1, logged),
+        makeSet('b', 'recent', 2, { status: 'skipped' }),
+        makeSet('c', 'recent', 1, logged),
+        makeSet('d', 'recent', 1, { exercise_id: 'ex-2', status: 'skipped' }),
+        makeSet('e', 'old', 1, logged),
+        makeSet('f', 'old', 1, { ...logged, exercise_id: 'ex-2', actual_weight: 42.5 }),
+        makeSet('g', 'old', 1, { exercise_id: 'ex-3', status: 'pending' }),
+      ]));
+      (mockCollection.where as ReturnType<typeof vi.fn>).mockReturnValue(query);
+      mockWorkouts({
+        recent: { scheduled_date: '2024-02-02', started_at: '2024-02-03T09:00:00Z' },
+        old: { scheduled_date: '2024-02-01', completed_at: '2024-02-01T09:00:00Z' },
+      });
+
+      const sessions = await repository.findPreviousLoggedSessionsByExerciseIds(
+        ['ex-2', 'ex-1', 'ex-3', 'ex-1', 'new'], 'current'
+      );
+
+      expect(mockCollection.where).toHaveBeenCalledWith('exercise_id', 'in', ['ex-2', 'ex-1', 'ex-3', 'new']);
+      expect(query.get).toHaveBeenCalledTimes(1);
+      expect(mockDb.getAll).toHaveBeenCalledTimes(1);
+      expect(mockDb.getAll).toHaveBeenCalledWith(
+        { id: 'recent' }, { id: 'old' }, { fieldMask: ['scheduled_date', 'completed_at', 'started_at'] }
+      );
+      expect([...sessions.keys()]).toEqual(['ex-2', 'ex-1', 'ex-3', 'new']);
+      expect(sessions.get('ex-2')).toMatchObject({
+        exercise_id: 'ex-2', workout_id: 'old',
+        sets: [{ set_number: 1, status: 'completed', actual_weight: 42.5, actual_reps: 4 }],
+      });
+      expect(sessions.get('ex-1')).toMatchObject({
+        exercise_id: 'ex-1', workout_id: 'recent', completed_at: null, started_at: '2024-02-03T09:00:00Z',
+        sets: [
+          { set_number: 1, status: 'completed', actual_weight: 0, actual_reps: 4 },
+          { set_number: 2, status: 'skipped', actual_weight: null, actual_reps: null },
+        ],
+      });
+      expect(sessions.get('ex-3')).toBeNull();
+      expect(sessions.get('new')).toBeNull();
+    });
+
+    it('splits large batches by the Firestore limit and shares parent reads across chunks', async () => {
+      const repository = new WorkoutSetRepository(mockDb as Firestore);
+      const ids = Array.from({ length: 100 }, (_, i) => `ex-${i}`);
+      (mockCollection.where as ReturnType<typeof vi.fn>).mockImplementation(
+        (_field: string, _operator: string, chunk: string[]) => createMockQuery(createMockQuerySnapshot(
+          chunk.map((exerciseId) => makeSet(exerciseId, 'prior', 1, {
+            exercise_id: exerciseId, status: 'completed', actual_weight: 5, actual_reps: 6,
+          }))
+        ))
+      );
+      mockWorkouts({ prior: { scheduled_date: '2024-04-01' } });
+
+      const sessions = await repository.findPreviousLoggedSessionsByExerciseIds(ids, 'current');
+
+      expect(mockCollection.where).toHaveBeenCalledTimes(4);
+      expect(mockCollection.where).toHaveBeenNthCalledWith(1, 'exercise_id', 'in', ids.slice(0, 30));
+      expect(mockCollection.where).toHaveBeenNthCalledWith(4, 'exercise_id', 'in', ids.slice(90));
+      expect(mockDb.getAll).toHaveBeenCalledTimes(1);
+      expect(mockWorkoutsCollection.doc).toHaveBeenCalledTimes(1);
+      expect([...sessions.values()].map((session) => session?.exercise_id)).toEqual(ids);
+    });
 
     it('chooses the newest qualifying logged session and returns its complete ordered working sets', async () => {
       const repository = new WorkoutSetRepository(mockDb as Firestore);

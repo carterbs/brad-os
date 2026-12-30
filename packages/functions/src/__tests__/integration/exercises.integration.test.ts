@@ -7,7 +7,8 @@
 
 import { describe, it, expect, beforeAll } from 'vitest';
 import { getFirestoreDb } from '../../firebase.js';
-import { type ApiResponse } from '../utils/index.js';
+import type { PreviousExerciseSession } from '../../shared.js';
+import { type ApiResponse, createExercise, createWorkout, createWorkoutSet } from '../utils/index.js';
 import { HEALTH_URL, integrationApiUrl } from './api-config.js';
 
 const EXERCISES_URL = integrationApiUrl('exercises');
@@ -258,6 +259,64 @@ describe('Exercises API (Integration)', () => {
       await Promise.all(Object.values(setIds).map((id) => workoutSets.doc(id).delete()));
       await Promise.all(Object.values(workoutIds).map((id) => workouts.doc(id).delete()));
       await fetch(`${EXERCISES_URL}/${exerciseId}`, { method: 'DELETE' });
+    }
+  });
+
+  it('batches previous sessions in request order and excludes the current workout for every lift', async () => {
+    const db = getFirestoreDb();
+    const press = createExercise();
+    const row = createExercise({ name: 'Row' });
+    const firstTime = createExercise({ name: 'First time' });
+    const previous = createWorkout({ scheduled_date: '2026-12-01', status: 'in_progress' });
+    const current = createWorkout({ scheduled_date: '2026-12-10', status: 'in_progress' });
+    const logged = { status: 'completed', actual_reps: 8 } as const;
+    const sets = [
+      createWorkoutSet({ ...logged, workout_id: previous.id, exercise_id: press.id, actual_weight: 0 }),
+      createWorkoutSet({ ...logged, workout_id: previous.id, exercise_id: row.id, actual_weight: 75 }),
+      createWorkoutSet({ ...logged, workout_id: current.id, exercise_id: press.id, actual_weight: 100 }),
+      createWorkoutSet({ ...logged, workout_id: current.id, exercise_id: firstTime.id, actual_weight: 50 }),
+    ];
+    const seed = db.batch();
+    const cleanup = db.batch();
+    for (const [collection, records] of [
+      ['dev_exercises', [press, row, firstTime]],
+      ['dev_workouts', [previous, current]],
+      ['dev_workout_sets', sets],
+    ] as const) {
+      for (const { id, ...data } of records) {
+        const ref = db.collection(collection).doc(id);
+        seed.set(ref, data);
+        cleanup.delete(ref);
+      }
+    }
+    await seed.commit();
+    try {
+      const singles = await Promise.all([row, firstTime, press].map(async ({ id }) => {
+        const response = await fetch(
+          `${EXERCISES_URL}/${id}/previous-session?exclude_workout_id=${current.id}`
+        );
+        expect(response.status).toBe(200);
+        const result = (await response.json()) as ApiResponse<PreviousExerciseSession | null>;
+        return { exercise_id: id, session: result.data };
+      }));
+      expect(singles).toMatchObject([
+        { session: { workout_id: previous.id, sets: [{ actual_weight: 75 }] } },
+        { session: null },
+        { session: { workout_id: previous.id, sets: [{ actual_weight: 0 }] } },
+      ]);
+
+      const response = await fetch(`${EXERCISES_URL}/previous-sessions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          exercise_ids: [row.id, firstTime.id, row.id, press.id],
+          exclude_workout_id: current.id,
+        }),
+      });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ success: true, data: singles });
+    } finally {
+      await cleanup.commit();
     }
   });
 

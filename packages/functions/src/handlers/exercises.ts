@@ -2,6 +2,7 @@ import { type Request, type Response, type NextFunction } from 'express';
 import {
   clearEquipmentSetupQuerySchema,
   createExerciseSchema,
+  previousExerciseSessionsSchema,
   updateEquipmentSetupSchema,
   updateExerciseSchema,
   type UpdateEquipmentSetupDTO,
@@ -66,6 +67,15 @@ export const exercisesApp = createResourceRouter({
         res.json({ success: true, data: exercise });
       })
     );
+
+    app.post('/previous-sessions', asyncHandler(async (req: Request, res: Response) => {
+      const input = previousExerciseSessionsSchema.parse(req.body);
+      const sessions = await getWorkoutSetRepo().findPreviousLoggedSessionsByExerciseIds(
+        input.exercise_ids, input.exclude_workout_id
+      );
+      const data = Array.from(sessions, ([exercise_id, session]) => ({ exercise_id, session }));
+      res.json({ success: true, data });
+    }));
 
     app.get('/:id/previous-session', asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
       const id = req.params['id'] ?? '';

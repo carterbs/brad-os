@@ -1,5 +1,34 @@
 import Foundation
 
+/// A returned row with a null session means the exercise has no logged sets.
+/// An omitted row indicates that the comparison could not be read.
+public struct PreviousExerciseSessionResult: Codable, Equatable, Sendable {
+    public let exerciseId: String
+    public let session: PreviousExerciseSession?
+
+    enum CodingKeys: String, CodingKey {
+        case exerciseId = "exercise_id"
+        case session
+    }
+
+    public init(exerciseId: String, session: PreviousExerciseSession?) {
+        self.exerciseId = exerciseId
+        self.session = session
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        exerciseId = try container.decode(String.self, forKey: .exerciseId)
+        session = try container.decode(PreviousExerciseSession?.self, forKey: .session)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(exerciseId, forKey: .exerciseId)
+        try container.encode(session, forKey: .session)
+    }
+}
+
 /// The latest workout session with at least one logged working set for one exercise.
 public struct PreviousExerciseSession: Codable, Equatable, Identifiable, Sendable {
     public var id: String { workoutId }

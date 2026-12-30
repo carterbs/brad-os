@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 import BradOSCore
 @testable import Brad_OS
@@ -58,6 +59,20 @@ struct SyntheticFixtureURLProtocolTests {
         #expect(session.set(forNumber: 1)?.comparisonText == "130.5 × 10")
         #expect(session.set(forNumber: 2)?.comparisonText == "Skipped")
         #expect(session.set(forNumber: 3)?.comparisonText == "132.5 × 8")
+    }
+
+    @Test("one workout comparison request returns all distinct exercises and excludes the current workout")
+    func previousSessionsBatchFixture() async throws {
+        SyntheticFixtureStore.shared.reset()
+        let client = makeClient()
+        let ids = ["synthetic-bench", "synthetic-row", "synthetic-bench"]
+        let results = try await client.getPreviousExerciseSessions(ids: ids, excludingWorkoutId: "current")
+        #expect(results.map(\.exerciseId) == ["synthetic-bench", "synthetic-row"])
+        #expect(results.compactMap(\.session).map(\.exerciseId) == ["synthetic-bench", "synthetic-row"])
+        #expect(results.first?.session?.latestRecordedSet?.actualWeight == 132.5)
+        let empty = try await client.getPreviousExerciseSessions(ids: ids, excludingWorkoutId: "synthetic-previous-workout")
+        #expect(empty.count == 2)
+        #expect(empty.allSatisfy { $0.session == nil })
     }
 
     @Test("previous-session refresh failure stays a failed API read")
@@ -383,5 +398,76 @@ struct SyntheticFixtureURLProtocolTests {
             $0.exerciseId == "synthetic-bench"
         }))
         return exercise.sets
+    }
+}
+
+@Suite("Workout comparison transport", .serialized)
+struct WorkoutComparisonTransportTests {
+    private func makeClient(
+        handler: @escaping (URLRequest) throws -> (Int, Data)
+    ) throws -> APIClient {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MockURLProtocol.self]
+        MockURLProtocol.setHandler(forPathPrefix: "/comparisons/exercises/") { request in
+            let (status, data) = try handler(request)
+            let url = try #require(request.url)
+            let response = try #require(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil))
+            return (response, data)
+        }
+        let url = try #require(URL(string: "http://test.local/comparisons"))
+        return APIClient(configuration: .init(baseURL: url), session: URLSession(configuration: configuration))
+    }
+
+    @Test("one POST per 100 distinct exercise IDs, with explicit null for an exercise without history")
+    func batchesDeduplicatedIDs() async throws {
+        let requests = OSAllocatedUnfairLock(initialState: [[String]]())
+        let client = try makeClient { request in
+            #expect(request.httpMethod == "POST")
+            #expect(request.url?.path == "/comparisons/exercises/previous-sessions")
+            let body = try #require(SyntheticFixtureStore.requestBody(for: request))
+            let object = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            #expect(object["exclude_workout_id"] as? String == "current")
+            let ids = try #require(object["exercise_ids"] as? [String])
+            requests.withLock { $0.append(ids) }
+            let rows: [[String: Any]] = ids.map { ["exercise_id": $0, "session": NSNull()] }
+            return (200, try JSONSerialization.data(withJSONObject: ["success": true, "data": rows]))
+        }
+        let ids = (0...100).map { "exercise-\($0)" }
+        let empty = try await client.getPreviousExerciseSessions(ids: [], excludingWorkoutId: "current")
+        #expect(empty.isEmpty)
+        let rows = try await client.getPreviousExerciseSessions(ids: ids + ids, excludingWorkoutId: "current")
+        #expect(requests.withLock { $0.map(\.count) } == [100, 1])
+        #expect(rows.map(\.exerciseId) == ids)
+        #expect(rows.allSatisfy { $0.session == nil })
+    }
+
+    @Test("an old server receives only previous-session reads and one failed exercise leaves other results intact")
+    func legacyServer() async throws {
+        let requests = OSAllocatedUnfairLock(initialState: [String]())
+        let client = try makeClient { request in
+            let url = try #require(request.url)
+            requests.withLock { $0.append(url.path) }
+            if request.httpMethod == "POST" { return (404, Data()) }
+            #expect(request.httpMethod == "GET")
+            #expect(url.path.hasSuffix("/previous-session"))
+            #expect(url.query == "exclude_workout_id=current")
+            if url.path.contains("/broken/") { return (503, Data()) }
+            return (200, Data(#"{"success":true,"data":null}"#.utf8))
+        }
+        let ids = ["a", "b", "broken", "c", "d", "e"]
+        let rows = try await client.getPreviousExerciseSessions(ids: ids + ids, excludingWorkoutId: "current")
+        #expect(rows.map(\.exerciseId) == ["a", "b", "c", "d", "e"])
+        #expect(requests.withLock { $0.count } == 7)
+    }
+
+    @Test("a failed batch does not fan out on a server error")
+    func serverError() async throws {
+        let client = try makeClient { request in
+            #expect(request.httpMethod == "POST")
+            return (503, Data())
+        }
+        await #expect(throws: APIError.self) {
+            _ = try await client.getPreviousExerciseSessions(ids: ["a", "b"], excludingWorkoutId: "current")
+        }
     }
 }

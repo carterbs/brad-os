@@ -846,6 +846,9 @@ private final class ControllableWorkoutAPIClient: APIClientProtocol, @unchecked 
     func updateExercise(id: String, name: String?, weightIncrement: Double?) async throws -> Exercise { throw Self.unsupported() }
     func deleteExercise(id: String) async throws { throw Self.unsupported() }
     func getExerciseHistory(id: String) async throws -> ExerciseHistory { throw Self.unsupported() }
+    func getPreviousExerciseSessions(ids: [String], excludingWorkoutId: String) async throws -> [PreviousExerciseSessionResult] {
+        throw Self.unsupported()
+    }
     func getPreviousExerciseSession(id: String, excludingWorkoutId: String) async throws -> PreviousExerciseSession? { throw Self.unsupported() }
     func getPlans() async throws -> [Plan] { throw Self.unsupported() }
     func getPlan(id: String) async throws -> Plan { throw Self.unsupported() }

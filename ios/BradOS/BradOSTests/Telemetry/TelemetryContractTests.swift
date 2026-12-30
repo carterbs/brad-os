@@ -6,6 +6,8 @@ import Testing
 struct TelemetryContractTests {
     @Test("HTTP route normalization mirrors the API allowlist")
     func routeNormalization() {
+        let comparisons = "/api/dev/exercises/previous-sessions"
+        #expect(TelemetryRoute.normalizeHTTPRoute(rawPath: comparisons) == comparisons)
         #expect(TelemetryRoute.normalizeHTTPRoute(rawPath: "/api/dev/exercises/123?token=secret") == "/api/dev/exercises/{id}")
         #expect(TelemetryRoute.normalizeHTTPRoute(rawPath: "/api/dev/health-sync/hrv?days=30") == "/api/dev/health-sync/hrv")
         #expect(TelemetryRoute.normalizeHTTPRoute(rawPath: "/api/dev/workouts/abc/sets/def#frag") == "/api/dev/workouts/{id}/sets/{id}")

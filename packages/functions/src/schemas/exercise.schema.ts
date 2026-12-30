@@ -126,6 +126,16 @@ export const clearEquipmentSetupQuerySchema = z.object({
   expected_revision: z.coerce.number().int().nonnegative(),
 }).strict();
 
+const historyDocumentId = z.string().refine(
+  (id) => id.trim().length > 0 && !id.includes('/') && Buffer.byteLength(id) <= 1500,
+  'Expected a nonblank document ID of at most 1500 bytes'
+);
+
+export const previousExerciseSessionsSchema = z.object({
+  exercise_ids: z.array(historyDocumentId).min(1).max(100),
+  exclude_workout_id: historyDocumentId,
+}).strict();
+
 export const createExerciseSchema = z.object({
   name: z.string().min(1).max(100),
   weight_increment: z.number().positive().default(5.0),

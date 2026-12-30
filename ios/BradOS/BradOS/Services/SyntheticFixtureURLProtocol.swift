@@ -110,7 +110,7 @@ final class SyntheticFixtureStore: @unchecked Sendable {
             return try healthResponse(method: method, path: path, request: request)
         }
         if path.hasPrefix("/cycling/") { return try cyclingResponse(method: method, path: path) }
-        return try auxiliaryResponse(method: method, path: path)
+        return try auxiliaryResponse(method: method, path: path, request: request)
     }
 
     private func workoutResponse(method: String, path: String, request: URLRequest) throws -> any Encodable {
@@ -176,7 +176,7 @@ final class SyntheticFixtureStore: @unchecked Sendable {
         }
     }
 
-    private func auxiliaryResponse(method: String, path: String) throws -> any Encodable {
+    private func auxiliaryResponse(method: String, path: String, request: URLRequest) throws -> any Encodable {
         switch (method, path) {
         case ("GET", "/stretch-sessions/latest"), ("GET", "/meditation-sessions/latest"):
             return Optional<String>.none
@@ -191,13 +191,21 @@ final class SyntheticFixtureStore: @unchecked Sendable {
         case ("GET", let route) where route.hasPrefix("/exercises/") && route.hasSuffix("/history"):
             return Self.exerciseHistory(path: route)
         case ("GET", let route) where route.hasPrefix("/exercises/") && route.hasSuffix("/previous-session"):
-            if previousSessionFailuresRemaining > 0 {
-                previousSessionFailuresRemaining -= 1
-                throw URLError(.timedOut)
-            }
-            return Self.previousExerciseSession(path: route)
+            try checkPreviousSessionAvailability()
+            let id = route.split(separator: "/").dropFirst().first.map(String.init) ?? "synthetic-bench"
+            return Self.previousExerciseSession(exerciseId: id)
+        case ("POST", "/exercises/previous-sessions"):
+            try checkPreviousSessionAvailability()
+            return try Self.previousExerciseSessions(for: request)
         default:
             throw URLError(.unsupportedURL)
+        }
+    }
+
+    private func checkPreviousSessionAvailability() throws {
+        if previousSessionFailuresRemaining > 0 {
+            previousSessionFailuresRemaining -= 1
+            throw URLError(.timedOut)
         }
     }
 
@@ -609,25 +617,6 @@ extension SyntheticFixtureStore {
             exerciseName: "Bench Press",
             entries: [],
             personalRecord: nil
-        )
-    }
-
-    private static func previousExerciseSession(path: String) -> PreviousExerciseSession {
-        let components = path.split(separator: "/")
-        let exerciseId = components.count > 1 ? String(components[1]) : "synthetic-bench"
-        let now = Date()
-        let previousDate = Calendar.current.date(byAdding: .day, value: -1, to: now) ?? now
-        return PreviousExerciseSession(
-            exerciseId: exerciseId,
-            workoutId: "synthetic-previous-workout",
-            completedAt: nil,
-            startedAt: previousDate,
-            scheduledDate: Calendar.current.startOfDay(for: previousDate),
-            sets: [
-                PreviousExerciseSet(setNumber: 1, status: .completed, actualWeight: 130.5, actualReps: 10),
-                PreviousExerciseSet(setNumber: 2, status: .skipped, actualWeight: nil, actualReps: nil),
-                PreviousExerciseSet(setNumber: 3, status: .completed, actualWeight: 132.5, actualReps: 8),
-            ]
         )
     }
 

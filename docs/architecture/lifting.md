@@ -105,7 +105,9 @@ usable when system Live Activities are disabled.
 
 ## Key Endpoints
 - `GET /api/exercises` — list all (default + custom)
-- `GET /api/exercises/:id/history` — exercise performance history
+- `GET /api/exercises/:id/history` — full history for the individual exercise detail screen
+- `POST /api/exercises/previous-sessions` — the workout screen sends up to 100 `exercise_ids` and an `exclude_workout_id`. Each unique ID gets a row in request order with its last logged session or an explicit null. The repository queries sets for up to 30 exercises at a time and fetches parent dates together. Each lift must have a completed set with actual weight and reps, even if the previous workout ended early.
+- `GET /api/exercises/:id/previous-session` — single-exercise retry and compatibility with older servers. The workout screen publishes comparisons together after loading them in parallel with equipment setup.
 - `POST /api/plans` — create plan with days/exercises
 - `POST /api/mesocycles` — create mesocycle from plan
 - `PUT /api/mesocycles/:id/start` — start mesocycle (generates workouts)

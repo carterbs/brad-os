@@ -27,6 +27,7 @@ public final class MockAPIClient: APIClientProtocol, @unchecked Sendable {
     public var mockMeditationStats: MeditationStats?
     public var mockExerciseHistory: ExerciseHistory?
     public var mockPreviousExerciseSessions: [String: PreviousExerciseSession] = [:]
+    public internal(set) var capturedPreviousExerciseSessionRequests: [(ids: [String], excludingWorkoutId: String)] = []
     public var calendarDataHandler: (@Sendable () async throws -> CalendarData)?
     public var mockCalendarData: CalendarData?
     public internal(set) var capturedTodayWorkoutDates: [String] = []
@@ -64,6 +65,13 @@ public final class MockAPIClient: APIClientProtocol, @unchecked Sendable {
     public var healthHistoryStatusError: APIError?
     public internal(set) var capturedHealthHistoryBatches: [HealthHistoryBatchRequest] = []
     public let mockHealthExplorer = HealthExplorerMockStore()
+
+    public var mockGuidedMeditationCategories: [GuidedMeditationCategoryResponse] = []
+    public var mockGuidedMeditationScripts: [GuidedMeditationScript] = []
+    public var mockGuidedMeditationScript: GuidedMeditationScript?
+    public var mockStretchRegions: [StretchRegionData] = []
+    /// Captured calendar API requests for testing
+    public private(set) var capturedCalendarRequests: [(year: Int, month: Int, timezoneOffset: Int?)] = []
 
     // MARK: - Initialization
 
@@ -105,7 +113,9 @@ public final class MockAPIClient: APIClientProtocol, @unchecked Sendable {
             throw mockError ?? APIError.internalError("Mock error for testing")
         }
     }
+}
 
+extension MockAPIClient {
     // MARK: - Exercises
 
     public func getExercises() async throws -> [Exercise] {
@@ -560,10 +570,6 @@ public final class MockAPIClient: APIClientProtocol, @unchecked Sendable {
 
     // MARK: - Guided Meditations
 
-    public var mockGuidedMeditationCategories: [GuidedMeditationCategoryResponse] = []
-    public var mockGuidedMeditationScripts: [GuidedMeditationScript] = []
-    public var mockGuidedMeditationScript: GuidedMeditationScript?
-
     public func getGuidedMeditationCategories() async throws -> [GuidedMeditationCategoryResponse] {
         await simulateDelay()
         try checkForError()
@@ -590,8 +596,6 @@ public final class MockAPIClient: APIClientProtocol, @unchecked Sendable {
 
     // MARK: - Stretches
 
-    public var mockStretchRegions: [StretchRegionData] = []
-
     public func getStretches() async throws -> [StretchRegionData] {
         await simulateDelay()
         try checkForError()
@@ -599,9 +603,6 @@ public final class MockAPIClient: APIClientProtocol, @unchecked Sendable {
     }
 
     // MARK: - Calendar
-
-    /// Captured calendar API requests for testing
-    public private(set) var capturedCalendarRequests: [(year: Int, month: Int, timezoneOffset: Int?)] = []
 
     public func getIntervalsPlannedRides(startDate: String, endDate: String, forceRefresh: Bool) async throws -> IntervalsPlannedRidesResponse {
         await simulateDelay()
@@ -663,19 +664,6 @@ public final class MockAPIClient: APIClientProtocol, @unchecked Sendable {
 // MARK: - Preview Helpers
 
 public extension MockAPIClient {
-    func getPreviousExerciseSession(
-        id: String,
-        excludingWorkoutId: String
-    ) async throws -> PreviousExerciseSession? {
-        await simulateDelay()
-        try checkForError()
-        guard let session = mockPreviousExerciseSessions[id],
-              session.workoutId != excludingWorkoutId else {
-            return nil
-        }
-        return session
-    }
-
     /// Create a mock client with loading state simulation
     static func withDelay(_ seconds: TimeInterval) -> MockAPIClient {
         let client = MockAPIClient()
