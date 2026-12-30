@@ -42,7 +42,10 @@ vi.mock('../services/index.js', () => ({
   getPlanModificationService: (): typeof mockPlanModificationService => mockPlanModificationService,
 }));
 
-vi.mock('../services/plan-day-definition.service.js', () => mockPlanDayDefinitionService);
+vi.mock('../services/plan-day-definition.service.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/plan-day-definition.service.js')>(),
+  ...mockPlanDayDefinitionService,
+}));
 
 // Import after mocks
 import { plansApp } from './plans.js';
@@ -183,7 +186,7 @@ describe('Plans Handler', () => {
       const existingPlan = createPlan({ id: 'plan-123' });
       const updatedPlan = createPlan({ id: 'plan-123', name: 'Updated Plan' });
       mockPlanRepo.findById.mockResolvedValue(existingPlan);
-      mockMesocycleRepo.findByPlanId.mockResolvedValue([]);
+      mockMesocycleRepo.findActive.mockResolvedValue([createMesocycle({ plan_id: 'another-plan' })]);
       mockPlanRepo.update.mockResolvedValue(updatedPlan);
 
       const response = await request(plansApp)
@@ -195,6 +198,7 @@ describe('Plans Handler', () => {
         success: true,
         data: updatedPlan,
       });
+      expect(mockPlanModificationService.syncPlanToMesocycle).not.toHaveBeenCalled();
     });
 
     it('should sync to mesocycle when plan has active mesocycle', async () => {
@@ -206,7 +210,11 @@ describe('Plans Handler', () => {
       const exercises = [createExercise()];
 
       mockPlanRepo.findById.mockResolvedValue(existingPlan);
-      mockMesocycleRepo.findByPlanId.mockResolvedValue([activeMesocycle]);
+      mockMesocycleRepo.findActive.mockResolvedValue([
+        createMesocycle({ plan_id: 'another-plan' }),
+        activeMesocycle,
+        createMesocycle({ plan_id: 'plan-123', start_date: '2020-01-01' }),
+      ]);
       mockPlanRepo.update.mockResolvedValue(updatedPlan);
       mockPlanDayRepo.findByPlanId.mockResolvedValue(planDays);
       mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue(planExercises);
@@ -218,11 +226,35 @@ describe('Plans Handler', () => {
         .send({ name: 'Updated Plan' });
 
       expect(response.status).toBe(200);
-      expect(mockPlanModificationService.syncPlanToMesocycle).toHaveBeenCalled();
+      expect(mockMesocycleRepo.findByPlanId).not.toHaveBeenCalled();
+      expect(mockPlanModificationService.syncPlanToMesocycle).toHaveBeenCalledTimes(1);
+      expect(mockPlanModificationService.syncPlanToMesocycle).toHaveBeenCalledWith(
+        activeMesocycle.id, planDays[0]?.id, planExercises,
+        new Map(exercises.map((exercise) => [exercise.id, exercise]))
+      );
+    });
+
+    it('keeps day-read errors first when independent exercise reads fail sooner', async () => {
+      const plan = createPlan({ id: 'plan-123' });
+      mockPlanRepo.findById.mockResolvedValue(plan);
+      mockMesocycleRepo.findActive.mockResolvedValue([createMesocycle({ plan_id: plan.id })]);
+      mockPlanRepo.update.mockResolvedValue(plan);
+      mockPlanDayRepo.findByPlanId.mockImplementationOnce(async () => {
+        await Promise.resolve();
+        throw new Error('already exists');
+      });
+      mockExerciseRepo.findAll.mockRejectedValueOnce(new Error('exercise read failed'));
+
+      const response = await request(plansApp).put('/plan-123').send({ name: 'Updated Plan' });
+
+      expect(response.status).toBe(409);
+      expect(mockExerciseRepo.findAll).toHaveBeenCalledTimes(1);
+      expect(mockPlanModificationService.syncPlanToMesocycle).not.toHaveBeenCalled();
     });
 
     it('should return 404 when plan not found', async () => {
       mockPlanRepo.findById.mockResolvedValue(null);
+      mockMesocycleRepo.findActive.mockRejectedValueOnce(new Error('active lookup failed'));
 
       const response: Response = await request(plansApp)
         .put('/non-existent-id')
@@ -231,6 +263,8 @@ describe('Plans Handler', () => {
 
       expect(response.status).toBe(404);
       expect(body.error?.code).toBe('NOT_FOUND');
+      expect(mockMesocycleRepo.findActive).toHaveBeenCalledTimes(1);
+      expect(mockPlanRepo.update).not.toHaveBeenCalled();
     });
 
     it('should return 400 for empty name', async () => {
@@ -286,6 +320,22 @@ describe('Plans Handler', () => {
   // ============ Plan Days CRUD ============
 
   describe('GET /plans/:planId/days', () => {
+    it('starts the day query with the plan read, preserving missing plan priority', async () => {
+      let queried = false;
+      mockPlanRepo.findById.mockImplementationOnce(async () => {
+        await Promise.resolve();
+        queried = mockPlanDayRepo.findByPlanId.mock.calls.length === 1;
+        return null;
+      });
+      mockPlanDayRepo.findByPlanId.mockRejectedValueOnce(new Error('day read failed'));
+
+      const response = await request(plansApp).get('/missing/days');
+
+      expect(queried).toBe(true);
+      expect(response.status).toBe(404);
+      expect(response.body.error.message).toBe('Plan with id missing not found');
+    });
+
     it('should return days for plan', async () => {
       const plan = createPlan({ id: 'plan-123' });
       const days = [
@@ -470,6 +520,29 @@ describe('Plans Handler', () => {
   // ============ Plan Day Exercises CRUD ============
 
   describe('GET /plans/:planId/days/:dayId/exercises', () => {
+    it('keeps the raw day key and does not add a parent-plan check', async () => {
+      const day = createPlanDay({ id: 'day', plan_id: 'another-plan' });
+      const lift = createPlanDayExercise({ plan_day_id: 'nested/path/day' });
+      mockPlanDayRepo.findById.mockResolvedValueOnce(day);
+      mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValueOnce([lift]);
+
+      const response = await request(plansApp).get('/plan/days/nested%2Fpath%2Fday/exercises');
+
+      expect(response.body).toEqual({ success: true, data: [lift] });
+      expect(mockPlanDayExerciseRepo.findByPlanDayId).toHaveBeenCalledWith('nested/path/day');
+    });
+
+    it('prioritizes a missing day over a concurrent exercise failure', async () => {
+      mockPlanDayRepo.findById.mockResolvedValueOnce(null);
+      mockPlanDayExerciseRepo.findByPlanDayId.mockRejectedValueOnce(new Error('read failed'));
+
+      const response = await request(plansApp).get('/plan/days/missing/exercises');
+
+      expect(response.status).toBe(404);
+      expect(response.body.error.message).toBe('PlanDay with id missing not found');
+      expect(mockPlanDayExerciseRepo.findByPlanDayId).toHaveBeenCalledOnce();
+    });
+
     it('should return exercises for day', async () => {
       const day = createPlanDay({ id: 'day-123' });
       const exercises = [
@@ -510,6 +583,65 @@ describe('Plans Handler', () => {
         success: true,
         data: [],
       });
+    });
+  });
+
+  describe('GET /plans/:planId/days/:dayId/definition', () => {
+    it('overlaps the day and exercise reads and preserves ordered definition fields', async () => {
+      const day = createPlanDay({ id: 'day', plan_id: 'plan', name: 'Push', day_of_week: 2, sort_order: 3 });
+      const rows = ['b', 'a'].map((exercise_id, sort_order) =>
+        createPlanDayExercise({ plan_day_id: 'day', exercise_id, sort_order })
+      );
+      let queried = false;
+      mockPlanDayRepo.findById.mockImplementationOnce(async () => {
+        await Promise.resolve();
+        queried = mockPlanDayExerciseRepo.findByPlanDayId.mock.calls.length === 1;
+        return day;
+      });
+      mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValueOnce(rows);
+
+      const response = await request(plansApp).get('/plan/days/day/definition');
+
+      expect(queried).toBe(true);
+      expect(response.body).toEqual({
+        success: true,
+        data: {
+          name: 'Push', day_of_week: 2, sort_order: 3,
+          exercises: rows.map(({ id: _id, plan_day_id: _dayId, sort_order: _sort, ...lift }) => lift),
+        },
+      });
+      expect(mockPlanDayExerciseRepo.findByPlanDayId).toHaveBeenCalledWith('day');
+    });
+
+    it('uses the resolved document ID for a legacy relative path', async () => {
+      mockPlanDayRepo.findById.mockResolvedValueOnce(createPlanDay({ id: 'day', plan_id: 'plan' }));
+      mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValueOnce([]);
+
+      const response = await request(plansApp).get('/plan/days/nested%2Fpath%2Fday/definition');
+
+      expect(response.status).toBe(200);
+      expect(mockPlanDayRepo.findById).toHaveBeenCalledWith('nested/path/day');
+      expect(mockPlanDayExerciseRepo.findByPlanDayId).toHaveBeenCalledWith('day');
+      expect(mockPlanDayExerciseRepo.findByPlanDayId).toHaveBeenCalledOnce();
+    });
+
+    it.each([null, createPlanDay({ id: 'day', plan_id: 'other' })])(
+      'keeps the original 404 for a missing or mismatched day despite an exercise query failure',
+      async (day) => {
+        mockPlanDayRepo.findById.mockResolvedValueOnce(day);
+        mockPlanDayExerciseRepo.findByPlanDayId.mockRejectedValueOnce(new Error('read failed'));
+        const response = await request(plansApp).get('/plan/days/day/definition');
+        expect(response.status).toBe(404);
+        expect(response.body.error.message).toBe('PlanDay with id day not found');
+      }
+    );
+
+    it('surfaces a child query failure when the day belongs to the plan', async () => {
+      mockPlanDayRepo.findById.mockResolvedValueOnce(createPlanDay({ id: 'day', plan_id: 'plan' }));
+      mockPlanDayExerciseRepo.findByPlanDayId.mockRejectedValueOnce(new Error('read failed'));
+      const response = await request(plansApp).get('/plan/days/day/definition');
+      expect(response.status).toBe(500);
+      expect(response.body.error.code).toBe('INTERNAL_ERROR');
     });
   });
 

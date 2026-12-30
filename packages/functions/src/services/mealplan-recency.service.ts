@@ -52,7 +52,7 @@ export async function reconcileMealLastPlanned(
     return;
   }
 
-  const finalizedSessions = (await sessionRepository.findFinalizedForRecency()).filter(
+  const finalizedSessions = (await sessionRepository.findFinalizedForRecency(uniqueMealIds)).filter(
     (session) => session.is_finalized
   );
   const latestByMealId = findLatestFinalizedPlanDates(

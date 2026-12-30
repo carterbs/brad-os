@@ -132,6 +132,7 @@ describe('MealPlan Recency Service', () => {
 
     expect(result.affectedMealIds).toEqual(['meal-new', 'meal-old']);
     expect(sessionRepository.findFinalizedForRecency).toHaveBeenCalledTimes(1);
+    expect(sessionRepository.findFinalizedForRecency).toHaveBeenCalledWith(['meal-new', 'meal-old']);
     expect(sessionRepository.findAll).not.toHaveBeenCalled();
     expect(mealRepository.updateLastPlannedForMeals).toHaveBeenCalledTimes(1);
     expect(mealRepository.updateLastPlannedForMeals).toHaveBeenCalledWith(new Map([

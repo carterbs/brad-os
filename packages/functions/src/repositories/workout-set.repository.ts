@@ -78,6 +78,7 @@ type CompletedSetWithValues = Omit<WorkoutSet, 'actual_reps' | 'actual_weight'> 
 };
 
 const FIRESTORE_IN_LIMIT = 30;
+const FIRESTORE_INDEXED_VALUE_BYTES = 1500;
 
 interface VersionedWorkoutSet {
   set: WorkoutSet;
@@ -262,22 +263,30 @@ export class WorkoutSetRepository extends BaseRepository<
     return this.parseVersionedSets(snapshot.docs);
   }
 
-  async findByWorkoutIds(ids: readonly string[]): Promise<Map<string, WorkoutSet[]>> {
+  async findByWorkoutIds(
+    ids: readonly string[],
+    exerciseIds?: ReadonlySet<string>
+  ): Promise<Map<string, WorkoutSet[]>> {
     const workoutIds = [...new Set(ids)];
     const grouped = new Map<string, WorkoutSet[]>(workoutIds.map((id) => [id, []]));
+    if (exerciseIds?.size === 0) return grouped;
+
+    // A second IN multiplies disjunctions. Filter multiple lifts and strings
+    // beyond Firestore's indexed byte limit in memory instead.
+    const exerciseId = exerciseIds?.size === 1 ? [...exerciseIds][0] : undefined;
+    const narrow = exerciseId !== undefined && Buffer.byteLength(exerciseId) <= FIRESTORE_INDEXED_VALUE_BYTES;
     const queries: Promise<void>[] = [];
     for (let i = 0; i < workoutIds.length; i += FIRESTORE_IN_LIMIT) {
       const chunk = workoutIds.slice(i, i + FIRESTORE_IN_LIMIT);
       queries.push(this.withFirestoreSpan('read', async () => {
+        const batch = this.collection.where('workout_id', 'in', chunk);
+        const query = narrow ? batch.where('exercise_id', '==', exerciseId) : batch.orderBy('exercise_id');
         // Each workout belongs to exactly one chunk, so Firestore's set order is preserved.
-        const snapshot = await this.collection
-          .where('workout_id', 'in', chunk)
-          .orderBy('exercise_id')
-          .orderBy('set_number')
-          .get();
+        const snapshot = await query.orderBy('set_number').get();
         for (const doc of snapshot.docs) {
           const set = this.docToEntity(doc);
-          if (set !== null) grouped.get(set.workout_id)?.push(set);
+          if (set === null || (exerciseIds !== undefined && !exerciseIds.has(set.exercise_id))) continue;
+          grouped.get(set.workout_id)?.push(set);
         }
       }));
     }

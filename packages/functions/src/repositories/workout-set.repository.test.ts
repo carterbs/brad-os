@@ -207,9 +207,76 @@ describe('WorkoutSetRepository', () => {
       expect(result.get('w-30')?.map((row) => row.id)).toEqual(['d']);
     });
 
+    it('narrows a single-lift history batch by equality without changing set order', async () => {
+      const repository = new WorkoutSetRepository(mockDb as Firestore);
+      const set = {
+        workout_id: 'w-1', exercise_id: 'ex-1', set_number: 1, target_reps: 10, target_weight: 100,
+        actual_reps: 7, actual_weight: 100, status: 'completed',
+      };
+      const query = createMockQuery(createMockQuerySnapshot([
+        { id: 'a', data: set },
+        { id: 'bad', data: { ...set, actual_reps: 'eight' } },
+        { id: 'b', data: { ...set, set_number: 2 } },
+        { id: 'c', data: { ...set, workout_id: 'w-2', exercise_id: 'ex-2' } },
+      ]));
+      (mockCollection.where as ReturnType<typeof vi.fn>).mockReturnValue(query);
+
+      const result = await repository.findByWorkoutIds(['w-2', 'w-1'], new Set(['ex-1']));
+
+      expect(mockCollection.where).toHaveBeenCalledWith('workout_id', 'in', ['w-2', 'w-1']);
+      expect(query.where).toHaveBeenCalledWith('exercise_id', '==', 'ex-1');
+      expect(query.orderBy).toHaveBeenCalledTimes(1);
+      expect(query.orderBy).toHaveBeenCalledWith('set_number');
+      expect(query.get).toHaveBeenCalledTimes(1);
+      expect(result.get('w-1')?.map((row) => row.id)).toEqual(['a', 'b']);
+      expect(result.get('w-2')).toEqual([]);
+    });
+
+    it.each([2, 3, 8])('filters %i lifts in memory without multiplying Firestore disjunctions', async (count) => {
+      const repository = new WorkoutSetRepository(mockDb as Firestore);
+      const set = {
+        workout_id: 'w-1', exercise_id: 'ex-1', set_number: 1, target_reps: 10, target_weight: 100,
+        actual_reps: 7, actual_weight: 100, status: 'completed',
+      };
+      const query = createMockQuery(createMockQuerySnapshot([
+        { id: 'a', data: set },
+        { id: 'b', data: { ...set, exercise_id: 'other' } },
+      ]));
+      (mockCollection.where as ReturnType<typeof vi.fn>).mockReturnValue(query);
+      const exerciseIds = new Set(Array.from({ length: count }, (_, i) => `ex-${i}`));
+
+      const result = await repository.findByWorkoutIds(['w-1', 'w-2', 'w-3', 'w-4'], exerciseIds);
+
+      expect(query.where).not.toHaveBeenCalled();
+      expect(query.orderBy).toHaveBeenNthCalledWith(1, 'exercise_id');
+      expect(query.orderBy).toHaveBeenNthCalledWith(2, 'set_number');
+      expect(query.get).toHaveBeenCalledTimes(1);
+      expect(result.get('w-1')?.map((row) => row.id)).toEqual(['a']);
+      expect(result.get('w-2')).toEqual([]);
+    });
+
+    it.each([
+      { count: 30, length: 750, narrowed: true },
+      { count: 1, length: 751, narrowed: false },
+    ])('bounds compound query expansion and indexed exercise ID bytes ($count workouts, $length characters)', async ({
+      count, length, narrowed,
+    }) => {
+      const repository = new WorkoutSetRepository(mockDb as Firestore);
+      const query = createMockQuery(createMockQuerySnapshot([]));
+      (mockCollection.where as ReturnType<typeof vi.fn>).mockReturnValue(query);
+      const workoutIds = Array.from({ length: count }, (_, i) => `w-${i}`);
+      const exerciseId = 'é'.repeat(length);
+
+      await repository.findByWorkoutIds(workoutIds, new Set([exerciseId]));
+
+      expect(query.where).toHaveBeenCalledTimes(narrowed ? 1 : 0);
+      expect(query.get).toHaveBeenCalledTimes(1);
+    });
+
     it('skips Firestore for empty input', async () => {
       const repository = new WorkoutSetRepository(mockDb as Firestore);
       await expect(repository.findByWorkoutIds([])).resolves.toEqual(new Map());
+      await expect(repository.findByWorkoutIds(['w-1'], new Set())).resolves.toEqual(new Map([['w-1', []]]));
       expect(mockCollection.where).not.toHaveBeenCalled();
     });
   });

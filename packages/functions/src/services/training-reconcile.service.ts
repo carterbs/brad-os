@@ -25,14 +25,28 @@ async function accessToken(): Promise<string> {
 
 async function refreshRides(from: string): Promise<void> {
   const token = await accessToken();
-  const ftp = await stored.getCurrentFTP(user);
-  const current = await stored.getCyclingActivities(user);
+  const ftpRead = stored.getCurrentFTP(user);
+  const [ftp, current] = await Promise.all([
+    ftpRead,
+    stored.getCyclingActivities(user),
+  ]).catch(async (error: unknown) => {
+    // Preserve the first failure from the sequential reads.
+    await ftpRead;
+    throw error;
+  });
+  // Keep the same pre-import snapshot and every legacy copy in read order.
+  const byStravaId = new Map<number | undefined, typeof current>();
+  for (const ride of current) {
+    const copies = byStravaId.get(ride.stravaId);
+    if (copies) copies.push(ride);
+    else byStravaId.set(ride.stravaId, [ride]);
+  }
   for (let page = 1; page <= 10; page++) {
     const activities = await strava.fetchStravaActivities(token, page, 200);
     for (const item of strava.filterCyclingActivities(activities)) {
       const day = dayAt(new Date(item.start_date));
       if (day < from || item.moving_time < 30) continue;
-      const existing = current.filter((ride) => ride.stravaId === item.id);
+      const existing = byStravaId.get(item.id) ?? [];
       // Name backfills don't need to recreate ride identities, streams or metrics.
       // On conflicting facts keep the repository's normal identity checks.
       if (
@@ -67,7 +81,7 @@ async function refreshRides(from: string): Promise<void> {
 export async function reconcileTraining(now: Date): Promise<string> {
   const repository = new TrainingRepository(getFirestoreDb());
   const through = deadline(now);
-  const previous = await repository.verifiedThrough();
+  const { calendar, verifiedThrough: previous } = await repository.historyIntegrations(user);
   const today = dayAt(now);
   let start = !previous
     ? offsetDay(today, -185)
@@ -82,7 +96,9 @@ export async function reconcileTraining(now: Date): Promise<string> {
       user,
       start,
       last,
-      true
+      true,
+      // Subsequent slices must read state after the preceding writes.
+      start === from ? calendar : undefined
     );
     if (result.status !== 'connected' || result.isStale)
       throw new Error('Calendar sync unavailable');

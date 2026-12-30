@@ -16,6 +16,35 @@ type Lift = PlanDayDefinition['exercises'][number];
 type Row = QueryDocumentSnapshot;
 const FIRESTORE_IN_LIMIT = 30;
 
+/** Read ordered plan children alongside their parent, retaining the parent's error priority. */
+export async function readPlanRows<Parent extends { id: string }, Item>(
+  resource: 'Plan' | 'PlanDay',
+  id: string,
+  parent: Promise<Parent | null>,
+  readRows: (documentId: string) => Promise<Item[]>,
+  matches?: (value: Parent) => boolean
+): Promise<[Parent, Item[]]> {
+  const checked = parent.then((value) => {
+    if (value === null || (matches && !matches(value))) {
+      throw new NotFoundError(resource, id);
+    }
+    return value;
+  });
+
+  // A legacy relative path can resolve to a different document ID.
+  if (id.includes('/')) {
+    const value = await checked;
+    return [value, await readRows(value.id)];
+  }
+  try {
+    return await Promise.all([checked, readRows(id)]);
+  } catch (error) {
+    // A fast child query failure must not override a missing or mismatched parent.
+    await checked;
+    throw error;
+  }
+}
+
 // A later invalid path must not mask an earlier missing exercise. For unusual
 // IDs leave validation and lookup to Firestore, in the original plan order.
 export function canBatchExerciseId(id: string): boolean {

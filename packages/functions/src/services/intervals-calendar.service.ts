@@ -2,6 +2,7 @@ import type { Firestore } from 'firebase-admin/firestore';
 import type {
   IntervalsCalendarCache,
   IntervalsCalendarRepositoryProtocol,
+  IntervalsCalendarState,
   IntervalsCalendarStatus,
   IntervalsPlannedRide,
   IntervalsPlannedRidesResponse,
@@ -146,10 +147,11 @@ export class IntervalsCalendarService {
     userId: string,
     startDate: string,
     endDate: string,
-    forceRefresh = false
+    forceRefresh = false,
+    initialState?: IntervalsCalendarState
   ): Promise<IntervalsPlannedRidesResponse> {
     validateIntervalsCalendarRange(startDate, endDate);
-    const stored = await this.dependencies.repository.read(userId);
+    const stored = initialState ?? await this.dependencies.repository.read(userId);
     const now = this.dependencies.now();
     const cache = stored.cache;
     const cacheDate = cache === null ? Number.NaN : Date.parse(cache.fetchedAt);

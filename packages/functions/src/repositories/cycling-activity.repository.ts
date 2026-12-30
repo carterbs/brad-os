@@ -34,6 +34,7 @@ import {
 
 const IMPORT_KEYS_COLLECTION = 'cyclingActivityImportKeys';
 const MAX_VALIDATED_STREAM_VERSIONS = 512;
+const STREAM_DATA_BATCH_SIZE = 12;
 
 /** Return a fingerprint only when all independent identity facts are present. */
 export function cyclingActivityIdentityFingerprint(
@@ -888,39 +889,48 @@ export class CyclingActivityRepository {
   async countLeadingValidStreams(userId: string, ids: string[]): Promise<number> {
     if (ids.length === 0) return 0;
     const activities = this.getUserDoc(userId).collection('cyclingActivities');
-    const refs = ids.map((id) => activities.doc(id).collection('streams').doc('data'));
-    const pending = refs.map((ref, index) => ({ ref, index }));
-    let end = refs.length;
+    const rows = ids.map((id, index) => ({
+      ref: activities.doc(id).collection('streams').doc('data'), index,
+    }));
+    const known = rows.filter(({ ref }) => this.validatedStreams.has(ref.path));
+    const unchanged = new Set<number>();
+    let end = rows.length;
 
-    // Always read Firestore. A warm batch can first check exact versions without
-    // downloading the sample arrays. A cold or mixed batch goes straight to data.
-    if (refs.length > 1 && refs.every((ref) => this.validatedStreams.has(ref.path))) {
-      const metadata = await this.db.getAll(...refs, { fieldMask: [] });
-      pending.length = 0;
-      for (const [index, ref] of refs.entries()) {
-        const doc = metadata[index]!;
+    // Check known versions together, even with new rides interleaved. Never
+    // trust an earlier validation without an exact match from a fresh read.
+    if (known.length > 1) {
+      const metadata = await this.db.getAll(...known.map(({ ref }) => ref), { fieldMask: [] });
+      for (const [offset, { index, ref }] of known.entries()) {
+        const doc = metadata[offset]!;
         const version = this.validatedStreams.get(ref.path);
-        if (doc.exists && version && doc.updateTime?.isEqual(version)) continue;
+        if (doc.exists && version && doc.updateTime?.isEqual(version)) {
+          unchanged.add(index);
+          continue;
+        }
         this.validatedStreams.delete(ref.path);
         if (!doc.exists) {
           end = index;
           break;
         }
-        pending.push({ ref, index });
       }
     }
-    if (pending.length === 0) return end;
 
-    const docs = await this.db.getAll(...pending.map(({ ref }) => ref));
-    for (const [offset, { ref, index }] of pending.entries()) {
-      const doc = docs[offset]!;
-      if (refs.length > 1) this.validatedStreams.delete(ref.path);
-      if (this.readStreams(doc) === null) return index;
-      if (refs.length > 1 && doc.updateTime) {
-        this.validatedStreams.set(ref.path, doc.updateTime);
-        if (this.validatedStreams.size > MAX_VALIDATED_STREAM_VERSIONS) {
-          const oldest = this.validatedStreams.keys().next();
-          if (!oldest.done) this.validatedStreams.delete(oldest.value);
+    // Keep the original ordering and at most one small group of raw samples
+    // in memory. Stop on the earliest gap, even if a later deletion was found.
+    const pending = rows.filter(({ index }) => index < end && !unchanged.has(index));
+    for (let i = 0; i < pending.length; i += STREAM_DATA_BATCH_SIZE) {
+      const batch = pending.slice(i, i + STREAM_DATA_BATCH_SIZE);
+      const docs = await this.db.getAll(...batch.map(({ ref }) => ref));
+      for (const [offset, { ref, index }] of batch.entries()) {
+        const doc = docs[offset]!;
+        if (rows.length > 1) this.validatedStreams.delete(ref.path);
+        if (this.readStreams(doc) === null) return index;
+        if (rows.length > 1 && doc.updateTime) {
+          this.validatedStreams.set(ref.path, doc.updateTime);
+          if (this.validatedStreams.size > MAX_VALIDATED_STREAM_VERSIONS) {
+            const oldest = this.validatedStreams.keys().next();
+            if (!oldest.done) this.validatedStreams.delete(oldest.value);
+          }
         }
       }
     }

@@ -63,6 +63,8 @@ function response(body: unknown, status = 200): Response {
   });
 }
 
+const mockFetch = vi.fn<Parameters<typeof fetch>, ReturnType<typeof fetch>>;
+
 function createService(options: {
   repository?: MemoryIntervalsRepository;
   fetcher?: typeof fetch;
@@ -94,7 +96,7 @@ describe('IntervalsCalendarService', () => {
   });
 
   it('requests one bounded, read-only calendar snapshot and returns verified event fields', async () => {
-    const fetcher = vi.fn<typeof fetch>(async () => response([
+    const fetcher = mockFetch(async () => response([
       providerEvent(),
       providerEvent({ id: 708, category: 'ACTIVITY', start_date_local: '2026-12-24T14:00:00' }),
       providerEvent({ id: 709, type: 'Run' }),
@@ -132,8 +134,28 @@ describe('IntervalsCalendarService', () => {
     }
   });
 
+  it('uses the reconciliation batch for one refresh then reads fresh confirmations again', async () => {
+    const { service, repository } = createService();
+    const read = vi.spyOn(repository, 'read');
+    const confirmedAt = '2026-12-24T12:00:00.000Z';
+    const initial = {
+      cache: null,
+      confirmations: { '707': { activityId: 'ride-1', eventDate: '2026-12-25', confirmedAt } },
+    };
+    const first = await inProd(() =>
+      service.getPlannedRides('user-1', '2026-12-24', '2027-01-06', true, initial));
+    expect(read).not.toHaveBeenCalled();
+    expect(first.events[0]?.confirmedActivityId).toBe('ride-1');
+
+    repository.state.confirmations['707'] = { ...initial.confirmations['707'], activityId: 'ride-2' };
+    const later = await inProd(() =>
+      service.getPlannedRides('user-1', '2026-12-24', '2027-01-06', true));
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(later.events[0]?.confirmedActivityId).toBe('ride-2');
+  });
+
   it('keeps local date bounds stable across midnight and daylight-saving dates', async () => {
-    const fetcher = vi.fn<typeof fetch>(async () => response([]));
+    const fetcher = mockFetch(async () => response([]));
     const { service } = createService({ fetcher });
 
     await inProd(() => service.getPlannedRides('default-user', '2026-03-08', '2026-03-21', true));
@@ -146,7 +168,7 @@ describe('IntervalsCalendarService', () => {
   });
 
   it('distinguishes an absent key from unauthorized and forbidden keys', async () => {
-    const fetcher = vi.fn<typeof fetch>(async () => response({}, 401));
+    const fetcher = mockFetch(async () => response({}, 401));
     const { service } = createService({ fetcher });
 
     vi.stubEnv('INTERVALS_API_KEY', '   ');
@@ -167,7 +189,7 @@ describe('IntervalsCalendarService', () => {
 
   it('returns a fresh cache without another provider call and marks an expired fallback stale', async () => {
     let now = new Date('2026-12-24T12:00:00.000Z');
-    const fetcher = vi.fn<typeof fetch>(async () => response([providerEvent()]));
+    const fetcher = mockFetch(async () => response([providerEvent()]));
     const { service } = createService({ fetcher, now: () => now });
     const first = await inProd(() => service.getPlannedRides('default-user', '2026-12-24', '2027-01-06', true));
     expect(first.status).toBe('connected');
@@ -232,12 +254,13 @@ describe('IntervalsCalendarService', () => {
       ['user-1', ['ride-1', 'missing']], ['user-1', ['ride-5']],
     ]);
     expect(clear).toHaveBeenCalledWith('user-1', '4');
-    expect(findActivities.mock.invocationCallOrder[0]).toBeLessThan(clear.mock.invocationCallOrder[0]);
-    expect(findActivities.mock.invocationCallOrder[1]).toBeGreaterThan(clear.mock.invocationCallOrder[0]);
+    const clearOrder = clear.mock.invocationCallOrder[0]!;
+    expect(findActivities.mock.invocationCallOrder[0]).toBeLessThan(clearOrder);
+    expect(findActivities.mock.invocationCallOrder[1]).toBeGreaterThan(clearOrder);
   });
 
   it('keeps unmatched and delayed rides pending and rejects a second event linked to one canonical ride', async () => {
-    const fetcher = vi.fn<typeof fetch>(async () => response([
+    const fetcher = mockFetch(async () => response([
       providerEvent({ id: 707 }),
       providerEvent({ id: 708, start_date_local: '2026-12-26T00:00:00' }),
     ]));
@@ -252,7 +275,7 @@ describe('IntervalsCalendarService', () => {
   });
 
   it('replaces moved and deleted events after an authoritative successful refresh', async () => {
-    const fetcher = vi.fn<typeof fetch>()
+    const fetcher = mockFetch()
       .mockResolvedValueOnce(response([providerEvent()]))
       .mockResolvedValueOnce(response([providerEvent()]))
       .mockResolvedValueOnce(response([providerEvent({ start_date_local: '2026-12-27T00:00:00' })]))
@@ -271,7 +294,7 @@ describe('IntervalsCalendarService', () => {
   });
 
   it('clears a local completion link when its provider event is deleted', async () => {
-    const fetcher = vi.fn<typeof fetch>()
+    const fetcher = mockFetch()
       .mockResolvedValueOnce(response([providerEvent()]))
       .mockResolvedValueOnce(response([providerEvent()]))
       .mockResolvedValueOnce(response([]));
@@ -287,7 +310,7 @@ describe('IntervalsCalendarService', () => {
   });
 
   it('isolates development and production keys and caches', async () => {
-    const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+    const fetcher = mockFetch(async (_url, init) => {
       const authorization = new Headers(init?.headers).get('authorization');
       const devAuthorization = `Basic ${Buffer.from('API_KEY:dev-key').toString('base64')}`;
       return response([providerEvent({ id: authorization === devAuthorization ? 708 : 707 })]);

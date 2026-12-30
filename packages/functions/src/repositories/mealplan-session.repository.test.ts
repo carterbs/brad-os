@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import type { Firestore, CollectionReference, DocumentReference, Transaction } from 'firebase-admin/firestore';
+import type { Firestore, CollectionReference, DocumentReference, Query, Transaction } from 'firebase-admin/firestore';
 import {
   createMockDoc,
   createMockQuery,
@@ -155,30 +155,134 @@ describe('MealPlanSessionRepository', () => {
   });
 
   describe('findFinalizedForRecency', () => {
-    it('queries finalized sessions only and retains full validation and legacy defaults', async () => {
-      const repository = new MealPlanSessionRepository(mockDb as Firestore);
-      const legacy = {
-        is_finalized: true,
-        plan: [{ day_index: 0, meal_type: 'dinner', meal_id: 'meal', meal_name: 'Dinner' }],
-        meals_snapshot: [],
-        history: [],
-        updated_at: '2024-01-02T00:00:00Z',
-      };
-      const valid = { ...legacy, created_at: '2024-01-01T00:00:00Z' };
-      const query = createMockQuery(createMockQuerySnapshot([
-        { id: 'legacy', data: valid },
-        { id: 'missing-created', data: legacy },
-        { id: 'bad-catalog', data: { ...valid, meals_snapshot: [{}] } },
-        { id: 'bad-history', data: { ...valid, history: [{}] } },
-      ]));
-      (mockCollection.where as ReturnType<typeof vi.fn>).mockReturnValue(query);
+    const version = { isEqual: (other: unknown): boolean => other === version };
+    const legacy = {
+      is_finalized: true,
+      plan: [{ day_index: 0, meal_type: 'dinner', meal_id: 'meal', meal_name: 'Dinner' }],
+      meals_snapshot: [],
+      history: [],
+      created_at: '2024-01-01T00:00:00Z',
+      updated_at: '2024-01-02T00:00:00Z',
+    };
 
-      const sessions = await repository.findFinalizedForRecency();
+    function mockFinalizedQuery(records: { id: string; data: Record<string, unknown> }[]): Partial<Query> {
+      const docs = records.map(({ id, data }) => ({
+        id, ref: { id }, updateTime: version,
+        data: () => ({ plan: data['plan'], updated_at: data['updated_at'] }),
+      }));
+      const query = {
+        ...createMockQuery(createMockQuerySnapshot(records)),
+        select: vi.fn().mockReturnValue({ get: vi.fn().mockResolvedValue({ docs }) }),
+      };
+      (mockCollection.where as ReturnType<typeof vi.fn>).mockReturnValue(query);
+      return query;
+    }
+
+    it('reads only the latest candidate per requested meal and validates each unique document once', async () => {
+      const repository = new MealPlanSessionRepository(mockDb as Firestore);
+      const latest = { ...legacy, updated_at: '2024-02-02', plan: [
+        ...legacy.plan, { ...legacy.plan[0], meal_id: 'meal-2' },
+      ] };
+      const query = mockFinalizedQuery([
+        { id: 'older', data: legacy },
+        { id: 'latest', data: latest },
+        { id: 'other', data: { ...legacy, plan: [{ ...legacy.plan[0], meal_id: 'other' }] } },
+      ]);
+      mockDb.getAll = vi.fn().mockResolvedValue([{ ...createMockDoc('latest', latest), updateTime: version }]);
+
+      const sessions = await repository.findFinalizedForRecency(['meal', 'meal-2', 'absent']);
 
       expect(mockCollection.where).toHaveBeenCalledWith('is_finalized', '==', true);
       expect(query.orderBy).not.toHaveBeenCalled();
-      expect(sessions.map((session) => session.id)).toEqual(['legacy']);
+      expect(query.select).toHaveBeenCalledWith('plan', 'updated_at');
+      expect(query.get).not.toHaveBeenCalled();
+      expect(mockDb.getAll).toHaveBeenCalledTimes(1);
+      expect(mockDb.getAll).toHaveBeenCalledWith({ id: 'latest' });
+      expect(sessions.map((session) => session.id)).toEqual(['latest']);
       expect(sessions[0]?.plan[0]?.meal_track).toBe('family');
+    });
+
+    it('does not read full documents when no requested meal occurs', async () => {
+      const repository = new MealPlanSessionRepository(mockDb as Firestore);
+      const query = mockFinalizedQuery([
+        { id: 'unrelated', data: legacy },
+        { id: 'malformed', data: { ...legacy, plan: [null, 'invalid'] } },
+        { id: 'absent', data: { updated_at: '2024-02-02' } },
+        { id: 'no-date', data: { plan: legacy.plan } },
+      ]);
+      mockDb.getAll = vi.fn();
+      expect(await repository.findFinalizedForRecency(['absent'])).toEqual([]);
+      expect(mockDb.getAll).not.toHaveBeenCalled();
+      expect(query.get).not.toHaveBeenCalled();
+    });
+
+    it('uses the original string ordering and exact IDs, independent of creation order and clocks', async () => {
+      const repository = new MealPlanSessionRepository(mockDb as Firestore);
+      const first = {
+        ...legacy, updated_at: '9', created_at: '1',
+        plan: [{ ...legacy.plan[0], meal_id: '__proto__' }, { ...legacy.plan[0], meal_id: 'a/b/c' }],
+      };
+      const second = {
+        ...legacy, updated_at: '10', created_at: '2',
+        plan: [{ ...legacy.plan[0], meal_id: '__proto__' }, { ...legacy.plan[0], meal_id: 'constructor' }],
+      };
+      const query = mockFinalizedQuery([
+        { id: 'second', data: second },
+        { id: 'first', data: first },
+        { id: 'tie', data: { ...first, created_at: '3' } },
+      ]);
+      mockDb.getAll = vi.fn().mockResolvedValue([
+        { ...createMockDoc('first', first), updateTime: version },
+        { ...createMockDoc('second', second), updateTime: version },
+      ]);
+
+      const sessions = await repository.findFinalizedForRecency(['__proto__', 'constructor', 'a/b/c']);
+      expect(mockDb.getAll).toHaveBeenCalledWith({ id: 'first' }, { id: 'second' });
+      expect(sessions.map(({ id }) => id)).toEqual(['first', 'second']);
+      expect(query.get).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { created_at: undefined }, { history: [{}] }, { meals_snapshot: [{}] },
+      { week_start: 'malformed' }, { policy_revision: 0.5 },
+      { plan: [...legacy.plan, { meal_id: 'invalid' }] },
+      { history: [{ role: 'assistant', content: 'prior', previous_assignments: [{}] }] },
+    ])('retains an older valid plan when the newest candidate fails full validation: %j', async (invalid) => {
+      const repository = new MealPlanSessionRepository(mockDb as Firestore);
+      const bad = { ...legacy, ...invalid, updated_at: '2024-02-02' };
+      const query = mockFinalizedQuery([{ id: 'older', data: legacy }, { id: 'bad', data: bad }]);
+      mockDb.getAll = vi.fn().mockResolvedValue([{ ...createMockDoc('bad', bad), updateTime: version }]);
+      const result = await repository.findFinalizedForRecency(['meal']);
+      expect(result.map(({ id }) => id)).toEqual(['older']);
+      expect(query.get).toHaveBeenCalledOnce();
+    });
+
+    it('uses one fresh full query if Firestore versions changed without a timestamp change', async () => {
+      const repository = new MealPlanSessionRepository(mockDb as Firestore);
+      const query = mockFinalizedQuery([{ id: 'candidate', data: legacy }]);
+      mockDb.getAll = vi.fn().mockResolvedValue([{
+        ...createMockDoc('candidate', { ...legacy, plan: [] }), updateTime: { isEqual: () => false },
+      }]);
+      const result = await repository.findFinalizedForRecency(['meal']);
+      expect(query.get).toHaveBeenCalledOnce();
+      expect(result[0]?.plan[0]?.meal_id).toBe('meal');
+    });
+
+    it('discards the projection if the candidate was deleted before the batch read', async () => {
+      const repository = new MealPlanSessionRepository(mockDb as Firestore);
+      const query = mockFinalizedQuery([{ id: 'deleted', data: legacy }]);
+      (query.get as ReturnType<typeof vi.fn>).mockResolvedValue(createMockQuerySnapshot([]));
+      mockDb.getAll = vi.fn().mockResolvedValue([createMockDoc('deleted', null)]);
+      expect(await repository.findFinalizedForRecency(['meal'])).toEqual([]);
+      expect(query.get).toHaveBeenCalledOnce();
+    });
+
+    it('propagates candidate read failures before recency writes', async () => {
+      const repository = new MealPlanSessionRepository(mockDb as Firestore);
+      const query = mockFinalizedQuery([{ id: 'candidate', data: legacy }]);
+      mockDb.getAll = vi.fn().mockRejectedValue(new Error('candidate read failed'));
+      await expect(repository.findFinalizedForRecency(['meal'])).rejects.toThrow('candidate read failed');
+      expect(query.get).not.toHaveBeenCalled();
     });
   });
 

@@ -1,9 +1,23 @@
 import type { Firestore, Transaction } from 'firebase-admin/firestore';
 import { describe, expect, it, vi } from 'vitest';
 import { planDayDefinitionSchema } from '../schemas/plan.schema.js';
-import { savePlanDay } from './plan-day-definition.service.js';
+import { readPlanRows, savePlanDay } from './plan-day-definition.service.js';
 
 vi.mock('../firebase.js', () => ({ getCollectionName: (name: string) => name }));
+
+describe('readPlanRows', () => {
+  it('propagates the parent failure when the exercise read rejects first', async () => {
+    const failure = new Error('parent unavailable');
+    const parent = Promise.resolve().then(async () => {
+      await Promise.resolve();
+      throw failure;
+    });
+
+    await expect(readPlanRows('PlanDay', 'day', parent, async () => {
+      throw new Error('exercises unavailable');
+    })).rejects.toBe(failure);
+  });
+});
 
 function row(id: string, fields: Record<string, unknown>) {
   return { id, ref: { id }, exists: true, get: (key: string) => fields[key] };

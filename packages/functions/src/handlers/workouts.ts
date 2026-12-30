@@ -188,7 +188,8 @@ app.put('/:id', validate(updateWorkoutSchema), asyncHandler(async (req: Request,
   }
 
   const body = req.body as UpdateWorkoutInput;
-  const existing = await getWorkoutRepo().findById(id);
+  const row = await getWorkoutRepo().findVersionedById(id);
+  const existing = row?.workout;
   if (existing?.offline !== undefined) {
     throw new ConflictError('Workout is managed by an offline session', {
       reason: 'offline_session_conflict',
@@ -201,7 +202,7 @@ app.put('/:id', validate(updateWorkoutSchema), asyncHandler(async (req: Request,
   if (body.status !== undefined) updateData.status = body.status;
   if (body.started_at !== undefined) updateData.started_at = body.started_at;
   if (body.completed_at !== undefined) updateData.completed_at = body.completed_at;
-  const workout = await getWorkoutRepo().update(id, updateData);
+  const workout = await getWorkoutRepo().update(id, updateData, row);
 
   if (workout === null) {
     next(new NotFoundError('Workout', id));

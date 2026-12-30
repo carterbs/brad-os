@@ -760,6 +760,70 @@ describe('CyclingActivityRepository', () => {
       expect(getAll.mock.calls[3]).toHaveLength(2);
     });
 
+    it('checks a large history in one metadata read while bounding full stream payloads', async () => {
+      const history = Array.from({ length: 151 }, (_, i) => String(i));
+      getAll.mockImplementation(async (...refs: unknown[]) => refs.map(() => valid));
+      expect(await repository.countLeadingValidStreams('u', history)).toBe(history.length);
+      expect(Math.max(...getAll.mock.calls.map((args) => args.length))).toBeLessThanOrEqual(12);
+
+      getAll.mockClear();
+      const changed = history.filter((id) => Number(id) % 8 === 0);
+      getAll.mockResolvedValueOnce(history.map((id) => ({
+        exists: true, updateTime: changed.includes(id) ? v2 : v1,
+      })));
+      expect(await repository.countLeadingValidStreams('u', history)).toBe(history.length);
+      expect(getAll.mock.calls[0]).toHaveLength(history.length + 1);
+      expect(getAll.mock.calls[0]?.at(-1)).toEqual(mask);
+      const rechecks = getAll.mock.calls.slice(1);
+      expect(Math.max(...rechecks.map((args) => args.length))).toBeLessThanOrEqual(12);
+      expect(rechecks.flat().map((ref) => ref.path))
+        .toEqual(changed.map((id) => `users/u/cyclingActivities/${id}/streams/data`));
+    });
+
+    it('checks known versions around new rides and repairs an earlier gap before a deletion', async () => {
+      await repository.countLeadingValidStreams('u', ids);
+      getAll.mockResolvedValueOnce([valid, { exists: false }])
+        .mockResolvedValueOnce([{ ...valid, data: () => ({ ...stream, time: [true] }) }]);
+      expect(await repository.countLeadingValidStreams('u', ['a', 'new', 'b', 'later'])).toBe(1);
+      expect(getAll.mock.calls[1]).toMatchObject([
+        { path: 'users/u/cyclingActivities/a/streams/data' },
+        { path: 'users/u/cyclingActivities/b/streams/data' },
+        mask,
+      ]);
+      expect(getAll.mock.calls[2]).toMatchObject([{ path: 'users/u/cyclingActivities/new/streams/data' }]);
+    });
+
+    it('stops bounded full reads at the first malformed stream in a long history', async () => {
+      const history = Array.from({ length: 151 }, (_, i) => String(i));
+      let reads = 0;
+      getAll.mockImplementation(async (...refs: unknown[]) => refs.map(() =>
+        reads++ === 14 ? { ...valid, data: () => ({ ...stream, time: [false] }) } : valid
+      ));
+      expect(await repository.countLeadingValidStreams('u', history)).toBe(14);
+      expect(reads).toBeLessThanOrEqual(24);
+    });
+
+    it('holds the twelve-stream memory bound across a long cold scan', async () => {
+      const history = Array.from({ length: 50 }, (_, i) => String(i));
+      let inFlight = 0;
+      let documents = 0;
+      let peakReads = 0;
+      let peakDocuments = 0;
+      getAll.mockImplementation(async (...refs: unknown[]) => {
+        inFlight++;
+        documents += refs.length;
+        peakReads = Math.max(peakReads, inFlight);
+        peakDocuments = Math.max(peakDocuments, documents);
+        await Promise.resolve();
+        inFlight--;
+        documents -= refs.length;
+        return refs.map(() => valid);
+      });
+      expect(await repository.countLeadingValidStreams('u', history)).toBe(50);
+      expect(peakReads).toBe(1);
+      expect(peakDocuments).toBeLessThanOrEqual(12);
+    });
+
     it('recognizes deletions and never checks a later changed stream past a missing one', async () => {
       await repository.countLeadingValidStreams('u', ids);
       getAll.mockResolvedValueOnce([{ exists: false }, { exists: true, updateTime: v2 }]);

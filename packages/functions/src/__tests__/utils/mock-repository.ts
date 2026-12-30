@@ -59,6 +59,7 @@ export function createMockExerciseRepository(): MockExerciseRepository {
 // ============ Workout Repository Mock ============
 
 export interface MockWorkoutRepository extends MockBaseRepository {
+  findVersionedById: MockFn;
   findByMesocycleId: MockFn;
   findOutstanding: MockFn;
   findByStatus: MockFn;
@@ -73,6 +74,7 @@ export interface MockWorkoutRepository extends MockBaseRepository {
 
 export function createMockWorkoutRepository(): MockWorkoutRepository {
   return {
+    findVersionedById: vi.fn(),
     create: vi.fn(),
     findById: vi.fn(),
     findAll: vi.fn(),

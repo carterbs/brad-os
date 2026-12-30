@@ -701,6 +701,105 @@ describe('WorkoutRepository', () => {
       offline,
     };
 
+    const online = { ...workoutData, offline: undefined };
+    const version = { isEqual: (other: unknown): boolean => other === version };
+    function snapshot(
+      data: typeof workoutData | typeof online | null,
+      updateTime: object = version,
+      sameDocument = true
+    ): FirebaseFirestore.DocumentSnapshot {
+      return {
+        ...createMockDoc('w', data),
+        ref: { isEqual: () => sameDocument },
+        updateTime: data ? updateTime : undefined,
+      } as unknown as FirebaseFirestore.DocumentSnapshot;
+    }
+
+    it('reuses a validated workout read and returns the actual stored result', async () => {
+      const repository = new WorkoutRepository(mockDb as Firestore);
+      vi.mocked(mockDocRef.get!).mockResolvedValueOnce(snapshot(online))
+        .mockResolvedValueOnce(snapshot({ ...online, status: 'completed' }));
+      const row = await repository.findVersionedById('parent/nested/w');
+      const result = await repository.update('parent/nested/w', { status: 'completed' }, row);
+
+      expect(mockDocRef.get).toHaveBeenCalledTimes(2);
+      expect(mockDocRef.update).toHaveBeenCalledWith({ status: 'completed' }, { lastUpdateTime: version });
+      expect(result?.status).toBe('completed');
+      expect(mockCollection.doc).toHaveBeenCalledWith('parent/nested/w');
+    });
+
+    it('rechecks offline ownership if an update races with a new session', async () => {
+      const repository = new WorkoutRepository(mockDb as Firestore);
+      vi.mocked(mockDocRef.get!).mockResolvedValueOnce(snapshot(online))
+        .mockResolvedValueOnce(snapshot(workoutData, {}));
+      vi.mocked(mockDocRef.update!).mockRejectedValueOnce({ code: 9 });
+      const row = await repository.findVersionedById('w');
+      await expect(repository.update('w', { status: 'completed' }, row)).rejects.toThrow('Workout is managed');
+      expect(mockDocRef.update).toHaveBeenCalledOnce();
+    });
+
+    it('does not apply a check to another workout or trust a caller-mutated offline flag', async () => {
+      const repository = new WorkoutRepository(mockDb as Firestore);
+      vi.mocked(mockDocRef.get!).mockResolvedValueOnce(snapshot(online, version, false))
+        .mockResolvedValueOnce(snapshot(workoutData)).mockResolvedValueOnce(snapshot(workoutData));
+      const other = await repository.findVersionedById('other');
+      await expect(repository.update('w', { status: 'completed' }, other)).rejects.toThrow('Workout is managed');
+      const same = await repository.findVersionedById('w');
+      if (!same) throw new Error('Expected workout');
+      delete same.workout.offline;
+      await expect(repository.update('w', { status: 'completed' }, same)).rejects.toThrow('Workout is managed');
+      expect(mockDocRef.update).not.toHaveBeenCalled();
+    });
+
+    it('keeps the original online update and final read after an intervening edit', async () => {
+      const repository = new WorkoutRepository(mockDb as Firestore);
+      vi.mocked(mockDocRef.get!).mockResolvedValueOnce(snapshot(online))
+        .mockResolvedValueOnce(snapshot(online, {}))
+        .mockResolvedValueOnce(snapshot({ ...online, scheduled_date: '2027-01-02', status: 'completed' }));
+      vi.mocked(mockDocRef.update!).mockRejectedValueOnce({ code: 9 });
+      const row = await repository.findVersionedById('w');
+      const result = await repository.update('w', { status: 'completed' }, row);
+      expect(mockDocRef.update).toHaveBeenCalledTimes(2);
+      expect(mockDocRef.update).toHaveBeenLastCalledWith({ status: 'completed' });
+      expect(result?.scheduled_date).toBe('2027-01-02');
+    });
+
+    it('returns missing if the document was deleted, and never retries an unrelated failure', async () => {
+      const repository = new WorkoutRepository(mockDb as Firestore);
+      vi.mocked(mockDocRef.get!).mockResolvedValueOnce(snapshot(online))
+        .mockResolvedValueOnce(snapshot(null)).mockResolvedValueOnce(snapshot(online));
+      const row = await repository.findVersionedById('w');
+      vi.mocked(mockDocRef.update!).mockRejectedValueOnce({ code: 5 })
+        .mockRejectedValueOnce({ code: 9 }).mockRejectedValueOnce({ code: 14 });
+      const save = (): ReturnType<typeof repository.update> => repository.update('w', { status: 'completed' }, row);
+      await expect(save()).resolves.toBeNull();
+      await expect(save()).rejects.toEqual({ code: 9 });
+      await expect(save()).rejects.toEqual({ code: 14 });
+      expect(mockDocRef.update).toHaveBeenCalledTimes(3);
+      expect(mockDocRef.get).toHaveBeenCalledTimes(3);
+    });
+
+    it('does not retry an acknowledged update when the readback fails', async () => {
+      const repository = new WorkoutRepository(mockDb as Firestore);
+      vi.mocked(mockDocRef.get!).mockResolvedValueOnce(snapshot(online)).mockRejectedValueOnce({ code: 9 });
+      const row = await repository.findVersionedById('w');
+      await expect(repository.update('w', { status: 'completed' }, row)).rejects.toEqual({ code: 9 });
+      expect(mockDocRef.update).toHaveBeenCalledOnce();
+    });
+
+    it('preserves the second read of no-op updates and missing workouts', async () => {
+      const repository = new WorkoutRepository(mockDb as Firestore);
+      vi.mocked(mockDocRef.get!).mockResolvedValueOnce(snapshot(null))
+        .mockResolvedValueOnce(snapshot(workoutData)).mockResolvedValueOnce(snapshot(online))
+        .mockResolvedValueOnce(snapshot(workoutData));
+      const row = await repository.findVersionedById('w');
+      expect(row).toBeNull();
+      await expect(repository.update('w', { status: 'completed' }, row)).rejects.toThrow('Workout is managed');
+      const existing = await repository.findVersionedById('w');
+      await expect(repository.update('w', {}, existing)).rejects.toThrow('Workout is managed');
+      expect(mockDocRef.get).toHaveBeenCalledTimes(4);
+    });
+
     it('parses additive offline state on workout reads', async () => {
       const repository = new WorkoutRepository(mockDb as Firestore);
       (mockDocRef.get as ReturnType<typeof vi.fn>).mockResolvedValue(

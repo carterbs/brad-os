@@ -1,7 +1,12 @@
 import { ConflictError, NotFoundError } from '../types/errors.js';
 import { planDaySnapshotSchema } from '../schemas/workout.schema.js';
 import { workoutOfflineStateSchema } from '../schemas/workout-offline.schema.js';
-import type { Firestore, Transaction } from 'firebase-admin/firestore';
+import {
+  GrpcStatus,
+  type DocumentSnapshot,
+  type Firestore,
+  type Transaction,
+} from 'firebase-admin/firestore';
 import type {
   Workout,
   CreateWorkoutDTO,
@@ -105,6 +110,13 @@ function localDateToUtcBoundary(
   return new Date(utcMs).toISOString();
 }
 
+const workoutSnapshot = Symbol('workoutSnapshot');
+
+interface VersionedWorkout {
+  readonly workout: Workout;
+  readonly [workoutSnapshot]: DocumentSnapshot;
+}
+
 export class WorkoutRepository extends BaseRepository<
   Workout,
   CreateWorkoutDTO,
@@ -141,26 +153,62 @@ export class WorkoutRepository extends BaseRepository<
     return parseWorkoutEntity(id, data);
   }
 
-  override async update(
-    id: string,
-    data: UpdateWorkoutDTO & Record<string, unknown>
-  ): Promise<Workout | null> {
-    const existing = await this.findById(id);
-    if (existing === null) {
-      return null;
-    }
-    if (existing.offline !== undefined) {
+  /** Only a full, parsed snapshot can be used for a guarded legacy update. */
+  async findVersionedById(id: string): Promise<VersionedWorkout | null> {
+    return this.withFirestoreSpan('read', async () => {
+      const snapshot = await this.collection.doc(id).get();
+      const workout = this.docToEntity(snapshot);
+      return workout ? { workout, [workoutSnapshot]: snapshot } : null;
+    });
+  }
+
+  private assertOnline(workout: Workout): void {
+    if (workout.offline !== undefined) {
       throw new ConflictError('Workout is managed by an offline session', {
         reason: 'offline_session_conflict',
-        attemptId: existing.offline.attemptId,
-        status: existing.offline.status,
+        attemptId: workout.offline.attemptId,
+        status: workout.offline.status,
       });
     }
+  }
+
+  override async update(
+    id: string,
+    data: UpdateWorkoutDTO & Record<string, unknown>,
+    checked?: VersionedWorkout | null
+  ): Promise<Workout | null> {
+    const ref = this.collection.doc(id);
+    const snapshot = checked?.[workoutSnapshot];
     const updates = this.buildUpdatePayload(data);
-    if (Object.keys(updates).length === 0) {
-      return existing;
+    const empty = Object.keys(updates).length === 0;
+    if (!snapshot?.updateTime || !snapshot.ref.isEqual(ref) || empty) {
+      const existing = await this.findById(id);
+      if (!existing) return null;
+      this.assertOnline(existing);
+      if (empty) return existing;
+      await ref.update(updates);
+      return this.findById(id);
     }
-    await this.collection.doc(id).update(updates);
+
+    // Revalidate the immutable snapshot, not the object returned to the caller.
+    const initial = this.docToEntity(snapshot);
+    if (!initial) return null;
+    this.assertOnline(initial);
+    try {
+      await ref.update(updates, { lastUpdateTime: snapshot.updateTime });
+    } catch (error) {
+      if (!isRecord(error) ||
+          (error['code'] !== GrpcStatus.FAILED_PRECONDITION && error['code'] !== GrpcStatus.NOT_FOUND)) {
+        throw error;
+      }
+      // A racing writer may have handed the workout to an offline session.
+      const fresh = await this.findVersionedById(id);
+      if (!fresh) return null;
+      const version = fresh[workoutSnapshot].updateTime;
+      if (version && snapshot.updateTime.isEqual(version)) throw error;
+      this.assertOnline(fresh.workout);
+      await ref.update(updates);
+    }
     return this.findById(id);
   }
 
@@ -169,13 +217,7 @@ export class WorkoutRepository extends BaseRepository<
     if (existing === null) {
       return false;
     }
-    if (existing.offline !== undefined) {
-      throw new ConflictError('Workout is managed by an offline session', {
-        reason: 'offline_session_conflict',
-        attemptId: existing.offline.attemptId,
-        status: existing.offline.status,
-      });
-    }
+    this.assertOnline(existing);
     await this.collection.doc(id).delete();
     return true;
   }

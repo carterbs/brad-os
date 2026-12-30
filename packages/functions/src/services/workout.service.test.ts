@@ -215,7 +215,59 @@ describe('WorkoutService', () => {
       expect(mockWorkoutSetRepo.findByWorkoutId).not.toHaveBeenCalledWith('week-1');
       expect(mockWorkoutRepo.findPreviousWeekWorkout).toHaveBeenCalledTimes(1);
       expect(mockWorkoutRepo.findFirstForWeeks).toHaveBeenCalledWith('meso-1', 'plan-day-1', [3, 2, 1]);
-      expect(mockWorkoutSetRepo.findByWorkoutIds).toHaveBeenCalledWith(['week-3', 'week-2']);
+      expect(mockWorkoutSetRepo.findByWorkoutIds).toHaveBeenCalledWith(['week-3', 'week-2'], new Set(['exercise-1']));
+    });
+
+    it.each([105, 110])('skips older history if the best set hit minimum despite a miss at %i', async (weight) => {
+      mockWorkoutRepo.findById.mockResolvedValue(createWorkout({ ...workoutDefaults, week_number: 5 }));
+      mockPlanDayRepo.findById.mockResolvedValue(mockPlanDay);
+      mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([mockPlanDayExercise]);
+      mockExerciseRepo.findByIds.mockResolvedValue(new Map([[mockExercise.id, mockExercise]]));
+      mockWorkoutRepo.findPreviousWeekWorkout.mockResolvedValue(
+        createWorkout({ id: 'week-4', week_number: 4, status: 'completed' })
+      );
+      const miss = createWorkoutSet({
+        ...workoutSetDefaults, workout_id: 'week-4', status: 'completed', actual_weight: weight, actual_reps: 7,
+      });
+      mockWorkoutSetRepo.findByWorkoutId
+        .mockResolvedValueOnce([createWorkoutSet(workoutSetDefaults)])
+        .mockResolvedValueOnce([
+          miss,
+          { ...miss, id: 'second', set_number: 2, actual_weight: 110, actual_reps: 8, target_reps: 10 },
+        ]);
+      mockWorkoutRepo.findFirstForWeeks.mockResolvedValue(new Map());
+      mockWorkoutSetRepo.findByWorkoutIds.mockResolvedValue(new Map());
+
+      const result = await service.getById('workout-1');
+
+      // First set supplies the target, best set supplies the actuals.
+      expect(result?.exercises[0]?.sets[0]).toMatchObject({ target_weight: 110, target_reps: 9 });
+      expect(mockWorkoutRepo.findFirstForWeeks).not.toHaveBeenCalled();
+      expect(mockWorkoutSetRepo.findByWorkoutIds).not.toHaveBeenCalled();
+    });
+
+    it('does not load previous sets for a pending workout with only recorded or absent sets', async () => {
+      mockWorkoutRepo.findById.mockResolvedValue(createWorkout({ ...workoutDefaults, week_number: 5 }));
+      mockPlanDayRepo.findById.mockResolvedValue(mockPlanDay);
+      mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([
+        mockPlanDayExercise, { ...mockPlanDayExercise, id: 'pde-2', exercise_id: 'exercise-2' },
+      ]);
+      mockExerciseRepo.findByIds.mockResolvedValue(new Map([
+        [mockExercise.id, mockExercise], ['exercise-2', { ...mockExercise, id: 'exercise-2' }],
+      ]));
+      mockWorkoutRepo.findPreviousWeekWorkout.mockResolvedValue(
+        createWorkout({ id: 'week-4', week_number: 4, status: 'completed' })
+      );
+      const recorded = createWorkoutSet({
+        ...workoutSetDefaults, status: 'completed', actual_weight: 110, actual_reps: 8,
+      });
+      mockWorkoutSetRepo.findByWorkoutId.mockResolvedValue([recorded]);
+
+      const result = await service.getById('workout-1');
+
+      expect(result?.exercises.map((exercise) => exercise.sets)).toEqual([[recorded], []]);
+      expect(mockWorkoutSetRepo.findByWorkoutId).toHaveBeenCalledTimes(1);
+      expect(mockWorkoutSetRepo.findByWorkoutId).toHaveBeenCalledWith('workout-1');
     });
 
     it.each([
@@ -247,11 +299,15 @@ describe('WorkoutService', () => {
       expect(mockWorkoutSetRepo.findByWorkoutIds).not.toHaveBeenCalled();
     });
 
-    it('regresses after two consecutive misses even with a missing week in between', async () => {
+    it('loads history only for the lift whose heaviest set missed, even with a missing week in between', async () => {
       mockWorkoutRepo.findById.mockResolvedValue(createWorkout({ ...workoutDefaults, week_number: 6 }));
       mockPlanDayRepo.findById.mockResolvedValue(mockPlanDay);
-      mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([mockPlanDayExercise]);
-      mockExerciseRepo.findByIds.mockResolvedValue(new Map([[mockExercise.id, mockExercise]]));
+      mockPlanDayExerciseRepo.findByPlanDayId.mockResolvedValue([
+        mockPlanDayExercise, { ...mockPlanDayExercise, id: 'pde-2', exercise_id: 'exercise-2', min_reps: 6 },
+      ]);
+      mockExerciseRepo.findByIds.mockResolvedValue(new Map([
+        [mockExercise.id, mockExercise], ['exercise-2', { ...mockExercise, id: 'exercise-2' }],
+      ]));
       mockWorkoutRepo.findPreviousWeekWorkout.mockResolvedValue(
         createWorkout({ id: 'week-5', week_number: 5, status: 'completed' })
       );
@@ -259,8 +315,15 @@ describe('WorkoutService', () => {
         ...workoutSetDefaults, status: 'completed', actual_weight: 110, actual_reps: 7,
       });
       mockWorkoutSetRepo.findByWorkoutId
-        .mockResolvedValueOnce([createWorkoutSet(workoutSetDefaults)])
-        .mockResolvedValueOnce([{ ...failedSet, workout_id: 'week-5' }]);
+        .mockResolvedValueOnce([
+          createWorkoutSet(workoutSetDefaults),
+          createWorkoutSet({ ...workoutSetDefaults, id: 'other', exercise_id: 'exercise-2' }),
+        ])
+        .mockResolvedValueOnce([
+          { ...failedSet, workout_id: 'week-5', actual_weight: 105, actual_reps: 12 },
+          { ...failedSet, workout_id: 'week-5', id: 'heaviest', set_number: 2 },
+          { ...failedSet, workout_id: 'week-5', id: 'other-previous', exercise_id: 'exercise-2' },
+        ]);
       mockWorkoutRepo.findFirstForWeeks.mockResolvedValue(new Map([
         [3, createWorkout({ id: 'week-3', week_number: 3, status: 'completed' })],
       ]));
@@ -271,8 +334,9 @@ describe('WorkoutService', () => {
       const result = await service.getById('workout-1');
 
       expect(result?.exercises[0]?.sets[0]).toMatchObject({ target_weight: 105, target_reps: 8 });
+      expect(result?.exercises[1]?.sets[0]).toMatchObject({ target_weight: 110, target_reps: 8 });
       expect(mockWorkoutRepo.findFirstForWeeks).toHaveBeenCalledWith('meso-1', 'plan-day-1', [4, 3, 2, 1]);
-      expect(mockWorkoutSetRepo.findByWorkoutIds).toHaveBeenCalledWith(['week-3']);
+      expect(mockWorkoutSetRepo.findByWorkoutIds).toHaveBeenCalledWith(['week-3'], new Set(['exercise-1']));
     });
 
     it('should sort sets by set_number within each exercise', async () => {
@@ -704,7 +768,7 @@ describe('WorkoutService', () => {
 
   describe('complete', () => {
     it('should throw error if workout not found', async () => {
-      mockWorkoutRepo.findById.mockResolvedValue(null);
+      mockWorkoutRepo.findVersionedById.mockResolvedValue(null);
 
       await expect(service.complete('non-existent')).rejects.toThrow(
         'Workout with id non-existent not found'
@@ -713,7 +777,7 @@ describe('WorkoutService', () => {
 
     it('should throw error if workout is pending', async () => {
       const workout = createWorkout({ ...workoutDefaults, status: 'pending' });
-      mockWorkoutRepo.findById.mockResolvedValue(workout);
+      mockWorkoutRepo.findVersionedById.mockResolvedValue({ workout, snapshot: 'validated' });
 
       await expect(service.complete('workout-1')).rejects.toThrow(
         'Cannot complete a workout that has not been started'
@@ -722,7 +786,7 @@ describe('WorkoutService', () => {
 
     it('should throw error if workout is already completed', async () => {
       const workout = createWorkout({ ...workoutDefaults, status: 'completed' });
-      mockWorkoutRepo.findById.mockResolvedValue(workout);
+      mockWorkoutRepo.findVersionedById.mockResolvedValue({ workout, snapshot: 'validated' });
 
       await expect(service.complete('workout-1')).rejects.toThrow(
         'Workout is already completed'
@@ -731,7 +795,7 @@ describe('WorkoutService', () => {
 
     it('should throw error if workout is skipped', async () => {
       const workout = createWorkout({ ...workoutDefaults, status: 'skipped' });
-      mockWorkoutRepo.findById.mockResolvedValue(workout);
+      mockWorkoutRepo.findVersionedById.mockResolvedValue({ workout, snapshot: 'validated' });
 
       await expect(service.complete('workout-1')).rejects.toThrow(
         'Cannot complete a skipped workout'
@@ -747,7 +811,7 @@ describe('WorkoutService', () => {
         completed_at: '2024-01-15T11:00:00Z',
       });
 
-      mockWorkoutRepo.findById.mockResolvedValue(workout);
+      mockWorkoutRepo.findVersionedById.mockResolvedValue({ workout, snapshot: 'validated' });
       mockWorkoutRepo.update.mockResolvedValue(completedWorkout);
 
       const result = await service.complete('workout-1');
@@ -756,7 +820,7 @@ describe('WorkoutService', () => {
       expect(mockWorkoutRepo.update).toHaveBeenCalledWith('workout-1', expect.objectContaining({
         status: 'completed',
         completed_at: expect.any(String) as unknown as string,
-      }));
+      }), expect.objectContaining({ snapshot: 'validated' }));
     });
 
     it('should set completed_at timestamp', async () => {
@@ -767,7 +831,7 @@ describe('WorkoutService', () => {
         completed_at: '2024-01-15T11:00:00Z',
       });
 
-      mockWorkoutRepo.findById.mockResolvedValue(workout);
+      mockWorkoutRepo.findVersionedById.mockResolvedValue({ workout, snapshot: 'validated' });
       mockWorkoutRepo.update.mockResolvedValue(completedWorkout);
 
       await service.complete('workout-1');
@@ -784,7 +848,7 @@ describe('WorkoutService', () => {
     it('should throw error if update fails', async () => {
       const workout = createWorkout({ ...workoutDefaults, status: 'in_progress', started_at: '2024-01-15T10:00:00Z' });
 
-      mockWorkoutRepo.findById.mockResolvedValue(workout);
+      mockWorkoutRepo.findVersionedById.mockResolvedValue({ workout, snapshot: 'validated' });
       mockWorkoutRepo.update.mockResolvedValue(null);
 
       await expect(service.complete('workout-1')).rejects.toThrow(
@@ -1047,6 +1111,7 @@ describe('WorkoutService', () => {
         offline,
       });
       mockWorkoutRepo.findById.mockResolvedValue(workout);
+      mockWorkoutRepo.findVersionedById.mockResolvedValue({ workout, snapshot: 'checked' });
 
       await expect(service.start('workout-1')).rejects.toThrow(
         'Workout is managed by an offline session'

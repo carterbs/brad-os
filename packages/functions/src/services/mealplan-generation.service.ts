@@ -109,13 +109,20 @@ function lastPlannedSortKey(meal: Meal): number {
 }
 
 /**
- * Orders fallback candidates from least recently planned to most recently
- * planned. Shuffling first keeps candidates with the same recency randomized.
+ * Only the first fallback is used. Taking the first minimum after shuffling
+ * preserves the tie order (including never-planned and invalid dates).
  */
-function prioritizeByRecency(meals: Meal[]): Meal[] {
-  return shuffle([...meals]).sort(
-    (a, b) => lastPlannedSortKey(a) - lastPlannedSortKey(b)
-  );
+function leastRecentlyPlanned(candidates: Meal[]): Meal | undefined {
+  let selected: Meal | undefined;
+  let oldest = Number.POSITIVE_INFINITY;
+  for (const meal of shuffle(candidates)) {
+    const timestamp = lastPlannedSortKey(meal);
+    if (selected === undefined || timestamp < oldest) {
+      oldest = timestamp;
+      selected = meal;
+    }
+  }
+  return selected;
 }
 
 /**
@@ -145,16 +152,14 @@ function selectFromPools(pools: Meal[][], usedMealIds: Set<string>): Meal | unde
     const unused = pool.filter((m) => !usedMealIds.has(m.id));
     // The first pool is recency-eligible; later pools relax recency and
     // therefore prefer the least recently planned unused candidate.
-    const ordered = poolIndex === 0 ? shuffle(unused) : prioritizeByRecency(unused);
-    if (ordered.length > 0 && ordered[0] !== undefined) {
-      return ordered[0];
+    if (unused.length > 0) {
+      return poolIndex === 0 ? shuffle(unused)[0] : leastRecentlyPlanned(unused);
     }
   }
   // Last resort: allow reuse from the last (most relaxed) pool
   const lastPool = pools[pools.length - 1];
   if (lastPool !== undefined && lastPool.length > 0) {
-    const ordered = prioritizeByRecency(lastPool);
-    return ordered[0];
+    return leastRecentlyPlanned([...lastPool]);
   }
   return undefined;
 }
@@ -191,40 +196,26 @@ export function generateMealPlan(
 
   const redMeatDinnerDays: number[] = [];
 
-  // Helper to filter by prep-ahead constraint
-  const applyPrepAheadFilter = (m: Meal): boolean => {
-    if (!m.prep_ahead) return true;
-    return countPrepAheadByTrack(plan, mealMap)[m.audience] < prepAheadLimit();
-  };
+  const notPrep = (meal: Meal): boolean => !meal.prep_ahead;
+  const canPrep = (track: MealTrack): boolean =>
+    countPrepAheadByTrack(plan, mealMap)[track] < prepAheadLimit();
 
   // Step 1: Assign family breakfast, adult breakfast, and family lunch.
   for (const slot of REQUIRED_SLOTS.filter((s) => s.mealType !== 'dinner' && (s.mealTrack !== 'adult' || adultBreakfastEnabled()))) {
+    const typeMatch = (m: Meal): boolean =>
+      m.meal_type === slot.mealType && m.audience === slot.mealTrack;
+    const lowEffort = (m: Meal): boolean => m.effort <= MAX_BREAKFAST_LUNCH_EFFORT;
+    const candidates = meals.filter(typeMatch);
+    const eligible = eligibleMeals.filter((m) => typeMatch(m) && lowEffort(m));
+    const easy = candidates.filter(lowEffort);
+    const nonPrep = candidates.filter(notPrep);
+    const easyNonPrep = easy.filter(notPrep);
+    // The same ordered pools apply all week. Only prep capacity and used IDs
+    // change after each selection. Always end with non-prep meals for reuse.
+    const withPrep = [eligible, easy, candidates, easyNonPrep, nonPrep];
+    const withoutPrep = [eligible.filter(notPrep), easyNonPrep, nonPrep];
     for (const dayIndex of days) {
-      // Build progressively relaxed candidate pools.
-      // Key invariant: the LAST pool must be non-prep, because selectFromPools
-      // reuses meals from the last pool when all options are exhausted.
-      // This ensures we repeat a non-prep meal rather than exceed the prep-ahead limit.
-      const typeMatch = (m: Meal): boolean =>
-        m.meal_type === slot.mealType && m.audience === slot.mealTrack;
-      const lowEffort = (m: Meal): boolean => m.effort <= MAX_BREAKFAST_LUNCH_EFFORT;
-      const prepOk = (m: Meal): boolean => applyPrepAheadFilter(m);
-      const notPrep = (m: Meal): boolean => !m.prep_ahead;
-
-      const pools: Meal[][] = [
-        // Pool 1: eligible (not recent) + low effort + prep-ahead limit
-        eligibleMeals.filter((m) => typeMatch(m) && lowEffort(m) && prepOk(m)),
-        // Pool 2: all meals + low effort + prep-ahead limit (relax recency)
-        meals.filter((m) => typeMatch(m) && lowEffort(m) && prepOk(m)),
-        // Pool 3: all meals + any effort + prep-ahead limit (relax effort)
-        meals.filter((m) => typeMatch(m) && prepOk(m)),
-        // Pool 4: all meals + low effort + non-prep only (hard exclude prep-ahead)
-        meals.filter((m) => typeMatch(m) && lowEffort(m) && notPrep(m)),
-        // Pool 5 (last): all meals + any effort + non-prep only
-        // Being last means reuse will pick from here — repeating a non-prep meal
-        // rather than overflowing prep-ahead
-        meals.filter((m) => typeMatch(m) && notPrep(m)),
-      ];
-
+      const pools = canPrep(slot.mealTrack) ? withPrep : withoutPrep;
       const selected = selectFromPools(pools, usedMealIds);
       if (selected === undefined) {
         const prefix = slot.mealTrack === 'adult' ? 'adult ' : '';
@@ -245,6 +236,11 @@ export function generateMealPlan(
   }
 
   // Step 2: Assign family dinners for each day
+  const isDinner = (m: Meal): boolean =>
+    m.meal_type === 'dinner' && m.audience === 'family';
+  const dinners = meals.filter(isDinner);
+  const eligibleDinners = eligibleMeals.filter(isDinner);
+  const nonPrepDinners = dinners.filter(notPrep);
   for (const dayIndex of days) {
     if (dayIndex === 4) {
       plan.push({
@@ -274,26 +270,24 @@ export function generateMealPlan(
 
     // Build progressively relaxed candidate pools.
     // Key invariant: the LAST pool must be non-prep for safe reuse.
-    const isDinner = (m: Meal): boolean =>
-      m.meal_type === 'dinner' && m.audience === 'family';
     const inRange = (m: Meal): boolean => m.effort >= effortRange.min && m.effort <= effortRange.max;
-    const rmOk = (m: Meal): boolean => applyRedMeatFilter(m);
-    const prepOk = (m: Meal): boolean => applyPrepAheadFilter(m);
-    const notPrep = (m: Meal): boolean => !m.prep_ahead;
+    const allowPrep = canPrep('family');
+    const available = (m: Meal): boolean => inRange(m) && (allowPrep || !m.prep_ahead);
+    const inRangeDinners = dinners.filter(available);
 
     const pools: Meal[][] = [
       // Pool 1: eligible + effort range + red meat ok + prep-ahead ok
-      eligibleMeals.filter((m) => isDinner(m) && inRange(m) && rmOk(m) && prepOk(m)),
+      eligibleDinners.filter((m) => available(m) && applyRedMeatFilter(m)),
       // Pool 2: all meals + effort range + red meat ok + prep-ahead ok (relax recency)
-      meals.filter((m) => isDinner(m) && inRange(m) && rmOk(m) && prepOk(m)),
+      inRangeDinners.filter(applyRedMeatFilter),
       // Pool 3: all meals + effort range + prep-ahead ok (relax red meat)
-      meals.filter((m) => isDinner(m) && inRange(m) && prepOk(m)),
+      inRangeDinners,
       // Pool 4: all meals + effort range + non-prep only (hard exclude prep-ahead)
-      meals.filter((m) => isDinner(m) && inRange(m) && notPrep(m)),
+      nonPrepDinners.filter(inRange),
       // Pool 5 (last): all meals + any effort + non-prep only
       // Being last means reuse will pick from here — repeating a non-prep dinner
       // rather than overflowing prep-ahead
-      meals.filter((m) => isDinner(m) && notPrep(m)),
+      nonPrepDinners,
     ];
 
     const selected = selectFromPools(pools, usedMealIds);

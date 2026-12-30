@@ -421,13 +421,18 @@ export class PlanModificationService {
     const planExerciseIds = new Set(planExercises.map((pe) => pe.exercise_id));
 
     for (const workout of matchingWorkouts) {
-      // Get all existing sets for this workout
-      const existingSets = await this.repos.workoutSet.findByWorkoutId(workout.id);
-      const existingExerciseIds = new Set(existingSets.map((s) => s.exercise_id));
+      const existingSets = await this.repos.workoutSet.findVersionedByWorkoutId(workout.id);
+      // A logged-only exercise is still present, even when it has no pending sets.
+      const pendingByExercise = new Map<string, typeof existingSets>();
+      for (const row of existingSets) {
+        const pending = pendingByExercise.get(row.set.exercise_id) ?? [];
+        if (row.set.status === 'pending') pending.push(row);
+        pendingByExercise.set(row.set.exercise_id, pending);
+      }
 
       // Find exercises to add (in plan but not in workout)
       for (const planExercise of planExercises) {
-        if (!existingExerciseIds.has(planExercise.exercise_id)) {
+        if (!pendingByExercise.has(planExercise.exercise_id)) {
           // Add this exercise to the workout
           const exercise = exercises.get(planExercise.exercise_id);
           if (exercise) {
@@ -462,7 +467,8 @@ export class PlanModificationService {
       }
 
       // Find exercises to remove (in workout but not in plan)
-      for (const existingSet of existingSets) {
+      for (const row of existingSets) {
+        const existingSet = row.set;
         if (!planExerciseIds.has(existingSet.exercise_id)) {
           // Check if the set has logged data
           if (existingSet.status === 'completed' || existingSet.actual_reps !== null) {
@@ -470,7 +476,7 @@ export class PlanModificationService {
               `Preserved logged set in workout ${workout.id} for exercise ${existingSet.exercise_id}`
             );
           } else {
-            await this.repos.workoutSet.delete(existingSet.id);
+            await this.repos.workoutSet.deleteKnownSet(row);
             result.removedSetsCount++;
           }
         }
@@ -478,14 +484,10 @@ export class PlanModificationService {
 
       // Update set counts for existing exercises
       for (const planExercise of planExercises) {
-        if (existingExerciseIds.has(planExercise.exercise_id)) {
+        const pendingSets = pendingByExercise.get(planExercise.exercise_id);
+        if (pendingSets !== undefined) {
           const exercise = exercises.get(planExercise.exercise_id);
           if (!exercise) continue;
-
-          const currentSets = existingSets.filter(
-            (s) => s.exercise_id === planExercise.exercise_id
-          );
-          const pendingSets = currentSets.filter((s) => s.status === 'pending');
 
           const targets = this.progressionService.calculateTargetsForWeek(
             {
@@ -519,11 +521,11 @@ export class PlanModificationService {
           } else if (pendingSets.length > targets.targetSets) {
             // Remove extra pending sets (from the end)
             const setsToRemove = pendingSets
-              .filter((s) => s.set_number > targets.targetSets)
-              .sort((a, b) => b.set_number - a.set_number);
+              .filter(({ set }) => set.set_number > targets.targetSets)
+              .sort((a, b) => b.set.set_number - a.set.set_number);
 
-            for (const set of setsToRemove) {
-              await this.repos.workoutSet.delete(set.id);
+            for (const row of setsToRemove) {
+              await this.repos.workoutSet.deleteKnownSet(row);
               result.removedSetsCount++;
             }
           }

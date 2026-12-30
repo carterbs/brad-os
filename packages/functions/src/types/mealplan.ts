@@ -77,7 +77,7 @@ export interface MealPlanRecencyMealRepository {
 }
 
 export interface MealPlanRecencySessionRepository {
-  findFinalizedForRecency(): Promise<MealPlanSession[]>;
+  findFinalizedForRecency(mealIds: readonly string[]): Promise<MealPlanSession[]>;
 }
 
 export interface MealPlanRecencyReconciliationParams {
