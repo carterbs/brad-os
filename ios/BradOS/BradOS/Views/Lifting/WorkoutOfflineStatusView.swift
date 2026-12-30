@@ -1,3 +1,4 @@
+import Network
 import SwiftUI
 import BradOSCore
 
@@ -13,6 +14,7 @@ struct WorkoutOfflineStatusSection: View {
     @State private var showingStalePlanAlert = false
     @State private var actionError: String?
     @State private var isRetrying = false
+    @State private var isOffline = false
 
     private var conflicts: [OfflineWorkoutConflict] {
         coordinator.unresolvedConflicts.filter { $0.workoutId == workoutId }
@@ -39,6 +41,11 @@ struct WorkoutOfflineStatusSection: View {
                 } else if let draft = coordinator.legacyDraft(forWorkoutId: workoutId) {
                     legacyContent(draft)
                 }
+            }
+        }
+        .task {
+            for await path in NWPathMonitor() {
+                isOffline = path.status != .satisfied
             }
         }
         .sheet(isPresented: $showingConflictSheet) {
@@ -139,7 +146,7 @@ struct WorkoutOfflineStatusSection: View {
             ) {
                 showingStalePlanAlert = true
             }
-        } else {
+        } else if isOffline {
             statusRow(
                 icon: "arrow.down.circle.fill",
                 text: "Available offline · Plan saved \(relativeDate(cached.verifiedAt))",
