@@ -8,6 +8,8 @@ private struct WatchOfflineOperationsEnvelope: Decodable {
     let snapshot: OfflineWorkoutAttemptSnapshot?
     let operations: [OfflineWorkoutOperation]
     let requestsPackageSync: Bool
+    let attemptId: String?
+    let dismissedRestOperationId: String?
 
     init(
         scope: OfflineWorkoutScope?,
@@ -23,6 +25,8 @@ private struct WatchOfflineOperationsEnvelope: Decodable {
         self.snapshot = snapshot
         self.operations = operations
         self.requestsPackageSync = requestsPackageSync
+        self.attemptId = nil
+        self.dismissedRestOperationId = nil
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -32,6 +36,8 @@ private struct WatchOfflineOperationsEnvelope: Decodable {
         case snapshot
         case operations
         case requestsPackageSync
+        case attemptId
+        case dismissedRestOperationId
     }
 
     init(from decoder: Decoder) throws {
@@ -42,6 +48,8 @@ private struct WatchOfflineOperationsEnvelope: Decodable {
         snapshot = try values.decodeIfPresent(OfflineWorkoutAttemptSnapshot.self, forKey: .snapshot)
         operations = try values.decodeIfPresent([OfflineWorkoutOperation].self, forKey: .operations) ?? []
         requestsPackageSync = try values.decodeIfPresent(Bool.self, forKey: .requestsPackageSync) ?? false
+        attemptId = try values.decodeIfPresent(String.self, forKey: .attemptId)
+        dismissedRestOperationId = try values.decodeIfPresent(String.self, forKey: .dismissedRestOperationId)
     }
 }
 
@@ -278,8 +286,9 @@ extension PhoneOfflineWorkoutCoordinator {
         }
     }
 
-    private func watchReply(custody: Data) -> [String: Any] {
-        var reply: [String: Any] = ["received": true, WCMessageKey.offlineCustody: custody]
+    private func watchReply(custody: Data? = nil) -> [String: Any] {
+        var reply: [String: Any] = ["received": true]
+        if let custody { reply[WCMessageKey.offlineCustody] = custody }
         if let restTimer, let data = try? JSONEncoder().encode(restTimer.latestSnapshot) {
             reply[WCMessageKey.restTimerEvent] = data
         }
@@ -297,12 +306,10 @@ extension PhoneOfflineWorkoutCoordinator {
            !sender.isEmpty, sender != localDeviceId {
             connectedWatchId = sender
         }
-        if batch.requestsPackageSync {
-            resendPackagesToWatch()
-        }
         guard let first = batch.operations.first else {
-            return ["received": batch.requestsPackageSync]
+            return await handleWatchRestOrSync(batch)
         }
+        if batch.requestsPackageSync { resendPackagesToWatch() }
         do {
             if let package = batch.package {
                 _ = try await store.storePackage(package)
@@ -314,6 +321,10 @@ extension PhoneOfflineWorkoutCoordinator {
                 batch.operations,
                 fromDeviceId: batch.senderDeviceId ?? first.writerDeviceId
             )
+            // The Watch may have dismissed a standalone rest before its set reached us.
+            if let attempt = batch.snapshot?.attempt, let dismissed = attempt.restDismissedOperationId {
+                try await store.dismissRest(attemptId: attempt.attemptId, sourceOperationId: dismissed)
+            }
             await refreshFromStore()
             if let finished = latestAttempt(forWorkoutId: first.workoutId),
                finished.attempt.status.isCompleted, let endedAt = finished.attempt.endedAt,
@@ -334,6 +345,23 @@ extension PhoneOfflineWorkoutCoordinator {
             await refreshFromStore()
             return ["received": false]
         }
+    }
+
+    private func handleWatchRestOrSync(_ batch: WatchOfflineOperationsEnvelope) async -> [String: Any] {
+        // A delayed dismissal for an unavailable attempt must not block the schedule refresh.
+        defer {
+            if batch.requestsPackageSync { resendPackagesToWatch() }
+        }
+        if let dismissed = batch.dismissedRestOperationId {
+            guard let scope = batch.scope, scope == activeScope,
+                  let attemptId = batch.attemptId,
+                  await dismissRest(attemptId: attemptId, sourceOperationId: dismissed) else {
+                return ["received": false]
+            }
+        } else if !batch.requestsPackageSync {
+            return ["received": false]
+        }
+        return watchReply()
     }
 
     private func handleWatchReceipts(_ data: Data) async -> [String: Any] {

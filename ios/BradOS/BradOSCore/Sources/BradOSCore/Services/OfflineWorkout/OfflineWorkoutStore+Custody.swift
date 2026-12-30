@@ -380,6 +380,11 @@ extension OfflineWorkoutStore {
         if let revision = mirror.attempt.serverRevision {
             snapshot.attempt.serverRevision = max(snapshot.attempt.serverRevision ?? 0, revision)
         }
+        // A mirror may dismiss rest after the sender froze the handoff.
+        if let dismissed = mirror.attempt.restDismissedOperationId,
+           snapshot.projection.restState?.sourceOperationId == dismissed {
+            snapshot.attempt.restDismissedOperationId = dismissed
+        }
         for (id, delivery) in mirror.deliveries where delivery.isServerConfirmed {
             snapshot.deliveries[id] = delivery
         }

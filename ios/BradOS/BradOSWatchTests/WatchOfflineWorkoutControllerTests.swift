@@ -4,6 +4,36 @@ import XCTest
 
 @MainActor
 final class WatchOfflineWorkoutControllerTests: XCTestCase {
+    func testDismissRestSendsTheExactSetAndRetriesOnReconnect() async throws {
+        let scope = try WatchOfflineTestFixtures.scope()
+        let h = WatchOfflineControllerHarness.make(scope: scope)
+        let package = try WatchOfflineTestFixtures.package(scope: scope)
+        _ = try await h.store.storePackage(package)
+        _ = await h.controller.startAttempt(workoutId: package.workoutId)
+        let attemptId = try XCTUnwrap(h.controller.state.activeAttemptId)
+        _ = await h.controller.logSet(
+            attemptId: attemptId, exerciseId: "bench", setId: "bench-1", reps: 8, weight: 100
+        )
+        let rest = try XCTUnwrap(h.controller.state.activeProjection?.restState)
+        h.transport.durableMessages.removeAll()
+        await h.controller.dismissRest(attemptId: attemptId, sourceOperationId: rest.sourceOperationId)
+        XCTAssertNil(h.controller.state.activeProjection?.restState)
+        let sent = try XCTUnwrap(h.transport.durableMessages.first?[WCMessageKey.offlineOperations] as? Data)
+        let message = try XCTUnwrap(JSONSerialization.jsonObject(with: sent) as? [String: Any])
+        XCTAssertEqual(message["attemptId"] as? String, attemptId)
+        XCTAssertEqual(message["dismissedRestOperationId"] as? String, rest.sourceOperationId)
+
+        let resumed = WatchOfflineControllerHarness.make(
+            scope: scope, storeStorage: h.storeStorage, metadataStorage: h.metadataStorage, clock: h.clock
+        )
+        resumed.transport.isPhoneReachable = true
+        await resumed.controller.onConnectivityChanged()
+        XCTAssertNil(resumed.controller.state.activeProjection?.restState)
+        let retry = try XCTUnwrap(resumed.transport.durableMessages.last?[WCMessageKey.offlineOperations] as? Data)
+        let sync = try XCTUnwrap(JSONSerialization.jsonObject(with: retry) as? [String: Any])
+        XCTAssertEqual(sync["dismissedRestOperationId"] as? String, rest.sourceOperationId)
+    }
+
     func testConnectedSetWaitsForPhoneEvenIfConnectionDrops() async throws {
         let scope = try WatchOfflineTestFixtures.scope()
         let h = WatchOfflineControllerHarness.make(scope: scope)

@@ -164,12 +164,25 @@ final class WatchOfflineWorkoutController {
     }
 
     func requestPackagePrefetch() async {
-        guard let transport,
-              let scope = await store.currentScope() else { return }
+        guard let scope = await store.currentScope() else { return }
+        await sendRestOrPackageRequest(scope: scope, snapshot: state.activeSnapshot, requestsPackageSync: true)
+    }
+
+    // Resend a dismissal with the next schedule request even if the phone already acknowledged the set.
+    func sendRestOrPackageRequest(
+        scope: OfflineWorkoutScope,
+        snapshot: OfflineWorkoutAttemptSnapshot?,
+        requestsPackageSync: Bool
+    ) async {
+        guard let transport else { return }
+        let attempt = snapshot?.attempt
         let envelope = WatchOfflineOperationsEnvelope(
             scope: scope,
             senderDeviceId: localDeviceId,
-            requestsPackageSync: true
+            workoutId: attempt?.workoutId,
+            attemptId: attempt?.attemptId,
+            requestsPackageSync: requestsPackageSync,
+            dismissedRestOperationId: attempt?.restDismissedOperationId
         )
         guard let data = WatchOfflineWireDecoder.encode(envelope) else { return }
         _ = await transport.sendDurable([WCMessageKey.offlineOperations: data])

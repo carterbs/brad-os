@@ -293,7 +293,9 @@ struct WatchOfflineActiveWorkoutView: View {
                    let attemptId = state.activeAttemptId {
                     WatchOfflineRestCard(rest: rest) {
                         Task {
-                            await workoutManager.offlineWorkout?.dismissRest(attemptId: attemptId)
+                            await workoutManager.offlineWorkout?.dismissRest(
+                                attemptId: attemptId, sourceOperationId: rest.sourceOperationId
+                            )
                         }
                     }
                     .id(rest.sourceOperationId)

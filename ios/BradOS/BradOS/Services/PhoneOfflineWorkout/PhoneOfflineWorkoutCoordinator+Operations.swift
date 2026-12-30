@@ -226,10 +226,16 @@ extension PhoneOfflineWorkoutCoordinator {
         return updated
     }
 
-    func dismissRest(workoutId: String) async {
-        guard let snapshot = activeAttempt(forWorkoutId: workoutId) else { return }
-        _ = try? await store.dismissRest(attemptId: snapshot.attempt.attemptId)
-        await refreshFromStore()
+    @discardableResult
+    func dismissRest(attemptId: String, sourceOperationId: String) async -> Bool {
+        do {
+            try await store.dismissRest(attemptId: attemptId, sourceOperationId: sourceOperationId)
+            await refreshFromStore()
+            return true
+        } catch {
+            recordError(error)
+            return false
+        }
     }
 
     func retryPending() async {

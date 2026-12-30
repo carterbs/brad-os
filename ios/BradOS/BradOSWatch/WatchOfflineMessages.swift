@@ -34,6 +34,7 @@ struct WatchOfflineOperationsEnvelope: Codable, Hashable, Sendable {
     let operations: [OfflineWorkoutOperation]
     let requestsPackageSync: Bool
     let handoffId: String?
+    let dismissedRestOperationId: String?
 
     init(
         scope: OfflineWorkoutScope,
@@ -44,6 +45,7 @@ struct WatchOfflineOperationsEnvelope: Codable, Hashable, Sendable {
         snapshot: OfflineWorkoutAttemptSnapshot? = nil,
         operations: [OfflineWorkoutOperation] = [],
         requestsPackageSync: Bool = false,
+        dismissedRestOperationId: String? = nil,
         handoffId: String? = nil,
         schemaVersion: Int = WatchOfflineOperationsEnvelope.currentSchemaVersion
     ) {
@@ -56,6 +58,7 @@ struct WatchOfflineOperationsEnvelope: Codable, Hashable, Sendable {
         self.snapshot = snapshot
         self.operations = operations
         self.requestsPackageSync = requestsPackageSync
+        self.dismissedRestOperationId = dismissedRestOperationId
         self.handoffId = handoffId
     }
 }

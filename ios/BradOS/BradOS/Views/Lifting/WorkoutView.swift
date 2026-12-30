@@ -176,6 +176,9 @@ struct WorkoutView: View {
 
     private var connectedSurface: some View {
         workoutSurface
+        .onChange(of: restTimer.activeState?.id) { _, timerId in
+            if timerId == nil { showingTimerOverlay = false }
+        }
         .onChange(of: watchWorkoutController.completedWorkout) { _, completedWorkout in
             guard let completedWorkout else { return }
             showCompletedWorkout(completedWorkout)

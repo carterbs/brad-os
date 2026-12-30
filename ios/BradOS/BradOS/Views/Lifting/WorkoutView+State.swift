@@ -395,8 +395,16 @@ extension WorkoutView {
     }
 
     func dismissRestTimer() {
-        restTimer.dismiss(forWorkoutId: workoutId)
         showingTimerOverlay = false
+        guard restTimer.isActive(forWorkoutId: workoutId) else { return }
+        let source = restTimer.latestSnapshot.sourceOperationId
+        restTimer.dismiss(forWorkoutId: workoutId)
+        if let source, let offlineCoordinator,
+           let attempt = offlineCoordinator.activeAttempt(forWorkoutId: workoutId)?.attempt {
+            Task {
+                await offlineCoordinator.dismissRest(attemptId: attempt.attemptId, sourceOperationId: source)
+            }
+        }
     }
 }
 

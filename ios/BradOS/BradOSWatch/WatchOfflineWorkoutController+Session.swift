@@ -291,10 +291,12 @@ extension WatchOfflineWorkoutController {
         }
     }
 
-    func dismissRest(attemptId: String) async {
+    func dismissRest(attemptId: String, sourceOperationId: String) async {
         do {
-            _ = try await store.dismissRest(attemptId: attemptId)
+            let snapshot = try await store.dismissRest(attemptId: attemptId, sourceOperationId: sourceOperationId)
+            guard snapshot.attempt.restDismissedOperationId == sourceOperationId else { return }
             await refresh()
+            await sendRestOrPackageRequest(scope: snapshot.attempt.scope, snapshot: snapshot, requestsPackageSync: false)
         } catch {
             state.errorMessage = Self.safeMessage(for: error)
             publishState()

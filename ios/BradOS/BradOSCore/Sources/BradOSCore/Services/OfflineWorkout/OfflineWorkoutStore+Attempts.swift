@@ -321,13 +321,18 @@ extension OfflineWorkoutStore {
     }
 
     @discardableResult
-    public func dismissRest(attemptId: String) async throws -> OfflineWorkoutAttemptSnapshot {
+    public func dismissRest(
+        attemptId: String,
+        sourceOperationId: String
+    ) async throws -> OfflineWorkoutAttemptSnapshot {
         let (scope, initial) = try activeState()
         var state = initial
         guard var snapshot = state.attempts[attemptId] else {
             throw OfflineWorkoutStoreError.attemptNotFound(attemptId)
         }
-        guard let restState = snapshot.projection.restState else {
+        // Check inside the store so a newly logged set cannot race an earlier dismissal.
+        guard let restState = snapshot.projection.restState,
+              restState.sourceOperationId == sourceOperationId else {
             return snapshot
         }
         snapshot.attempt.restDismissedOperationId = restState.sourceOperationId
